@@ -39,8 +39,6 @@ pub struct Sources {
     /// The complete relay work set; supplying it suppresses routers.
     /// Reads also admit attribution or retained intent from on_relays.
     pub exclusive_relays: Update<Option<BTreeSet<RelayUrl>>>,
-    /// Whether existing stored matches participate.
-    pub cache: Option<bool>,
 }
 
 /// Partial operation context.
@@ -68,7 +66,6 @@ impl Scope {
                     &self.sources.exclusive_relays,
                     &inner.sources.exclusive_relays,
                 ),
-                cache: inner.sources.cache.or(self.sources.cache),
             },
         }
     }
@@ -88,7 +85,6 @@ pub struct ResolvedScope {
     relays: bool,
     on_relays: BTreeSet<RelayUrl>,
     exclusive_relays: Option<BTreeSet<RelayUrl>>,
-    cache: bool,
 }
 
 impl Default for ResolvedScope {
@@ -98,7 +94,6 @@ impl Default for ResolvedScope {
             relays: true,
             on_relays: BTreeSet::new(),
             exclusive_relays: None,
-            cache: true,
         }
     }
 }
@@ -126,9 +121,6 @@ impl ResolvedScope {
         if let Update::Set(exclusive_relays) = &scope.sources.exclusive_relays {
             self.exclusive_relays = exclusive_relays.clone();
         }
-        if let Some(cache) = scope.sources.cache {
-            self.cache = cache;
-        }
     }
 
     pub const fn account(&self) -> Option<PublicKey> {
@@ -145,10 +137,6 @@ impl ResolvedScope {
 
     pub const fn exclusive_relays(&self) -> Option<&BTreeSet<RelayUrl>> {
         self.exclusive_relays.as_ref()
-    }
-
-    pub const fn cache(&self) -> bool {
-        self.cache
     }
 
     /// Explicit destinations: the exclusive set when present, otherwise on_relays.
@@ -256,12 +244,11 @@ mod tests {
     }
 
     #[test]
-    fn partial_merge_preserves_account_cache_and_independent_relay_sets() {
+    fn partial_merge_preserves_account_and_independent_relay_sets() {
         let account = Keys::generate().public_key();
         let outer = Scope {
             account: Update::set(Some(account)),
             sources: Sources {
-                cache: Some(false),
                 on_relays: Some(BTreeSet::from([relay("a")])),
                 ..Default::default()
             },
@@ -278,7 +265,6 @@ mod tests {
         ordered.apply(&inner);
         assert_eq!(merged, ordered);
         assert_eq!(merged.account(), Some(account));
-        assert!(!merged.cache());
         assert_eq!(merged.on_relays(), &BTreeSet::from([relay("a")]));
     }
 

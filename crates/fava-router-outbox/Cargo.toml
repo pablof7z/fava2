@@ -17,6 +17,8 @@ nostr.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
 fava-publications.workspace = true
 fava-publications-store-json.workspace = true
 fava-relay.workspace = true

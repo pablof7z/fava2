@@ -12,6 +12,7 @@ clap.workspace = true
 fava.workspace = true
 fava-event-model.workspace = true
 fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
 fava-live.workspace = true
 fava-relay.workspace = true
 fava-routing.workspace = true

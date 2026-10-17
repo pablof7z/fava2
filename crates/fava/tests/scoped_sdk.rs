@@ -37,7 +37,7 @@ struct MemoryCache(Arc<Mutex<BTreeMap<EventId, EventRecord>>>);
 impl StoreBackend for MemoryCache {
     type Error = std::convert::Infallible;
 
-    fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
+    fn write(&self, records: &[EventRecord], _: &Supporting) -> Result<(), Self::Error> {
         let mut held = self.0.lock().unwrap();
         for record in records {
             held.insert(record.id(), record.clone());
@@ -100,7 +100,10 @@ impl Transport for TestTransport {
         })
     }
 
-    fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+    fn document(
+        &self,
+        _: RelayUrl,
+    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
         Box::pin(async { Err(TransportError::new("test transport has no document")) })
     }
 }
@@ -122,7 +125,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
     let fava = Fava::new(
         store.clone(),
-        Some(Arc::new(cache.clone())),
+        Arc::new(cache.clone()),
         Arc::new(TestTransport { connects }),
     )
     .unwrap();
@@ -146,7 +149,9 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         .unwrap()
         .into();
     let cached = EventRecord::new(Arc::new(cached), BTreeMap::new());
-    cache_backend.write(std::slice::from_ref(&cached)).unwrap();
+    cache_backend
+        .write(std::slice::from_ref(&cached), &Supporting::default())
+        .unwrap();
     let subscription = fava.default().subscribe(filter.clone());
     let records = subscription.records();
     let mut changes = records.changes();
@@ -158,7 +163,6 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let id = fava
         .scoped(Scope {
             sources: Sources {
-                cache: Some(false),
                 ..Default::default()
             },
             ..Default::default()
@@ -176,7 +180,8 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         session
             .send(TransportSession {
                 writer: Arc::new(TestWriter(written)),
-                incoming: received,            })
+                incoming: received,
+            })
             .is_ok()
     );
     let mut requested = false;
@@ -250,7 +255,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     drop(fava);
     let reopened = Fava::new(
         store.clone(),
-        Some(Arc::new(cache)),
+        Arc::new(cache),
         Arc::new(TestTransport {
             connects: mpsc::unbounded_channel().0,
         }),
@@ -278,7 +283,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         reopened
             .scoped(Scope {
                 sources: Sources {
-                    cache: Some(false),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -286,4 +291,301 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
             .query(&[cache_filter])
             .is_empty()
     );
+}
+
+async fn wait_for<T>(mut read: impl FnMut() -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(value) = read() {
+                return value;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("owner made progress")
+}
+
+type AwaitingSession = mpsc::UnboundedReceiver<oneshot::Sender<TransportSession>>;
+
+fn persisted_app(
+    root: &std::path::Path,
+    keys: &Keys,
+    relay: &RelayUrl,
+) -> (
+    Fava,
+    fava_event_store_sqlite::SqliteStoreBackend,
+    AwaitingSession,
+) {
+    let backend =
+        fava_event_store_sqlite::SqliteStoreBackend::open(root.join("events.db")).unwrap();
+    let (connects, sessions) = mpsc::unbounded_channel();
+    let fava = Fava::new(
+        fava_publications_store_json::JsonPublicationStore::new(root.join("publications")),
+        Arc::new(EventStore::new(backend.clone())),
+        Arc::new(TestTransport { connects }),
+    )
+    .unwrap();
+    fava.accounts()
+        .add_signer(Arc::new(LocalSigner::new(keys.clone())));
+    fava.accounts().select_account(keys.public_key()).unwrap();
+    fava.apply(Scope {
+        account: Update::set(Some(keys.public_key())),
+        sources: Sources {
+            exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+            ..Default::default()
+        },
+    });
+    (fava, backend, sessions)
+}
+
+async fn connect(
+    sessions: &mut AwaitingSession,
+) -> (
+    mpsc::Sender<Result<InboundFrame, TransportError>>,
+    mpsc::UnboundedReceiver<OutboundFrame>,
+) {
+    let session = tokio::time::timeout(Duration::from_secs(3), sessions.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (written, outbound) = mpsc::unbounded_channel();
+    let (incoming, received) = mpsc::channel(16);
+    assert!(
+        session
+            .send(TransportSession {
+                writer: Arc::new(TestWriter(written)),
+                incoming: received
+            })
+            .is_ok()
+    );
+    (incoming, outbound)
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression() {
+    use fava_publications_store_json::JsonPublicationStore;
+    use nostr::prelude::Timestamp;
+
+    let root = std::env::temp_dir().join(format!(
+        "fava-profile-lifecycle-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let alice = Keys::generate();
+    let relay = RelayUrl::parse("wss://relay1.example").unwrap();
+    let filter = Filter::new()
+        .kind(Kind::Metadata)
+        .author(alice.public_key());
+    let profile = |at, name| {
+        EventBuilder::new(Kind::Metadata, name)
+            .custom_created_at(Timestamp::from_secs(at))
+            .finalize(&alice)
+            .unwrap()
+    };
+    let a = profile(100, "A");
+    // The other device produces B while this app is shut down; this app only sees it on reconnect.
+    let b = profile(200, "B");
+    let c = profile(300, "C");
+
+    // Separate runtimes model process shutdown: transient sends/tasks do not survive each restart.
+    runtime().block_on(async {
+        let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
+        let narrow = fava.default().subscribe(filter.clone());
+        let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
+        let publication = fava
+            .default()
+            .publish(EventRecord::new(
+                Arc::new(a.clone().into()),
+                BTreeMap::new(),
+            ))
+            .unwrap();
+        assert_eq!(narrow.records().snapshot()[0].id(), a.id);
+        assert_eq!(broad.records().snapshot()[0].id(), a.id);
+        let (incoming, mut outbound) = connect(&mut sessions).await;
+        loop {
+            if let OutboundFrame::Event(event) = outbound.recv().await.unwrap() {
+                assert_eq!(event.id, a.id);
+                break;
+            }
+        }
+        incoming
+            .send(Ok(InboundFrame::Ok {
+                event_id: a.id,
+                accepted: true,
+                message: Some("accepted A".into()),
+            }))
+            .await
+            .unwrap();
+        wait_for(|| {
+            fava.default()
+                .publication(publication)
+                .filter(|p| matches!(p.answers.get(&relay), Some(RelayAnswer::Accepted { .. })))
+        })
+        .await;
+        wait_for(|| {
+            disk.read(&[filter.clone()])
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id() == a.id && matches!(r.relays().get(&relay), Some(Some(_))))
+        })
+        .await;
+    });
+
+    let c_publication = runtime().block_on(async {
+        let (fava, disk, _offline_sessions) = persisted_app(&root, &alice, &relay);
+        assert_eq!(fava.default().query(&[filter.clone()])[0].id(), a.id);
+        let view = fava.default().subscribe(filter.clone());
+        let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
+        let mut unsigned: Event = c.clone().into();
+        unsigned.sig = None;
+        let publication = fava
+            .default()
+            .publish(EventRecord::new(Arc::new(unsigned), BTreeMap::new()))
+            .unwrap();
+        let records = view.records().snapshot();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id(), c.id);
+        assert!(records[0].event().sig.is_none());
+        assert_eq!(records[0].relays().get(&relay), Some(&None));
+        assert_eq!(broad.records().snapshot()[0], records[0]);
+        let saved = JsonPublicationStore::new(root.join("publications"))
+            .load()
+            .unwrap();
+        assert!(
+            saved
+                .iter()
+                .any(|p| p.id == publication && p.record.id() == c.id && p.answers.is_empty())
+        );
+        // Signing succeeds offline; wait for its actual durable updates before the second restart.
+        wait_for(|| {
+            JsonPublicationStore::new(root.join("publications"))
+                .load()
+                .unwrap()
+                .into_iter()
+                .find(|p| p.id == publication && p.record.event().sig.is_some())
+        })
+        .await;
+        wait_for(|| {
+            disk.read(&[filter.clone()])
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id() == c.id && r.event().sig.is_some())
+        })
+        .await;
+        assert_eq!(
+            view.records().snapshot()[0].relays().get(&relay),
+            Some(&None)
+        );
+        publication
+    });
+
+    runtime().block_on(async {
+        let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
+        let view = fava.default().subscribe(filter.clone());
+        let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
+        let exact_a = fava.default().subscribe(Filter::new().id(a.id));
+        let exact_b = fava.default().subscribe(Filter::new().id(b.id));
+        assert_eq!(view.records().snapshot()[0].id(), c.id);
+        assert_eq!(
+            view.records().snapshot()[0].relays().get(&relay),
+            Some(&None)
+        );
+        assert_eq!(exact_a.records().snapshot()[0].id(), a.id);
+        assert_eq!(broad.records().snapshot()[0], view.records().snapshot()[0]);
+        let pinned_revision = exact_a.records().level().revision();
+        let (incoming, mut outbound) = connect(&mut sessions).await;
+        let mut request = None;
+        let mut sent_c = false;
+        while request.is_none() || !sent_c {
+            match tokio::time::timeout(Duration::from_secs(3), outbound.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                OutboundFrame::Event(event) => {
+                    assert_eq!(event.id, c.id, "completed A must not be resent");
+                    sent_c = true;
+                }
+                OutboundFrame::Req {
+                    subscription_id,
+                    filters,
+                } if filters.iter().any(|f| matches_filter(&b.clone().into(), f)) => {
+                    request = Some(subscription_id)
+                }
+                _ => {}
+            }
+        }
+        incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: request.unwrap(),
+                event: b.clone(),
+            }))
+            .await
+            .unwrap();
+        wait_for(|| {
+            exact_b
+                .records()
+                .snapshot()
+                .iter()
+                .find(|r| r.id() == b.id)
+                .cloned()
+        })
+        .await;
+        assert_eq!(
+            view.records().snapshot()[0].id(),
+            c.id,
+            "remote B is older than offline C"
+        );
+        assert_eq!(
+            view.records().snapshot()[0].relays().get(&relay),
+            Some(&None)
+        );
+        assert_eq!(exact_a.records().level().revision(), pinned_revision);
+        assert_eq!(broad.records().snapshot()[0], view.records().snapshot()[0]);
+        incoming
+            .send(Ok(InboundFrame::Ok {
+                event_id: c.id,
+                accepted: true,
+                message: Some("accepted C".into()),
+            }))
+            .await
+            .unwrap();
+        wait_for(|| {
+            fava.default()
+                .publication(c_publication)
+                .filter(|p| matches!(p.answers.get(&relay), Some(RelayAnswer::Accepted { .. })))
+        })
+        .await;
+        wait_for(|| {
+            view.records()
+                .snapshot()
+                .iter()
+                .find(|r| r.id() == c.id && matches!(r.relays().get(&relay), Some(Some(_))))
+                .cloned()
+        })
+        .await;
+        wait_for(|| {
+            disk.read(&[filter.clone()])
+                .unwrap()
+                .into_iter()
+                .find(|r| r.id() == c.id && matches!(r.relays().get(&relay), Some(Some(_))))
+        })
+        .await;
+        assert_eq!(view.records().snapshot().len(), 1);
+        assert_eq!(broad.records().snapshot()[0], view.records().snapshot()[0]);
+        assert_eq!(exact_a.records().snapshot()[0].id(), a.id);
+    });
+    std::fs::remove_dir_all(root).unwrap();
 }

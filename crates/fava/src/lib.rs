@@ -5,19 +5,21 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::Accounts;
-use fava_event_model::EventRecord;
+use fava_event_model::{EventRecord, RecordSink};
 use fava_event_store::EventCache;
 use fava_events::Events;
+use fava_live::{Level, Live};
+pub use fava_observations::Request;
+use fava_observations::{Observation, Observations, Seed};
 use fava_publications::{
     PublicationId, PublicationRecord, PublicationStore, Publications, PublishError, StoreFailure,
 };
-use fava_relay::{RecordSink, Relay, Transport};
+use fava_relay::{Relay, ReqProgress, Transport};
 use fava_routing::Routing;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
+pub use fava_subscriptions::Demand;
 use fava_subscriptions::Subscriptions;
-pub use fava_subscriptions::{Demand, Request, Subscription};
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
-use tokio::sync::mpsc;
 
 /// The relay registry, transport and record sink relay creation needs.
 /// Held on its own, separate from the rest of `Inner`, so a `relay_owner`
@@ -33,6 +35,7 @@ struct RelayRegistry {
 struct Inner {
     accounts: Accounts,
     events: Events,
+    observations: Observations,
     routing: Routing,
     registry: Arc<RelayRegistry>,
     defaults: Mutex<ResolvedScope>,
@@ -50,14 +53,15 @@ impl Fava {
     /// Assembles the owners behind scoped reads, signing and publication.
     pub fn new(
         publication_store: impl PublicationStore,
-        event_cache: Option<Arc<dyn EventCache>>,
+        event_cache: Arc<dyn EventCache>,
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
-        let (record_control, mut incoming) = mpsc::unbounded_channel();
-        let records: RecordSink = Arc::new(move |record| {
-            let _ = record_control.send(record);
-        });
-        let events = Events::new(event_cache);
+        let observations = Observations::new();
+        let events = Events::new(event_cache, observations.receiver());
+        let records: RecordSink = {
+            let events = events.clone();
+            Arc::new(move |record| events.update(record))
+        };
         let registry = Arc::new(RelayRegistry {
             transport,
             relays: Mutex::new(BTreeMap::new()),
@@ -66,6 +70,7 @@ impl Fava {
         let inner = Arc::new(Inner {
             accounts: Accounts::new(),
             events: events.clone(),
+            observations,
             routing: Routing::new(),
             registry: Arc::clone(&registry),
             defaults: Mutex::new(ResolvedScope::default()),
@@ -74,7 +79,7 @@ impl Fava {
             let registry = Arc::clone(&registry);
             Arc::new(move |url: &RelayUrl, account| relay(&registry, url.clone(), account))
         };
-        let subscriptions = Subscriptions::new(events.clone(), inner.routing.clone(), relay_owner);
+        let subscriptions = Subscriptions::new(inner.routing.clone(), relay_owner);
         let relay_owner = {
             let registry = Arc::clone(&registry);
             move |url, account| relay(&registry, url, account)
@@ -86,11 +91,6 @@ impl Fava {
             relay_owner,
             Arc::clone(&records),
         )?;
-        std::thread::spawn(move || {
-            while let Some(record) = incoming.blocking_recv() {
-                events.update(record);
-            }
-        });
         Ok(Self {
             inner,
             subscriptions,
@@ -126,6 +126,7 @@ impl Fava {
         Scoped {
             subscriptions: self.subscriptions.clone(),
             events: self.inner.events.clone(),
+            observations: self.inner.observations.clone(),
             accounts: self.accounts(),
             publications: self.publications.clone(),
             scope: resolved,
@@ -135,6 +136,7 @@ impl Fava {
         Scoped {
             subscriptions: self.subscriptions.clone(),
             events: self.inner.events.clone(),
+            observations: self.inner.observations.clone(),
             accounts: self.accounts(),
             publications: self.publications.clone(),
             scope: self
@@ -145,7 +147,6 @@ impl Fava {
                 .clone(),
         }
     }
-
 }
 
 fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) -> Relay {
@@ -153,7 +154,11 @@ fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) ->
     relays
         .entry((url.clone(), account))
         .or_insert_with(|| {
-            Relay::new(url, Arc::clone(&registry.transport), registry.records.clone())
+            Relay::new(
+                url,
+                Arc::clone(&registry.transport),
+                registry.records.clone(),
+            )
         })
         .clone()
 }
@@ -163,21 +168,33 @@ fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) ->
 pub struct Scoped {
     subscriptions: Subscriptions,
     events: Events,
+    observations: Observations,
     accounts: Accounts,
     publications: Publications,
     scope: ResolvedScope,
 }
 impl Scoped {
     pub fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        self.events
-            .query(filters, self.scope.cache(), self.scope.admitted_relays())
+        self.observations
+            .query(filters, &self.seed(), self.scope.admitted_relays().as_ref())
     }
     pub fn count(&self, filters: &[Filter]) -> u64 {
-        self.events
-            .count(filters, self.scope.cache(), self.scope.admitted_relays())
+        self.observations
+            .count(filters, &self.seed(), self.scope.admitted_relays().as_ref())
     }
     pub fn subscribe(&self, request: impl Into<Request>) -> Subscription {
-        self.subscriptions.subscribe(request, self.scope.clone())
+        let observation =
+            self.observations
+                .observe(request, self.seed(), self.scope.admitted_relays());
+        let demand = self
+            .subscriptions
+            .subscribe(observation.filters(), self.scope.clone());
+        Subscription {
+            owner: Arc::new(SubscriptionOwner {
+                observation,
+                demand,
+            }),
+        }
     }
     pub fn sign(
         &self,
@@ -190,6 +207,57 @@ impl Scoped {
     }
     pub fn publication(&self, id: PublicationId) -> Option<PublicationRecord> {
         self.publications.publication(id)
+    }
+
+    fn seed(&self) -> Seed {
+        let events = self.events.clone();
+        let publications = self.publications.clone();
+        Arc::new(move |filters| events.seed(filters, &|filters| publications.pending(filters)))
+    }
+}
+
+struct SubscriptionOwner {
+    observation: Observation,
+    demand: fava_subscriptions::Subscription,
+}
+
+/// A live event observation and the relay demand that supplies it.
+pub struct Subscription {
+    owner: Arc<SubscriptionOwner>,
+}
+
+impl Subscription {
+    pub fn records(&self) -> Live<Arc<[EventRecord]>> {
+        self.owner
+            .observation
+            .records()
+            .retain_registration(Arc::clone(&self.owner))
+    }
+    pub fn demands(&self) -> Live<Arc<[Demand]>> {
+        self.owner
+            .demand
+            .demands()
+            .retain_registration(Arc::clone(&self.owner))
+    }
+    /// Samples observation results and relay progress from their independent owners.
+    pub fn current(
+        &self,
+    ) -> (
+        Level<Arc<[EventRecord]>>,
+        Arc<[Demand]>,
+        Vec<(Live<ReqProgress>, Level<ReqProgress>)>,
+    ) {
+        let records = self.owner.observation.records().level();
+        let demands = (*self.owner.demand.demands().snapshot()).clone();
+        let progress = demands
+            .iter()
+            .map(|demand| {
+                let live = demand.progress.clone();
+                let level = live.level();
+                (live, level)
+            })
+            .collect();
+        (records, demands, progress)
     }
 }
 
@@ -204,6 +272,14 @@ mod tests {
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn cache() -> Arc<dyn EventCache> {
+        Arc::new(fava_event_store::EventStore::new(
+            fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(1000).unwrap(),
+            ),
+        ))
+    }
 
     #[derive(Clone, Default)]
     struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -260,7 +336,7 @@ mod tests {
         let documents = Arc::new(AtomicU64::new(0));
         let fava = Fava::new(
             MemoryStore::default(),
-            None,
+            cache(),
             Arc::new(DocumentCountingTransport(Arc::clone(&documents))),
         )
         .unwrap();
@@ -275,7 +351,12 @@ mod tests {
 
     #[test]
     fn scoped_signing_uses_the_assembled_accounts_owner() {
-        let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(
+            MemoryStore::default(),
+            cache(),
+            Arc::new(UnavailableTransport),
+        )
+        .unwrap();
         let signer = Arc::new(LocalSigner::new(Keys::generate()));
         let public_key = signer.public_key();
         fava.accounts().add_signer(signer);
@@ -289,10 +370,38 @@ mod tests {
         assert_eq!(event.pubkey, public_key);
     }
 
+    #[test]
+    fn local_subscription_receives_sync_updates_after_facade_is_dropped() {
+        let fava = Fava::new(
+            MemoryStore::default(),
+            cache(),
+            Arc::new(UnavailableTransport),
+        )
+        .unwrap();
+        let subscription = fava
+            .scoped(Scope {
+                sources: Sources {
+                    relays: Some(false),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .subscribe(Filter::new().kind(Kind::TextNote));
+        let input = Arc::clone(&fava.inner.registry.records);
+        drop(fava);
+        let event: Event = EventBuilder::new(Kind::TextNote, "still observed")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let id = event.id;
+        input(EventRecord::new(Arc::new(event), BTreeMap::new()));
+        assert_eq!(subscription.records().snapshot()[0].id(), id);
+    }
+
     #[tokio::test]
     async fn scoped_publish_uses_the_assembled_publications_owner() {
         let store = MemoryStore::default();
-        let fava = Fava::new(store.clone(), None, Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event: Event = EventBuilder::new(Kind::TextNote, "hello")
             .custom_created_at(Timestamp::from_secs(1))
@@ -318,7 +427,12 @@ mod tests {
 
     #[tokio::test]
     async fn scoped_subscription_acquires_its_relay_without_installation() {
-        let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(
+            MemoryStore::default(),
+            cache(),
+            Arc::new(UnavailableTransport),
+        )
+        .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
         let subscription = fava
@@ -338,7 +452,12 @@ mod tests {
 
     #[tokio::test]
     async fn relay_registry_keeps_accounts_separate_at_one_url() {
-        let fava = Fava::new(MemoryStore::default(), None, Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(
+            MemoryStore::default(),
+            cache(),
+            Arc::new(UnavailableTransport),
+        )
+        .unwrap();
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
         let first = Keys::generate().public_key();
         let second = Keys::generate().public_key();
@@ -348,5 +467,4 @@ mod tests {
 
         assert_eq!(fava.inner.registry.relays.lock().unwrap().len(), 2);
     }
-
 }

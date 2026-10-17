@@ -11,6 +11,7 @@ rust_binary(
         "//examples/crates/e2e-support:lib",
         "//crates/fava-event-model:lib",
         "//crates/fava-event-store:lib",
+        "//crates/fava-event-store-memory:lib",
         "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-follows:lib",
         "//crates/fava-live:lib",

@@ -235,7 +235,11 @@ mod tests {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryStore::default(),
-            None,
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
             Arc::new(TestTransport { connects }),
         )
         .unwrap();
@@ -265,7 +269,8 @@ mod tests {
             connection
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,                })
+                    incoming: received,
+                })
                 .is_ok()
         );
         let (first_subscription_id, filters) =

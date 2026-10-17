@@ -1,0 +1,14 @@
+[package]
+name = "fava-observations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Source-neutral event selections and live observations"
+
+[dependencies]
+fava-event-model.workspace = true
+fava-event-store.workspace = true
+fava-live.workspace = true
+nostr.workspace = true
+tokio.workspace = true

@@ -48,7 +48,6 @@ impl Outbox {
                 relays: Some(false),
                 on_relays: Some(BTreeSet::new()),
                 exclusive_relays: Update::set(None),
-                cache: Some(true),
             },
         });
         let on_indexers = fava.scoped(Scope {
@@ -57,7 +56,6 @@ impl Outbox {
                 relays: Some(true),
                 on_relays: Some(BTreeSet::new()),
                 exclusive_relays: Update::set(Some(indexers.clone())),
-                cache: Some(true),
             },
         });
         Self {
@@ -121,8 +119,8 @@ impl Outbox {
             {
                 entry.state = State::List(Arc::new(RelayList::parse(record)));
             }
-            let task = tokio::spawn(run_held(Arc::downgrade(&self.shared), *key, records))
-                .abort_handle();
+            let task =
+                tokio::spawn(run_held(Arc::downgrade(&self.shared), *key, records)).abort_handle();
             if let Some(entry) = entries.get_mut(key) {
                 entry.held = Some(task);
             }
@@ -617,7 +615,10 @@ mod tests {
             })
         }
 
-        fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
             Box::pin(async { Err(TransportError::new("test transport has no document")) })
         }
     }
@@ -656,7 +657,11 @@ mod tests {
         let (connections, mut pending) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryPublications,
-            None,
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
             Arc::new(TestTransport(connections)),
         )
         .unwrap();
@@ -688,7 +693,8 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(Writer(writes)),
-                    incoming: receiver,                })
+                    incoming: receiver,
+                })
                 .is_ok()
         );
         let request = written.recv().await.expect("relay-list REQ");
@@ -772,5 +778,4 @@ mod tests {
         assert_eq!(limited, default);
         assert_eq!(limited.len(), RELAYS_PER_AUTHOR);
     }
-
 }

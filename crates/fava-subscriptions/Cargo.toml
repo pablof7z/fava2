@@ -4,11 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Thin retained read demand over Events and relays"
+description = "Routing and relay demand for live filters"
 
 [dependencies]
-fava-events.workspace = true
-fava-event-model.workspace = true
 fava-live.workspace = true
 fava-relay.workspace = true
 fava-routing.workspace = true

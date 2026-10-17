@@ -38,10 +38,18 @@ pub trait Commands: Subcommand + Send + 'static {
         Ok(fava)
     }
 
-    /// The optional physical event cache supplied while assembling the session's Fava.
-    fn event_cache() -> Result<Option<std::sync::Arc<dyn EventCache>>, Box<dyn Error>> {
-        Ok(None)
+    /// The event cache supplied while assembling the session's Fava.
+    fn event_cache() -> Result<std::sync::Arc<dyn EventCache>, Box<dyn Error>> {
+        Ok(memory_cache())
     }
+}
+
+pub(crate) fn memory_cache() -> std::sync::Arc<dyn EventCache> {
+    std::sync::Arc::new(fava_event_store::EventStore::new(
+        fava_event_store_memory::MemoryStoreBackend::new(
+            std::num::NonZeroUsize::new(1000).unwrap(),
+        ),
+    ))
 }
 
 /// An app's own values that outlive a line: one `Default` value per type.

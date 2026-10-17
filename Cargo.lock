@@ -504,6 +504,7 @@ dependencies = [
  "fava",
  "fava-event-model",
  "fava-event-store",
+ "fava-event-store-memory",
  "fava-live",
  "fava-relay",
  "fava-routing",
@@ -551,6 +552,8 @@ dependencies = [
  "fava",
  "fava-accounts",
  "fava-event-model",
+ "fava-event-store",
+ "fava-event-store-memory",
  "fava-publications",
  "fava-relay",
  "fava-signer-local",
@@ -596,8 +599,13 @@ dependencies = [
  "fava-accounts",
  "fava-event-model",
  "fava-event-store",
+ "fava-event-store-memory",
+ "fava-event-store-sqlite",
  "fava-events",
+ "fava-live",
+ "fava-observations",
  "fava-publications",
+ "fava-publications-store-json",
  "fava-relay",
  "fava-routing",
  "fava-scope",
@@ -637,6 +645,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-event-store-memory"
+version = "0.1.0"
+dependencies = [
+ "fava-event-model",
+ "fava-event-store",
+ "lru",
+ "nostr",
+]
+
+[[package]]
 name = "fava-event-store-sqlite"
 version = "0.1.0"
 dependencies = [
@@ -654,7 +672,6 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-sqlite",
- "fava-live",
  "nostr",
  "tokio",
 ]
@@ -665,6 +682,8 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-event-model",
+ "fava-event-store",
+ "fava-event-store-memory",
  "fava-live",
  "fava-publications",
  "fava-relay",
@@ -677,6 +696,17 @@ dependencies = [
 name = "fava-live"
 version = "0.1.0"
 dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "fava-observations"
+version = "0.1.0"
+dependencies = [
+ "fava-event-model",
+ "fava-event-store",
+ "fava-live",
+ "nostr",
  "tokio",
 ]
 
@@ -741,6 +771,8 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-event-model",
+ "fava-event-store",
+ "fava-event-store-memory",
  "fava-live",
  "fava-publications",
  "fava-publications-store-json",
@@ -783,8 +815,6 @@ dependencies = [
 name = "fava-subscriptions"
 version = "0.1.0"
 dependencies = [
- "fava-event-model",
- "fava-events",
  "fava-live",
  "fava-relay",
  "fava-routing",
@@ -818,6 +848,7 @@ dependencies = [
  "fava",
  "fava-event-model",
  "fava-event-store",
+ "fava-event-store-memory",
  "fava-event-store-sqlite",
  "fava-follows",
  "fava-live",

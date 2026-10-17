@@ -22,6 +22,7 @@ e2e-repl.workspace = true
 fava.workspace = true
 fava-event-model.workspace = true
 fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-follows.workspace = true
 fava-live.workspace = true

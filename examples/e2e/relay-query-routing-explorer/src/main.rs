@@ -146,15 +146,13 @@ impl Commands for ExplorerApp {
         Ok(fava)
     }
 
-    fn event_cache() -> Result<Option<Arc<dyn EventCache>>, Box<dyn Error>> {
+    fn event_cache() -> Result<Arc<dyn EventCache>, Box<dyn Error>> {
         let path = std::env::temp_dir().join(format!(
             "fava2-relay-query-routing-explorer-{}-{}.db",
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
         ));
-        Ok(Some(Arc::new(EventStore::new(SqliteStoreBackend::open(
-            path,
-        )?))))
+        Ok(Arc::new(EventStore::new(SqliteStoreBackend::open(path)?)))
     }
 }
 
@@ -358,7 +356,11 @@ impl Seed {
     async fn run(self) -> Result<Output, CommandError> {
         let seeder = Fava::new(
             MemoryPublicationStore::new(),
-            None,
+            Arc::new(EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
             Arc::new(WebSocketTransport::new()),
         )
         .map_err(|error| fail(&error))?;
@@ -682,8 +684,8 @@ mod tests {
     impl StoreBackend for SignalingSqlite {
         type Error = SqliteStoreError;
 
-        fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
-            self.inner.write(records)?;
+        fn write(&self, records: &[EventRecord], support: &Supporting) -> Result<(), Self::Error> {
+            self.inner.write(records, support)?;
             self.writes.send_modify(|writes| *writes += 1);
             Ok(())
         }
@@ -736,7 +738,10 @@ mod tests {
             BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(7)))]),
         );
 
-        cache.persist(vec![record], BTreeSet::new());
+        cache.persist(fava_event_store::CacheWrite {
+            records: vec![record],
+            ..Default::default()
+        });
         tokio::time::timeout(Duration::from_secs(1), write_changes.changed())
             .await
             .expect("physical SQLite write completed")
@@ -750,21 +755,10 @@ mod tests {
 
         let fava = Fava::new(
             MemoryPublicationStore::new(),
-            Some(Arc::new(cache)),
+            Arc::new(cache),
             Arc::new(WebSocketTransport::new()),
         )
         .unwrap();
         assert_eq!(fava.default().query(&[Filter::new().id(id)]).len(), 1);
-        assert!(
-            fava.scoped(Scope {
-                sources: Sources {
-                    cache: Some(false),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .query(&[Filter::new().id(id)])
-            .is_empty()
-        );
     }
 }

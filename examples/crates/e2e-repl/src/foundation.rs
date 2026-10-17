@@ -291,7 +291,7 @@ mod tests {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryPublicationStore::new(),
-            None,
+            crate::run::memory_cache(),
             Arc::new(TestTransport { connects }),
         )
         .unwrap();
@@ -317,7 +317,8 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
-                    incoming: received,                })
+                    incoming: received,
+                })
                 .is_ok(),
             "relay dropped the test connection"
         );
@@ -407,7 +408,7 @@ mod tests {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryPublicationStore::new(),
-            None,
+            crate::run::memory_cache(),
             Arc::new(TestTransport { connects }),
         )
         .unwrap();
@@ -430,7 +431,8 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
-                    incoming: received,                })
+                    incoming: received,
+                })
                 .is_ok(),
             "relay dropped the test connection"
         );
@@ -487,7 +489,7 @@ mod tests {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryPublicationStore::new(),
-            None,
+            crate::run::memory_cache(),
             Arc::new(TestTransport { connects }),
         )
         .unwrap();
@@ -504,7 +506,8 @@ mod tests {
             session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(written)),
-                    incoming: received,                })
+                    incoming: received,
+                })
                 .is_ok(),
             "relay dropped the test connection"
         );
@@ -546,7 +549,7 @@ mod tests {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryPublicationStore::new(),
-            None,
+            crate::run::memory_cache(),
             Arc::new(TestTransport { connects }),
         )
         .unwrap();
@@ -582,7 +585,8 @@ mod tests {
             first_session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(first_written)),
-                    incoming: first_received,                })
+                    incoming: first_received,
+                })
                 .is_ok()
         );
         let first_request = match first_outbound.recv().await.unwrap() {
@@ -633,7 +637,8 @@ mod tests {
             second_session
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(second_written)),
-                    incoming: second_received,                })
+                    incoming: second_received,
+                })
                 .is_ok()
         );
         let second_request = match second_outbound.recv().await.unwrap() {

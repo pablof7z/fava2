@@ -505,7 +505,12 @@ pub async fn fetch_events(
     let filter = Filter::new()
         .kinds(FETCH_KINDS.map(Kind::from_u16))
         .limit(limit);
-    let fava = Fava::new(NoPublications, None, transport)?;
+    let cache = std::sync::Arc::new(fava_event_store::EventStore::new(
+        fava_event_store_memory::MemoryStoreBackend::new(
+            std::num::NonZeroUsize::new(1000).unwrap(),
+        ),
+    ));
+    let fava = Fava::new(NoPublications, cache, transport)?;
     let (timed_out, outcomes) =
         fetch_until_done(&fava, &relays, filter, &appender, limit, timeout).await;
     let (total, counts) = appender.finish()?;

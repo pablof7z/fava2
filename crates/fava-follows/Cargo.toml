@@ -13,6 +13,8 @@ fava-live.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]
+fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
 fava-publications.workspace = true
 fava-relay.workspace = true
 serde_json.workspace = true
