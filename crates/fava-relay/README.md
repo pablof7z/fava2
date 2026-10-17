@@ -99,8 +99,7 @@ the relay's whole shared state finally drops (see [State](#state)), not from any
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
 once per accepted event, with no relay-internal lock held across the call. It is not spawned or
 debounced: `fava-relay` gives it no nonblocking guarantee of its own, so a sink that blocks or does
-significant work blocks that same relay's own frame processing for as long as it takes. The sink
-must therefore do its own quick, nonblocking handoff to whatever actually wants the record. A
+significant work blocks that same relay's own frame processing for as long as it takes. A
 single `RecordSink` is also commonly shared across more than one `Relay` (for instance, one app
 sink given to every relay a registry creates) — in that case the sink's own implementation is what
 is called concurrently from each relay's own background task, and must be safe for that. There are
@@ -115,12 +114,8 @@ two distinct sources handed to it:
   does not retract or otherwise affect a record already emitted for that same event through another
   path — emission is append-only.
 
-`fava-relay` does not depend on `fava-events`. The crate assembling a real application (`fava`, in
-this workspace) meets its own quick-handoff requirement with an unbounded channel: its sink only
-ever pushes onto that channel, and one dedicated thread drains it and calls
-`fava-events::Events::update` there — never inline inside the sink closure itself, so a slow or
-reentrant `update` cannot stall any relay's own task. See `fava-events`'s README for the receiving
-side.
+`RecordSink` belongs to `fava-event-model`. The assembly injects a direct synchronous
+`fava-events::Events::update` callback; no forwarding queue or relay dependency on Events exists.
 
 ## NIP-11 document
 
@@ -313,7 +308,7 @@ async fn main() {
     // A real sink: forward every accepted record to a channel instead of
     // discarding it, the way `fava`'s own assembly does (see Accepted events).
     let (sunk, mut arrived) = mpsc::unbounded_channel::<EventRecord>();
-    let records: fava_relay::RecordSink = Arc::new(move |record| {
+    let records: fava_event_model::RecordSink = Arc::new(move |record| {
         let _ = sunk.send(record);
     });
     let relay = Relay::new(
@@ -410,7 +405,7 @@ use tokio::sync::{mpsc, oneshot};
 async fn main() {
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
-    let records: fava_relay::RecordSink = Arc::new(|_record: fava_event_model::EventRecord| {});
+    let records: fava_event_model::RecordSink = Arc::new(|_record: fava_event_model::EventRecord| {});
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
@@ -556,7 +551,7 @@ use tokio::sync::{mpsc, oneshot};
 async fn main() {
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
-    let records: fava_relay::RecordSink = Arc::new(|_record: fava_event_model::EventRecord| {});
+    let records: fava_event_model::RecordSink = Arc::new(|_record: fava_event_model::EventRecord| {});
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,

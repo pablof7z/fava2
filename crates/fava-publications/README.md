@@ -15,13 +15,13 @@ run publications — delivery is what the product's actual publication owner has
 
 - Every publication's current `PublicationRecord`, keyed by `PublicationId`, held in memory and
   mirrored to the app's `PublicationStore` on every durable change.
-- One `RecordSink` (re-exported from `fava-relay`): it carries only the `EventRecord` — the event
+- One `RecordSink` from `fava-event-model`: it carries only the `EventRecord` — the event
   and its relay facts, not the `PublicationId`, `answers`, or `stopped`. Every retained record, on
   creation and after every later durable change, is pushed through it, synchronously, on whichever
   thread made that change — the caller's own thread for `publish`/`answer`/`stop`, or a background
   delivery task's thread for signing/routing/send progress. No lock is held during the push itself
   (see the store contract below for what *is* locked just before it, during `save`). `fava`'s own
-  assembly wires this into `fava-events::Events::update` on a background thread (see that crate's
+  assembly wires this directly into synchronous `fava-events::Events::update` (see that crate's
   README). It's the only thing `Publications` itself offers toward reacting to one publication's
   progress today — there's no retained per-publication live/observation handle, and reading
   `publication(id)` again is a snapshot, not a finished design for watching progress.
@@ -286,12 +286,17 @@ impl Publications { // Clone
 type RecordSink = std::sync::Arc<dyn Fn(fava_event_model::EventRecord) + Send + Sync>;
 ```
 
-`fava-publications` re-exports only `RecordSink` (from `fava-relay`). Everything else above an
-external crate names from its own dependency: `fava-event-model` (`EventRecord`, `Event`),
+An external crate names these shared values from its own dependencies:
+`fava-event-model` (`EventRecord`, `Event`, `RecordSink`),
 `fava-scope` (`ResolvedScope`, `Scope`, `Sources`, `Update`), `fava-accounts` (`Accounts`,
 `SignError`) and `fava-relay`/`fava-routing` for the delivery assembly (`Relay`, `Routing`).
 
 ## Using it
+
+`pending(filters)` contributes only matching unfinished intents to observation seeding. It uses
+existing signature, routing, target-answer and stopped facts, with no new persisted lifecycle
+state. Stopped or fully answered, signed, routing-finished records remain inspectable by ID but
+are not pending seed sources. Limits are applied only after the read sources are combined.
 
 ### Record a publication without built-in delivery
 
@@ -551,7 +556,7 @@ let transport: Arc<dyn Transport> = Arc::new(LoopbackTransport(connects));
 let pool = Arc::new(Mutex::new(BTreeMap::new()));
 
 let (sent, mut received) = mpsc::unbounded_channel::<EventRecord>();
-let emitted: fava_publications::RecordSink = Arc::new(move |record| {
+let emitted: fava_event_model::RecordSink = Arc::new(move |record| {
     let _ = sent.send(record);
 });
 
@@ -631,7 +636,7 @@ assert!(matches!(
 // new connection is made — but open_with_delivery still re-emits every restored
 // record once, which `open` never does.
 let (sent_again, mut received_again) = mpsc::unbounded_channel::<EventRecord>();
-let emitted_again: fava_publications::RecordSink = Arc::new(move |record| {
+let emitted_again: fava_event_model::RecordSink = Arc::new(move |record| {
     let _ = sent_again.send(record);
 });
 let reopened = Publications::open_with_delivery(

@@ -13,3 +13,7 @@ nostr.workspace = true
 
 [dev-dependencies]
 fava-event-store-sqlite.workspace = true
+
+[[test]]
+name = "read_visible"
+path = "tests/read_visible.rs"

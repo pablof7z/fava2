@@ -1,7 +1,7 @@
 # fava-event-model
 
 Shared event values and NIP-09/replaceable-version rules. This crate has no runtime of its own:
-`fava-events` holds the records and `fava-event-store` persists them. Both use these types to
+`fava-events` owns event facts and `fava-event-store` holds and persists records. Both use these types to
 combine incoming records with constructor-supplied cache records.
 
 ## Event and EventRecord
@@ -24,6 +24,11 @@ encoding can round-trip either directly. `Names` and `Supporting` do not: they a
 one call and never stored or transmitted, so there's nothing to encode.
 
 ## Named records and supporting facts
+
+`RecordSink` is the neutral full-record callback used by Relay and Publications. `ChangeSink`
+receives `EventChange { record, superseded, removed }` from Events. Superseded IDs leave latest
+views but can stay in explicit-ID views; removed IDs represent deletion/expiry. `merge_record`
+combines optional signatures and monotonic relay facts.
 
 `StoreBackend::read_named` in `fava-event-store` uses these values to return facts that a
 candidate read alone cannot supply, including deletions and current coordinate versions.
@@ -54,7 +59,7 @@ record means, independent of where the record came from:
   filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets
   (`filter.generic_tags`). It reads no other field: `limit` and the NIP-50 `search` string are
   both ignored. `limit` is a caller's job to apply itself, once, after combining cache and incoming records (as
-  `fava-events`' `query` does); `search` is out of scope entirely (`fava-events`' own README
+  `fava-observations` does); `search` is out of scope entirely (`fava-events`' own README
   explains where NIP-50 search is actually cleared upstream). `ids`, `authors` and `kinds` each
   treat an *absent* field and an explicitly *empty* collection the same way — unconstrained,
   matching anything — but a generic-tag entry with an empty value list is never satisfied: an

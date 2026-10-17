@@ -79,6 +79,37 @@ pub struct EventRecord {
     relays: BTreeMap<RelayUrl, Option<Timestamp>>,
 }
 
+/// An injected full-record input, independent of its producer or receiver.
+pub type RecordSink = Arc<dyn Fn(EventRecord) + Send + Sync>;
+
+/// One change in shared event knowledge. Supersession leaves named bodies usable;
+/// deletion and expiry remove them from every view.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventChange {
+    pub record: Option<EventRecord>,
+    pub superseded: BTreeSet<EventId>,
+    pub removed: BTreeSet<EventId>,
+}
+
+pub type ChangeSink = Arc<dyn Fn(EventChange) + Send + Sync>;
+
+/// Combines signature and relay information without losing an observed relay.
+pub fn merge_record(held: &mut EventRecord, incoming: &EventRecord) {
+    if held.event.sig.is_none() && incoming.event.sig.is_some() {
+        held.event = Arc::clone(&incoming.event);
+    }
+    for (relay, observation) in &incoming.relays {
+        held.relays
+            .entry(relay.clone())
+            .and_modify(|known| {
+                if observation > known {
+                    *known = *observation;
+                }
+            })
+            .or_insert(*observation);
+    }
+}
+
 impl EventRecord {
     pub fn new(event: Arc<Event>, relays: BTreeMap<RelayUrl, Option<Timestamp>>) -> Self {
         Self { event, relays }

@@ -1,14 +1,14 @@
 //! SQLite physical storage for event records and support facts.
 #![doc = include_str!("../README.md")]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use fava_event_model::{EventRecord, Names, Supporting, matches_filter};
+use fava_event_model::{EventRecord, Names, Supporting, matches_filter, merge_record};
 use fava_event_store::StoreBackend;
-use nostr::prelude::{EventId, Filter, Kind};
+use nostr::prelude::{EventId, Filter};
 use rusqlite::{Connection, OptionalExtension, params};
 
 const SCHEMA: &str = r#"
@@ -58,6 +58,7 @@ impl From<serde_json::Error> for SqliteStoreError {
 #[derive(Clone)]
 pub struct SqliteStoreBackend {
     connection: Arc<Mutex<Connection>>,
+    transient: Arc<Mutex<BTreeMap<EventId, EventRecord>>>,
 }
 
 impl SqliteStoreBackend {
@@ -66,6 +67,7 @@ impl SqliteStoreBackend {
         connection.execute_batch(SCHEMA)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
+            transient: Arc::default(),
         })
     }
 
@@ -79,10 +81,21 @@ impl SqliteStoreBackend {
 impl StoreBackend for SqliteStoreBackend {
     type Error = SqliteStoreError;
 
-    fn write(&self, records: &[EventRecord]) -> Result<(), Self::Error> {
+    fn write(&self, records: &[EventRecord], support: &Supporting) -> Result<(), Self::Error> {
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         for record in records {
+            if record.event().kind.is_ephemeral() {
+                let mut transient = self
+                    .transient
+                    .lock()
+                    .expect("SQLite transient lock poisoned");
+                transient
+                    .entry(record.id())
+                    .and_modify(|held| merge_record(held, record))
+                    .or_insert_with(|| record.clone());
+                continue;
+            }
             let existing = transaction
                 .query_row(
                     "SELECT record FROM records WHERE id = ?1",
@@ -91,10 +104,13 @@ impl StoreBackend for SqliteStoreBackend {
                 )
                 .optional()?;
             let record = match existing {
-                Some(existing) => merge_record(serde_json::from_str(&existing)?, record),
+                Some(existing) => {
+                    let mut held = serde_json::from_str(&existing)?;
+                    merge_record(&mut held, record);
+                    held
+                }
                 None => record.clone(),
             };
-            let event = record.event();
             transaction.execute(
                 "INSERT INTO records (id, record) VALUES (?1, ?2) \
                  ON CONFLICT(id) DO UPDATE SET record = excluded.record",
@@ -103,26 +119,26 @@ impl StoreBackend for SqliteStoreBackend {
                     serde_json::to_string(&record)?
                 ],
             )?;
-            if event.kind == Kind::EventDeletion {
-                transaction.execute(
-                    "INSERT INTO deletion_facts (id, event) VALUES (?1, ?2) \
+        }
+        for event in &support.deletions {
+            transaction.execute(
+                "INSERT INTO deletion_facts (id, event) VALUES (?1, ?2) \
                      ON CONFLICT(id) DO UPDATE SET event = excluded.event",
-                    params![
-                        event.id.as_bytes().as_slice(),
-                        serde_json::to_string(event)?
-                    ],
-                )?;
-            }
-            if let Some(coordinate) = event.coordinate() {
-                transaction.execute(
-                    "INSERT INTO coordinate_facts (coordinate, event) VALUES (?1, ?2) \
+                params![
+                    event.id.as_bytes().as_slice(),
+                    serde_json::to_string(event)?
+                ],
+            )?;
+        }
+        for (coordinate, event) in &support.newest {
+            transaction.execute(
+                "INSERT INTO coordinate_facts (coordinate, event) VALUES (?1, ?2) \
                      ON CONFLICT(coordinate) DO UPDATE SET event = excluded.event",
-                    params![
-                        serde_json::to_string(&coordinate)?,
-                        serde_json::to_string(event)?
-                    ],
-                )?;
-            }
+                params![
+                    serde_json::to_string(&coordinate)?,
+                    serde_json::to_string(event)?
+                ],
+            )?;
         }
         transaction.commit()?;
         Ok(())
@@ -142,6 +158,18 @@ impl StoreBackend for SqliteStoreBackend {
                 records.push(record);
             }
         }
+        records.extend(
+            self.transient
+                .lock()
+                .expect("SQLite transient lock poisoned")
+                .values()
+                .filter(|record| {
+                    filters
+                        .iter()
+                        .any(|filter| matches_filter(record.event(), filter))
+                })
+                .cloned(),
+        );
         records.sort_by(|left, right| {
             right
                 .event()
@@ -156,6 +184,16 @@ impl StoreBackend for SqliteStoreBackend {
         let connection = self.connection();
         let mut support = Supporting::default();
         for id in &names.ids {
+            if let Some(record) = self
+                .transient
+                .lock()
+                .expect("SQLite transient lock poisoned")
+                .get(id)
+            {
+                support.events.insert(*id, Arc::clone(record.event()));
+                support.relays.insert(*id, record.relays().clone());
+                continue;
+            }
             let record = connection
                 .query_row(
                     "SELECT record FROM records WHERE id = ?1",
@@ -199,10 +237,23 @@ impl StoreBackend for SqliteStoreBackend {
         let connection = self.connection();
         let count: i64 =
             connection.query_row("SELECT COUNT(*) FROM records", [], |row| row.get(0))?;
-        Ok(count as u64)
+        Ok(count as u64
+            + self
+                .transient
+                .lock()
+                .expect("SQLite transient lock poisoned")
+                .len() as u64)
     }
 
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
+        if self
+            .transient
+            .lock()
+            .expect("SQLite transient lock poisoned")
+            .contains_key(id)
+        {
+            return Ok(true);
+        }
         let connection = self.connection();
         Ok(connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM records WHERE id = ?1)",
@@ -212,6 +263,10 @@ impl StoreBackend for SqliteStoreBackend {
     }
 
     fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
+        self.transient
+            .lock()
+            .expect("SQLite transient lock poisoned")
+            .retain(|id, _| !ids.contains(id));
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         for id in ids {
@@ -225,276 +280,131 @@ impl StoreBackend for SqliteStoreBackend {
     }
 }
 
-fn merge_record(held: EventRecord, incoming: &EventRecord) -> EventRecord {
-    let event = if held.event().sig.is_none() && incoming.event().sig.is_some() {
-        Arc::clone(incoming.event())
-    } else {
-        Arc::clone(held.event())
-    };
-    let mut relays = held.relays().clone();
-    for (relay, incoming) in incoming.relays() {
-        relays
-            .entry(relay.clone())
-            .and_modify(|known| {
-                if incoming > known {
-                    *known = *incoming;
-                }
-            })
-            .or_insert(*incoming);
-    }
-    EventRecord::new(event, relays)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use fava_event_model::Event;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl, Tag, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 
-    fn event(
-        keys: &Keys,
-        kind: Kind,
-        created_at: u64,
-        tags: impl IntoIterator<Item = Tag>,
-    ) -> Event {
-        EventBuilder::new(kind, "")
-            .tags(tags)
-            .custom_created_at(Timestamp::from_secs(created_at))
+    fn record(keys: &Keys, kind: Kind, at: u64) -> EventRecord {
+        let event: Event = EventBuilder::new(kind, "test")
+            .custom_created_at(Timestamp::from_secs(at))
             .finalize(keys)
             .unwrap()
-            .into()
-    }
-
-    fn record(event: Event) -> EventRecord {
-        EventRecord::new(
-            Arc::new(event),
-            BTreeMap::from([
-                (RelayUrl::parse("wss://intended.example").unwrap(), None),
-                (
-                    RelayUrl::parse("wss://observed.example").unwrap(),
-                    Some(Timestamp::from_secs(2)),
-                ),
-            ]),
-        )
-    }
-
-    fn temporary_database_path() -> std::path::PathBuf {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-
-        std::env::temp_dir().join(format!(
-            "fava-event-store-sqlite-{}-{}.db",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed),
-        ))
+            .into();
+        EventRecord::new(Arc::new(event), Default::default())
     }
 
     #[test]
-    fn opens_the_current_schema_twice() {
-        let path = temporary_database_path();
-        let first = SqliteStoreBackend::open(&path).unwrap();
-        let second = SqliteStoreBackend::open(&path).unwrap();
-
-        drop((first, second));
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn stores_full_unsigned_records_and_their_relay_timestamps() {
-        let store = SqliteStoreBackend::open(":memory:").unwrap();
-        let signed = event(&Keys::generate(), Kind::TextNote, 1, []);
-        let unsigned = Event {
-            sig: None,
-            ..signed
-        };
-        let record = record(unsigned);
-
-        store.write(std::slice::from_ref(&record)).unwrap();
-
+    fn historical_body_does_not_change_supplied_coordinate_winner() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let keys = Keys::generate();
+        let old = record(&keys, Kind::Metadata, 1);
+        let new = record(&keys, Kind::Metadata, 2);
+        let coordinate = new.event().coordinate().unwrap();
+        let mut support = Supporting::default();
+        support
+            .newest
+            .insert(coordinate.clone(), Arc::clone(new.event()));
+        backend.write(&[new.clone()], &support).unwrap();
+        backend
+            .write(&[old.clone()], &Supporting::default())
+            .unwrap();
+        assert!(backend.contains(&old.id()).unwrap());
+        let facts = backend
+            .read_named(&Names {
+                addresses: BTreeSet::from([coordinate.clone()]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(facts.newest[&coordinate].id, new.id());
+        backend.remove(&BTreeSet::from([new.id()])).unwrap();
         assert_eq!(
-            store.read(&[Filter::new().id(record.id())]).unwrap(),
+            backend
+                .read_named(&Names {
+                    addresses: BTreeSet::from([coordinate.clone()]),
+                    ..Default::default()
+                })
+                .unwrap()
+                .newest[&coordinate]
+                .id,
+            new.id()
+        );
+    }
+
+    #[test]
+    fn ephemeral_is_queryable_in_session_but_never_written_to_sqlite() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let record = record(&Keys::generate(), Kind::Custom(20001), 1);
+        backend
+            .write(&[record.clone()], &Supporting::default())
+            .unwrap();
+        assert_eq!(
+            backend.read(&[Filter::new().id(record.id())]).unwrap(),
             vec![record.clone()]
         );
-        let named = store
+        assert!(backend.contains(&record.id()).unwrap());
+        let disk_count: i64 = backend
+            .connection()
+            .query_row("SELECT COUNT(*) FROM records", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(disk_count, 0);
+        let support = backend
             .read_named(&Names {
                 ids: BTreeSet::from([record.id()]),
-                addresses: BTreeSet::new(),
+                ..Default::default()
             })
             .unwrap();
-        assert_eq!(named.events.get(&record.id()), Some(record.event()));
-        assert_eq!(named.relays.get(&record.id()), Some(record.relays()));
-        assert_eq!(store.count().unwrap(), 1);
-        assert!(store.contains(&record.id()).unwrap());
-
-        store.remove(&BTreeSet::from([record.id()])).unwrap();
-        assert_eq!(store.count().unwrap(), 0);
-        assert!(!store.contains(&record.id()).unwrap());
+        assert_eq!(support.events[&record.id()].id, record.id());
+        backend.remove(&BTreeSet::from([record.id()])).unwrap();
+        assert_eq!(backend.count().unwrap(), 0);
     }
 
     #[test]
-    fn writing_a_known_id_keeps_its_signed_body_and_relay_facts() {
-        let store = SqliteStoreBackend::open(":memory:").unwrap();
-        let signed = event(&Keys::generate(), Kind::TextNote, 1, []);
-        let signed_record = record(signed.clone());
-        let additional = RelayUrl::parse("wss://additional.example").unwrap();
-        let unsigned_record = EventRecord::new(
-            Arc::new(Event {
-                sig: None,
-                ..signed
-            }),
-            BTreeMap::from([(additional.clone(), Some(Timestamp::from_secs(3)))]),
-        );
-
-        store.write(std::slice::from_ref(&signed_record)).unwrap();
-        store.write(std::slice::from_ref(&unsigned_record)).unwrap();
-
-        let stored = store
-            .read(&[Filter::new().id(signed_record.id())])
-            .unwrap()
-            .pop()
-            .unwrap();
-        assert_eq!(stored.event().sig, signed_record.event().sig);
-        assert_eq!(
-            stored.relays().get(&additional),
-            Some(&Some(Timestamp::from_secs(3)))
-        );
-        assert!(
-            signed_record
-                .relays()
-                .iter()
-                .all(|(relay, seen)| stored.relays().get(relay) == Some(seen))
-        );
-    }
-
-    #[test]
-    fn retirement_keeps_deletion_and_last_coordinate_facts() {
-        let store = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
-        let old = record(event(&keys, Kind::Metadata, 1, []));
-        let new = record(event(&keys, Kind::Metadata, 2, []));
-        let deletion = record(event(&keys, Kind::EventDeletion, 3, [Tag::event(old.id())]));
-        let coordinate = old.event().coordinate().unwrap();
-        store
-            .write(&[old.clone(), new.clone(), deletion.clone()])
-            .unwrap();
-        store
-            .remove(&BTreeSet::from([old.id(), new.id(), deletion.id()]))
-            .unwrap();
-
-        let support = store
-            .read_named(&Names {
-                ids: BTreeSet::new(),
-                addresses: BTreeSet::from([coordinate.clone()]),
-            })
-            .unwrap();
-
-        assert_eq!(support.deletions, vec![Arc::clone(deletion.event())]);
-        assert_eq!(support.newest.get(&coordinate), Some(new.event()));
-    }
-
-    #[test]
-    fn coordinate_facts_follow_events_write_order() {
-        let store = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
-        let newer = record(event(&keys, Kind::Metadata, 2, []));
-        let older = record(event(&keys, Kind::Metadata, 1, []));
-        let coordinate = newer.event().coordinate().unwrap();
-
-        store.write(std::slice::from_ref(&newer)).unwrap();
-        store.write(std::slice::from_ref(&older)).unwrap();
-
-        let support = store
-            .read_named(&Names {
-                ids: BTreeSet::new(),
-                addresses: BTreeSet::from([coordinate.clone()]),
-            })
-            .unwrap();
-
-        assert_eq!(support.newest.get(&coordinate), Some(older.event()));
-    }
-
-    #[test]
-    #[allow(deprecated)]
-    fn read_reuses_candidate_bodies_without_reselecting_them_by_id() {
-        use fava_event_store::{EventCache, EventStore};
-
-        static BY_ID_SELECTS: AtomicUsize = AtomicUsize::new(0);
-        static TOTAL_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
-
-        fn trace(sql: &str) {
-            TOTAL_STATEMENTS.fetch_add(1, Ordering::SeqCst);
-            if sql.contains("FROM records WHERE id") {
-                BY_ID_SELECTS.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-
+    fn same_id_keeps_signature_and_monotonic_relay_facts() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
-        let plain_a = record(event(&keys, Kind::TextNote, 1, []));
-        let plain_b = record(event(&keys, Kind::TextNote, 2, []));
-        let addressable = record(event(&keys, Kind::Metadata, 3, []));
-        let deletion = record(event(
-            &keys,
-            Kind::EventDeletion,
-            4,
-            [Tag::event(plain_a.id())],
-        ));
-        let coordinate = addressable.event().coordinate().unwrap();
+        let signed = record(&Keys::generate(), Kind::TextNote, 1);
+        let mut event = (**signed.event()).clone();
+        event.sig = None;
+        let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
+        let unsigned = EventRecord::new(Arc::new(event), BTreeMap::from([(relay.clone(), None)]));
         backend
-            .write(&[
-                plain_a.clone(),
-                plain_b.clone(),
-                addressable.clone(),
-                deletion.clone(),
-            ])
+            .write(&[unsigned.clone()], &Supporting::default())
             .unwrap();
-
-        BY_ID_SELECTS.store(0, Ordering::SeqCst);
-        TOTAL_STATEMENTS.store(0, Ordering::SeqCst);
-        backend.connection().trace(Some(trace));
-
-        let store = EventStore::new(backend.clone());
-        let read = store.read(&[Filter::new()]);
-
-        assert_eq!(read.records.len(), 4);
-        assert_eq!(
-            BY_ID_SELECTS.load(Ordering::SeqCst),
-            0,
-            "a candidate's body must not be re-SELECTed by id once the candidate read already holds it",
+        let confirmed = EventRecord::new(
+            Arc::clone(signed.event()),
+            BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(3)))]),
         );
-        // 1 candidate scan + 1 deletion-facts scan + 1 coordinate lookup (one distinct address).
-        assert_eq!(TOTAL_STATEMENTS.load(Ordering::SeqCst), 3);
-        assert_eq!(read.support.deletions, vec![Arc::clone(deletion.event())]);
-        assert_eq!(
-            read.support.newest.get(&coordinate),
-            Some(addressable.event())
-        );
-        assert!(read.support.events.is_empty());
-        assert!(read.support.relays.is_empty());
+        backend
+            .write(&[confirmed.clone()], &Supporting::default())
+            .unwrap();
+        backend.write(&[unsigned], &Supporting::default()).unwrap();
+        assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![confirmed]);
     }
 
     #[test]
-    #[allow(deprecated)]
-    fn read_named_still_scans_deletion_facts_with_no_candidates() {
-        static TOTAL_STATEMENTS: AtomicUsize = AtomicUsize::new(0);
-
-        fn trace(_: &str) {
-            TOTAL_STATEMENTS.fetch_add(1, Ordering::SeqCst);
-        }
-
+    fn deleting_body_preserves_supplied_deletion_fact() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();
-        let deletion = record(event(&keys, Kind::EventDeletion, 1, []));
-        backend.write(std::slice::from_ref(&deletion)).unwrap();
-
-        TOTAL_STATEMENTS.store(0, Ordering::SeqCst);
-        backend.connection().trace(Some(trace));
-
-        let support = backend.read_named(&Names::default()).unwrap();
-
-        assert_eq!(support.deletions, vec![Arc::clone(deletion.event())]);
-        assert_eq!(TOTAL_STATEMENTS.load(Ordering::SeqCst), 1);
+        let target = record(&keys, Kind::TextNote, 1);
+        let event: Event = EventBuilder::new(Kind::EventDeletion, "")
+            .tags([Tag::event(target.id())])
+            .custom_created_at(Timestamp::from_secs(2))
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        let deletion = EventRecord::new(Arc::new(event), Default::default());
+        let mut support = Supporting::default();
+        support.deletions.push(Arc::clone(deletion.event()));
+        backend
+            .write(&[target.clone(), deletion.clone()], &support)
+            .unwrap();
+        backend
+            .remove(&BTreeSet::from([target.id(), deletion.id()]))
+            .unwrap();
+        assert_eq!(
+            backend.read_named(&Names::default()).unwrap().deletions,
+            support.deletions
+        );
     }
 }

@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::Accounts;
+use fava_event_model::RecordSink;
 use fava_event_model::{Event, EventRecord};
-pub use fava_relay::RecordSink;
 use fava_relay::{Relay, Send as RelaySend, SendReply, Sent};
 use fava_routing::{RouteRequest, Routing};
 use fava_scope::ResolvedScope;
@@ -264,6 +264,27 @@ impl Publications {
                 entry.insert(answer);
             }
         })
+    }
+
+    /// The small unfinished contribution to an observation seed; no per-source limits.
+    pub fn pending(&self, filters: &[nostr::prelude::Filter]) -> Vec<EventRecord> {
+        self.records
+            .lock()
+            .expect("publication records lock poisoned")
+            .values()
+            .filter(|p| {
+                !p.stopped
+                    && (p.record.event().sig.is_none()
+                        || !p.routing_finished
+                        || p.unanswered_relays().next().is_some())
+            })
+            .filter(|p| {
+                filters
+                    .iter()
+                    .any(|f| fava_event_model::matches_filter(p.record.event(), f))
+            })
+            .map(|p| p.record.clone())
+            .collect()
     }
 
     pub fn stop(&self, id: PublicationId) -> Result<(), StoreFailure> {
@@ -609,6 +630,46 @@ mod tests {
 
     fn discarded() -> RecordSink {
         Arc::new(|_| {})
+    }
+
+    #[test]
+    fn seed_reads_only_matching_unfinished_intents() {
+        let publications = Publications::open(MemoryStore::default(), discarded()).unwrap();
+        let event: Event = EventBuilder::new(Kind::Metadata, "profile")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let record = EventRecord::new(Arc::new(event), Default::default());
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let scope = Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let id = publications.publish(record.clone(), scope.into()).unwrap();
+        assert_eq!(
+            publications.pending(&[Filter::new().id(record.id())]).len(),
+            1
+        );
+        assert!(
+            publications
+                .pending(&[Filter::new().kind(Kind::TextNote)])
+                .is_empty()
+        );
+        publications
+            .answer(
+                id,
+                relay,
+                RelayAnswer::Accepted {
+                    message: "ok".into(),
+                    at: Timestamp::from_secs(1),
+                },
+            )
+            .unwrap();
+        assert!(publications.pending(&[Filter::new()]).is_empty());
+        assert!(publications.publication(id).is_some());
     }
     use fava_event_model::Event;
     use fava_live::{Changes, Value};
@@ -1103,7 +1164,8 @@ mod tests {
             request
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,                })
+                    incoming: received,
+                })
                 .is_ok()
         );
         let event = match written.recv().await.unwrap() {
@@ -1280,7 +1342,8 @@ mod tests {
             connect
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(writes)),
-                    incoming: received,                })
+                    incoming: received,
+                })
                 .is_ok()
         );
         let event = match written.recv().await.unwrap() {
@@ -1371,7 +1434,8 @@ mod tests {
             first
                 .send(TransportSession {
                     writer: Arc::new(TestWriter(first_writes)),
-                    incoming: first_received,                })
+                    incoming: first_received,
+                })
                 .is_ok()
         );
 
@@ -1454,7 +1518,8 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,                    })
+                        incoming: received,
+                    })
                     .is_ok()
             );
             let mut sent_event = None;
@@ -1488,7 +1553,8 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,                    })
+                        incoming: received,
+                    })
                     .is_ok()
             );
             let accepted_event = match written.recv().await.unwrap() {
@@ -1567,7 +1633,8 @@ mod tests {
                 connection
                     .send(TransportSession {
                         writer: Arc::new(TestWriter(writes)),
-                        incoming: received,                    })
+                        incoming: received,
+                    })
                     .is_ok()
             );
             assert!(matches!(

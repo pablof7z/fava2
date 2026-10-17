@@ -99,7 +99,7 @@ use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestam
 let directory = std::env::temp_dir().join(format!("fava-pub-json-readme-publications-{}", std::process::id()));
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let scope = ResolvedScope::from(Scope {
-    sources: Sources { on_relays: Some(BTreeSet::from([relay.clone()])), cache: Some(false), ..Default::default() },
+    sources: Sources { on_relays: Some(BTreeSet::from([relay.clone()])), ..Default::default() },
     ..Default::default()
 });
 let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "offline")

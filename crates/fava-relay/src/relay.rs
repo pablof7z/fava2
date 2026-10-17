@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
-use fava_event_model::{Event, EventRecord};
+use fava_event_model::{Event, EventRecord, RecordSink};
 use fava_live::{Live, Value};
 use nostr::prelude::{Event as NostrEvent, EventId, Filter, PublicKey, RelayUrl, Timestamp};
 use serde_json::Value as JsonValue;
@@ -27,7 +27,6 @@ pub struct RelayDocument {
 }
 
 type DocumentState = Option<Result<RelayDocument, String>>;
-pub type RecordSink = Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>;
 
 /// Actual connection attempts made while this send is retained.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -325,7 +324,6 @@ impl Relay {
         }
         self.0.document.live()
     }
-
 }
 
 fn note_connection_opened(inner: &Arc<Inner>) {

@@ -1,0 +1,13 @@
+[package]
+name = "fava-event-store-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "One configurable LRU event-cache backend"
+
+[dependencies]
+fava-event-model.workspace = true
+fava-event-store.workspace = true
+lru.workspace = true
+nostr.workspace = true
