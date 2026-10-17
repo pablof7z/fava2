@@ -736,7 +736,19 @@ None. The scope rule agents' working notes recorded as the user's comes from the
 15:42 answer to item 9 (visibility across accounts). The notes' item-10 reading, that `cache: false`
 also stops writes, is superseded by the 2026-10-12 correction quoted above.
 
+### Event-flow decisions
+
+> … weather reads may bypass reading from the event store -> we can remove that, but we must have a way of saying that querying the relay for live data must be done, for example an app might say "give me alice's **current** kind:0" which must query the relay regardless of whether we already have alice's kind:0 in the cache …
+
+2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Removes
+the cache-read choice. Relay work remains independently requestable even when stored matches exist.
+
 ## Assumptions
+
+- A20. **Always-read storage (2026-10-17).** Remove the source `cache` field and its resolved
+  getter/default. All reads include the supplied cache and unfinished Publications. `relays`
+  still determines whether an observation creates relay work; stored matches do not suppress
+  that demand. This supersedes A1/A3's cache field/default and A7/A8's bypass mechanics.
 
 - A1. `Scope` has two fields: `account`, an account key (`PublicKey`), and `sources` with
   `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`), and `cache`.
@@ -827,11 +839,11 @@ also stops writes, is superseded by the 2026-10-12 correction quoted above.
   routing parameter, make explicit relays additive, and let exclusive relays suppress routers.
   The Rust context and caller APIs implement that policy without the former flag, normalization
   or conflict-error plumbing.
-- A19. The resolved Scope is the canonical fixed input to Publications and Subscriptions;
-  separate copies of its account/cache/relay fields are removed. Scope derives one work set
+- A19. The resolved Scope is the canonical fixed input to Publications, Observations and Subscriptions;
+  separate copies of its account/relay fields are removed. Scope derives one work set
   (exclusive when supplied, otherwise on), router participation (relay work enabled and no
   exclusive set), and read admission (unrestricted without exclusive, otherwise the union).
-  Subscriptions matches provenance and retained intent against that admission constraint.
+  Observations matches provenance and retained intent against that admission constraint.
   Applying a Scope and creating a scoped Fava handle are infallible. Converting a partial Scope
   to a resolved Scope applies it over root defaults; no normalization history is retained.
 
@@ -851,7 +863,6 @@ pub struct Sources {
     pub relays: Option<bool>,
     pub on_relays: Option<BTreeSet<RelayUrl>>,
     pub exclusive_relays: Update<Option<BTreeSet<RelayUrl>>>,
-    pub cache: Option<bool>,
 }
 ```
 
@@ -860,11 +871,10 @@ pub struct Sources {
 - `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
 - `exclusive_relays`: the complete network work set, with no router discovery. Read admission also
   includes `on_relays` attribution and retained intent; publication ignores that on-relay set (A6).
-- `cache`: whether reads include stored history (A7).
 
 `Scope::merge` composes one Scope over another. A `ResolvedScope` starts at the root defaults (A3)
 and is read through `account()`, `relays()`,
-`on_relays()`, `exclusive_relays()` and `cache()`, and changed only by
+`on_relays()` and `exclusive_relays()`, and changed only by
 `ResolvedScope::apply(&Scope)`. `ResolvedScope::from(Scope)` starts from root defaults.
 `work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
 `admitted_relays()` derives the optional read admission union. Scope applies supplied values directly,
@@ -892,13 +902,14 @@ bob_on_relay1.publish(EventBuilder::text_note("gm"))?; // Bob signs; relay1 plus
 
 ### Reads
 
-The handle passes the canonical `ResolvedScope` directly to [Subscriptions](subscriptions.md).
+The handle passes the canonical `ResolvedScope` to [Observations](observations.md), which requests
+network work from [Subscriptions](subscriptions.md).
 `subscribe` asks Scope's work relays and, without exclusivity, routers' incremental destinations.
 With relay work off it opens no REQ or route, and still receives matching admitted events other
 operations bring in (A9). `watch` is the same call with relay work disabled (A14). `query`
-and `count` read the current event level under the same `cache` and `exclusive_relays` rules.
-Results use the admission union under exclusivity (A6); stored history follows `cache` (A7); retained
-publications are always part of the level (A8). A scoped account's reads use relay connections
+and `count` read the current event level without opening relay work.
+Results use the admission union under exclusivity (A6); all reads include available stored matches
+and unfinished publications (A20). A scoped account's reads use relay connections
 that require that account, one connection per (relay URL, required account)
 ([Authentication](authentication.md)).
 

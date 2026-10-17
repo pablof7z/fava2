@@ -1,9 +1,9 @@
 # Events
 
-How fava2 takes in Nostr events and hands them to everything watching for them: the `fava-events`
-crate, and the shared event values in `fava-event-model`. How a store keeps events and applies the
-Nostr rules is in [Event store](event-store.md). What an app observes, the one event level, is in
-[Subscriptions](subscriptions.md). How events arrive from relays is in [Relays](relays.md), and
+How `fava-events` owns shared event knowledge and its changes, using the shared values in
+`fava-event-model`. Stored matching reads are in [Event store](event-store.md); live filtered
+views are in [Observations](observations.md); relay demand is in [Subscriptions](subscriptions.md).
+How events arrive from relays is in [Relays](relays.md), and
 how the app's own events are published is in [Publications](publications.md).
 
 ## Requested
@@ -693,7 +693,33 @@ registration" plan. It removes arbitrary runtime source attachment while preserv
 constructor cache, ordinary incoming records and existing selection behavior. This records the
 current authorization rather than attributing the agent's plan text to the earlier user.
 
+> … Let's just keep it to sync version for now, if we want to explore mspc will do it later. …
+
+2026-10-17 10:45 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Chooses
+synchronous producer input for the current design, leaving the channel alternative for later.
+
+> 1. yes, I mispoke there; changes go to fava-observations …
+
+2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Corrects
+the proposed event-change destination.
+
+> … when seeding, fava-observations asks fava-events for events matching the requested filter, fava-events retrieves from the event cache and the publications. … Yes, fava-observations can own the last matching and final selection. KISS; none of this needs to be 100% perfect: simplicity is preferrable.
+
+2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Confirms the owner split and seed path; replaces
+Events' earlier ownership of observations and combined final selection. The complete matching
+and exact-ID direction is quoted in [Observations](observations.md).
+
 ## Assumptions
+
+- A38. **Event-flow owner split (2026-10-17).** Events owns same-ID merging and
+  supersession/deletion/expiry facts. It receives a required cache, passes seed filters to that
+  cache and unfinished Publications, and sends changes to Observations. It owns no observer
+  registrations, membership, filter index, limits or final result selector. Input is synchronous
+  through injected callbacks; Fava has no forwarding queue. Named cache support is available
+  when cold process-local state cannot decide an incoming event's relationship. Cache visibility
+  is independent of disk flush. This supersedes the direct-body seed matcher, optional-cache,
+  cache-bypass and observation mechanics in A28-A37. Ephemeral records still use ordinary
+  query/count/snapshot behavior through the logical cache and Observations.
 
 - A37. **Runtime-source removal (2026-10-17).** Events receives ordinary full records through
   `update` and an optional `EventCache` at construction. There is no runtime source registration
@@ -870,59 +896,40 @@ current authorization rather than attributing the agent's plan text to the earli
 
 ## Design
 
-`fava-events` owns useful-event selection and observations. The receiver that brings an event into
-fava2 decides any input checks before it hands on an ordinary `Event`; Events makes no trust or
-validation judgment. `EventRecord` shares the immutable body and has one relay map: an absent relay
-is unknown, `None` is intended, and `Some(timestamp)` is observed. Combining records never lets an
-intention erase an observation, and a later signed body replaces the same-id unsigned body.
+`fava-events` owns knowledge about event bodies and relay facts, which version supersedes which,
+what a deletion targets and when an event expires. The receiver that brings an event into fava2
+decides any input checks. Events makes no trust or validation judgment.
 
-`Events::update` receives direct full records. `query`, `count`, and `observe` combine those
-records with the optional constructor cache. Direct retained records supply bodies, relay facts,
-deletions and newest-coordinate facts for the selected ids and coordinates. Each cache read
-supplies its own candidates and support in one `CacheRead`; its support is computed from its own
-candidate coordinates, not the full combined candidate names. Events applies expiry, deletion and
-replacement to the combined material, then relay admission and each filter's limit. Observations
-refresh from that same selection after an update, opening or refiltering an observation, or expiry.
-Ephemeral events use the same retained records, query results, counts and observation snapshots.
+Relay and Publications supply full records through the same synchronous injected input. Events
+merges a signed body into its same-ID unsigned record and combines relay facts: an absent relay
+is unknown, `None` is intended, and `Some(timestamp)` is observed. An intention never erases an
+observation. Events decides supersession by coordinate and timestamp, with event ID breaking
+ties, and obtains named cache support when its current facts are insufficient.
 
-When constructed with `Some(Arc<dyn EventCache>)`, Events directs each useful update
-and its retirements to `EventCache::persist` after its own selection, without waiting for physical
-storage. `EventStore<B>` filters ephemeral records before queueing work to its background writer,
-preserving every submitted retired id; a physical read or write failure
-is reflected only in `EventStoreStatus`, while cache reads contribute an empty snapshot and direct
-selection/observations continue. A scope's cache setting controls only whether Events reads that
-cache. It never suppresses this automatic persistence, including a relay-confirmed full event from
-a cache-off publication scope. No additional producer path or cache policy exists here.
+Events forwards useful records and causal changes to the cache and Observations. The cache owns
+read visibility and physical writes; its received records remain available independently of
+flush timing. Observations owns the meaning of those changes for each filtered reader. In
+particular, supersession does not mean that an existing exact-ID view must discard its body.
+
+For seeds, Events passes the requested filters to the cache and unfinished Publications and
+supplies their ordinary records and event facts to Observations' final selector. No second large
+filter matcher or reader-specific cache snapshot lives in Events. There is no cache-read bypass,
+and reading stored matches never prevents requested relay work.
 
 ### Shared values (`fava-event-model`)
 
-- `EventRecord` is one current event with every source it was received from. Relay updates use the
+- `EventRecord` is one event body with its known relay facts. Relay updates use the
   full event, relay and optional observation time: no time denotes intended publication and a time
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
-- `Clock`, `SystemClock` and `ManualClock` are the time source the stores share (A23).
+- `Names` and `Supporting` identify bodies and coordinates and carry their causal facts.
 
-### Observations
+### Observation boundary
 
-`Events::observe(filters, cache, admitted_relays)` opens an `Observation`: it reads its cache
-snapshot, then registers and selects while holding Events' mutation gate, so a record admitted
-between those two steps still lands in the first result (A33). After that, an `Observation`
-exposes the ordinary snapshot view and its controls:
-
-- `records()` returns a `Live<Arc<[EventRecord]>>` of the combined, deduplicated,
-  newest-version-only selection; it is re-set on every update or
-  expiry, whether or not that selection's own result changed (A29, A30).
-- `refilter(filters, cache, admitted_relays)` replaces the observation's filters, cache choice and
-  admission set in place, taking a fresh cache snapshot the same way `observe` does (A32, A33).
-- `close()`, or dropping every handle still retaining the registration, ends live signals for
-  good; the last snapshot stays readable.
-
-Every admitted record is checked against each open observation's current filters and admission
-set (A33, A36). Same-id records merge and notifications may coalesce; there is no arrival queue.
-How this fan-out is measured is in [Verification](verification.md).
-
-Subscriptions is the only reader of observations ([Subscriptions](subscriptions.md)); routers and
-apps observe through `fava.subscribe`.
+Events emits event facts rather than searching every live reader. Observations finds affected
+views, retains explicit IDs when superseded, applies final relay admission and limits, and
+publishes record snapshots. It also owns query and count selection. Subscriptions manages the
+relay work those views request; neither owner repeats Events' replacement/deletion decisions.
 
 ### Requested, not met by master
 

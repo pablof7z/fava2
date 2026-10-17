@@ -583,6 +583,19 @@ explanations of the other three proposals:
 
 ## Event store
 
+- On 2026-10-17 12:48 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`,
+  an agent asked whether this implementation should require an event-cache backend and include
+  the configurable in-memory LRU adapter; the user selected "Require backend + LRU (Recommended)".
+  This settles the backend and adapter choice. On the same day the user removed the store-read
+  bypass: "weather reads may bypass reading from the event store -> we can remove that", while
+  requiring a relay query for current data even when it is cached (10:53 UTC, same session).
+- On 2026-10-17 12:43 UTC, the same session, the user assigned received-record visibility to
+  the cache: "It's the responsibility of the event cache to provide what it has been given,
+  regardless of when/how often it writes to disk". Avoid a second large filter matcher in
+  `fava-events`; the cache and unfinished Publications answer matching reads. Small cache races
+  are acceptable: "simplicity is preferrable". This replaces earlier per-reader cache bypass
+  and physical-flush-dependent seeding mechanics; physical storage behavior remains the adapter's.
+
 - On 2026-10-17 the user asked: "Implement the plan in a fresh context. Treat the plan as the
   source of user intent, re-read files as needed, and carry the work through implementation and
   verification." The supplied plan, "Remove separate ephemeral-event handling", keeps ephemeral
@@ -738,6 +751,27 @@ explanations of the other three proposals:
 
 ## Events
 
+- On 2026-10-16 08:50 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
+  user required exact-ID observations to keep a superseded event: "the one thing we want to make
+  sure is that if the observer used a specific filter like ids:[1] because it WANTS the event id 1
+  then, even though event id 1 is older it would not be replaced in the observer." Their example
+  removes an older tagged version from a tag view when the replacement no longer matches, while
+  a kind view follows each replacement. Matching the previous body or tracking actual holders
+  were alternatives the user proposed, not a chosen algorithm. This narrows the earlier rule
+  that superseded versions are dropped everywhere; it adds no permanent history requirement.
+- On 2026-10-17 10:45 UTC, the same session, the user chose synchronous event input:
+  "Let's just keep it to sync version for now, if we want to explore mspc will do it later."
+  On 2026-10-17 11:26 they proposed Events owning deduplication, replacement, deletion and expiry,
+  with Observations owning live views and Subscriptions owning relay demands. At 12:43 they
+  corrected the destination of event changes: "yes, I mispoke there; changes go to fava-observations".
+  These replace the earlier assignment of observation multiplexing to `fava-events`.
+- On 2026-10-17 12:43 UTC, the user specified seeding: "when seeding, fava-observations asks
+  fava-events for events matching the requested filter, fava-events retrieves from the event cache
+  and the publications." They approved final matching and selection in Observations, without a
+  second large matcher in Events. At 12:45 they asked to "plan the implementation, remember to
+  prioritize simplicity"; at 19:53 they said "Implement the plan." Agent interface choices remain
+  design decisions, not additional user requirements.
+
 - On 2026-10-16 12:10 (Codex session `01a1449d-0b92-7c62-99df-2a257ea22b1c`), the user asked:
   "my question is: $wtf does add_source even exist? the event cache and publications as sources of
   events are known... so why have it as this runtime thing that's added at any random time? this
@@ -863,6 +897,12 @@ explanations of the other three proposals:
   are the user's own illustrative example, not chosen syntax.
 
 ## Subscriptions
+
+- On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
+  user proposed `fava-subscriptions` receiving observations that require relay work, using routing
+  and managing per-relay demand. At 12:43 they confirmed changes go to `fava-observations`, which
+  owns final matching and selection. This changes the earlier assignment of the whole event level
+  to Subscriptions; the app still observes ordinary matching events from all sources.
 
 - On 2026-10-17 the user authorized the supplied "Remove separate ephemeral-event handling" plan
   with "Treat the plan as the source of user intent". Subscriptions exposes ephemeral records through
@@ -1358,6 +1398,11 @@ writes:
 
 ## Scope
 
+- On 2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
+  user removed the store-read bypass while requiring a way to ask the relay for current data
+  regardless of cached matches. This supersedes earlier `cache: false` read semantics; disabling
+  relay demand remains a separate choice.
+
 - A set of relays is a plain collection, not a type of its own: "a simple array should be used"
   (2026-08-17, earlier repository). Restated for fava2: "relays should just be relay urls always"
   (2026-09-17), and a relay "policy" must stay simple, since "we already have a type for relays"
@@ -1490,6 +1535,12 @@ writes:
   recommended keeping `Fava` cloneable, as on master; the user agreed ("ok", 2026-09-24).
 
 ## Fava
+
+- On 2026-10-17, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the user chose
+  synchronous event input (10:45 UTC), described Fava as assembling the event-flow owners
+  (11:26), selected a required cache backend plus configurable memory LRU (12:48), and said
+  "Implement the plan." (19:53). The selected event-flow direction removes the assembly forwarding
+  queue; exact constructor and callback shapes belong in the specs as agent assumptions.
 
 - The entry point does not grow into owning things. Said first of the engine in nmp and the first
   fava, which fava2 replaced: the user hates "the engine growing and growing in responsibilities",

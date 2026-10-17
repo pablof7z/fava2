@@ -1009,7 +1009,25 @@ A3 until the user confirms it.
 
 - "Derived values compute on read and are glitch-free."
 
+### Event-flow decisions
+
+> … Remember that the goal is to simplify the design and remove surface as much as possible. …
+
+2026-10-17 10:45 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Direction
+for the bounded event-flow change, not an independently testable product feature.
+
+> … Yes, fava-observations can own the last matching and final selection. KISS; none of this needs to be 100% perfect: simplicity is preferrable.
+
+2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Accepts
+small races rather than machinery leaking outside the cache; the full owner split is specified in
+[Boundaries](boundaries.md), [Events](events.md) and [Observations](observations.md).
+
 ## Assumptions
+
+- A13. **Bounded event-flow composition (2026-10-17).** Events owns shared event facts;
+  Observations owns filtered views and final selection; Subscriptions owns network demand; the
+  required cache owns matching stored reads and storage behavior. Fava assembles synchronous
+  callbacks. The configurable memory LRU is one adapter, not a retention-mode framework.
 
 - A1. fava2 is a Rust library only; master has no FFI, Swift or Kotlin code. Cross-platform
   support is requested ([Requested, not met by master](#requested-not-met-by-master)); its form is
@@ -1088,12 +1106,13 @@ connect, send and close ([Relays](relays.md)).
 | Owner | Crate | Owns |
 |---|---|---|
 | `Accounts` | `fava-accounts` | Known accounts, the current account, their signers ([Accounts](accounts.md)) |
-| `Events` | `fava-events` over an `EventStore` | Event admission, selection and observation ([Events](events.md), [Event store](event-store.md)) |
+| `Events` | `fava-events` over the required event cache | Shared knowledge, merging, supersession, deletion and expiry ([Events](events.md)) |
+| `Observations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([Observations](observations.md)) |
 | `Publications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([Publications](publications.md)) |
 | Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([Publications](publications.md) A18, A19) |
 | `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, counts, AUTH, NIP-11 ([Relays](relays.md), [Authentication](authentication.md)) |
 | `Routing` | `fava-routing` | The installed routers and each request's route ([Routing](routing.md)) |
-| `Subscriptions` | `fava-subscriptions` | What an app observes: each request, its results and its relays' replies ([Subscriptions](subscriptions.md)) |
+| `Subscriptions` | `fava-subscriptions` | Routing and per-relay demand and progress ([Subscriptions](subscriptions.md)) |
 | `Scope` | `fava-scope` | The defaults an operation runs under ([Scope](scope.md)) |
 
 The `fava` crate creates these owners, connects them and gives the app one entry point; it holds
@@ -1110,7 +1129,9 @@ no domain state of its own ([Fava](fava.md)).
 | `fava-event-model` | Event-level values shared by several owners |
 | `fava-event-store` | The event store contract and its conformance suite |
 | `fava-event-store-sqlite` | The SQLite event store |
-| `fava-events` | Event admission, selection and delivery to watches |
+| `fava-event-store-memory` | One configurable memory LRU cache adapter |
+| `fava-events` | Shared event knowledge, merging and causal changes |
+| `fava-observations` | Filtered views and delivery to affected readers |
 | `fava-publications` | Durable publishing intentions, destinations and answers |
 | `fava-publications-store-json` | JSON publication storage in an app-provided directory |
 | `fava-relay` | One relay: connection, REQ, COUNT, EVENT, NOTICE, AUTH, NIP-11 |
@@ -1118,7 +1139,7 @@ no domain state of its own ([Fava](fava.md)).
 | `fava-transport-websocket` | The WebSocket and NIP-11 HTTP transport |
 | `fava-routing` | The router contract and the ordered pass over routers |
 | `fava-router-app`, `fava-router-hints`, `fava-router-outbox`, `fava-router-fallback` | The four routers |
-| `fava-subscriptions` | The one event level an app observes |
+| `fava-subscriptions` | Routing and per-relay demand and progress |
 | `fava-scope` | Operation defaults |
 | `fava-follows` | NIP-02 follow lists as live values, and follow edits |
 | `fava-simple-groups` | NIP-29 simple groups as live values, and builders |

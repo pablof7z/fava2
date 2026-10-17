@@ -11,9 +11,10 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [Accounts](accounts.md): known accounts, the current account, signers, and signing.
 - [Authentication](authentication.md): NIP-42 AUTH, the app's policy, and connection identity per account.
 - [Relays](relays.md): connections, REQ sharing and coverage, sends, and relay documents.
-- [Event store](event-store.md): the store contract, the Nostr rules a store applies, and SQLite.
-- [Events](events.md): verify-once ingest, watches, and delivery to every holder.
-- [Subscriptions](subscriptions.md): the one event level, requests, results, and relay status.
+- [Event store](event-store.md): read-visible cache state, physical storage, SQLite and the memory LRU.
+- [Events](events.md): shared event knowledge, merging, supersession, deletion and expiry.
+- [Observations](observations.md): filtered views, affected-reader matching and final selection.
+- [Subscriptions](subscriptions.md): routing and per-relay demand and progress.
 - [Publications](publications.md): admission, signing, destinations, stop, and restart.
 - [Routing](routing.md): routers, the outbox and hints routers, and how routes grow.
 - [Scope](scope.md): the scope an operation runs under, and `FavaHandle`.

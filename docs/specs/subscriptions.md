@@ -1,12 +1,13 @@
 # Subscriptions
 
-How an app reads events: `query`, `count`, `watch` and `subscribe` over one event level that
+How live event views request routing and relay work. Filtered records and one-shot reads belong to
+[Observations](observations.md). Earlier Requested entries describe the combined event level that
 combines accepted events and the app's own publications, what a subscription yields, what it
 reports per relay, how live filter inputs change it, and when its relay work is released. Where
 events enter and are delivered is in [Events](events.md); receiving inputs decide any checks; the store is
 in [Event store](event-store.md); how REQs are combined and shared on a relay is in
 [Relays](relays.md); which relays a request goes to is in [Routing](routing.md); the operation
-context (account, relays, cache, routing) is in [Scope](scope.md); publications are in
+context (account and relay choices) is in [Scope](scope.md); publications are in
 [Publications](publications.md); `Live` is in [Live values](live-values.md); protocol crates
 built on subscriptions are in [Protocols](protocols.md).
 
@@ -824,7 +825,27 @@ design for A31's reconciliation; it does not by itself choose the source-neutral
 handling" plan: ordinary record snapshots and their retained subscription lifetime also cover
 ephemeral records; the separate occurrence wrapper is removed.
 
+> … weather reads may bypass reading from the event store -> we can remove that, but we must have a way of saying that querying the relay for live data must be done, for example an app might say "give me alice's **current** kind:0" which must query the relay regardless of whether we already have alice's kind:0 in the cache …
+
+2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Available cached matches do not cancel explicitly
+requested relay work.
+
+> … fava-subscriptions -> receives observations that place should place demands on relays, uses routing to gather routes, manages adding/removing subscription demands on a per-relay basis.
+
+2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. The user
+split relay-demand ownership from observation multiplexing. At 12:43 they confirmed event changes
+go to Observations, not Subscriptions, and Observations owns final matching and selection
+([Observations](observations.md)).
+
 ## Assumptions
+
+- A33. **Relay-demand owner split (2026-10-17).** Subscriptions owns routing, retained per-relay
+  REQs and their progress, and accepts the request from Observations. It has no observation,
+  event result map, final matcher or Events dependency. Observations owns the app-facing live
+  view and its selected records. This supersedes A28's combined owner and earlier assumptions
+  assigning query/count selection, record queues, aggregate results or atomic record/demand
+  snapshots to Subscriptions. Existing progress remains a relay fact; it is not an event-delivery
+  barrier. Request and result type spellings are agent interface choices.
 
 - A32. **Ordinary ephemeral observations (2026-10-17).** Subscriptions presents every kind through
   `records()` and the record level in `current()`. An extracted record view retains the existing
@@ -982,100 +1003,43 @@ ephemeral records; the separate occurrence wrapper is removed.
 
 ## Design
 
-### The one event level
+### Network demand
 
-`fava-subscriptions` owns reading. `Subscriptions::new(events, publications)` opens one event
-level over the accepted `Events` owner and every event the `Publications` owner retains;
-`.with_relays(routing, pool)` lets it ask relays. `Fava` builds it. Relays never feed a read:
-their receiving input edge decides any check before emitting ordinary events into [Events](events.md).
-Observation delivery proceeds independently of cache writes; saving is not a read-delivery barrier.
+Observations owns the app's filtered records. When the operation enables relay work, it asks
+Subscriptions to retain the filters under the resolved Scope. Subscriptions uses Scope's
+explicit relay work set and, without exclusivity, Routing's incremental destinations. A passive
+observation opens no route, task or REQ for network work. One-shot query and count select records
+in Observations and do not request relays.
 
-Four operations read the level, with one code path (A23):
+Stored matches do not suppress requested network work. A request for Alice's current kind 0 can
+therefore show its available cached record and still ask relay1. The scoped account selects the
+relay runtime required for AUTH; it never acts as an implicit author filter.
 
-| Operation | Takes | Relay work | Lifetime |
-|---|---|---|---|
-| `query(&[Filter])` | fixed filters | none | reads current records once (A3) |
-| `count(&[Filter])` | fixed filters | none | counts distinct current records, limits removed |
-| `watch(request)` | `Request` | none, whatever the scope | retained `Subscription` |
-| `subscribe(request)` | `Request` | per the scope | retained `Subscription` |
+### Requests and progress
 
-All four apply the same source admission, NIP-01 matching, replacement, deletion, expiry,
-ordering and limits (A18). Each is called on a `FavaHandle` selected from an explicit scope or the
-configured defaults; `Fava` has no direct read door ([Scope](scope.md)). A read with relay work off asks no relay and consults no router, and still
-receives every qualifying matching event other operations bring in. Under `exclusive_relays`
-a read admits a record with a relay-map entry — observed (`Some(timestamp)`) or intended
-(`None`) — in the union of exclusive and on-relay sets. Network demand uses only the exclusive
-set and opens no router. An empty relay map is insufficient. All four reads use this rule before
-event reduction; actual sources stay unchanged by intended delivery, following the
-2026-09-30 correction.
+Fixed or live filter inputs update the requested relay work. Subscriptions retains a route and
+the current per-relay REQ handles, acquires additions/replacements before releasing displaced
+requests, and keeps unchanged demand. Route discoveries start work incrementally; another slow
+destination never delays the relays already known.
 
-Every result is an `EventRecord` (A2). A publication joins the level once Fava's drain applies
-its record, as an ordinary record with its final id and a relay map that gains an intended entry
-as each destination is found, its signature absent until signed (A17). The same Nostr rules act
-on it from there as on any accepted event, so a queued contact list replaces the older one and a
-queued deletion removes its target — neither waiting on a relay.
-
-### Requests and live filters
-
-```rust
-// Illustrative; `read_scope` is the operation's explicit scope.
-let handle = fava.scoped(read_scope);
-let following = fava_follows::follows(&fava, alice_keys)?; // Live<BTreeSet<PublicKey>>
-let mut reactions = handle.subscribe(
-    LiveFilter::from(Filter::new().kind(Kind::Reaction)).authors(following),
-)?;
-```
-
-A `Request` is a set of `LiveFilter`s plus NIP-19 event references (A10). A `LiveFilter` wraps a
-`Filter` and may take live sets for `ids`, `authors`, `kinds` and single-letter tags (A9). When
-Alice follows Dave, the subscription yields Dave's cached reactions and asks Dave's relays; when
-Alice unfollows Eve, it yields the removal of Eve's reactions. The current account is one more live
-input; a read built on it follows account switches. Relay sets are never live: they are fixed
-URLs in the scope, and a read over other relays is a new read.
-
-### A subscription
-
-`Subscription::next()` yields `Item`s (A4): first each current record and the current relay
-results, then each record that enters or changes, each id that leaves, each relay added or
-removed with the filters asked there, each relay's EOSE and each CLOSED message. An event id is
-yielded once however many relays send it. A signature arriving for a queued event yields
-`Item::Event` for the same id.
-
-`Subscription::live()` gives `Live<Results>` (A5): the same records a fresh `query` would return
-now, per relay the narrowed filters asked and its `RelayStatus` (A6), the aggregate `eose` (A8)
-and the last read error. Reading it shares the value already built.
-
-`Subscription::flat_map(f)` gives `Live<BTreeSet<U>>`: the values `f` gives for the current
-records, each kept while at least one record gives it (A16). Protocol crates build their live
-values this way ([Protocols](protocols.md)).
+The live demand projection exposes each relay, the filters asked there and that REQ's own
+progress. EOSE and CLOSED are relay replies. They do not close an observation, wait for record
+matching or cache work, or certify that an app has consumed records. Selected records and relay
+progress are sampled independently, without a cross-owner transaction.
 
 ### Relay work
 
-A subscription with relay work routes its request through [Routing](routing.md), holds one REQ
-per wanted (relay, filter) pair on the relay pool with the scope's account, and has one task that
-keeps that demand equal to the current request (A11, A12). The task wakes only when a live input,
-the route or a held REQ's state changes; nothing polls. Routes stream in: relays are added as
-routers answer, even when discovery is unfinished. Waiting for another pubkey or router does not
-delay REQs on the relays already found, or delivery of their matching events. Route completion
-describes the final destination set, not permission to start reading. A relay's status and EOSE
-are read from the held REQs themselves, and the
-`RelayAdded`, `RelayRemoved`, `Eose` and `Closed` items are the differences between the relay
-results last reported and the current ones. How REQs are debounced, combined and shared across
-subscriptions on one relay is [Relays](relays.md).
-
-### Sharing and readers
-
-Opening an observation equal to one already open shares its core: one set of owner watches, one
-applied request, one held demand, one results map (A14). Each `Subscription` has its own reader;
-readers are isolated from each other and from acceptance (A15). Matching an accepted event to
-open observations is indexed by id, author, kind and tag values ([Events](events.md)).
+Subscriptions obtains managed relays from the assembly using the resolved account. Relay owns
+connection attempts, REQ sharing, wire frames, reconnect and AUTH. Its accepted full records go
+directly to the injected Events input, never back through Subscriptions. Route completion closes
+discovery, not permission to begin reading. Demand changes react to signals; nothing polls.
 
 ### Release
 
-A subscription owner lives while its `Subscription`, records or outer demands
-observation is held. The final outer-owner drop releases its owner-held REQ handles and drops its
-route immediately; a cloned demand progress observation retains only that individual REQ. A relay
-connection closes when nothing else holds it (A21).
+The observation retains its network demand handle for as long as that operation needs relay
+work. Releasing the final handle releases the held route and REQs. A retained REQ progress view
+retains that REQ's lifetime independently; it does not retain another observation's event state.
+A relay connects or closes according to the work its own retained handles require.
 
 ### Requested, not met by master
 

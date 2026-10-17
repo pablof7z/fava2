@@ -690,7 +690,39 @@ The user decided these; master does not do them.
   Master takes a prebuilt `Events` built from a store, and keeps crates flat under `crates/`
   ([Fava](fava.md#requested-not-met-by-master)).
 
+### Event-flow decisions
+
+> … weather reads may bypass reading from the event store -> we can remove that, but we must have a way of saying that querying the relay for live data must be done, for example an app might say "give me alice's **current** kind:0" which must query the relay regardless of whether we already have alice's kind:0 in the cache …
+
+2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Removes
+the store-read bypass while keeping explicitly requested relay work independent of cached matches.
+
+> … It's the responsibility of the event cache to provide what it has been given, regardless of when/how often it writes to disk -- we want to avoid duplicating a "what events do you have that match this filter" in both the event cache implementation and also in fava-events; … The event cache implementation doesn't need to be bulletproof from the start, i.e. if we miss an event here and there because of a small race condition, that's completely ok, what we don't want is to have a lot of machinery added, and leaked outside of the event cache, just to try to avoid it. KISS. …
+
+2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. The cache owns read-visible received records and
+storage timing; Events must not maintain another large filter engine to bridge disk writes.
+
+> Require backend + LRU (Recommended)
+
+2026-10-17 12:48 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, user answer to an agent's question: "Should this
+implementation require an event-cache backend and include the configurable in-memory LRU adapter
+we discussed?" Chooses the required backend and one configurable memory LRU adapter; it does not
+select an eviction algorithm, constructor spelling or additional retention policy.
+
 ## Assumptions
+
+- A36. **Read-visible cache and required backend (2026-10-17).** The logical cache owns matching
+  reads over received records and their supporting facts independently of physical write timing.
+  Events always receives this cache; there is no absent-cache or scope read-bypass branch. Named
+  support supplies the facts needed for cold-cache incoming relationship decisions. Transient
+  ephemeral records participate in ordinary queries and counts but are excluded from disk
+  persistence. Final combined ordering, limits and reader membership belong to Observations.
+  This supersedes A24's cache flag, A30-A31's physical-only visibility and A34's proposal status.
+- A37. **Single memory LRU implementation (2026-10-17).** The memory adapter uses one
+  configurable-capacity LRU for retained records and their associated support. Eviction follows
+  that adapter's retention policy; it adds no archival guarantee, second unbounded history map
+  or separate user-facing policy framework. Exact entry representation is an implementation
+  decision, not a requirement.
 
 - A36. **Runtime-source removal (2026-10-17).** `EventCache: Send + Sync` retains `read` and
   `persist` as its complete contract. The standalone source trait and EventStore's implementation
@@ -830,28 +862,30 @@ The user decided these; master does not do them.
   not additional user requirements. Historical A23's unlimited retention describes the earlier
   file cache, not the proposed memory adapter.
 
-## Current cache runtime and physical backend
+## Design
 
 `StoreBackend` has
 `write`, `read`, `read_named`, `count`, `contains` and `remove`; each adapter returns its own
-ordinary physical error. `read` returns physical candidate records, and `read_named` returns the
-named bodies and relay facts plus retained deletion and Events-directed coordinate facts. The
-backend has no worker or observation policy.
+ordinary physical error. Writes receive bodies and explicit supporting facts separately, so an
+older body's persistence cannot demote a coordinate winner. `read` returns candidate records,
+and `read_named` returns named bodies and relay facts plus retained deletion and Events-directed
+coordinate facts. Physical storage makes no reader-selection decision.
 
-`EventStore<B>` is the optional concrete cache runtime over that backend. It supplies complete cache reads
-and has one background writer for `write` then `remove`; the cache owner's status counts physical
-read and write failures. It gives neither queries nor observations a failure path. `count` remains
-an adapter operation and is not proxied by the runtime.
+The app supplies one event cache. Cache reads return matching known records and their supporting
+facts, including received records whose physical writes have not completed. The cache owns that
+visibility; Events has no second searchable collection to cover flush delays. Storage scheduling,
+physical errors and status remain inside this boundary. Small races do not require an external
+coordination or replay protocol. Final selection belongs to Observations.
 
-Before enqueueing `persist` work, the runtime excludes every ephemeral-kind record (20000–29999),
-whether signed or unsigned, while keeping every submitted retired id. A batch filtered down to no
-records still executes its removals. Reads return existing physical records unchanged.
+The logical cache retains transient ephemeral records for ordinary queries and counts. Disk
+persistence excludes ephemeral bodies, whether signed or unsigned, while retaining submitted
+retirements. There is no separate ephemeral app surface. The cache also answers named support
+lookups so Events can establish replacement and deletion facts after a cold start without
+reimplementing adapter queries.
 
-The runtime's complete cache read is candidate records plus their support as one contribution. A
-failure in either physical read contributes neither part, so partially-read cache data never reaches
-selection. The support call asks for no candidate ids, since candidate bodies and relay facts are
-already held from the candidate read; it still runs unconditionally for deletion facts and the
-candidates' coordinate winners.
+The configurable memory adapter supplies one LRU. Its entries own their retained record and
+associated facts; eviction does not create a second historical store. No adapter is required to
+keep an old version forever merely because an existing observation still holds it.
 
 SQLite serializes the existing `EventRecord` and `Event` values directly. Candidate removal deletes
 only the record row; deletion and coordinate facts remain available to `read_named`. This preserves

@@ -1264,7 +1264,23 @@ the arbitrary attached-index example.
 registration" plan. Publications continues emitting full records through the ordinary input,
 without a read-only source requirement.
 
+### Event-flow decisions
+
+> … when seeding, fava-observations asks fava-events for events matching the requested filter, fava-events retrieves from the event cache and the publications. … fava-publications would have to have something like it, but since it would have a lot less events (i.e. those whose publishing hasn't completed yet) …
+
+2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Unfinished
+Publications supplies matching ordinary records for seeding; the cache supplies stored records.
+Synchronous publication input uses the same Events callback as relay input, following the user's
+10:45 choice quoted in [Events](events.md).
+
 ## Assumptions
+
+- A34. **Event-flow producer and read boundary (2026-10-17).** Publications emits its ordinary
+  full record synchronously through the injected Events input on admission and later changes.
+  It also answers seed filters over unfinished publications, without owning final combined
+  selection or a general event-history index. Events combines event facts; Observations owns
+  the resulting view. This replaces A8/A21's Fava drain and source-only mechanisms. Durable
+  publication intent and its relay answers remain separate from cache retention.
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
   plus a counter), distinct from the event id; the app supplies no id. It is allocated only after
@@ -1517,13 +1533,12 @@ completion advances its own publication (A26).
 
 ### Visibility
 
-A retained publication's event reaches every qualifying matching read through Fava's one
-ordered full-record drain into Events, unsigned or signed, whatever its delivery state (A21):
-visibility is asynchronous, not guaranteed at the moment `publish` returns. An exclusive read
+A publication's event enters the ordinary matching flow synchronously through Events, unsigned
+or signed; unfinished Publications also supplies seeds for later reads (A34). An exclusive read
 requires a matching intended destination or actual relay source. A routed publication with no
 destination yet does not qualify on local provenance alone. Signing replaces it in place:
 same id, new signature. The event level and how reads combine it with stored events are
-[Subscriptions](subscriptions.md)'.
+[Observations](observations.md)'.
 
 ### Destinations and answers
 

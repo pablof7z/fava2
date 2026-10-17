@@ -326,7 +326,33 @@ without imposing an unfinished-queue retention policy.
 Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
 exclusive work consults no routers. Scope owns selection and read admission projections.
 
+### Event-flow decisions
+
+> … Let's just keep it to sync version for now, if we want to explore mspc will do it later. …
+
+2026-10-17 10:45 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Replaces
+the assembly-owned forwarding queue with synchronous input, connected by Fava.
+
+> … fava -> assemble these crates …
+
+2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. The proposed
+split makes Fava assembly, Observations the view owner, Subscriptions the relay-demand owner
+and Events the event-fact owner.
+
+> Require backend + LRU (Recommended)
+
+2026-10-17 12:48 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, user answer
+to the agent's explicit choice between a required cache with the configurable memory LRU adapter
+and retaining optional storage.
+
 ## Assumptions
+
+- A18. **Event-flow assembly (2026-10-17).** Fava requires the supplied event cache, assembles
+  Events, Observations, Subscriptions, Publications, Accounts and Routing, and injects their
+  callbacks without a forwarding queue. Scoped reads delegate to Observations, publishing to
+  Publications and signing to Accounts. Reverse callbacks do not create owning cycles. This
+  replaces A10/A16's drain, optional cache and read delegation to Events. A1/A2 remain historical
+  descriptions of superseded constructor proposals; the current constructor keeps direct inputs.
 
 - A1. **Superseded assembly assumption (2026-10-14).** This previously prescribed one
   `Stores { event_cache, publication_store }` value. The user's 2026-09-07 `.stores(...)` sketch
@@ -435,15 +461,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ));
     let _fava = Fava::new(
         JsonPublicationStore::new("publications"),
-        Some(event_cache),
+        event_cache,
         Arc::new(WebSocketTransport::new()),
     )?;
     Ok(())
 }
 ```
 
-The app chooses the optional cache and publication store at assembly (A1, A2, A16). `Fava::new`
-builds Accounts, Events, Routing, Publications and Subscriptions. Its relay registry creates one
+The app supplies its required cache and publication store at assembly (A18). `Fava::new`
+builds Accounts, Events, Observations, Routing, Publications and Subscriptions. It connects Relay
+and Publications synchronously to Events input; Events sends changes to Observations. Observation
+seeds pass through Events to the cache and unfinished Publications, with no matching in Fava.
+Its relay registry creates one
 `Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
 its own connection work. What a policy decides is in [Authentication](authentication.md).
 

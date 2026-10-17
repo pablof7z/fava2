@@ -1106,7 +1106,30 @@ example). General, not limited to the example it was given against: a crate's ow
 is not to be enforced by another crate's type, and a check belongs to the boundary that owns what
 it protects, never pre-emptively across a boundary that does not own it.
 
+> … fava-events -> receives all events, dedups them, handles replacement/deletion/expiry, sends changes (new event, replacement, deletion, expiry) to the event cache and to fava-subscriptions …
+
+2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Proposed
+owner split; the destination typo is corrected next.
+
+> 1. yes, I mispoke there; changes go to fava-observations …
+
+2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Corrects
+the event-change destination in the proposal above.
+
+> … when seeding, fava-observations asks fava-events for events matching the requested filter, fava-events retrieves from the event cache and the publications. … Yes, fava-observations can own the last matching and final selection. KISS; none of this needs to be 100% perfect: simplicity is preferrable.
+
+2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Events owns
+shared event facts; Observations owns views and final selection; the cache and unfinished
+Publications match seed queries.
+
 ## Assumptions
+
+- A14. **Event-flow boundaries (2026-10-17).** The required logical cache owns matching stored
+  reads and visibility regardless of physical write timing. Events merges records and owns
+  supersession/deletion/expiry facts, with named support lookup rather than another filter
+  engine. Observations owns views, affected-reader membership, final selection and delivery, and
+  requests Subscriptions-owned relay demand. Fava injects synchronous callbacks and assembles
+  owners. This settles A9/A13 for this event-flow path; relay-builder composition remains A12.
 
 - A1. This file gathers the boundary rules that cut across areas. Area specs own behavior; this file links.
 - A2. The rule carried from NMP to fava2 is the principle, not the mechanism: fava2 has no kernel,
@@ -1167,9 +1190,11 @@ entries used only in tests.
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([Live values](live-values.md)) | none | any Nostr type |
 | `fava-event-model` | `EventRecord`, `Clock`, the NIP-09 `deletes` rule | none | storage, relays |
-| `fava-event-store` | the storage contract and its conformance cases | event-model | an engine |
+| `fava-event-store` | logical cache visibility and the physical storage contract | event-model | relays, observations |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | event-store, event-model | events, relays |
-| `fava-events` | admitted event truth: dedup, provenance, replacement, expiry, watches ([Events](events.md)) | event-model, event-store, live | relays, publications, input validation |
+| `fava-event-store-memory` | one configurable memory LRU and associated retained facts | event-model, event-store | relays, observations |
+| `fava-events` | merging, provenance and supersession/deletion/expiry facts ([Events](events.md)) | event-model, event-store | reader membership, relay work, input validation |
+| `fava-observations` | live views, affected-reader matching and final selection ([Observations](observations.md)) | event-model, event-store, live | physical storage, signing, wire frames |
 | `fava-accounts` | accounts, current account, signers, signing ([Accounts](accounts.md)) | live | storage of secrets, login policy |
 | `fava-signer-local` | one local `Keys` as a `Signer` | accounts | account selection |
 | `fava-relay` | one relay: connection, REQ/COUNT/send, NIP-11, AUTH on it, the frames ([Relays](relays.md), [Authentication](authentication.md)) | events, live | routing, publications, the WebSocket |
@@ -1182,7 +1207,7 @@ entries used only in tests.
 | `fava-scope` | `Scope`, `ResolvedScope` ([Scope](scope.md)) | none | any owner |
 | `fava-publications` | durable publication intent, signing wait, destinations ([Publications](publications.md)) | accounts, events, event-model, relay, relay-pools, routing, scope | how a protocol builds its events (see below) |
 | `fava-publications-store-json` | per-publication JSON files and terminal-file deletion | publications, relay | publication transitions, signer availability, routing |
-| `fava-subscriptions` | query, count, watch, subscribe over one event level ([Subscriptions](subscriptions.md)) | events, event-store, event-model, live, publications, relay, relay-pools, routing, scope | signing, accounts |
+| `fava-subscriptions` | routes and per-relay demand/progress ([Subscriptions](subscriptions.md)) | live, relay, routing, scope | event records, matching, signing, accounts |
 | `fava` | assembly and delegation, `FavaHandle` ([Fava](fava.md)) | accounts, events, event-store, publications, relay, relay-pools, routing, scope, subscriptions, transport-websocket | any protocol, any domain state |
 | `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, live; `fava-simple-groups` also publications | verification, storage, relays, routing, signing, publishing |
 
@@ -1213,7 +1238,8 @@ Each item was found by reading `master`; A7 says how to read the list. Items 1 a
 confirmed duplication whose owner is still open (A9, A8); items 3 and 4 are candidates whose
 ruling is open.
 
-1. **Two implementations of the replaceable-winner rule and the deletion rule (open owner).**
+1. **Historical finding, superseded by A14's event-flow owner split.** The previous audit found
+   two implementations of the replaceable-winner rule and deletion rule:
    `crates/fava-event-store-sqlite/src/lib.rs:49` (the `winners` table), `:316-346` (replacement)
    and `:355-395` (deletion) rank a replaceable event by `created_at` and id;
    `crates/fava-subscriptions/src/level.rs` (`EventRank`, `LevelIndex`, `coordinate_members`,
