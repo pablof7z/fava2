@@ -11,8 +11,9 @@ lifecycle — the finished design.
 framing), API spellings for unsettled interfaces, status beyond §9.
 
 **Opening.** What the app supplies, split between runtime pieces (accounts and signers, a
-transport) and the stores that carry data across a restart. Then the four mechanisms the design
-rests on: one scope per operation, one event level, one record sink, one way to observe a value.
+transport) and the stores that carry data across a restart — a publication store and a required
+event cache. Then the four mechanisms the design rests on: one scope per operation, one event
+level split across Events and Observations, one synchronous callback, one way to observe a value.
 
 ---
 
@@ -39,13 +40,16 @@ separate things, and each gets its own short passage.
 
 ## 3. Reading events
 
-Teaches Events as the sole owner of matching, replacement, deletion, expiry, counts and relay
-admission; the relay-fact map as the one provenance vocabulary, with an observed timestamp coming
-from an arriving event or from that relay's `OK` true; ephemeral events as ordinary retained
-records whose writes the shared cache runtime excludes; the cache as one contributor to a read.
+Teaches Events as owner of merging, provenance and the supersession/deletion/expiry facts, with
+Observations as the sole owner of matching, admission and limits built on those facts; the
+relay-fact map as the one provenance vocabulary, with an observed timestamp coming from an
+arriving event or from that relay's `OK` true; ephemeral events as ordinary retained records the
+shared cache runtime enqueues like any other, with disk-versus-memory retention left to the
+backend; the cache as a required contributor to a read.
 
 - Cross-crate trace: `subscribe` → observation + route → REQ → verification at the receiving
-  connection → sink → drain → `Events::update` → wake → the app's bound records view.
+  connection → the shared synchronous callback → `Events::update` → Observations' receiver → wake
+  → the app's bound records view.
 - Selection figure — one-shot and live reads meeting at one combined selection.
 - Relay-fact table (absent / intended / observed), ordinary versus exclusive read.
 - One id, three arrivals: unsigned → signed → observed.
@@ -64,8 +68,8 @@ this buys.
 ## 5. Publishing
 
 Teaches acceptance as durable intent before any network operation, signing and routing proceeding
-independently, a returned signing error as a runtime fact that changes neither intent nor answers,
-delivery as a relay fact only, and the shared sink carrying both producers.
+independently, delivery as a relay fact only, and the shared synchronous callback carrying both
+producers.
 
 - Accept → sign → route → send figure.
 - Signing-state table: not asked / waiting / errored / stopped / signed-then-refused.
@@ -82,8 +86,8 @@ way.
 - `Outbox::new` + `install` sample.
 - Routing-pass trace: one route growing across two passes.
 - Connection-identity table: one URL, three connections.
-- AUTH timeline: challenge → chain → sign → the relay's answer, with open REQs, waiting counts and
-  waiting sends written again on success.
+- AUTH timeline: challenge → chain → sign → the relay's answer, with open REQs and waiting sends
+  written again on success.
 
 ## 7. Offline
 
@@ -98,9 +102,9 @@ contract.
 
 ## 8. Starting and restoring
 
-Teaches that fava2 persists nothing of its own, that Publications re-emits every retained record
-during `Fava::new` — ahead of the drain, with the unbounded sink holding their order — and that only
-outstanding work resumes.
+Teaches that fava2 persists nothing of its own, that Publications calls the shared synchronous
+callback with every retained record during `Fava::new`, in order, before construction returns, and
+that only outstanding work resumes.
 
 - Startup/restore trace.
 

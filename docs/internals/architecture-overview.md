@@ -259,6 +259,17 @@ one-shot (query / count)          live (subscribe)
 | counts | Observations — the same selection, limits removed |
 | a live read's demand, progress and lifetime | Subscriptions |
 
+An observation whose filter names an id directly keeps that exact version once a newer one
+supersedes it elsewhere — supersession only ever removes a prior version from a filter that is
+tracking the current one. Deletion and expiry are not exempted this way: an explicitly named id
+still leaves such a view once it is deleted or expires.
+
+NIP-40 expiry does not wait for new input. Events runs its own background worker that evicts an
+expired record and notifies holders on its own deadline, so an open view can lose a record with no
+new incoming event. Accounts runs a comparable scheduler for signing waits that have not resolved.
+The synchronous callback (§5) has no thread of its own — that is specific to handing one record to
+Events, not a claim that nothing in Fava runs in the background.
+
 ### Where a record came from
 
 An event record is a body plus one map of relay facts, and that map is the whole provenance
@@ -296,8 +307,12 @@ Ephemeral events (NIP-01's 20000–29999 range) use the ordinary retained level,
 record snapshots. Same-id records merge and wakes may coalesce, so a reader catches up by reading
 the latest snapshot. Relay admission, deletion and expiry apply to them in the same way.
 
-The shared cache runtime excludes their writes before enqueueing; reads remain unchanged. Every
-submitted retirement still runs, including when the batch contains only ephemeral records.
+The shared cache runtime enqueues them for persistence like any other record; nothing excludes
+them before that point. What a backend does with them differs: SQLite keeps an ephemeral record
+only in an in-process transient map, so it answers reads for the life of the process but never
+reaches disk, while the bounded in-memory LRU makes no such distinction and retains them the same
+as any other record, subject to its own eviction. Every submitted retirement still runs, including
+when the batch contains only ephemeral records.
 
 ### The cache as a required contributor
 
@@ -420,21 +435,24 @@ A signer is asked for a signature over an already-fixed payload and returns a si
 which Accounts attaches to the event as it stands. A locally produced signature is not verified;
 verification happens on a relay connection, over events arriving from that relay (§3).
 
-A signing attempt that returns an error — a signer that declined, or a remote signer that could not
-be reached — is a runtime fact about that one attempt. It changes neither the durable intent nor any
-destination's answer, and it never occupies an answer slot. No retry policy follows from it.
-Accounts and Publications track it apart from any relay's answer; the interface an app reads it
-through has not landed (§9).
+`Accounts::wait_and_sign` exposes the attempt's outcome as `Live<Option<Result<Event, SignError>>>`
+— a live value any caller could watch. Publications is today's one consumer, for its own delivery,
+and it does not keep an `Err`: its signing step discards it and that delivery run ends, leaving the
+publication waiting exactly as if no attempt had happened. There is no retry policy, and, today, no
+durable signing-failure fact at all — that is a settled requirement, not a built one (§9).
 
 | State | Meaning | What an app sees |
 |---|---|---|
 | not yet asked | the publication has not needed a signature yet (unusual — acceptance asks immediately) | an unsigned event, visible |
 | asked, waiting | the attached signer is not available right now | an unsigned event, visible, no error |
-| asked, answered with an error | the signer declined, or a remote signer could not be reached | a distinct signing-failure fact, internal today (§9) |
-| stopped or cancelled | the app ended the publication | that publication's destinations and answers stop changing, and what it had stays. The *event's* relay facts are separate (§3) and can still gain an observation — a relay delivering it after all, another subscription seeing it |
+| asked, answered with an error | the signer declined, or a remote signer could not be reached | discarded today; the publication is left waiting as if nothing had happened (§9) |
+| stopped, cancelling delivery | the app called `Publications::stop` — no `Scoped`/`Fava` facade exposes this yet (§9) | waiting signing ends and destinations stop growing, but a relay answer already in flight can still land and update its destination: stop does not freeze every answer |
 | signed, then refused | the event has a signature and one relay said no | that one destination's answer is `Refused{message}` |
 
-Publication facts are observed through the same live mechanism as everything else (§4).
+An app reads a publication's current facts with `Scoped::publication(id)`, a copied one-shot
+snapshot of its targets, each destination's `RelayAnswer`, `routing_finished` and `stopped`. There
+is no live, wake-driven view over a publication the way §4 describes for reads; seeing a later
+state means calling `publication(id)` again.
 
 ### What counts as delivery
 
@@ -519,9 +537,11 @@ things are the whole key; an event's author plays no part in which connection ca
 | `account: alice` | `wss://relay.example` as Alice | Alice's REQs and sends |
 | `account: bob` | `wss://relay.example` as Bob | Bob's REQs and sends |
 
-Those are three connections to one URL, each with its own demand and its own lifetime, closing when
-the last thing holding it releases. The object with that identity owns everything about that one
-connection: wire traffic, REQs and their progress, sends, its NIP-11 document, its connected state.
+Those are three connections to one URL, each with its own demand. Demand reaching zero closes that
+connection's transport session, not the `Relay` object itself: today's registry map holds every
+`Relay` it has created for Fava's own lifetime, ready to reconnect on the next demand. The object
+with that identity owns everything about that one connection: wire traffic, REQs and their
+progress, sends, its NIP-11 document, its connected state.
 
 A connection with no required account can still end up authenticated: when it is challenged, the
 policy may authenticate it as an account of its own choosing. A required account constrains *which*
@@ -585,9 +605,9 @@ connection writes it
         │
         ▼
 the relay's answer settles it. On success, every open REQ on that connection is written again under
-its own id, and the counts and sends that were waiting are written again too. On failure, the
-requests, counts and sends that were waiting on *this* challenge end with the relay's message;
-anything else open on the connection is untouched.
+its own id, and the sends that were waiting are written again too. On failure, the requests and
+sends that were waiting on *this* challenge end with the relay's message; anything else open on
+the connection is untouched.
 ```
 
 | Question | Owner |
@@ -707,23 +727,26 @@ publication intent is the one thing restart is built around.
   there, separate from the connection owner and from the assembly. Today the registry is a map
   inside `fava`'s assembly code.
 - **One asynchronous, scope-respecting signing door for app operations.** A signer can take real
-  time or be temporarily unavailable, and an app operation should be able to wait for one. Today the
-  scoped handle's `sign` fails immediately when no signer is available; the waiting path exists but
-  only inside Publications, for its own delivery.
+  time or be temporarily unavailable, and an app operation should be able to wait for one. Today
+  `Scoped::sign` fails immediately when no signer is available. The waiting mechanism itself already
+  exists and is public — `Accounts::wait_and_sign` — with Publications as its one current consumer,
+  for its own delivery; what is missing is a scope-respecting operation on `Scoped` built on it.
 - **The ordered, asynchronous AUTH policy chain (§6).** Master has no authentication handling at
   all: no challenge handling, no policy, nothing for it in the wire protocol.
 - **Debounce, union and coverage across non-identical requests on one relay (§6).** Identical
   requests already share one wire request and its progress; combining different-but-overlapping
   requests before sending, and letting an already-sent broader request cover a narrower one, are not
   built.
-- **The app-facing surface for publication facts (§5).** The facts are settled — durable intent,
-  distinct per-destination answers, a signing failure as its own fact separate from waiting and from
-  a relay's refusal — and the internal mechanism already keeps them apart. The interface an app
-  reads them through has not landed.
+- **A durable signing-failure fact, a live view over publication facts, and a stop facade (§5).**
+  `signed_event` discards a signing `Err` outright today, so there is no internal fact to expose,
+  let alone a surface for one. `Scoped::publication(id)` already gives a one-shot snapshot of
+  targets, answers, `routing_finished` and `stopped`; a live, wake-driven view over the same facts
+  has not landed, and neither has an app-facing door for `Publications::stop`.
 
 **Undecided:**
 
-- Which call an app uses to obtain a single `Relay` once the registry moves to its own crate (§1,
-  §6). The ownership split is settled; this entry point is not.
+- `Fava::relay(url, required_account)` is today's getter for a single `Relay` (§6). Whether that
+  call, or a different one, survives once the registry moves to its own crate is unsettled; the
+  ownership split itself is settled.
 - The shape of a batch of events arriving together at Events' admission boundary (§3, §5), and how a
   non-validation error in such a batch is reported.
