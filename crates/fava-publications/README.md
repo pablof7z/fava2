@@ -113,9 +113,10 @@ contract).
 
 ## Signing during delivery
 
-Only `open_with_delivery` signs anything. `publish` accepts an `EventRecord` whose event may already
-carry a valid signature (`fava_event_model::Event::signed()` returns `Some`) — that one is sent as
-is, no wait involved. For one admitted without a signature, the per-publication delivery work asks
+Only `open_with_delivery` signs anything. `publish` accepts an `EventRecord` whose event may
+already carry a valid signature (`fava_event_model::Event::to_signed_event()` returns `Some`) —
+that one is sent as is, no wait involved. For one admitted without a signature, the
+per-publication delivery work asks
 `fava_accounts::Accounts::wait_and_sign(builder, author)`, rebuilding a fresh `EventBuilder` from
 the draft's `kind`, `tags`, `content` and `created_at`, with `author` being `scope.account()` if
 set, else the draft's own `pubkey`, and reads its `SigningRequest::live()`. Rebuilding means the
