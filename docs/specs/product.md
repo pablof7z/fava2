@@ -1142,7 +1142,7 @@ no domain state of its own ([Fava](fava.md)).
 | `fava-subscriptions` | Routing and per-relay demand and progress |
 | `fava-scope` | Operation defaults |
 | `fava-follows` | NIP-02 follow lists as live values, and follow edits |
-| `fava-simple-groups` | NIP-29 simple groups as live values, and builders |
+| `fava-simple-groups` (pending implementation) | NIP-29 simple groups as live values, and builders |
 
 A crate exists for one of the reasons in A5. The crates sit flat under `crates/`; the user settled
 on directories grouped by purpose (2026-09-07 08:58), which [Fava](fava.md) records as not met by

@@ -1,7 +1,8 @@
 # Protocols
 
-The crates that turn one Nostr protocol into values, decoders and event builders an app uses:
-`fava-follows` (NIP-02) and `fava-simple-groups` (NIP-29). They use `fava` the way an app does.
+The protocol boundaries for Nostr values, decoders and event builders an app uses.
+`fava-follows` (NIP-02) is implemented; the NIP-29 design below remains unimplemented.
+Protocol crates use `fava` the way an app does.
 Live values are in [Live values](live-values.md), subscriptions in
 [Subscriptions](subscriptions.md), publishing in [Publications](publications.md), operation
 contexts in [Scope](scope.md), and the rules every crate follows in [Product](product.md).
@@ -913,7 +914,7 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   None refuses empty input.
 - A20. `SimpleGroup` implements `TagValue` as its `h` tag, so it goes through the builder's one
   tagging door ([Publications](publications.md)).
-- A21. Open: which further protocol crates to build. None exists besides the two; the user has
+- A21. Open: which further protocol crates to build. Follows is implemented and the group crate is pending; the user has
   named bookmarks, follow sets, mutes, profiles, reactions, articles and long-form, relay lists,
   media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items also waits on signer encryption, which is parked.
 - A22. A protocol crate needs no registration or startup configuration: using it is calling its
@@ -952,7 +953,8 @@ itself.
 A crate is drawn around one concept, not around the NIP document that defines its kinds: kind
 10009 belongs to simple groups, not to a lists crate, and there is no NIP-51 crate.
 
-Two protocol crates exist: `fava-follows` and `fava-simple-groups`. Other protocols are open
+`fava-follows` exists. The specified NIP-29 implementation is absent; removing its obsolete example
+does not withdraw that capability. Other protocols are open
 (A21). Whether fava2 will have a UI or content-rendering layer above these crates is unspecified;
 it is a product question ([Product](product.md)).
 
@@ -974,7 +976,8 @@ for any other kind.
 
 ### fava-simple-groups
 
-NIP-29 simple groups.
+The intended NIP-29 simple-groups design. Its crate and executable example are absent; the shapes
+below describe pending product work, not callable APIs in the current workspace.
 
 **Values.** `SimpleGroup::new("id", ["wss://relay1.com/"])?` always takes a relay collection,
 including for one host (A11). Several URL strings use the same constructor. ID text is kept as
@@ -1021,4 +1024,4 @@ author: the account that signs is chosen when publishing ([Accounts](accounts.md
 
 **Not built.** Changing a saved-group list, NIP-29 `previous` tags, and LiveKit work.
 
-How the simple-groups app exercises this crate is in [E2E apps](e2e-apps.md).
+The requested group REPL remains pending with the implementation ([E2E apps](e2e-apps.md)).

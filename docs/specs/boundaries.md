@@ -1211,7 +1211,7 @@ entries used only in tests.
 | `fava` | assembly and delegation, `FavaHandle` ([Fava](fava.md)) | accounts, events, event-store, publications, relay, relay-pools, routing, scope, subscriptions, transport-websocket | any protocol, any domain state |
 | `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, live; `fava-simple-groups` also publications | verification, storage, relays, routing, signing, publishing |
 
-`fava-follows` owns kind 3. `fava-simple-groups` owns kinds 39000 to 39005, the 9000-range group
+`fava-follows` owns kind 3. The pending `fava-simple-groups` implementation is assigned kinds 39000 to 39005, the 9000-range group
 management events and kind 10009. `fava-router-outbox` owns kind 10002. No other crate names those
 kinds.
 
