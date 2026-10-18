@@ -856,12 +856,12 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   exercised without that same setup. Every doctest is adapted from this crate's own README samples
   and this crate's own `#[cfg(test)] mod tests` (`crates/fava-subscriptions/src/lib.rs:290-364`);
   none is invented; the three resulting doctests pass under `cargo test --doc -p
-  fava-subscriptions`. `fava`'s assembly (`crates/fava/src/lib.rs`) is not a source for these:
-  dependency direction runs from `fava` to `fava-subscriptions`, not the other way, so
-  `fava-subscriptions`'s own doctests can never call into `fava`. See
-  [Verification](verification.md) A24 for the scope this satisfies, A25 for the rollout order
-  (subscriptions → observations → fava → rest) and [Observations](observations.md) A8 for the
-  pilot's second half.
+  fava-subscriptions`. Every example uses only this crate's own public API
+  (`fava_subscriptions::{Subscriptions, Subscription, Demand}`) plus the test doubles
+  (`Transport`, `Routing`, `ResolvedScope`) its own signatures take; none adapts anything from
+  `fava`'s assembly. See [Verification](verification.md) A24 for the scope this satisfies, A25 for
+  the rollout order (subscriptions → observations → fava → rest) and
+  [Observations](observations.md) A8 for the pilot's second half.
 - A33. **Relay-demand owner split (2026-10-17).** Subscriptions owns routing, retained per-relay
   REQs and their progress, and accepts the request from Observations. It has no observation,
   event result map, final matcher or Events dependency. Observations owns the app-facing live

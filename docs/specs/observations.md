@@ -75,12 +75,13 @@ interfaces and internal indexes remain agent design decisions.
   thread a private `Source` test helper a doctest cannot import. `receiver`, `records`, `filters`
   and `Request::live` have no example of their own; each points to whichever of the four examples
   above already exercises it — a given mock setup is built once, at its real entry point, not
-  once per getter (see [Subscriptions](subscriptions.md) A34). `fava`'s assembly
-  (`crates/fava/src/lib.rs`) is confirmed to construct `Observations` and call
-  `observe`/`query`/`count` in the same shape these examples use, but is not itself a source:
-  dependency direction runs from `fava` to `fava-observations`, not the other way, so this crate's
-  own doctests can never call into `fava`. See [Verification](verification.md) A24 for the scope
-  this satisfies, A25 for the rollout order (subscriptions → observations → fava → rest) and A26
+  once per getter (see [Subscriptions](subscriptions.md) A34). Every example uses only this
+  crate's own public API (`fava_observations::{Observations, Observation, Request, Seed}`) plus
+  the test doubles its own signatures take; none adapts anything from `fava`'s assembly
+  (`crates/fava/src/lib.rs`), which is confirmed to construct `Observations` and call
+  `observe`/`query`/`count` in the same shape these examples use. See
+  [Verification](verification.md) A24 for the scope this satisfies, A25 for the rollout order
+  (subscriptions → observations → fava → rest) and A26
   for the `fava` README gap this pilot does not repeat.
 
 ## Design
