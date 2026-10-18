@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
+/// The one place that decides, for the whole process, which body is current for a
+/// coordinate, what a NIP-09 deletion removes and when a NIP-40 expiration takes a
+/// record out of every view. `Events` is cheap to `Clone`: every clone shares the
+/// same cache, output callback and background expiry thread.
 #[derive(Clone)]
 pub struct Events {
     inner: Arc<Inner>,
@@ -28,6 +32,8 @@ struct Expiry {
 }
 
 impl Events {
+    /// Creates `Events` over a required cache and a required output callback, both
+    /// fixed for the life of this instance, and starts its background expiry thread.
     pub fn new(cache: Arc<dyn EventCache>, output: EventChangeCallback) -> Self {
         let expiry = Arc::new(Expiry::default());
         let inner = Arc::new(Inner {
