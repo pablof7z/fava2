@@ -10,7 +10,7 @@ combine incoming records with constructor-supplied cache records.
   and `sig: Option<Signature>`. The signature is absent while a locally created event is still
   waiting to be signed; everything else is already fixed. `coordinate()` returns the
   replaceable/addressable `Coordinate` this event belongs to (`None` for an ordinary event).
-  `signed()` returns the wire `nostr::Event` once `sig` is `Some`, `None` otherwise.
+  `to_signed_event()` returns the wire `nostr::Event` once `sig` is `Some`, `None` otherwise.
   `From<nostr::Event>` builds an `Event` from a signed wire event.
 - `EventRecord` pairs one `Arc<Event>` with what's known about its relays: a
   `BTreeMap<RelayUrl, Option<Timestamp>>` where a missing entry means unknown, `None` means the
@@ -20,26 +20,26 @@ combine incoming records with constructor-supplied cache records.
   `BTreeMap` and the `Arc`, not the event body) and compares by value (`PartialEq`/`Eq`).
 
 `Event` and `EventRecord` implement `Serialize`/`Deserialize` — a cache backend or a wire
-encoding can round-trip either directly. `Names` and `Supporting` do not implement those traits.
-`Names` describes a lookup; `Supporting` carries facts which cache writes pass to a backend
+encoding can round-trip either directly. `EventLookup` and `EventFacts` do not implement those traits.
+`EventLookup` describes a lookup; `EventFacts` carries facts which cache writes pass to a backend
 separately from bodies. The backend chooses how to encode and retain those facts.
 
 ## Named records and supporting facts
 
-`RecordSink` is the neutral full-record callback used by Relay and Publications. `ChangeSink`
+`EventRecordCallback` is the neutral full-record callback used by Relay and Publications. `EventChangeCallback`
 receives `EventChange { record, superseded, removed }` from Events. Superseded IDs leave latest
 views but can stay in explicit-ID views; removed IDs represent deletion/expiry. `merge_record`
 combines optional signatures and monotonic relay facts.
 
-`StoreBackend::read_named` in `fava-event-store` uses these values to return facts that a
+`StoreBackend::read_facts` in `fava-event-store` uses these values to return facts that a
 candidate read alone cannot supply, including deletions and current coordinate versions.
 
-- `Names` carries what a selection needs resolved: `ids: BTreeSet<EventId>` and
-  `addresses: BTreeSet<Coordinate>`.
-- `Supporting` carries what is known about those names: `events: BTreeMap<EventId,
+- `EventLookup` carries what a selection needs resolved: `ids: BTreeSet<EventId>` and
+  `coordinates: BTreeSet<Coordinate>`.
+- `EventFacts` carries what is known about those names: `events: BTreeMap<EventId,
   Arc<Event>>`, `relays: BTreeMap<EventId, BTreeMap<RelayUrl, Option<Timestamp>>>`,
   `deletions: Vec<Arc<Event>>` (NIP-09 deletion events), and
-  `newest: BTreeMap<Coordinate, Arc<Event>>` (the current winner per replaceable/addressable
+  `latest_versions: BTreeMap<Coordinate, Arc<Event>>` (the current winner per replaceable/addressable
   coordinate). All four default to empty.
 
 ## NIP-09 and versioning rules
@@ -103,7 +103,7 @@ pub struct Event {
 }
 impl Event {
     fn coordinate(&self) -> Option<Coordinate>
-    fn signed(&self) -> Option<nostr::Event>
+    fn to_signed_event(&self) -> Option<nostr::Event>
 }
 impl From<nostr::Event> for Event
 
@@ -115,12 +115,12 @@ impl EventRecord {
     fn relays(&self) -> &BTreeMap<RelayUrl, Option<Timestamp>>
 }
 
-pub struct Names { pub ids: BTreeSet<EventId>, pub addresses: BTreeSet<Coordinate> }
-pub struct Supporting {
+pub struct EventLookup { pub ids: BTreeSet<EventId>, pub coordinates: BTreeSet<Coordinate> }
+pub struct EventFacts {
     pub events: BTreeMap<EventId, Arc<Event>>,
     pub relays: BTreeMap<EventId, BTreeMap<RelayUrl, Option<Timestamp>>>,
     pub deletions: Vec<Arc<Event>>,
-    pub newest: BTreeMap<Coordinate, Arc<Event>>,
+    pub latest_versions: BTreeMap<Coordinate, Arc<Event>>,
 }
 
 fn deletes(deletion: &Event, target: &Event) -> bool
@@ -148,7 +148,7 @@ own `nostr` dependency.
 
 ### Build an event and read its coordinate
 
-A replaceable/addressable event's `coordinate()` is what `supersedes` and the `newest` map
+A replaceable/addressable event's `coordinate()` is what `supersedes` and the `latest_versions` map
 key on; an ordinary event (like a text note) has none.
 
 ```rust
@@ -161,12 +161,12 @@ let signed: nostr::prelude::Event =
 let event = Event::from(signed);
 
 assert!(event.coordinate().is_some()); // Kind::Metadata is replaceable
-assert!(event.signed().is_some()); // already has a signature
-assert_eq!(event.signed().unwrap().id, event.id);
+assert!(event.to_signed_event().is_some()); // already has a signature
+assert_eq!(event.to_signed_event().unwrap().id, event.id);
 ```
 
 An event waiting on a remote signer has no `sig` yet, so `coordinate()` still answers (it never
-needs the signature), but `signed()` does not:
+needs the signature), but `to_signed_event()` does not:
 
 ```rust
 use fava_event_model::Event;
@@ -180,7 +180,7 @@ let unsigned = Event {
     ..Event::from(signed)
 };
 
-assert_eq!(unsigned.signed(), None);
+assert_eq!(unsigned.to_signed_event(), None);
 assert_eq!(unsigned.coordinate(), None); // TextNote is neither replaceable nor addressable
 ```
 

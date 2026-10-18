@@ -45,7 +45,7 @@ impl Event {
     }
 
     /// Returns the Nostr wire event once this body has a signature.
-    pub fn signed(&self) -> Option<nostr::prelude::Event> {
+    pub fn to_signed_event(&self) -> Option<nostr::prelude::Event> {
         Some(nostr::prelude::Event::new(
             self.id,
             self.pubkey,
@@ -80,7 +80,7 @@ pub struct EventRecord {
 }
 
 /// An injected full-record input, independent of its producer or receiver.
-pub type RecordSink = Arc<dyn Fn(EventRecord) + Send + Sync>;
+pub type EventRecordCallback = Arc<dyn Fn(EventRecord) + Send + Sync>;
 
 /// One change in shared event knowledge. Supersession leaves named bodies usable;
 /// deletion and expiry remove them from every view.
@@ -91,7 +91,7 @@ pub struct EventChange {
     pub removed: BTreeSet<EventId>,
 }
 
-pub type ChangeSink = Arc<dyn Fn(EventChange) + Send + Sync>;
+pub type EventChangeCallback = Arc<dyn Fn(EventChange) + Send + Sync>;
 
 /// Combines signature and relay information without losing an observed relay.
 pub fn merge_record(held: &mut EventRecord, incoming: &EventRecord) {
@@ -130,18 +130,18 @@ impl EventRecord {
 
 /// Bodies and coordinates a selection needs to resolve its current result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Names {
+pub struct EventLookup {
     pub ids: BTreeSet<EventId>,
-    pub addresses: BTreeSet<Coordinate>,
+    pub coordinates: BTreeSet<Coordinate>,
 }
 
 /// Facts a source has about selected names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Supporting {
+pub struct EventFacts {
     pub events: BTreeMap<EventId, Arc<Event>>,
     pub relays: BTreeMap<EventId, BTreeMap<RelayUrl, Option<Timestamp>>>,
     pub deletions: Vec<Arc<Event>>,
-    pub newest: BTreeMap<Coordinate, Arc<Event>>,
+    pub latest_versions: BTreeMap<Coordinate, Arc<Event>>,
 }
 
 /// Returns whether a NIP-09 deletion event applies to `target`.
@@ -312,8 +312,8 @@ mod tests {
 
         assert_eq!(unsigned.id, signed.id);
         assert!(signed.sig.is_some());
-        assert_eq!(unsigned.signed(), None);
-        assert_eq!(signed.signed().unwrap().id, signed.id);
+        assert_eq!(unsigned.to_signed_event(), None);
+        assert_eq!(signed.to_signed_event().unwrap().id, signed.id);
     }
 
     #[test]

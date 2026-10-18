@@ -95,12 +95,12 @@ the relay's whole shared state finally drops (see [State](#state)), not from any
 
 ## Accepted events
 
-`Relay::new` takes a `RecordSink` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
+`Relay::new` takes a `EventRecordCallback` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
 once per accepted event, with no relay-internal lock held across the call. It is not spawned or
 debounced: `fava-relay` gives it no nonblocking guarantee of its own, so a sink that blocks or does
 significant work blocks that same relay's own frame processing for as long as it takes. A
-single `RecordSink` is also commonly shared across more than one `Relay` (for instance, one app
+single `EventRecordCallback` is also commonly shared across more than one `Relay` (for instance, one app
 sink given to every relay a registry creates) — in that case the sink's own implementation is what
 is called concurrently from each relay's own background task, and must be safe for that. There are
 two distinct sources handed to it:
@@ -114,7 +114,7 @@ two distinct sources handed to it:
   does not retract or otherwise affect a record already emitted for that same event through another
   path — emission is append-only.
 
-`RecordSink` belongs to `fava-event-model`. The assembly injects a direct synchronous
+`EventRecordCallback` belongs to `fava-event-model`. The assembly injects a direct synchronous
 `fava-events::Events::update` callback; no forwarding queue or relay dependency on Events exists.
 
 ## NIP-11 document
@@ -186,7 +186,7 @@ failure. `fava-transport-websocket`'s README shows the production implementation
 
 ```text
 impl Relay {
-    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, records: RecordSink) -> Relay
+    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, records: EventRecordCallback) -> Relay
     fn send(&self, event: nostr::Event) -> Send
     fn request(&self, filters: Vec<Filter>) -> Req
     fn connected(&self) -> Live<bool>
@@ -211,7 +211,7 @@ struct SendProgress { attempts: u32 }
 struct ReqProgress { state: ReqState, eose: bool }
 enum ReqState { Pending, Active, Closed(String) }
 struct RelayDocument { fields: serde_json::Value, self_key: Option<nostr::PublicKey> }
-type RecordSink = Arc<dyn Fn(fava_event_model::EventRecord) + std::marker::Send + Sync>
+type EventRecordCallback = Arc<dyn Fn(fava_event_model::EventRecord) + std::marker::Send + Sync>
 
 trait Transport: std::marker::Send + Sync + 'static {
     fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>>;
@@ -308,7 +308,7 @@ async fn main() {
     // A real sink: forward every accepted record to a channel instead of
     // discarding it, the way `fava`'s own assembly does (see Accepted events).
     let (sunk, mut arrived) = mpsc::unbounded_channel::<EventRecord>();
-    let records: fava_event_model::RecordSink = Arc::new(move |record| {
+    let records: fava_event_model::EventRecordCallback = Arc::new(move |record| {
         let _ = sunk.send(record);
     });
     let relay = Relay::new(
@@ -405,7 +405,7 @@ use tokio::sync::{mpsc, oneshot};
 async fn main() {
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
-    let records: fava_event_model::RecordSink = Arc::new(|_record: fava_event_model::EventRecord| {});
+    let records: fava_event_model::EventRecordCallback = Arc::new(|_record: fava_event_model::EventRecord| {});
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
@@ -551,7 +551,7 @@ use tokio::sync::{mpsc, oneshot};
 async fn main() {
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
-    let records: fava_event_model::RecordSink = Arc::new(|_record: fava_event_model::EventRecord| {});
+    let records: fava_event_model::EventRecordCallback = Arc::new(|_record: fava_event_model::EventRecord| {});
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,

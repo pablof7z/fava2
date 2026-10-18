@@ -1,4 +1,4 @@
-use fava_event_model::{Event, EventRecord, Names, Supporting};
+use fava_event_model::{Event, EventFacts, EventLookup, EventRecord};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
 use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind};
@@ -14,18 +14,18 @@ struct Gated {
 }
 impl StoreBackend for Gated {
     type Error = fava_event_store_sqlite::SqliteStoreError;
-    fn write(&self, records: &[EventRecord], support: &Supporting) -> Result<(), Self::Error> {
+    fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error> {
         self.entered.send(()).unwrap();
         self.release.lock().unwrap().recv().unwrap();
-        self.backend.write(records, support)?;
+        self.backend.write(records, facts)?;
         self.applied.send(()).unwrap();
         Ok(())
     }
     fn read(&self, f: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
         self.backend.read(f)
     }
-    fn read_named(&self, n: &Names) -> Result<Supporting, Self::Error> {
-        self.backend.read_named(n)
+    fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error> {
+        self.backend.read_facts(lookup)
     }
     fn count(&self) -> Result<u64, Self::Error> {
         self.backend.count()
@@ -56,13 +56,13 @@ fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
         .into();
     let record = EventRecord::new(Arc::new(event), Default::default());
     let coordinate = record.event().coordinate().unwrap();
-    let mut support = Supporting::default();
-    support
-        .newest
+    let mut facts = EventFacts::default();
+    facts
+        .latest_versions
         .insert(coordinate.clone(), Arc::clone(record.event()));
     store.persist(CacheWrite {
         records: vec![record.clone()],
-        support,
+        facts,
         ..Default::default()
     });
     started.recv().unwrap();
@@ -71,12 +71,12 @@ fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
         store.read(&[Filter::new().id(record.id())]).records,
         vec![record.clone()]
     );
-    let facts = store.support(&Names {
+    let facts = store.read_facts(&EventLookup {
         ids: BTreeSet::from([record.id()]),
-        addresses: BTreeSet::from([coordinate.clone()]),
+        coordinates: BTreeSet::from([coordinate.clone()]),
     });
     assert_eq!(facts.events[&record.id()].id, record.id());
-    assert_eq!(facts.newest[&coordinate].id, record.id());
+    assert_eq!(facts.latest_versions[&coordinate].id, record.id());
     permit.send(()).unwrap();
     done.recv().unwrap();
     assert_eq!(backend.count().unwrap(), 1);

@@ -3,9 +3,9 @@
 SQLite storage for full event records and explicitly supplied relationship facts.
 Construct `SqliteStoreBackend::open(path)` and wrap it in `fava_event_store::EventStore`.
 
-`write(records, support)` merges same-ID signatures and monotonic relay facts. Coordinate and
-deletion facts come from the supplied support; writing a historical body does not select it as the
-winner. `read` matches records without applying per-filter limits. `read_named` supplies named
+`write(records, facts)` merges same-ID signatures and monotonic relay facts. Coordinate and
+deletion facts come from the supplied facts; writing a historical body does not select it as the
+winner. `read` matches records without applying per-filter limits. `read_facts` supplies named
 bodies and relay facts, deletion facts and requested coordinate winners.
 
 Record removal preserves supplied causal facts. Physical retention belongs to this backend;

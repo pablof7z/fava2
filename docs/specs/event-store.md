@@ -726,7 +726,7 @@ select an eviction algorithm, constructor spelling or additional retention polic
 
 - A36. **Runtime-source removal (2026-10-17).** `EventCache: Send + Sync` retains `read` and
   `persist` as its complete contract. The standalone source trait and EventStore's implementation
-  of it are removed. `CacheRead`, every `Names`/`Supporting` field and backend `read`/`read_named`
+  of it are removed. `CacheRead`, every `EventLookup`/`EventFacts` field and backend `read`/`read_facts`
   remain unchanged; this removes an attachment mechanism without changing physical cache reads.
 
 - A35. **Ephemeral write eligibility (2026-10-17).** `EventStore::persist` removes signed and
@@ -828,13 +828,13 @@ select an eviction algorithm, constructor spelling or additional retention polic
 
 - A29. **Physical-backend implementation decision (2026-10-13).** `StoreBackend` is below the
   future cache/Events composition and returns its own ordinary errors. It writes and reads full
-  `EventRecord`s, reads named bodies and `Supporting` facts, and physically counts, contains and
+  `EventRecord`s, reads named bodies and `EventFacts` facts, and physically counts, contains and
   removes current records. SQLite retains deletion events and the coordinate fact last directed by
   Events when their current record rows are retired; it makes no visibility, replacement, deletion,
   validation or trust decision of its own.
 - A30. **Runtime integration implementation decision (2026-10-14).** The optional concrete
   `EventStore<B>` owns one physical backend and implements `EventCache`: a failed physical `read` or
-  `read_named` contributes an empty complete cache read and increments only its own `EventStoreStatus` failure
+  `read_facts` contributes an empty complete cache read and increments only its own `EventStoreStatus` failure
   count. It queues Events-selected full records and retired ids in order; a failed write skips that
   command's retirements. The runtime does not forward `count`, expose a physical error through an
   event read, or decide replacement, deletion, visibility or trust. Ephemeral write eligibility
@@ -865,10 +865,10 @@ select an eviction algorithm, constructor spelling or additional retention polic
 ## Design
 
 `StoreBackend` has
-`write`, `read`, `read_named`, `count`, `contains` and `remove`; each adapter returns its own
+`write`, `read`, `read_facts`, `count`, `contains` and `remove`; each adapter returns its own
 ordinary physical error. Writes receive bodies and explicit supporting facts separately, so an
 older body's persistence cannot demote a coordinate winner. `read` returns candidate records,
-and `read_named` returns named bodies and relay facts plus retained deletion and Events-directed
+and `read_facts` returns named bodies and relay facts plus retained deletion and Events-directed
 coordinate facts. Physical storage makes no reader-selection decision.
 
 The app supplies one event cache. Cache reads return matching known records and their supporting
@@ -888,9 +888,15 @@ associated facts; eviction does not create a second historical store. No adapter
 keep an old version forever merely because an existing observation still holds it.
 
 SQLite serializes the existing `EventRecord` and `Event` values directly. Candidate removal deletes
-only the record row; deletion and coordinate facts remain available to `read_named`. This preserves
+only the record row; deletion and coordinate facts remain available to `read_facts`. This preserves
 support when Events retires a body without creating a second Nostr usefulness or replacement
 reducer in the adapter.
+
+Following an independent naming-authority review of the public event-model/event-store surface,
+`Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
+`EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
+`merge_facts`, with `Names.addresses` as `EventLookup.coordinates`, `Supporting.newest` as
+`EventFacts.latest_versions`, and `Event::signed` as `Event::to_signed_event`.
 
 ## Superseded cache-store design (historical)
 

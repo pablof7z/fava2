@@ -62,8 +62,8 @@ pub type Seed = Arc<dyn Fn(&[nostr::Filter]) -> fava_event_store::CacheRead + Se
 
 impl Observations { // Clone, Default
     fn new() -> Self
-    /// A weak-referencing ChangeSink: Events does not keep this registry alive.
-    fn receiver(&self) -> fava_event_model::ChangeSink
+    /// A weak-referencing EventChangeCallback: Events does not keep this registry alive.
+    fn receiver(&self) -> fava_event_model::EventChangeCallback
     fn observe(
         &self,
         request: impl Into<Request>,
@@ -93,7 +93,7 @@ impl Observation {
 impl Drop for Observation // calls close()
 ```
 
-`receiver()` returns the `ChangeSink` the host wires straight into `Events::new`. It closes over a
+`receiver()` returns the `EventChangeCallback` the host wires straight into `Events::new`. It closes over a
 weak reference to the shared registry: if every `Observations` clone has been dropped, a change
 arriving afterward silently does nothing instead of erroring or panicking — there is nothing left
 to update.
@@ -111,9 +111,9 @@ with no observed timestamp still counts) in that set. It is meant to carry
 ## Selection: supersession, deletion, expiry, limits
 
 `select` is the one place every read (`observe`'s initial seed, its every later refresh, `query`
-and `count`) decides what is actually returned, from a seed's records and its `Supporting` facts
+and `count`) decides what is actually returned, from a seed's records and its `EventFacts` facts
 plus any locally re-derived ones (a deletion or coordinate-replaceable event that shows up as a
-candidate body contributes its own deletion/`newest` fact too, even if the seed's own `Supporting`
+candidate body contributes its own deletion/`latest_versions` fact too, even if the seed's own `EventFacts`
 missed it):
 
 - Records with the same id are merged (`fava_event_model::merge_record`) rather than duplicated.
@@ -123,7 +123,7 @@ missed it):
   filter whose `ids` names that exact event id: an exact-id view is the one case where an older
   body survives being superseded (not deletion or expiry — see the worked example in
   `docs/specs/observations.md`). "Superseded" here means either named in the triggering change's
-  own `superseded` set or currently dominated by `Supporting.newest`'s coordinate winner.
+  own `superseded` set or currently dominated by `EventFacts.latest_versions`'s coordinate winner.
 - Surviving records are sorted newest-`created_at`-first, lowest-id-first on a tie (the same order
   `supersedes` uses to pick a winner), then each filter independently takes up to its own `limit`
   from that order and the results are unioned — so two filters in one request can each keep their
@@ -143,7 +143,7 @@ candidates directly, with no cache read beyond the one re-seed already performed
 are dropped from the candidate set outright, and a removed id is pruned from the shared holder
 index.
 
-`Observations::update` (driven by the `ChangeSink` from `receiver()`) does not reselect every live
+`Observations::update` (driven by the `EventChangeCallback` from `receiver()`) does not reselect every live
 view on every change: it refreshes only views that already hold the incoming record's own id
 (regardless of whether their filters would currently match it), views already holding an id the
 change superseded or removed, views whose live filters match the incoming record, and views

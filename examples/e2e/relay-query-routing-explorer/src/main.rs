@@ -666,7 +666,7 @@ mod tests {
 
     use e2e_support::MemoryPublicationStore;
     use fava::Fava;
-    use fava_event_model::{Event, Names, Supporting};
+    use fava_event_model::{Event, EventFacts, EventLookup};
     use fava_event_store::{EventCache, EventStore, StoreBackend};
     use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl};
@@ -683,8 +683,8 @@ mod tests {
     impl StoreBackend for SignalingSqlite {
         type Error = SqliteStoreError;
 
-        fn write(&self, records: &[EventRecord], support: &Supporting) -> Result<(), Self::Error> {
-            self.inner.write(records, support)?;
+        fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error> {
+            self.inner.write(records, facts)?;
             self.writes.send_modify(|writes| *writes += 1);
             Ok(())
         }
@@ -693,8 +693,8 @@ mod tests {
             self.inner.read(filters)
         }
 
-        fn read_named(&self, names: &Names) -> Result<Supporting, Self::Error> {
-            self.inner.read_named(names)
+        fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error> {
+            self.inner.read_facts(lookup)
         }
 
         fn count(&self) -> Result<u64, Self::Error> {

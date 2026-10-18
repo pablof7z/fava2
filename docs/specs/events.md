@@ -922,7 +922,13 @@ and reading stored matches never prevents requested relay work.
   full event, relay and optional observation time: no time denotes intended publication and a time
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
-- `Names` and `Supporting` identify bodies and coordinates and carry their causal facts.
+- `EventLookup` and `EventFacts` identify bodies and coordinates and carry their causal facts.
+
+Following an independent naming-authority review of the public event-model/event-store surface,
+`Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
+`EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
+`merge_facts`, with `Names.addresses` as `EventLookup.coordinates`, `Supporting.newest` as
+`EventFacts.latest_versions`, and `Event::signed` as `Event::to_signed_event`.
 
 ### Observation boundary
 
