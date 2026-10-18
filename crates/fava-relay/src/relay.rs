@@ -13,45 +13,86 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::{InboundFrame, OutboundFrame, Transport, TransportSession};
 
+/// The relay's own answer to one published event, carried in its `OK`
+/// frame.
+///
+/// See [`Relay::new`]'s example, which awaits a [`Send`] to this value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sent {
-    Accepted { message: String },
-    Refused { message: String },
+    /// The relay stored the event.
+    Accepted {
+        /// The relay's human-readable reason, if it sent one.
+        message: String,
+    },
+    /// The relay rejected the event.
+    Refused {
+        /// The relay's human-readable reason, if it sent one.
+        message: String,
+    },
 }
 
 /// A relay's NIP-11 document, retaining its original JSON fields.
+///
+/// See [`Relay::nip11`]'s example, which reads one from a local HTTP
+/// fixture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelayDocument {
+    /// The document exactly as the relay served it.
     pub fields: JsonValue,
+    /// The relay's own `self` field, parsed as a `PublicKey` when present
+    /// and valid.
     pub self_key: Option<PublicKey>,
 }
 
 type DocumentState = Option<Result<RelayDocument, String>>;
 
-/// Actual connection attempts made while this send is retained.
+/// Actual connection attempts made while a [`Send`] is retained.
+///
+/// A second `Send` for the same event, made after the first one already
+/// wrote it, starts its own count at zero. See [`Relay::new`]'s example,
+/// which reads `attempts` right after the event is first written, and
+/// [`Send::release`]'s example, which reads it again across a reconnect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendProgress {
+    /// How many connections this `Send` has been written on.
     pub attempts: u32,
 }
 
 /// A relay REQ's current wire progress. EOSE is progress only: holding a REQ
 /// continues to ask for later matching events.
+///
+/// See [`Relay::request`]'s example, which reads one through [`Req::progress`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReqProgress {
+    /// Whether this subscription is currently on the relay connection.
     pub state: ReqState,
+    /// Whether the relay's `EOSE` has arrived for this subscription. This
+    /// resets to `false` on every reconnect; holding the `Req` after `EOSE`
+    /// keeps asking for later matching events.
     pub eose: bool,
 }
 
 /// Whether a retained REQ is currently on the relay connection.
+///
+/// `Closed` is per-connection, not terminal: a reconnect resets every
+/// still-retained subscription back to `Pending` and rewrites its `REQ`,
+/// `Closed` included. See [`Relay::request`]'s example, which observes
+/// `Pending` and `Active`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ReqState {
+    /// Not yet written on the current connection.
     #[default]
     Pending,
+    /// Written on the current connection.
     Active,
+    /// The relay closed this subscription with a `CLOSED` message, carried
+    /// here.
     Closed(String),
 }
 
-/// One retained relay demand. Dropping it sends CLOSE when the relay is connected.
+/// One retained relay demand for a REQ subscription, from [`Relay::request`].
+/// Dropping it sends CLOSE when the relay is connected and this was the
+/// subscription's last holder.
 pub struct Req {
     demand: u64,
     inner: Arc<Inner>,
@@ -59,10 +100,17 @@ pub struct Req {
 }
 
 impl Req {
+    /// This REQ's current wire progress. See [`Relay::request`]'s example,
+    /// which reads this across EOSE and a refilter.
     pub fn progress(&self) -> Live<ReqProgress> {
         self.progress.live()
     }
 
+    /// Moves this demand to a (possibly new, possibly another existing)
+    /// subscription with `filters`, regardless of the current state. The
+    /// only no-op is calling this with filters that already equal what this
+    /// `Req` currently has. See [`Relay::request`]'s example, which
+    /// refilters one shared subscription without closing a sibling `Req`.
     pub fn filters(&self, filters: Vec<Filter>) {
         move_demand(&self.inner, self.demand, self.progress.clone(), filters);
         self.inner.wake.notify.notify_one();
@@ -76,6 +124,14 @@ impl Drop for Req {
     }
 }
 
+/// A retained request to publish one event, from [`Relay::send`]. Implements
+/// `Future<Output = Option<Sent>>`, resolving only on the relay's own `OK`
+/// for this event id. While retained it is written again on every new
+/// connection, indefinitely, until that `OK` arrives. Dropping it, or
+/// calling [`release`](Send::release), stops the retries.
+///
+/// See [`Relay::new`]'s example, which sends an event through a real sink
+/// and awaits this value.
 pub struct Send {
     answer: Option<oneshot::Receiver<Sent>>,
     progress: Value<SendProgress>,
@@ -85,12 +141,96 @@ pub struct Send {
 }
 
 impl Send {
+    /// Actual connection attempts made while this `Send` is retained. See
+    /// [`Relay::new`]'s example, which reads this right after the event is
+    /// first written.
     pub fn progress(&self) -> Live<SendProgress> {
         self.progress.live()
     }
 
     /// Stops reconnecting and rewriting this event, while retaining an answer
     /// that may already arrive on the current connection.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// use std::sync::Arc;
+    /// use fava_relay::{BoxFuture, Relay, Sent, Transport, TransportError, TransportSession, TransportWriter};
+    /// use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, RelayUrl};
+    /// use tokio::sync::{mpsc, oneshot};
+    ///
+    /// # #[derive(Clone)]
+    /// struct TestTransport {
+    ///     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    /// }
+    /// struct RecordingWriter(mpsc::UnboundedSender<fava_relay::OutboundFrame>);
+    /// impl TransportWriter for RecordingWriter {
+    ///     fn write(&self, frame: fava_relay::OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+    ///         let sent = self.0.send(frame);
+    ///         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
+    ///     }
+    /// }
+    /// impl Transport for TestTransport {
+    ///     fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+    ///         let connects = self.connects.clone();
+    ///         Box::pin(async move {
+    ///             let (session, received) = oneshot::channel();
+    ///             connects.send(session).map_err(|_| TransportError::new("transport stopped"))?;
+    ///             received.await.map_err(|_| TransportError::new("connection refused"))
+    ///         })
+    ///     }
+    ///     fn document(&self, _relay: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+    ///         Box::pin(async { Ok(None) })
+    ///     }
+    /// }
+    ///
+    /// let (connects, mut connection_requests) = mpsc::unbounded_channel();
+    /// let relay = Relay::new(
+    ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
+    ///     Arc::new(TestTransport { connects }),
+    ///     Arc::new(|_record: fava_event_model::EventRecord| {}),
+    /// );
+    ///
+    /// // This `Req` is the *other* demand that keeps the connection open
+    /// // long enough, after release below, for the in-flight answer to arrive.
+    /// let _kept_open = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+    ///
+    /// let event = EventBuilder::new(Kind::TextNote, "progress across a reconnect")
+    ///     .finalize(&Keys::generate())
+    ///     .unwrap();
+    /// let send = relay.send(event.clone());
+    ///
+    /// let first = connection_requests.recv().await.unwrap();
+    /// let (writes, mut written) = mpsc::unbounded_channel();
+    /// let (incoming_tx, incoming_rx) = mpsc::channel(8);
+    /// assert!(first.send(TransportSession { writer: Arc::new(RecordingWriter(writes)), incoming: incoming_rx }).is_ok());
+    /// assert!(matches!(written.recv().await, Some(fava_relay::OutboundFrame::Event(written)) if written.id == event.id));
+    /// assert_eq!(send.progress().snapshot().attempts, 1);
+    ///
+    /// // Ending this connection leaves the `Req`'s demand in place, so the
+    /// // relay reconnects and rewrites the still unanswered event.
+    /// drop(incoming_tx);
+    /// let second = connection_requests.recv().await.unwrap();
+    /// let (writes, mut written) = mpsc::unbounded_channel();
+    /// let (incoming_tx, incoming_rx) = mpsc::channel(8);
+    /// assert!(second.send(TransportSession { writer: Arc::new(RecordingWriter(writes)), incoming: incoming_rx }).is_ok());
+    /// assert!(matches!(written.recv().await, Some(fava_relay::OutboundFrame::Event(written)) if written.id == event.id));
+    /// assert_eq!(send.progress().snapshot().attempts, 2);
+    ///
+    /// // Releasing stops further rewrites of this handle's demand, but
+    /// // `_kept_open` keeps this connection alive, so the in-flight answer
+    /// // still arrives.
+    /// let reply = send.release();
+    /// incoming_tx.send(Ok(fava_relay::InboundFrame::Ok {
+    ///     event_id: event.id,
+    ///     accepted: true,
+    ///     message: Some("stored".into()),
+    /// })).await.unwrap();
+    /// assert_eq!(reply.await, Some(Sent::Accepted { message: "stored".into() }));
+    /// # }
+    /// ```
     pub fn release(mut self) -> SendReply {
         release_send(&self.inner, self.event_id, self.demand);
         SendReply {
@@ -102,6 +242,11 @@ impl Send {
     }
 }
 
+/// A released [`Send`]'s still-pending answer: `Future<Output = Option<Sent>>`.
+/// Unlike `Send`, it keeps none of the relay's shared state alive on its
+/// own. It resolves to `None` if the connection the event was last written
+/// on ends before an `OK` arrives. See [`Send::release`]'s example, which
+/// awaits one.
 pub struct SendReply {
     answer: oneshot::Receiver<Sent>,
 }
@@ -229,11 +374,110 @@ impl Drop for Inner {
     }
 }
 
-/// One shared reconnecting relay runtime.
+/// One shared reconnecting relay runtime: a connection that opens once
+/// anything creates demand (a retained [`Req`] or [`Send`]) and closes once
+/// nothing holds any. `Relay` is a cheap `Clone` `Arc` handle over this
+/// shared state: cloning it does not add or remove demand, it is another
+/// handle to the same connection, the same pending sends and the same REQs.
+///
+/// See [`Relay::new`]'s example, which constructs one.
 #[derive(Clone)]
 pub struct Relay(Arc<Inner>);
 
 impl Relay {
+    /// Creates a relay runtime for `relay`, talking over `transport`, and
+    /// calling `records` for every event it accepts. Must be called from
+    /// inside a Tokio runtime: it spawns one background task that drives
+    /// the relay for as long as any strong handle to its shared state
+    /// exists (a `Relay` clone, a retained `Req`, or an unreleased `Send`),
+    /// and ends on its own once the last one drops.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// use std::sync::Arc;
+    /// use fava_relay::{BoxFuture, Relay, Sent, Transport, TransportError, TransportSession, TransportWriter};
+    /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
+    /// use tokio::sync::{mpsc, oneshot};
+    ///
+    /// // A minimal in-process stand-in for a real network connection.
+    /// #[derive(Clone)]
+    /// struct TestTransport {
+    ///     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    /// }
+    /// struct RecordingWriter(mpsc::UnboundedSender<fava_relay::OutboundFrame>);
+    /// impl TransportWriter for RecordingWriter {
+    ///     fn write(&self, frame: fava_relay::OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+    ///         let sent = self.0.send(frame);
+    ///         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
+    ///     }
+    /// }
+    /// impl Transport for TestTransport {
+    ///     fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+    ///         let connects = self.connects.clone();
+    ///         Box::pin(async move {
+    ///             let (session, received) = oneshot::channel();
+    ///             connects.send(session).map_err(|_| TransportError::new("transport stopped"))?;
+    ///             received.await.map_err(|_| TransportError::new("connection refused"))
+    ///         })
+    ///     }
+    ///     fn document(&self, _relay: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+    ///         Box::pin(async { Ok(None) })
+    ///     }
+    /// }
+    ///
+    /// let (connects, mut connection_requests) = mpsc::unbounded_channel();
+    ///
+    /// // A real sink: forward every accepted record instead of discarding it,
+    /// // the way `fava`'s own assembly does.
+    /// let (sunk, mut arrived) = mpsc::unbounded_channel::<fava_event_model::EventRecord>();
+    /// let records: fava_event_model::EventRecordCallback = Arc::new(move |record| {
+    ///     let _ = sunk.send(record);
+    /// });
+    /// let relay = Relay::new(
+    ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
+    ///     Arc::new(TestTransport { connects }),
+    ///     records,
+    /// );
+    /// let mut connected = relay.connected();
+    /// assert!(!*connected.snapshot());
+    ///
+    /// let event = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate()).unwrap();
+    /// let send = relay.send(event);
+    ///
+    /// // Answer the connection the relay opened because `send` gave it demand.
+    /// let accept = connection_requests.recv().await.unwrap();
+    /// let (writes, mut written) = mpsc::unbounded_channel();
+    /// let (incoming_tx, incoming_rx) = mpsc::channel(8);
+    /// assert!(accept.send(TransportSession { writer: Arc::new(RecordingWriter(writes)), incoming: incoming_rx }).is_ok());
+    ///
+    /// let sent_id = match written.recv().await.unwrap() {
+    ///     fava_relay::OutboundFrame::Event(written) => written.id,
+    ///     other => panic!("expected EVENT, got {other:?}"),
+    /// };
+    /// connected.changed().await.unwrap();
+    /// assert!(*connected.snapshot());
+    /// assert_eq!(send.progress().snapshot().attempts, 1);
+    ///
+    /// // The transport decodes the relay's answer and hands it to `incoming`;
+    /// // here the test plays the relay's part directly.
+    /// incoming_tx.send(Ok(fava_relay::InboundFrame::Ok {
+    ///     event_id: sent_id,
+    ///     accepted: true,
+    ///     message: Some("stored".into()),
+    /// })).await.unwrap();
+    ///
+    /// assert_eq!(send.await, Some(Sent::Accepted { message: "stored".into() }));
+    /// // An accepted `OK` re-emits the caller's own event to the sink.
+    /// assert_eq!(arrived.recv().await.unwrap().id(), sent_id);
+    ///
+    /// // Nothing retains any demand anymore, so the relay disconnects on its own.
+    /// connected.changed().await.unwrap();
+    /// assert!(!*connected.snapshot());
+    /// # }
+    /// ```
     pub fn new(
         relay: RelayUrl,
         transport: Arc<dyn Transport>,
@@ -260,6 +504,13 @@ impl Relay {
         relay
     }
 
+    /// Retains a request to publish `event` (already signed). Returns a
+    /// [`Send`] at once; two `send()` calls for the same event share one
+    /// tracked entry and one wire write, but each caller's own `Send` keeps
+    /// an independent [`SendProgress`]. See [`Relay::new`]'s example, which
+    /// sends an event through a real sink and awaits the answer, and
+    /// [`Send::release`]'s example, which releases one while another demand
+    /// keeps the connection reachable.
     pub fn send(&self, event: NostrEvent) -> Send {
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
@@ -299,8 +550,106 @@ impl Relay {
         }
     }
 
-    /// Retains one ordinary Nostr REQ. Events remain ordinary full records on
-    /// the relay's record channel; EOSE never completes this demand.
+    /// Retains one ordinary Nostr REQ for `filters`. Events remain ordinary
+    /// full records on the relay's record channel; EOSE never completes
+    /// this demand. Retained REQs are keyed by their exact filter list: two
+    /// `Req`s created with equal filters share one wire subscription; a
+    /// `Req` that joins an existing subscription has its [`Req::progress`]
+    /// brought up to that subscription's current facts immediately.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// use std::sync::Arc;
+    /// use fava_relay::{BoxFuture, OutboundFrame, Relay, ReqState, Transport, TransportError, TransportSession, TransportWriter};
+    /// use nostr::prelude::{Filter, Kind, RelayUrl};
+    /// use tokio::sync::{mpsc, oneshot};
+    ///
+    /// #[derive(Clone)]
+    /// struct TestTransport {
+    ///     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+    /// }
+    /// struct RecordingWriter(mpsc::UnboundedSender<OutboundFrame>);
+    /// impl TransportWriter for RecordingWriter {
+    ///     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+    ///         let sent = self.0.send(frame);
+    ///         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
+    ///     }
+    /// }
+    /// impl Transport for TestTransport {
+    ///     fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+    ///         let connects = self.connects.clone();
+    ///         Box::pin(async move {
+    ///             let (session, received) = oneshot::channel();
+    ///             connects.send(session).map_err(|_| TransportError::new("transport stopped"))?;
+    ///             received.await.map_err(|_| TransportError::new("connection refused"))
+    ///         })
+    ///     }
+    ///     fn document(&self, _relay: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+    ///         Box::pin(async { Ok(None) })
+    ///     }
+    /// }
+    ///
+    /// let (connects, mut connection_requests) = mpsc::unbounded_channel();
+    /// let relay = Relay::new(
+    ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
+    ///     Arc::new(TestTransport { connects }),
+    ///     Arc::new(|_record: fava_event_model::EventRecord| {}),
+    /// );
+    ///
+    /// let notes = vec![Filter::new().kind(Kind::TextNote)];
+    /// let first = relay.request(notes.clone());
+    /// assert_eq!(first.progress().snapshot().state, ReqState::Pending);
+    ///
+    /// let accept = connection_requests.recv().await.unwrap();
+    /// let (writes, mut written) = mpsc::unbounded_channel();
+    /// let (incoming_tx, incoming_rx) = mpsc::channel(8);
+    /// assert!(accept.send(TransportSession { writer: Arc::new(RecordingWriter(writes)), incoming: incoming_rx }).is_ok());
+    /// let subscription_id = match written.recv().await.unwrap() {
+    ///     OutboundFrame::Req { subscription_id, .. } => subscription_id,
+    ///     other => panic!("expected REQ, got {other:?}"),
+    /// };
+    /// assert_eq!(first.progress().snapshot().state, ReqState::Active);
+    ///
+    /// // A second `Req` with the *same* filters joins the subscription
+    /// // already on the wire: no new REQ is written for it.
+    /// let second = relay.request(notes.clone());
+    /// assert_eq!(second.progress().snapshot().state, ReqState::Active);
+    ///
+    /// incoming_tx.send(Ok(fava_relay::InboundFrame::Eose { subscription_id: subscription_id.clone() })).await.unwrap();
+    /// let mut first_progress = first.progress();
+    /// while !first_progress.snapshot().eose {
+    ///     first_progress.changed().await.unwrap();
+    /// }
+    ///
+    /// // Refiltering `first` moves its demand to a new subscription;
+    /// // `second` alone still holds the old one, so it is not closed by this.
+    /// first.filters(vec![Filter::new().kind(Kind::Metadata)]);
+    /// let new_subscription_id = match written.recv().await.unwrap() {
+    ///     OutboundFrame::Req { subscription_id, filters } => {
+    ///         assert_eq!(filters, vec![Filter::new().kind(Kind::Metadata)]);
+    ///         subscription_id
+    ///     }
+    ///     other => panic!("expected REQ, got {other:?}"),
+    /// };
+    /// assert_ne!(new_subscription_id, subscription_id);
+    ///
+    /// // `second` was the old subscription's last holder: dropping it closes that one.
+    /// drop(second);
+    /// assert!(matches!(
+    ///     written.recv().await,
+    ///     Some(OutboundFrame::Close { subscription_id: closed }) if closed == subscription_id
+    /// ));
+    /// // `first` was the refiltered subscription's only holder: dropping it closes that one.
+    /// drop(first);
+    /// assert!(matches!(
+    ///     written.recv().await,
+    ///     Some(OutboundFrame::Close { subscription_id: closed }) if closed == new_subscription_id
+    /// ));
+    /// # }
+    /// ```
     pub fn request(&self, filters: Vec<Filter>) -> Req {
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
         let progress = Value::new(ReqProgress::default());
@@ -315,13 +664,88 @@ impl Relay {
 
     /// Whether an actual transport session is open: true from the moment one
     /// is acquired until it ends, whether through a failed initial write, no
-    /// work, or a read failure. Observing it opens no connection.
+    /// work, or a read failure. Observing it opens no connection. See
+    /// [`Relay::new`]'s example, which reads this both before any demand
+    /// exists and after the relay disconnects on its own.
     pub fn connected(&self) -> Live<bool> {
         self.0.connected.live()
     }
 
     /// The NIP-11 document, fetched once on first observation and again when
-    /// a later connection opens. Observing it does not open a connection.
+    /// a later connection opens. Observing it does not open a connection,
+    /// but calling this for the first time is itself a side effect: it
+    /// always starts one HTTP fetch right away, even though it never opens
+    /// a WebSocket.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// use std::sync::Arc;
+    /// use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
+    /// use nostr::prelude::{Keys, RelayUrl};
+    /// use serde_json::Value as JsonValue;
+    /// use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    /// use tokio::net::{TcpListener, TcpStream};
+    ///
+    /// /// Never asked to open a WebSocket in this example; only `document` is used.
+    /// #[derive(Clone)]
+    /// struct FixtureTransport {
+    ///     document_addr: std::net::SocketAddr,
+    /// }
+    ///
+    /// impl Transport for FixtureTransport {
+    ///     fn connect(&self, _relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+    ///         Box::pin(async { Err(TransportError::new("fixture never opens a connection")) })
+    ///     }
+    ///
+    ///     fn document(&self, _relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, TransportError>> {
+    ///         let addr = self.document_addr;
+    ///         Box::pin(async move {
+    ///             let mut stream = TcpStream::connect(addr).await.map_err(|error| TransportError::new(error.to_string()))?;
+    ///             stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.map_err(|error| TransportError::new(error.to_string()))?;
+    ///             let mut response = Vec::new();
+    ///             stream.read_to_end(&mut response).await.map_err(|error| TransportError::new(error.to_string()))?;
+    ///             let text = String::from_utf8_lossy(&response);
+    ///             let body = text.split("\r\n\r\n").nth(1).unwrap_or_default();
+    ///             serde_json::from_str(body).map(Some).map_err(|error| TransportError::new(error.to_string()))
+    ///         })
+    ///     }
+    /// }
+    ///
+    /// let self_key = Keys::generate().public_key();
+    /// let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    /// let address = listener.local_addr().unwrap();
+    /// let body = serde_json::json!({ "name": "fixture relay", "self": self_key.to_hex() }).to_string();
+    /// let server = tokio::spawn(async move {
+    ///     let (mut stream, _) = listener.accept().await.unwrap();
+    ///     let mut request = [0_u8; 1024];
+    ///     let _ = stream.read(&mut request).await.unwrap();
+    ///     let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+    ///     stream.write_all(response.as_bytes()).await.unwrap();
+    /// });
+    ///
+    /// let relay = Relay::new(
+    ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
+    ///     Arc::new(FixtureTransport { document_addr: address }),
+    ///     Arc::new(|_record: fava_event_model::EventRecord| {}),
+    /// );
+    ///
+    /// let mut document = relay.nip11();
+    /// while document.snapshot().is_none() {
+    ///     document.changed().await.unwrap();
+    /// }
+    /// match document.snapshot().as_ref() {
+    ///     Some(Ok(document)) => {
+    ///         assert_eq!(document.fields["name"], "fixture relay");
+    ///         assert_eq!(document.self_key, Some(self_key));
+    ///     }
+    ///     other => panic!("expected a fetched document, got {other:?}"),
+    /// }
+    /// server.await.unwrap();
+    /// # }
+    /// ```
     pub fn nip11(&self) -> Live<DocumentState> {
         if !self.0.document_requested.swap(true, Ordering::AcqRel) {
             fetch_document(Arc::clone(&self.0));
