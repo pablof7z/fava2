@@ -17,7 +17,13 @@ use nostr::prelude::{PublicKey, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-/// Stable identity allocated for one publication intent.
+/// Stable identity allocated once, at [`Publications::publish`], for one publication intent.
+///
+/// Built from the current wall-clock time in nanoseconds and an in-process counter, so it is
+/// unique within one process but not a guaranteed chronological order: if the wall clock ever
+/// moves backward, a later-created id can sort before an earlier one. `BTreeMap<PublicationId, _>`
+/// iterates in this ordering, not in creation order. Its `Display` renders as 32 lowercase hex
+/// characters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PublicationId(u128);
 
@@ -41,26 +47,61 @@ impl fmt::Display for PublicationId {
     }
 }
 
-/// A relay's first answer for one publication intent.
+/// One relay's first answer to a publication attempt.
+///
+/// [`Publications::answer`] records only the *first* answer it sees for a given relay; a later
+/// call for a relay that already has an answer leaves this value unchanged (see that method's
+/// docs for what it still does on the durable record).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RelayAnswer {
-    Accepted { message: String, at: Timestamp },
-    Refused { message: String },
+    /// The relay stored the event. `at` becomes that relay's observed timestamp in the
+    /// publication's retained [`fava_event_model::EventRecord`].
+    Accepted {
+        /// The relay's own human-readable response text.
+        message: String,
+        /// When the relay reported acceptance.
+        at: Timestamp,
+    },
+    /// The relay declined the event. The relay's entry in the retained record stays "intended
+    /// only" (no observed timestamp is set).
+    Refused {
+        /// The relay's own human-readable response text.
+        message: String,
+    },
 }
 
 /// All durable facts of one independently resumable publication intent.
+///
+/// A store's `save`/`load` round-trips this whole value (it derives `Serialize`/`Deserialize`);
+/// nothing about a publication is persisted partially. Returned by [`Publications::publication`]
+/// as a snapshot, and passed to [`PublicationStore::save`] on every durable change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PublicationRecord {
+    /// This publication's stable identity, allocated once at [`Publications::publish`].
     pub id: PublicationId,
+    /// The event itself plus each known relay's intended/observed timestamp (see
+    /// [`fava_event_model::EventRecord`]). Unsigned until a signer signs it during delivery.
     pub record: EventRecord,
+    /// The resolved scope this event was published with; fixes which relays apply and whether
+    /// routing is used (see [`fava_scope::ResolvedScope`]).
     pub scope: ResolvedScope,
+    /// Every relay this publication is meant to reach, including relays discovered later by
+    /// routing. Never shrinks on its own.
     pub targets: BTreeSet<RelayUrl>,
+    /// Each relay's first recorded answer, keyed by relay URL (see [`RelayAnswer`]). A relay can
+    /// appear here even if it was never added to `targets`.
     pub answers: BTreeMap<RelayUrl, RelayAnswer>,
+    /// Whether the router-discovered target set can still grow. `true` immediately when the
+    /// scope names an exclusive relay set (routing never runs); otherwise flips to `true` once
+    /// routing reports it has no more relays to add.
     pub routing_finished: bool,
+    /// Whether the app ended this publication's delivery via [`Publications::stop`]. The durable
+    /// record and any already-recorded answers are kept regardless.
     pub stopped: bool,
 }
 
 impl PublicationRecord {
+    /// Every target relay with no recorded answer yet: `targets` minus the keys of `answers`.
     pub fn unanswered_relays(&self) -> impl Iterator<Item = &RelayUrl> {
         self.targets
             .iter()
@@ -73,6 +114,8 @@ impl PublicationRecord {
 pub struct StoreFailure(String);
 
 impl StoreFailure {
+    /// Wraps a store-provided failure message for return from [`PublicationStore::load`] or
+    /// [`PublicationStore::save`].
     pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
@@ -87,8 +130,25 @@ impl fmt::Display for StoreFailure {
 impl std::error::Error for StoreFailure {}
 
 /// Per-intent persistence. The adapter owns its format and retention.
+///
+/// `fava-publications-store-json`'s `JsonPublicationStore` is the real, durable implementation
+/// (one JSON file per publication, keyed by [`PublicationId`]); the crate README's "Using it"
+/// examples use a minimal in-memory stand-in to show exactly when these methods are called.
 pub trait PublicationStore: Send + Sync + 'static {
+    /// Reads every durably stored record once, at [`Publications::open`] or
+    /// [`Publications::open_with_delivery`], to seed the in-memory ledger. The order of the
+    /// returned `Vec` doesn't matter. Returning `Err` aborts construction entirely: no
+    /// `Publications` value is produced, so there is nothing yet to call `publish`/`answer`/
+    /// `stop`/`publication` on.
     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure>;
+
+    /// Replaces whatever is stored for `publication.id` with its complete current record — there
+    /// is no partial update and no delete. Called every time anything about a publication changes
+    /// durably: the first call comes from `publish`, before anything is held in memory; later
+    /// calls (from `answer`, `stop`, or delivery's signing/routing progress) run while a shared
+    /// records lock is held, so a slow or blocking implementation delays every other call on that
+    /// `Publications` value for its duration. See the crate README's "The store contract" section
+    /// for exactly which failures reach a caller and which are silently absorbed.
     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure>;
 }
 
@@ -119,10 +179,18 @@ impl Delivery {
     }
 }
 
-/// A publication could not be admitted.
+/// A publication could not be admitted by [`Publications::publish`].
 #[derive(Debug)]
 pub enum PublishError {
+    /// The resolved scope has nowhere to deliver to: relay work is turned off entirely
+    /// (`ResolvedScope::relays()` is `false`), or there is neither an exclusive relay set nor a
+    /// router in play (`work_relays()` is empty and `uses_routers()` is `false`). Checked before
+    /// the store is touched at all, so this never calls `save` and leaves nothing to retry.
     NoDeliveryPath,
+    /// The first `save` of the new record failed. `Publications` retains no in-memory entry for
+    /// the attempt, pushes nothing through the `EventRecordCallback`, and starts no delivery
+    /// task — but this does not mean the backend has no trace of it at all; whether a failed
+    /// `save` left a partial write on disk is the store's own write-atomicity contract.
     Store(StoreFailure),
 }
 
@@ -138,6 +206,13 @@ impl fmt::Display for PublishError {
 impl std::error::Error for PublishError {}
 
 /// Owns independent durable publication intents and supplies their retained records.
+///
+/// An app hands it one event and a resolved scope through [`publish`](Self::publish); it retains
+/// everything about delivering that one event — its targets, each relay's answer, whether
+/// routing finished, whether the app stopped it — across restarts, mirroring every durable change
+/// to an app-supplied [`PublicationStore`]. `Publications` is a cheap `Clone` handle onto that
+/// shared state: all clones see the same records and the same in-flight delivery tasks. See the
+/// crate README for the full state model and the store's exact save/load contract.
 #[derive(Clone)]
 pub struct Publications {
     store: Arc<dyn PublicationStore>,
@@ -148,6 +223,80 @@ pub struct Publications {
 }
 
 impl Publications {
+    /// Opens stored intents without any delivery assembly: nothing about accounts, routing or
+    /// relays is involved, so the caller decides how to reach each relay itself and reports back
+    /// through [`answer`](Self::answer)/[`stop`](Self::stop). Spawns no delivery task for any
+    /// restored record — unlike [`open_with_delivery`](Self::open_with_delivery), this is a
+    /// separate constructor, not a layer underneath it. Needs no Tokio runtime.
+    ///
+    /// Calls `store.load()` once to seed the in-memory ledger; a load failure aborts construction
+    /// and no `Publications` value is produced.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeSet;
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// use fava_event_model::{Event, EventRecord};
+    /// use fava_publications::{
+    ///     PublicationRecord, PublicationStore, Publications, RelayAnswer, StoreFailure,
+    /// };
+    /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
+    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    ///
+    /// #[derive(Clone, Default)]
+    /// struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
+    ///
+    /// impl PublicationStore for MemoryStore {
+    ///     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+    ///         Ok(self.0.lock().unwrap().clone())
+    ///     }
+    ///     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+    ///         let mut records = self.0.lock().unwrap();
+    ///         records.retain(|record| record.id != publication.id);
+    ///         records.push(publication.clone());
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// let publications = Publications::open(MemoryStore::default(), Arc::new(|_record| {})).unwrap();
+    ///
+    /// let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    /// let event: Event = EventBuilder::new(Kind::Metadata, "profile")
+    ///     .finalize(&Keys::generate())
+    ///     .unwrap()
+    ///     .into();
+    /// let record = EventRecord::new(Arc::new(event), Default::default());
+    /// let scope = ResolvedScope::from(Scope {
+    ///     sources: Sources {
+    ///         exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+    ///         ..Default::default()
+    ///     },
+    ///     ..Default::default()
+    /// });
+    ///
+    /// // `publish` admits the intent and returns its stable id.
+    /// let id = publications.publish(record.clone(), scope).unwrap();
+    ///
+    /// // An unsigned, unanswered publication contributes to a matching `pending` seed read...
+    /// assert_eq!(publications.pending(&[Filter::new().id(record.id())]).len(), 1);
+    /// assert!(publications.pending(&[Filter::new().kind(Kind::TextNote)]).is_empty());
+    /// assert!(publications.publication(id).unwrap().unanswered_relays().any(|r| r == &relay));
+    ///
+    /// // The app owns relay delivery itself here, so it reports what happened.
+    /// publications
+    ///     .answer(
+    ///         id,
+    ///         relay,
+    ///         RelayAnswer::Accepted { message: "ok".into(), at: Timestamp::from_secs(1) },
+    ///     )
+    ///     .unwrap();
+    ///
+    /// // ...once answered, it stops contributing to `pending`, but stays inspectable by id.
+    /// assert!(publications.pending(&[Filter::new()]).is_empty());
+    /// assert!(publications.publication(id).is_some());
+    /// ```
     pub fn open(
         store: impl PublicationStore,
         emitted: EventRecordCallback,
@@ -167,7 +316,17 @@ impl Publications {
         })
     }
 
-    /// Opens stored intents and resumes their signing, routing, and sends.
+    /// Opens stored intents with signing, routing and relay delivery wired in, and resumes
+    /// whatever work each restored publication is still missing. This is the publication owner an
+    /// app actually gets in production — `fava` assembles it this way — not a second, equally
+    /// finished way to run publications alongside [`open`](Self::open).
+    ///
+    /// `accounts` signs unsigned events (via `wait_and_sign`), `routing` discovers relay targets
+    /// for a non-exclusive scope, and `relay` is a factory called once per `(RelayUrl,
+    /// Option<PublicKey>)` pair delivery needs to reach. Calls `store.load()` once, then spawns a
+    /// delivery task per record that still has unfinished work — so this constructor must run
+    /// inside a Tokio runtime. See the crate README's "Automatic signing, a relay's answer, and
+    /// reopening after" section for a full worked example with a real (in-process) transport.
     pub fn open_with_delivery(
         store: impl PublicationStore,
         accounts: Accounts,
@@ -205,7 +364,19 @@ impl Publications {
         Ok(publications)
     }
 
-    /// Retains one full record and the resolved scope that directed it.
+    /// Retains one full record and the resolved scope that directed it, admitting a new
+    /// publication intent. Returns the new [`PublicationId`] on success. Adds every relay in
+    /// `scope`'s exclusive/work relay set to the record's relay map (without clobbering any
+    /// timestamp the event already carries for a relay), saves it through the configured
+    /// [`PublicationStore`], pushes it through the `EventRecordCallback`, and — on a
+    /// [`Publications`] opened with delivery — starts its delivery task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PublishError::NoDeliveryPath`] if the scope has nowhere to deliver to (checked
+    /// before the store is touched), or [`PublishError::Store`] if the first `save` itself fails.
+    /// Either way, nothing is retained and no id is returned. See [`Publications::open`] for a
+    /// full example exercising this method.
     pub fn publish(
         &self,
         record: EventRecord,
@@ -240,6 +411,11 @@ impl Publications {
         Ok(id)
     }
 
+    /// Returns a snapshot of one publication's current record, or `None` if `id` is unknown (never
+    /// admitted, or this is a storage-only instance that never saw it). Each call re-reads the
+    /// in-memory ledger fresh; there is no retained, per-publication live view that notifies a
+    /// caller of later changes — see [`Publications::open`]'s example for its use alongside
+    /// `publish`/`answer`.
     pub fn publication(&self, id: PublicationId) -> Option<PublicationRecord> {
         self.records
             .lock()
@@ -248,6 +424,17 @@ impl Publications {
             .cloned()
     }
 
+    /// Records one relay's first answer to a publication (see [`RelayAnswer`]). Unknown `id`s are
+    /// silently ignored. Does not check that `relay` is one of the publication's `targets` — any
+    /// relay can be answered for, and an `Accepted` answer for a relay outside `targets` still sets
+    /// that relay's observed timestamp without adding it to `targets`. Only the *first* answer for
+    /// a given relay is kept: calling this again for a relay already in `answers` leaves `answers`
+    /// unchanged, but still re-saves and re-emits the otherwise-identical record. See
+    /// [`Publications::open`]'s example for this in use.
+    ///
+    /// Declared `Result<(), StoreFailure>`, but nothing in current code ever returns `Err`: a
+    /// `save` failure here is silently discarded and this always resolves `Ok(())` regardless of
+    /// what the store did (see the crate README's "The store contract" section).
     pub fn answer(
         &self,
         id: PublicationId,
@@ -269,7 +456,13 @@ impl Publications {
         })
     }
 
-    /// The small unfinished contribution to an observation seed; no per-source limits.
+    /// Returns the current `EventRecord` for every publication matching `filters` that still has
+    /// unfinished work: unsigned, or routing not yet finished, or at least one target relay with
+    /// no answer yet — and not `stopped`. The product crate (`fava`) uses this as one contributing
+    /// source when seeding a fresh observation, alongside whatever the event store already holds;
+    /// it applies no result limit of its own (any limit is applied only after combining every
+    /// source). A stopped, or fully signed/routed/answered, publication stays readable through
+    /// [`publication`](Self::publication) but is no longer a `pending` source.
     pub fn pending(&self, filters: &[nostr::prelude::Filter]) -> Vec<EventRecord> {
         self.records
             .lock()
@@ -290,6 +483,15 @@ impl Publications {
             .collect()
     }
 
+    /// Marks a publication `stopped` and cancels its in-flight delivery task, if any — including a
+    /// signing wait still in progress — without erasing its durable record or any answers already
+    /// recorded. Unknown `id`s are silently ignored. [`answer`](Self::answer) keeps working on a
+    /// stopped publication afterward: delivery state and the durable record are separate things.
+    /// There is no way to resume delivery for a stopped publication from this crate.
+    ///
+    /// Declared `Result<(), StoreFailure>`, but nothing in current code ever returns `Err`: a
+    /// `save` failure here is silently discarded and this always resolves `Ok(())` regardless of
+    /// what the store did (see the crate README's "The store contract" section).
     pub fn stop(&self, id: PublicationId) -> Result<(), StoreFailure> {
         self.change(id, |publication| publication.stopped = true)?;
         if let Some(cancellation) = self
