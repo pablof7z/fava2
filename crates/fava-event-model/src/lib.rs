@@ -16,12 +16,23 @@ use tokio::sync::watch;
 /// A Nostr event. A locally created event may not have its signature yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
+    /// The event id: a hash over the signed fields, fixed once the event is created.
     pub id: EventId,
+    /// The author's public key.
     pub pubkey: PublicKey,
+    /// When the author created the event.
     pub created_at: Timestamp,
+    /// The event kind, which decides whether it is ordinary, replaceable or addressable.
     pub kind: Kind,
+    /// Structured metadata attached to the event: NIP-01 tags, including (where present)
+    /// the addressable `d` identifier `coordinate()` reads and the NIP-40 `expiration`
+    /// deadline `expired()` checks.
     pub tags: Tags,
+    /// The kind-defined payload. Its shape depends on `kind`; this crate treats it as an
+    /// opaque string with no meaning of its own.
     pub content: String,
+    /// The author's signature over the event, or `None` while a locally created event is
+    /// still waiting on a signer.
     pub sig: Option<Signature>,
 }
 
@@ -59,6 +70,7 @@ impl Event {
 }
 
 impl From<nostr::prelude::Event> for Event {
+    /// Builds an `Event` from a signed wire event; `sig` is always `Some`.
     fn from(event: nostr::prelude::Event) -> Self {
         Self {
             id: event.id,
@@ -86,11 +98,19 @@ pub type EventRecordCallback = Arc<dyn Fn(EventRecord) + Send + Sync>;
 /// deletion and expiry remove them from every view.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventChange {
+    /// The admitted record, present for a change produced by handling one input
+    /// record; absent for a change produced by expiry alone.
     pub record: Option<EventRecord>,
+    /// Ids that a newer version at the same coordinate replaced. A superseded id
+    /// leaves the latest view for its coordinate, but can stay visible to a view
+    /// that asked for it by explicit id.
     pub superseded: BTreeSet<EventId>,
+    /// Ids that NIP-09 deletion or NIP-40 expiration took out of every view.
     pub removed: BTreeSet<EventId>,
 }
 
+/// Receives each `EventChange` as it is produced, so a caller can react to admitted
+/// records, supersessions and removals without polling.
 pub type EventChangeCallback = Arc<dyn Fn(EventChange) + Send + Sync>;
 
 /// Combines signature and relay information without losing an observed relay.
@@ -111,18 +131,25 @@ pub fn merge_record(held: &mut EventRecord, incoming: &EventRecord) {
 }
 
 impl EventRecord {
+    /// Pairs an event body with what's known about its relays. A missing relay
+    /// entry means unknown, `None` means the relay is an intended destination not
+    /// yet confirmed, and `Some(timestamp)` means the relay reported the event at
+    /// that time.
     pub fn new(event: Arc<Event>, relays: BTreeMap<RelayUrl, Option<Timestamp>>) -> Self {
         Self { event, relays }
     }
 
+    /// The event body this record carries.
     pub fn event(&self) -> &Arc<Event> {
         &self.event
     }
 
+    /// The id of the event body this record carries, same as `event().id`.
     pub fn id(&self) -> EventId {
         self.event.id
     }
 
+    /// The relay facts known about this record's event.
     pub fn relays(&self) -> &BTreeMap<RelayUrl, Option<Timestamp>> {
         &self.relays
     }
@@ -131,16 +158,22 @@ impl EventRecord {
 /// Bodies and coordinates a selection needs to resolve its current result.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventLookup {
+    /// Event ids a selection needs resolved.
     pub ids: BTreeSet<EventId>,
+    /// Replaceable/addressable coordinates a selection needs resolved.
     pub coordinates: BTreeSet<Coordinate>,
 }
 
 /// Facts a source has about selected names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventFacts {
+    /// Known event bodies, keyed by id.
     pub events: BTreeMap<EventId, Arc<Event>>,
+    /// Known relay facts per event id.
     pub relays: BTreeMap<EventId, BTreeMap<RelayUrl, Option<Timestamp>>>,
+    /// Known NIP-09 deletion events.
     pub deletions: Vec<Arc<Event>>,
+    /// The current winning body per replaceable/addressable coordinate.
     pub latest_versions: BTreeMap<Coordinate, Arc<Event>>,
 }
 
@@ -216,7 +249,10 @@ fn tags_match(event: &Event, filter: &Filter) -> bool {
 
 /// Absolute wall clock and wait boundary shared by cache adapters.
 pub trait Clock: Clone + Send + Sync + 'static {
+    /// The current time, as a Unix timestamp in seconds. `wait_until` compares this
+    /// against its `deadline` to decide whether to resolve immediately or keep waiting.
     fn now(&self) -> Timestamp;
+    /// A future that resolves once `now()` would be at or past `deadline`.
     fn wait_until(&self, deadline: Timestamp)
     -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 }
@@ -253,11 +289,14 @@ pub struct ManualClock {
 }
 
 impl ManualClock {
+    /// Creates a clock that reads `initial` until a caller calls `set`.
     pub fn new(initial: Timestamp) -> Self {
         let (sender, _) = watch::channel(initial);
         Self { sender }
     }
 
+    /// Moves this clock's current time to `now`, waking any pending `wait_until`
+    /// whose deadline it reaches or passes.
     pub fn set(&self, now: Timestamp) {
         self.sender.send_replace(now);
     }
