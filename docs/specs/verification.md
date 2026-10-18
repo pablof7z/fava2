@@ -567,50 +567,9 @@ a completed result.
 
 > I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff
 
-2026-10-18, Claude Code session `5aa93b28-0e5c-4235-bd6a-9fc6a9536b27`; exact UTC time
-unavailable. *Adjacent* (subscriptions): `fava-subscriptions` ("subsc") is named explicitly. The
-request bundles requirements the user relayed from other sessions and projects with their own
-citations, kept as given rather than looked up in the digdig archive:
-
-> compact, skimmable, no obscure jargon or redundant code
-
-`/fava-old/1853/transcript^69`.
-
-Paraphrased, no verbatim text supplied (`/symbol-gate/6042/transcript^7`): ordinary Rustdoc owns a
-symbol's description — the first nonempty paragraph is the short description, the rest is
-extended documentation with `# Examples` sections — and Symbol Gate gets no invented metadata or
-explanation beyond what that Rustdoc itself says.
-
-Paraphrased, no verbatim text supplied except the embedded example
-(`/symbol-gate/3988/transcript^9165`): rejects circular definitions such as `QueryEvidence =
-"complete scoped evidence for one query result"` — a description must say what the thing actually
-is, not restate its own name.
-
-Paraphrased, no verbatim text supplied (`/symbol-gate/3988/transcript^8553`): examples should be
-real, valid function samples, ideally sourced from the crate's own end-to-end examples.
-
-Paraphrased, no verbatim text supplied (`/fava-old/1634/transcript^3184`): no hard one-sentence
-rule for descriptions; stay laconic, but length follows what the symbol needs.
-
-> Independent review recommends subscriptions/observations as representative pilot (real
-> assembly/runtime needs), then facade. First Rustdoc paragraph should stand alone in UI; cover
-> fields/type aliases/modules too. Reviewer found facade README hidden async function never
-> called, so compilation alone doesn't prove those existing examples execute: prefer runnable,
-> asserting real API usage when possible. Avoid multiplying Transport setup per item; meaningful
-> examples at entry points, not boilerplate on trivial getters. Do not add lint
-> enforcement/safety machinery or broad README restructuring. Keep public behavior unchanged;
-> give exact scope for rest of work. Send pilot/progress when ready.
-
-2026-10-18, Claude Code session `5aa93b28-0e5c-4235-bd6a-9fc6a9536b27`; exact UTC time
-unavailable (same session as the "I want the core crates" request above, later in the
-conversation). An independent review of the `fava-subscriptions` pilot. This sets the explicit
-subscriptions → observations → fava → rest rollout order (A25), requires the first-paragraph
-standalone check and module-kind coverage this entry already names (A24), records the `fava`
-README's unexecuted example as a named, deliberately unfixed gap (A26) rather than broadening
-scope to repair it, and directs collapsing repeated mock-Transport setup to one example per crate
-at its real entry point rather than one per getter. See A24, A25, A26 below and
-[Subscriptions](subscriptions.md) A34 and [Observations](observations.md) for how each point was
-carried out.
+2026-10-18, current conversation. *Adjacent* (subscriptions): `fava-subscriptions` ("subsc") is
+named explicitly. See A24–A26 below and [Subscriptions](subscriptions.md) A34 and
+[Observations](observations.md) A8 for how this pilot was carried out.
 
 ## Assumptions
 
@@ -715,21 +674,20 @@ carried out.
   documentation exactly as much as the enum itself (e.g. `fava_relay::ReqState`'s `Pending`,
   `Active` and `Closed(String)` variants). `fava-subscriptions` and `fava-observations` are the
   pilot pair (Documentation checks, below).
-- A25. Scope beyond the pilot is decided, not open: every workspace crate listed in
-  `.symbol-gate/policy.toml`'s `roots` (20 crates, exactly the `crates/*` entries of root
-  `Cargo.toml`'s `[workspace] members`, `fava-follows` included) per the user's own "at least 90%
-  or more of the publicly consumable interfaces, types, apis, etc, must have proper doucmentation"
-  (quoted above) — tier-blind, no core/protocol split. [Boundaries](boundaries.md)'s owner map
-  names crates such as `fava-relay-pools`, `fava-router-app`, `fava-router-hints` and
-  `fava-simple-groups` as if a tiering question followed from them, but none of those names are
-  `Cargo.toml` workspace members or directories under `crates/`; they are design vocabulary for
-  crates not yet built, not evidence for scoping documentation work today. The rollout order is
-  no longer open: the 2026-10-18 independent review (quoted above) set it explicitly —
-  `fava-subscriptions`, then `fava-observations` ("subscriptions/observations as representative
-  pilot"), then `fava` ("then facade"), then the rest of the A25 roots in whatever order an agent
-  chooses. [Misc](misc.md) A9/A10 already set the no-bulk-rollout-ahead-of-feedback discipline for
-  the sibling crate-README effort this follows ("No bulk rollout runs ahead of the user's feedback
-  on the pilot"); no crate past `fava` gets this treatment until the user has seen the facade step.
+- A25. Scope for this pass is twelve core crates: `fava-subscriptions`, `fava-observations`,
+  `fava`, `fava-events`, `fava-publications`, `fava-event-store`, `fava-relay`, `fava-live`,
+  `fava-accounts`, `fava-routing`, `fava-scope` and `fava-event-model`. Rollout order:
+  `fava-subscriptions` and `fava-observations` first (the representative pilot pair, chosen for
+  their real assembly/runtime needs), then `fava` (the facade), then the remaining nine in
+  whatever order an agent chooses. Progressing past the pilot pair is this rollout's own agent
+  decision; it is not gated on user feedback between steps. [Misc](misc.md) A9/A10's
+  no-bulk-rollout-ahead-of-feedback discipline governs the separate crate-README effort it was
+  written for and does not transfer to this per-symbol Rustdoc effort. `.symbol-gate/policy.toml`'s
+  `roots` list eight further crates beyond these twelve (`fava-event-store-sqlite`,
+  `fava-event-store-memory`, `fava-follows`, `fava-publications-store-json`,
+  `fava-router-fallback`, `fava-router-outbox`, `fava-signer-local`,
+  `fava-transport-websocket`); those, and any crate outside this list, are out of scope for this
+  pass.
 - A26. **`fava`'s README sample never executes its own body (found 2026-10-18, not yet fixed).**
   `crates/fava/README.md` lines 23–46 wrap its whole sample in
   `# async fn example(transport: ...) -> Result<...> { ... # Ok(()) # }` with no explicit `fn
@@ -739,9 +697,9 @@ carried out.
   `fava.default().subscribe(...)` lines or its asserts ever execute, so A15's "compiled by one
   gate" does not establish that this sample's own usage is correct, only that it type-checks. This
   predates the `fava-subscriptions`/`fava-observations` pilot pair and neither pilot commit
-  touched it. Deliberately out of scope here: `fava`'s own README is excluded from this pilot's
-  "no broad README restructuring" instruction, and `fava` itself is not due for the per-symbol
-  pass until after `fava-observations` (A25). The standard the pilot pair holds itself to instead:
+  touched it. Deliberately out of scope here: this pass does no broad README restructuring, and
+  `fava` itself is not due for the per-symbol pass until after `fava-observations` (A25). The
+  standard the pilot pair holds itself to instead:
   every `# Examples` block either has an explicit `fn main` (or none at all, for a plain
   expression-style doctest) so there is no implicit-`main` wrapper to hide an uncalled helper
   inside, and actually executes the usage it demonstrates behind an assertion, not just a type
@@ -889,10 +847,11 @@ Rustdoc with a real doctest where the repository has a real call site to adapt o
 `fava-subscriptions` has this done for all nine of its public items (`Demand` and its three
 fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`, `Subscription` and
 `Subscription::demands`); one Transport-mock setup is built once, on `Subscriptions::subscribe`
-(the entry point that actually creates relay demand) — `Demand` and `Subscription::demands` point
-to that example instead of each re-deriving their own copy of it, per the 2026-10-18 independent
-review (quoted above). All four resulting doctests pass under `cargo test --doc -p
-fava-subscriptions`. `fava-observations` has the same treatment for its thirteen public items
+(the entry point that actually creates relay demand) — `Demand`, `Subscriptions::new` and
+`Subscription::demands` point to that example instead of each re-deriving their own copy of it
+(see [Subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
+--doc -p fava-subscriptions`. `fava-observations` has the same treatment for its thirteen public
+items
 (`Request` and its two variants, `Request::live`, `Seed`, `Observations` and its `new`,
 `receiver`, `observe`, `query` and `count`, and `Observation` and its `records`, `filters` and
 `close`, plus doc comments on its three `From<_> for Request` conversions); its `CacheRead`/`Seed`

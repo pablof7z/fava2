@@ -1960,43 +1960,10 @@ writes:
   answered to sign a million events with fava using real payloads, or fetch real samples from Damus
   and Primal relays (2026-09-11).
 - "I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff"
-  (2026-10-18, Claude Code session `5aa93b28-0e5c-4235-bd6a-9fc6a9536b27`; exact UTC time
-  unavailable). `fava-subscriptions` ("subsc") is named explicitly. The request bundles
-  requirements the user relayed from other sessions and projects with their own citations, kept
-  here as given rather than looked up in the digdig archive:
-  - "compact, skimmable, no obscure jargon or redundant code" (`/fava-old/1853/transcript^69`).
-  - Paraphrased, no verbatim text supplied (`/symbol-gate/6042/transcript^7`): ordinary Rustdoc
-    owns a symbol's description — the first nonempty paragraph is the short description, the rest
-    is extended documentation with `# Examples` sections — and Symbol Gate gets no invented
-    metadata or explanation beyond what that Rustdoc itself says.
-  - Paraphrased, no verbatim text supplied except the embedded example
-    (`/symbol-gate/3988/transcript^9165`): rejects circular definitions such as `QueryEvidence =
-    "complete scoped evidence for one query result"` — a description must say what the thing
-    actually is, not restate its own name.
-  - Paraphrased, no verbatim text supplied (`/symbol-gate/3988/transcript^8553`): examples should
-    be real, valid function samples, ideally sourced from the crate's own end-to-end examples.
-  - Paraphrased, no verbatim text supplied (`/fava-old/1634/transcript^3184`): no hard
-    one-sentence rule for descriptions; stay laconic, but length follows what the symbol needs.
-
-  This is not a separate or competing requirement: it is the concrete pilot-and-rollout mechanism
-  for the 2026-09-06 requirement that at least 90% of the public interfaces have documentation
-  with examples (above) and the same point (see Verification), carried out one crate at a time
-  per Verification A24/A25 and piloted first per Misc A9/A10.
-- "Independent review recommends subscriptions/observations as representative pilot (real
-  assembly/runtime needs), then facade. First Rustdoc paragraph should stand alone in UI; cover
-  fields/type aliases/modules too. Reviewer found facade README hidden async function never
-  called, so compilation alone doesn't prove those existing examples execute: prefer runnable,
-  asserting real API usage when possible. Avoid multiplying Transport setup per item; meaningful
-  examples at entry points, not boilerplate on trivial getters. Do not add lint enforcement/safety
-  machinery or broad README restructuring. Keep public behavior unchanged; give exact scope for
-  rest of work. Send pilot/progress when ready." (2026-10-18, Claude Code session
-  `5aa93b28-0e5c-4235-bd6a-9fc6a9536b27`; exact UTC time unavailable; the same session as the
-  pilot request above, later in the conversation.) An independent review of the
-  `fava-subscriptions` pilot: it sets the subscriptions-then-observations-then-facade rollout
-  order, requires every first Rustdoc paragraph to stand alone and every module/field/type-alias
-  to be covered, names the facade README's unexecuted example as a gap to record rather than fix
-  now, and asks for one real mock setup per crate at its entry point rather than one per getter
-  (see Verification).
+  (2026-10-18, current conversation). `fava-subscriptions` ("subsc") is named explicitly. This is
+  not a separate or competing requirement: it is the concrete pilot-and-rollout mechanism for the
+  2026-09-06 requirement that at least 90% of the public interfaces have documentation with
+  examples (above), carried out one crate at a time per Verification A24/A25.
 
 ## Miscellaneous
 

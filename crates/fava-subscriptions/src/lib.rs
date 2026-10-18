@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 /// relay's own REQ progress.
 ///
 /// `filters` can be narrower than the subscription's own filters, when routing narrowed what one
-/// relay in particular needs to be asked. Cloning `progress` keeps that relay's underlying
-/// request open even after the subscription that created this `Demand` is dropped.
+/// relay in particular needs to be asked. Keeping `progress` (or any clone of it) retains that
+/// relay's underlying `fava_relay::Req` until the last such view is dropped or the producer
+/// closes it, even after the subscription that created this `Demand` is itself dropped.
 ///
 /// See [`Subscriptions::subscribe`]'s example, which reads a `Demand` out of the `Subscription`
 /// it returns.
@@ -24,7 +25,7 @@ pub struct Demand {
     pub relay: RelayUrl,
     /// The filters actually sent to `relay`.
     pub filters: Arc<[Filter]>,
-    /// This relay's own REQ progress, shared with `fava-relay`'s `ReqProgress`.
+    /// This relay's own `fava_relay::Req` progress.
     pub progress: Live<ReqProgress>,
 }
 type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync;
@@ -37,11 +38,12 @@ struct Demands {
     live: Value<Arc<[Demand]>>,
 }
 
-/// The owner of relay demand for every subscription an app opens: a cheap, `Clone` handle onto
-/// the shared `fava_routing::Routing` and a relay factory callback supplied at construction,
-/// called to get or create a relay for one `(relay, account)` pair whenever demand needs it —
-/// whether that factory pools relays or builds a fresh one each time is entirely its own choice,
-/// not this crate's.
+/// The owner of relay demand for every subscription an app opens.
+///
+/// A cheap, `Clone` handle onto a shared `fava_routing::Routing` and a relay factory callback
+/// supplied at construction, called to get or create a relay for one `(relay, account)` pair
+/// whenever demand needs it — whether that factory pools relays or builds a fresh one each time
+/// is entirely its own choice, not this crate's.
 ///
 /// `Subscriptions` holds no subscription state itself: each call to `subscribe` creates and owns
 /// its own demand.
@@ -56,19 +58,8 @@ impl Subscriptions {
     /// and `relay_for`, called to get or create the `fava_relay::Relay` for one `(relay,
     /// account)` pair whenever a subscription actually needs to ask that relay for something.
     ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use fava_routing::Routing;
-    /// use fava_subscriptions::Subscriptions;
-    ///
-    /// // The factory is only called once some subscription's scope actually enables relay work.
-    /// let subscriptions = Subscriptions::new(
-    ///     Routing::new(),
-    ///     Arc::new(|_, _| unreachable!("this example never enables relay work")),
-    /// );
-    /// ```
+    /// See [`Subscriptions::subscribe`]'s example, which constructs a `Subscriptions` this way
+    /// before using it.
     pub fn new(routing: Routing, relay_for: Arc<RelayFor>) -> Self {
         Self { routing, relay_for }
     }
