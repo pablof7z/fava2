@@ -17,14 +17,36 @@ use fava_event_model::EventRecord;
 use fava_event_store::EventStore;
 use fava_event_store_memory::MemoryStoreBackend;
 use fava_publications_store_json::JsonPublicationStore;
-use fava_relay::Transport;
+use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, Filter, Keys, Kind, RelayUrl};
-# async fn example(transport: Arc<dyn Transport>) -> Result<(), Box<dyn std::error::Error>> {
+
+# // Stands in for a real `Transport` (`fava-transport-websocket`, for an actual app); this
+# // doctest runs offline, and every assertion below is satisfied locally either way.
+# struct OfflineTransport;
+# impl Transport for OfflineTransport {
+#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+#         Box::pin(async { Err(TransportError::new("doctest: no network")) })
+#     }
+#     fn document(
+#         &self,
+#         _: RelayUrl,
+#     ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+#         Box::pin(async { Err(TransportError::new("doctest: no network")) })
+#     }
+# }
+#
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
 let cache = Arc::new(EventStore::new(MemoryStoreBackend::new(
     NonZeroUsize::new(1000).unwrap(),
 )));
-let fava = Fava::new(JsonPublicationStore::new("app-publications"), cache, transport)?;
+let directory = std::env::temp_dir().join(format!("fava-readme-doctest-{}", std::process::id()));
+let fava = Fava::new(
+    JsonPublicationStore::new(directory),
+    cache,
+    Arc::new(OfflineTransport),
+)?;
 let signer = Arc::new(LocalSigner::new(Keys::generate()));
 let account = signer.public_key();
 fava.accounts().add_signer(signer);

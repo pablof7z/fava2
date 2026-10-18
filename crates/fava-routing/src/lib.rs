@@ -13,7 +13,9 @@ use nostr::prelude::{Filter, PublicKey};
 /// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteRequest {
+    /// A read's filters and the NIP-19 event references whose relay hints a router may use.
     Read(ReadRouteRequest),
+    /// The retained event snapshot a publication's route was opened with.
     Publication(Arc<Event>),
 }
 
@@ -39,6 +41,7 @@ impl RouteRequest {
         Self::Publication(Arc::new(event.into()))
     }
 
+    /// This request as a read, or `None` for a publication.
     pub fn as_read(&self) -> Option<&ReadRouteRequest> {
         match self {
             Self::Read(read) => Some(read),
@@ -46,6 +49,7 @@ impl RouteRequest {
         }
     }
 
+    /// This request's retained event, or `None` for a read.
     pub fn as_publication(&self) -> Option<&Event> {
         match self {
             Self::Publication(publication) => Some(publication),
@@ -61,9 +65,11 @@ pub struct ReadRouteRequest {
     event_references: Arc<[Nip19Event]>,
 }
 impl ReadRouteRequest {
+    /// The filters this read was opened with.
     pub fn filters(&self) -> &[Filter] {
         &self.filters
     }
+    /// The NIP-19 `nevent` references whose relay hints a router may use.
     pub fn event_references(&self) -> &[Nip19Event] {
         &self.event_references
     }
@@ -87,6 +93,7 @@ pub fn recipients(event: &Event) -> BTreeSet<PublicKey> {
 /// One relay a router picked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Destination {
+    /// The relay this router picked.
     pub relay: RelayUrl,
     /// Reads: the filters to send on this relay.
     pub filters: Vec<Filter>,
@@ -105,6 +112,7 @@ pub trait Router: Send + Sync + 'static {
 /// Destinations and discovery completion from one router state read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouterObservation {
+    /// The relays this router picked in this state read.
     pub destinations: Vec<Destination>,
     /// Discovery has finished; the current destinations can be used before then.
     pub finished: bool,
@@ -127,18 +135,23 @@ pub trait RouterWork: Send + Sync {
 #[derive(Clone, Default)]
 pub struct Routers(Vec<Arc<dyn Router>>);
 impl Routers {
+    /// An empty router list.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Appends a router, to run after every router already added.
     pub fn with<R: Router>(mut self, router: R) -> Self {
         self.0.push(Arc::new(router));
         self
     }
 }
 
+/// A plain counter that increases whenever a route's destinations or completion actually
+/// changed; it carries no other meaning.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RouteRevision(u64);
 impl RouteRevision {
+    /// The counter value.
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -151,14 +164,17 @@ pub struct SelectedDestination {
     filters: Arc<[Filter]>,
 }
 impl SelectedDestination {
+    /// The selected relay.
     pub fn relay(&self) -> &RelayUrl {
         &self.relay
     }
+    /// The deduplicated union of every filter any router sent this relay; empty for publications.
     pub fn filters(&self) -> &[Filter] {
         &self.filters
     }
 }
 
+/// One retained route's current destinations and discovery completion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteState {
     revision: RouteRevision,
@@ -166,6 +182,7 @@ pub struct RouteState {
     finished: bool,
 }
 impl RouteState {
+    /// This state's revision; increases only when `destinations` or `finished` actually changed.
     pub fn revision(&self) -> RouteRevision {
         self.revision
     }
@@ -174,20 +191,25 @@ impl RouteState {
     pub fn finished(&self) -> bool {
         self.finished
     }
+    /// The currently selected relays, ordered by relay URL. Usable before `finished()`.
     pub fn destinations(&self) -> &[SelectedDestination] {
         &self.destinations
     }
 }
 
+/// A retained route for one read or publication. Holding it keeps its router work, and the
+/// background task waking it, alive; dropping the last handle drops both.
 #[derive(Clone)]
 pub struct Route {
     view: Live<RouteState>,
     registration: Weak<Registration>,
 }
 impl Route {
+    /// The current destinations and completion, read once.
     pub fn snapshot(&self) -> Arc<RouteState> {
         self.view.snapshot()
     }
+    /// A live view to await further updates on, instead of polling `snapshot()`.
     pub fn live(&self) -> Live<RouteState> {
         self.view.clone()
     }
@@ -196,9 +218,11 @@ impl Route {
         WeakRoute(self.registration.clone())
     }
 }
+/// A non-retaining reference to a route, from `Route::downgrade()`.
 #[derive(Clone)]
 pub struct WeakRoute(Weak<Registration>);
 impl WeakRoute {
+    /// The route, if some other handle still retains it.
     pub fn upgrade(&self) -> Option<Route> {
         self.0.upgrade().map(|registration| registration.handle())
     }
@@ -404,6 +428,7 @@ impl Default for Routing {
     }
 }
 impl Routing {
+    /// A routing owner with no routers installed; routes opened before `install` stay empty.
     pub fn new() -> Self {
         Self {
             owner: Arc::new(Owner {
@@ -435,6 +460,8 @@ impl Routing {
             route.start(&routers);
         }
     }
+    /// Opens a route for one read or publication, running the first pass against every
+    /// currently installed router's in-memory state before returning.
     pub fn route(&self, request: RouteRequest) -> Route {
         let (registration, routers) = {
             let mut state = self.owner.state.lock().expect("routing owner poisoned");

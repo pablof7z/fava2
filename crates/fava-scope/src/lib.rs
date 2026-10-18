@@ -17,10 +17,12 @@ pub enum Update<T> {
 }
 
 impl<T> Update<T> {
+    /// Builds a `Set` carrying this value.
     pub fn set(value: T) -> Self {
         Self::Set(value)
     }
 
+    /// The set value, or `None` while inheriting.
     pub const fn setting(&self) -> Option<&T> {
         match self {
             Self::Inherit => None,
@@ -88,6 +90,7 @@ pub struct ResolvedScope {
 }
 
 impl Default for ResolvedScope {
+    /// The root defaults: no account override, relay work on, no additive or exclusive relays.
     fn default() -> Self {
         Self {
             account: None,
@@ -99,6 +102,7 @@ impl Default for ResolvedScope {
 }
 
 impl From<Scope> for ResolvedScope {
+    /// Resolves a `Scope` against the root defaults, as if applied to `ResolvedScope::default()`.
     fn from(scope: Scope) -> Self {
         let mut resolved = Self::default();
         resolved.apply(&scope);
@@ -123,18 +127,22 @@ impl ResolvedScope {
         }
     }
 
+    /// Who signs, publishes, and answers relay AUTH for this operation.
     pub const fn account(&self) -> Option<PublicKey> {
         self.account
     }
 
+    /// Whether the operation does relay work at all.
     pub const fn relays(&self) -> bool {
         self.relays
     }
 
+    /// Relay URLs used in addition to whatever routers pick.
     pub const fn on_relays(&self) -> &BTreeSet<RelayUrl> {
         &self.on_relays
     }
 
+    /// The complete relay work set, when one was supplied; its presence suppresses routers.
     pub const fn exclusive_relays(&self) -> Option<&BTreeSet<RelayUrl>> {
         self.exclusive_relays.as_ref()
     }

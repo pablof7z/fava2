@@ -17,6 +17,8 @@ use fava_publications::{
 use fava_relay::{Relay, ReqProgress, Transport};
 use fava_routing::Routing;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
+/// One relay's current filters and REQ progress for a subscription (`relay`, `filters`,
+/// `progress`; from `fava_subscriptions`).
 pub use fava_subscriptions::Demand;
 use fava_subscriptions::Subscriptions;
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
@@ -98,9 +100,11 @@ impl Fava {
         })
     }
 
+    /// The shared accounts owner: add signers, select the active account, or inspect either.
     pub fn accounts(&self) -> Accounts {
         self.inner.accounts.clone()
     }
+    /// The shared routing owner. Install the app's routers on it once, after construction.
     pub fn routing(&self) -> Routing {
         self.inner.routing.clone()
     }
@@ -108,6 +112,8 @@ impl Fava {
     pub fn relay(&self, url: RelayUrl, required_account: Option<PublicKey>) -> Relay {
         relay(&self.inner.registry, url, required_account)
     }
+    /// Changes the operation defaults every later `default()` and `scoped()` resolve against.
+    /// Omitted fields in `scope` keep their current default.
     pub fn apply(&self, scope: Scope) {
         self.inner
             .defaults
@@ -115,6 +121,7 @@ impl Fava {
             .expect("Fava defaults lock poisoned")
             .apply(&scope);
     }
+    /// A handle whose operations use `scope` applied over the current defaults.
     pub fn scoped(&self, scope: Scope) -> Scoped {
         let mut resolved = self
             .inner
@@ -132,6 +139,7 @@ impl Fava {
             scope: resolved,
         }
     }
+    /// A handle whose operations use the current defaults, with no override.
     pub fn default(&self) -> Scoped {
         Scoped {
             subscriptions: self.subscriptions.clone(),
@@ -174,14 +182,20 @@ pub struct Scoped {
     scope: ResolvedScope,
 }
 impl Scoped {
+    /// The events matching any of `filters`: unfinished publications are always included;
+    /// stored matches are restricted to this scope's admitted relays when an exclusive relay
+    /// set is supplied.
     pub fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
         self.observations
             .query(filters, &self.seed(), self.scope.admitted_relays().as_ref())
     }
+    /// The number of events `query` would return for `filters`, ignoring filter limits.
     pub fn count(&self, filters: &[Filter]) -> u64 {
         self.observations
             .count(filters, &self.seed(), self.scope.admitted_relays().as_ref())
     }
+    /// Opens a live observation for `request`, with relay demand on this scope's work relays
+    /// (and routers' incremental destinations, unless an exclusive set was supplied).
     pub fn subscribe(&self, request: impl Into<Request>) -> Subscription {
         let observation =
             self.observations
@@ -196,15 +210,19 @@ impl Scoped {
             }),
         }
     }
+    /// Signs `event` with this scope's account.
     pub fn sign(
         &self,
         event: nostr::prelude::EventBuilder,
     ) -> Result<nostr::prelude::Event, fava_accounts::SignError> {
         self.accounts.sign(event, self.scope.account())
     }
+    /// Starts publishing `record` to this scope's destinations: the exclusive set when supplied,
+    /// otherwise `on_relays` plus routers' incremental picks.
     pub fn publish(&self, record: EventRecord) -> Result<PublicationId, PublishError> {
         self.publications.publish(record, self.scope.clone())
     }
+    /// The current state of a publication started from any scope, by its id.
     pub fn publication(&self, id: PublicationId) -> Option<PublicationRecord> {
         self.publications.publication(id)
     }
@@ -221,6 +239,8 @@ struct SubscriptionOwner {
     demand: fava_subscriptions::Subscription,
 }
 
+/// One `Subscription::current()` sample: result records, each relay's demand, and each
+/// demand's progress as a live cursor paired with its current level.
 type SubscriptionSample = (
     Level<Arc<[EventRecord]>>,
     Arc<[Demand]>,
@@ -233,12 +253,16 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// The observation's matching records, live. Keeping this handle keeps the observation
+    /// open independently of the `Scoped` or `Fava` handle that opened it.
     pub fn records(&self) -> Live<Arc<[EventRecord]>> {
         self.owner
             .observation
             .records()
             .retain_registration(Arc::clone(&self.owner))
     }
+    /// The relay demand this subscription opened, live. Keeping this handle keeps the demand
+    /// open independently of the `Scoped` or `Fava` handle that opened it.
     pub fn demands(&self) -> Live<Arc<[Demand]>> {
         self.owner
             .demand
