@@ -14,6 +14,19 @@ mod derived;
 pub use derived::Input;
 
 /// The producer has closed, so no later value can be published.
+///
+/// Every wait, and [`Value::set`], returns this once a producer has closed
+/// for good; it implements [`std::error::Error`].
+///
+/// # Examples
+///
+/// ```
+/// use fava_live::{Closed, Value};
+///
+/// let value = Value::new(0);
+/// value.close();
+/// assert_eq!(value.set(1), Err(Closed));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Closed;
 
@@ -134,7 +147,32 @@ impl<T> Drop for Producer<T> {
     }
 }
 
-/// The producer for one current immutable value.
+/// The producer for one current immutable value: holds one current
+/// immutable value, a monotonic revision, and whether it has closed.
+///
+/// `Value` is a cheap `Clone`: clones share the same underlying producer, so
+/// `set`/`replace`/`close` through any clone is visible to every other
+/// clone and every attached view (see [`Value::clone`]'s example). The
+/// producer stays open while any `Value` clone is alive; dropping the last
+/// clone closes it the same as an explicit [`close()`](Value::close).
+///
+/// # Examples
+///
+/// ```
+/// # #[tokio::main]
+/// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use fava_live::Value;
+///
+/// let account = Value::new("alice".to_owned());
+/// let live = account.live();
+/// let mut changes = live.changes();
+///
+/// account.set("bob".to_owned())?;
+/// changes.changed().await?;
+/// assert_eq!(*live.snapshot(), "bob");
+/// # Ok(())
+/// # }
+/// ```
 pub struct Value<T> {
     producer: Arc<Producer<T>>,
 }
@@ -144,7 +182,9 @@ pub struct Value<T> {
 /// The replacement is already installed. Dispatching only wakes attached
 /// views and releases the retired value; it never writes a captured level.
 /// Keeping a notification pending does not keep the producer or its wake
-/// channel open.
+/// channel open — this holds its producer only weakly, so a pending one
+/// never keeps an otherwise-unheld `Value` open. See [`notify`](Notification::notify)'s
+/// example.
 pub struct Notification<T> {
     producer: Weak<Producer<T>>,
     immediate_sender: Option<watch::Sender<()>>,
@@ -152,10 +192,28 @@ pub struct Notification<T> {
 }
 
 impl<T> Notification<T> {
-    /// Wakes attached views and releases the retired value.
+    /// Wakes attached views and releases the retired value. Calling this
+    /// after the producer is already gone is harmless: it only releases
+    /// the retired value, since there is nothing left to wake.
     ///
     /// No observation lock is held while a waker or retired-value destructor
     /// runs, so either may reenter observation.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fava_live::Value;
+    ///
+    /// let value = Value::new(0);
+    /// let live = value.live();
+    /// let notification = value.replace(1).unwrap(); // installed; notification still pending
+    /// drop(value); // the only Value clone: this closes the producer despite the pending notification
+    ///
+    /// assert!(live.is_closed());
+    /// assert_eq!(*live.snapshot(), 1); // the replaced value is still visible
+    ///
+    /// notification.notify(); // harmless now: only drops the retired value, wakes nobody
+    /// ```
     pub fn notify(self) {
         let Self {
             producer,
@@ -183,6 +241,20 @@ impl<T> Notification<T> {
 }
 
 impl<T> Clone for Value<T> {
+    /// Shares the same underlying producer: `set`/`replace`/`close` through
+    /// either handle is visible through the other, and through every
+    /// attached view.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fava_live::Value;
+    ///
+    /// let a = Value::new(0);
+    /// let b = a.clone();
+    /// b.set(1).unwrap();
+    /// assert_eq!(*a.snapshot(), 1);
+    /// ```
     fn clone(&self) -> Self {
         Self {
             producer: Arc::clone(&self.producer),
@@ -191,7 +263,8 @@ impl<T> Clone for Value<T> {
 }
 
 impl<T> Value<T> {
-    /// Creates a producer with its initial current value.
+    /// Creates a producer with its initial current value. See [`Value`]'s
+    /// own example, which constructs one and attaches a view to it.
     pub fn new(initial: T) -> Self {
         let (sender, receiver) = watch::channel(());
         Self {
@@ -210,22 +283,56 @@ impl<T> Value<T> {
         }
     }
 
-    /// Returns the current immutable snapshot without consuming a wake.
+    /// Returns the current immutable snapshot without consuming a wake. See
+    /// [`Value`]'s own example, which reads this through an attached
+    /// [`Live`] view.
     pub fn snapshot(&self) -> Arc<T> {
         self.level().value_arc()
     }
 
-    /// Returns the revision of the current immutable value.
+    /// Returns the revision of the current immutable value. See
+    /// [`Value::level`]'s example, which reads this paired with the value
+    /// it belongs to.
     pub fn revision(&self) -> u64 {
         self.level().revision()
     }
 
-    /// Captures the value, revision, and closure fact from one coherent level.
+    /// Captures the value, revision, and closure fact from one coherent
+    /// level — the one call that can't disagree with itself: a plain
+    /// `snapshot()` followed by `is_closed()` could observe a close in
+    /// between the two reads, but this can't.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use fava_live::Value;
+    ///
+    /// let counter = Value::new(0);
+    /// let before = counter.level();
+    /// assert_eq!(*before.value(), 0);
+    /// assert_eq!(before.revision(), 0);
+    /// assert!(!before.is_closed());
+    ///
+    /// let retained = before.value_arc(); // clones the Arc<T> itself, not the data
+    /// assert!(Arc::ptr_eq(&retained, &before.value_arc()));
+    ///
+    /// counter.set(1).unwrap();
+    /// counter.close();
+    ///
+    /// let after = counter.level();
+    /// assert_eq!(*after.value(), 1);
+    /// assert_eq!(after.revision(), 1);
+    /// assert!(after.is_closed());
+    /// assert_eq!(*retained, 0); // held separately: unaffected by the later set/close
+    /// ```
     pub fn level(&self) -> Level<T> {
         self.producer.shared.level()
     }
 
     /// Attaches a live view at the current level with an independent cursor.
+    /// See [`Value`]'s own example, which attaches one and waits for a
+    /// change through it.
     pub fn live(&self) -> Live<T> {
         let mut receiver = {
             let state = self
@@ -248,11 +355,38 @@ impl<T> Value<T> {
         }
     }
 
-    /// Replaces the current value and wakes attached views.
+    /// Replaces the current value and wakes attached views immediately.
+    /// Returns `Err(Closed)` once the producer has closed, without touching
+    /// the current value.
     ///
-    /// Notification callbacks and replaced or rejected payload destructors run
-    /// after observation locks are released, so they may call observation
-    /// methods.
+    /// Several `set` calls that land before a reader gets around to reading
+    /// again coalesce into one wake, and the intermediate values are
+    /// genuinely gone, not merely un-notified: a reader that only reads
+    /// after the coalesced wake sees the latest level and nothing in
+    /// between. Notification callbacks and replaced or rejected payload
+    /// destructors run after observation locks are released, so they may
+    /// call observation methods.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use fava_live::Value;
+    ///
+    /// let value = Value::new(0);
+    /// let mut live = value.live();
+    /// let retained = live.snapshot(); // held separately, to show it doesn't block the writes below
+    ///
+    /// value.set(1).unwrap();
+    /// value.set(2).unwrap();
+    /// value.set(3).unwrap(); // three writes; nobody has read again yet
+    ///
+    /// live.changed().await.unwrap(); // one wake for all three
+    /// assert_eq!(*retained, 0); // the old snapshot, held separately, is unaffected
+    /// assert_eq!(*live.snapshot(), 3); // the reader jumps straight to 3: 1 and 2 are never seen
+    /// # }
+    /// ```
     pub fn set(&self, value: T) -> Result<(), Closed> {
         match self.replace_inner(value, true) {
             Ok(notification) => {
@@ -266,11 +400,43 @@ impl<T> Value<T> {
         }
     }
 
-    /// Installs a replacement without waking views or dropping either payload.
+    /// Installs a replacement without waking views or dropping either
+    /// payload. The value is current for any direct `snapshot()`/`level()`
+    /// read immediately; only the wake (and the retired value's destructor)
+    /// are deferred until the returned [`Notification::notify`] runs.
     ///
     /// The returned notification owns the wake and retired value so an outer
-    /// owner can finish its serialized transition before dispatching them. If
-    /// the producer is closed, the original input is returned unchanged.
+    /// owner can finish its serialized transition before dispatching them.
+    /// If the producer is closed, the original input is returned unchanged
+    /// as `Err(value)`, not `Closed` — there is no `Notification` to return
+    /// for a write that never happened.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use fava_live::Value;
+    ///
+    /// let value = Value::new(0);
+    /// let live = value.live();
+    /// let mut changes = live.changes(); // armed before the replace below
+    ///
+    /// let notification = value.replace(1).unwrap();
+    /// assert_eq!(*value.snapshot(), 1); // already current for every direct reader...
+    /// assert_eq!(*live.snapshot(), 1);
+    ///
+    /// // ...but nobody has woken yet.
+    /// tokio::select! {
+    ///     biased;
+    ///     _ = changes.changed() => panic!("woke before notify() ran"),
+    ///     () = std::future::ready(()) => {}
+    /// }
+    ///
+    /// notification.notify(); // only now does the armed cursor wake
+    /// changes.changed().await.unwrap();
+    /// # }
+    /// ```
     pub fn replace(&self, value: T) -> Result<Notification<T>, T> {
         self.replace_inner(value, false)
     }
@@ -310,16 +476,40 @@ impl<T> Value<T> {
         })
     }
 
-    /// Closes the producer. Repeated calls are harmless.
+    /// Closes the producer. Repeated calls are harmless. Dropping the last
+    /// `Value` clone has the same effect, even if this is never called
+    /// explicitly. Every attached view keeps reading its last value
+    /// forever; a wake already in flight when the close happened is still
+    /// delivered once before a later wait reports [`Closed`].
     ///
     /// Readable closure and retained-registration release complete before a
     /// waiter can receive [`Closed`]. Registration destructors run without an
     /// observation lock held.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use fava_live::{Closed, Value};
+    ///
+    /// let value = Value::new(0);
+    /// let mut live = value.live();
+    /// value.set(1).unwrap();
+    /// drop(value); // the only Value clone; this closes the producer, same as value.close()
+    ///
+    /// assert!(live.is_closed());
+    /// assert_eq!(live.changed().await, Ok(())); // the pre-close update is still delivered once
+    /// assert_eq!(*live.snapshot(), 1);
+    /// assert_eq!(live.changed().await, Err(Closed)); // no further wake can ever come now
+    /// # }
+    /// ```
     pub fn close(&self) {
         self.producer.close();
     }
 
-    /// Reports whether this producer has closed.
+    /// Reports whether this producer has closed. See [`Value::close`]'s
+    /// example, which checks this after the producer closes.
     pub fn is_closed(&self) -> bool {
         self.producer.shared.is_closed()
     }
@@ -327,9 +517,11 @@ impl<T> Value<T> {
 
 /// An independently attached view of one current immutable value.
 ///
-/// A view either follows a [`Value`] or is derived from other views
-/// ([`Live::map`], [`Live::zip`], [`Live::all`], [`Live::derived`]). A derived
-/// view computes its value when read and reuses it until an input changes.
+/// A view either follows a [`Value`] (a *source* view, from [`Value::live`])
+/// or is derived from other views ([`Live::map`], [`Live::zip`],
+/// [`Live::all`], [`Live::derived`]). A derived view computes its value when
+/// read and reuses it until an input changes. See [`Value::live`]'s
+/// example, which attaches a source view.
 pub struct Live<T> {
     view: View<T>,
 }
@@ -347,7 +539,10 @@ enum View<T> {
     },
 }
 
-/// One coherent captured level of a live value.
+/// One coherent captured level of a live value: a value, its revision, and
+/// whether the producer had closed, all read together so they can never
+/// disagree with each other. See [`Value::level`]'s example, which captures
+/// one.
 pub struct Level<T> {
     current: Arc<T>,
     revision: u64,
@@ -355,22 +550,28 @@ pub struct Level<T> {
 }
 
 impl<T> Level<T> {
-    /// Clones the captured immutable value handle.
+    /// Clones the captured immutable value handle — the same payload
+    /// instance behind `snapshot()`, not the data, so holding onto it is
+    /// cheap and keeps that exact value alive past the level's own scope.
+    /// See [`Value::level`]'s example.
     pub fn value_arc(&self) -> Arc<T> {
         Arc::clone(&self.current)
     }
 
-    /// Borrows the captured immutable value.
+    /// Borrows the captured immutable value. See [`Value::level`]'s
+    /// example.
     pub fn value(&self) -> &T {
         &self.current
     }
 
-    /// Returns the revision paired with the captured value.
+    /// Returns the revision paired with the captured value. See
+    /// [`Value::level`]'s example.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
-    /// Reports whether the producer was closed at this captured level.
+    /// Reports whether the producer was closed at this captured level. See
+    /// [`Value::level`]'s example.
     pub fn is_closed(&self) -> bool {
         self.closed
     }
@@ -387,10 +588,35 @@ impl<T> Shared<T> {
     }
 }
 
-/// A type-erased, wake-only cursor for a live value.
+/// A type-erased, wake-only cursor for a live value, from [`Live::changes`].
 ///
 /// Creating it starts no task and consumes no wake. A wake means only "this
-/// may have changed, read again"; it carries no value.
+/// may have changed, read again"; it carries no value. Taking one fresh
+/// from a view always starts it caught up to the view's current value, so
+/// it never wakes for changes made before it was taken. Cloning an
+/// *existing* `Changes` you already hold (via the derived `Clone`) is
+/// different: the clone inherits the exact same cursor position, including
+/// any wake that landed but hasn't been consumed yet, so a clone taken
+/// right after a change still observes that same pending wake once
+/// awaited.
+///
+/// # Examples
+///
+/// ```
+/// # #[tokio::main]
+/// # async fn main() {
+/// use fava_live::Value;
+///
+/// let value = Value::new(0);
+/// let live = value.live();
+/// let mut original = live.changes();
+/// value.set(1).unwrap(); // a wake is now pending, not yet consumed by `original`
+///
+/// let mut cloned = original.clone(); // starts at the exact same (unconsumed) position
+/// cloned.changed().await.unwrap(); // sees the same pending wake `original` has
+/// original.changed().await.unwrap(); // and `original` still observes it too, independently
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Changes {
     kind: ChangesKind,
@@ -437,7 +663,9 @@ impl Changes {
         }
     }
 
-    /// Awaits this cursor's next wake.
+    /// Awaits this cursor's next wake. See [`Value`]'s own example, which
+    /// awaits this after a `set`, and [`Changes`]'s own example, which
+    /// awaits it on both an original cursor and a clone of it.
     pub async fn changed(&mut self) -> Result<(), Closed> {
         self.wait().await
     }
@@ -475,7 +703,12 @@ impl Changes {
         }
     }
 
-    /// Reports whether no further wake can come.
+    /// Reports whether no further wake can come, following the same
+    /// all-inputs rule as [`Live::is_closed`] for a cursor taken from a
+    /// derived view. No real call site in the repository reads this
+    /// directly off a `Changes` (call sites read it off the originating
+    /// [`Live`] or [`Value`] instead); see [`Live::is_closed`]'s callers,
+    /// such as [`Value::close`]'s example, for the equivalent check.
     pub fn is_closed(&self) -> bool {
         match &self.kind {
             ChangesKind::Watch(receiver) => receiver.has_changed().is_err(),
@@ -513,6 +746,34 @@ async fn first(mut waits: Vec<Wait<'_>>) -> Option<usize> {
 }
 
 impl<T> Clone for Live<T> {
+    /// Gets its own independent wake cursor starting at the clone's current
+    /// value, not the original's history: reading `changed()` on one clone
+    /// never consumes a wake another clone would otherwise have seen.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use fava_live::Value;
+    ///
+    /// let value = Value::new(0);
+    /// let mut first = value.live();
+    /// let mut second = value.live();
+    /// value.set(1).unwrap();
+    ///
+    /// first.changed().await.unwrap();
+    /// let mut clone = first.clone(); // starts caught up to `first`'s current value
+    /// assert_eq!(second.changed().await, Ok(())); // `second` still sees its own, independent wake
+    /// assert_eq!(second.snapshot().as_ref(), &1);
+    ///
+    /// value.set(2).unwrap();
+    /// first.changed().await.unwrap();
+    /// clone.changed().await.unwrap();
+    /// assert_eq!(first.snapshot().as_ref(), &2);
+    /// assert_eq!(clone.snapshot().as_ref(), &2);
+    /// # }
+    /// ```
     fn clone(&self) -> Self {
         let view = match &self.view {
             View::Source {
@@ -541,8 +802,30 @@ impl<T> Clone for Live<T> {
 }
 
 impl<T> Live<T> {
-    /// Returns true when both handles are the same view; false says nothing
-    /// about the values they hold.
+    /// Returns true when both handles are the same view (same producer or
+    /// same derivation node); false says nothing about whether the values
+    /// they currently hold are equal.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fava_live::Value;
+    ///
+    /// let value = Value::new(7_u64);
+    /// let first = value.live();
+    /// let second = value.live(); // a second view attached to the same Value
+    ///
+    /// assert!(first.ptr_eq(&first.clone())); // a clone is the same view
+    /// assert!(first.ptr_eq(&second)); // both attach to the same producer, so they're the same view
+    ///
+    /// let other = Value::new(7_u64).live(); // a different producer, same current value
+    /// assert!(!first.ptr_eq(&other)); // ptr_eq says they're different, despite the equal value
+    ///
+    /// let mapped_a = first.map(|value| value + 1);
+    /// let mapped_b = first.map(|value| value + 1); // a second, independent derivation
+    /// assert!(!mapped_a.ptr_eq(&mapped_b)); // each `map` call builds its own derivation node
+    /// assert!(mapped_a.ptr_eq(&mapped_a.clone()));
+    /// ```
     pub fn ptr_eq(&self, other: &Live<T>) -> bool {
         match (&self.view, &other.view) {
             (View::Source { shared: left, .. }, View::Source { shared: right, .. }) => {
@@ -555,20 +838,57 @@ impl<T> Live<T> {
         }
     }
 
-    /// Returns the current immutable snapshot without consuming a wake.
+    /// Returns the current immutable snapshot without consuming a wake. See
+    /// [`Value`]'s own example, which reads this through an attached view.
     pub fn snapshot(&self) -> Arc<T> {
         self.level().value_arc()
     }
 
-    /// Returns the revision of the current immutable value.
+    /// Returns the revision of the current immutable value. For a derived
+    /// view this is a separate counter of how many times *it* has actually
+    /// recomputed — not a copy or sum of its inputs' revisions; a wake
+    /// alone never advances it, only a later read that finds an input
+    /// changed does, and that always advances it by exactly one, even if
+    /// the freshly computed value happens to equal the one before it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicUsize, Ordering};
+    /// use fava_live::Value;
+    ///
+    /// let source = Value::new(1);
+    /// let runs = Arc::new(AtomicUsize::new(0));
+    /// let counted = Arc::clone(&runs);
+    /// let doubled = source.live().map(move |value| {
+    ///     counted.fetch_add(1, Ordering::SeqCst);
+    ///     value * 2
+    /// });
+    ///
+    /// source.set(2).unwrap();
+    /// source.set(3).unwrap();
+    /// source.set(4).unwrap(); // three writes, nobody has read `doubled` yet
+    /// assert_eq!(runs.load(Ordering::SeqCst), 0); // so compute() never ran
+    ///
+    /// assert_eq!(*doubled.snapshot(), 8);
+    /// assert_eq!(*doubled.snapshot(), 8); // memoized: still revision-current
+    /// assert_eq!(runs.load(Ordering::SeqCst), 1);
+    /// let first_revision = doubled.revision(); // its own recompute counter: this is its first recompute
+    ///
+    /// source.set(5).unwrap();
+    /// assert_eq!(*doubled.snapshot(), 10); // a real recompute now
+    /// assert_eq!(runs.load(Ordering::SeqCst), 2);
+    /// assert_eq!(doubled.revision(), first_revision + 1); // advanced by exactly one actual recompute
+    /// ```
     pub fn revision(&self) -> u64 {
         self.level().revision()
     }
 
-    /// Captures the value, revision, and closure fact from one coherent level.
-    ///
-    /// For a derived view this computes the value if an input changed since
-    /// it was last computed.
+    /// Captures the value, revision, and closure fact from one coherent
+    /// level. For a derived view this computes the value if an input
+    /// changed since it was last computed. See [`Value::level`]'s example,
+    /// which captures one from a source view.
     pub fn level(&self) -> Level<T> {
         match &self.view {
             View::Source { shared, .. } => shared.level(),
@@ -577,6 +897,9 @@ impl<T> Live<T> {
     }
 
     /// Creates a type-erased wake-only cursor without reading the value.
+    /// See [`Value`]'s own example, which creates one and awaits a change
+    /// through it, and [`Changes`]'s own example, which contrasts a fresh
+    /// cursor with a clone of one already held.
     pub fn changes(&self) -> Changes {
         match &self.view {
             View::Source { receiver, .. } => {
@@ -588,7 +911,9 @@ impl<T> Live<T> {
         }
     }
 
-    /// Awaits the next wake for this view's independent cursor.
+    /// Awaits the next wake for this view's independent cursor. See
+    /// [`Value::close`]'s example, which awaits this both before and after
+    /// the producer closes.
     pub async fn changed(&mut self) -> Result<(), Closed> {
         match &mut self.view {
             View::Source { receiver, .. } => receiver.changed().await.map_err(|_| Closed),
@@ -596,8 +921,12 @@ impl<T> Live<T> {
         }
     }
 
-    /// Reports producer closure as a readable current fact. A derived view is
-    /// closed once all of its inputs are.
+    /// Reports producer closure as a readable current fact. A derived view
+    /// is closed once all of its inputs are; a `derived` built with no
+    /// inputs starts out already closed. See [`Value::close`]'s example,
+    /// which checks this after the producer closes, and
+    /// [`Live::derived`]'s example, which checks it on a no-input
+    /// derivation.
     pub fn is_closed(&self) -> bool {
         match &self.view {
             View::Source { shared, .. } => shared.is_closed(),
@@ -605,10 +934,85 @@ impl<T> Live<T> {
         }
     }
 
-    /// Retains an existing work registration until this view is dropped or the
-    /// producer closes. Handle implementations use this to attach views without
-    /// opening another operation. A registration attached after closure is
-    /// destroyed without an observation lock held.
+    /// Retains an existing work registration until this view is dropped or
+    /// the producer closes. Handle implementations use this to attach
+    /// views without opening another operation. A registration attached
+    /// after closure is destroyed without an observation lock held.
+    ///
+    /// The release trigger depends on which kind of view this is called
+    /// on: on a *source* view, the registration releases at whichever
+    /// comes first — the last clone of that view being dropped, or the
+    /// underlying producer closing, even while clones of the view are
+    /// still alive (attaching to an already-closed producer drops the
+    /// registration immediately, before the call even returns). On a
+    /// *derived* view, there is no producer to close early, so the
+    /// registration releases only once the last clone of that view is
+    /// dropped.
+    ///
+    /// # Examples
+    ///
+    /// A source view's registration can release before its clones do:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicBool, Ordering};
+    /// use fava_live::Value;
+    ///
+    /// struct DropFlag(Arc<AtomicBool>);
+    /// impl Drop for DropFlag {
+    ///     fn drop(&mut self) {
+    ///         self.0.store(true, Ordering::SeqCst);
+    ///     }
+    /// }
+    ///
+    /// // Retained while open; released by close() even though both clones below are still alive.
+    /// let dropped = Arc::new(AtomicBool::new(false));
+    /// let value = Value::new(0);
+    /// let first = value.live().retain_registration(Arc::new(DropFlag(Arc::clone(&dropped))));
+    /// let second = first.clone(); // shares the same retained registration as `first`
+    ///
+    /// value.set(1).unwrap();
+    /// value.close();
+    /// assert!(dropped.load(Ordering::SeqCst)); // released by close, not by a clone drop
+    /// assert_eq!(*first.snapshot(), 1); // the view itself still reads its last value
+    /// assert_eq!(*second.snapshot(), 1);
+    ///
+    /// // Attaching to an already-closed producer drops the registration immediately.
+    /// let dropped_immediately = Arc::new(AtomicBool::new(false));
+    /// value.live().retain_registration(Arc::new(DropFlag(Arc::clone(&dropped_immediately))));
+    /// assert!(dropped_immediately.load(Ordering::SeqCst));
+    /// ```
+    ///
+    /// A derived view's inputs, and whatever they retain, stay alive while
+    /// it is held — the same reason a `Live<BTreeSet<PublicKey>>` derived
+    /// from a follow-list subscription keeps that subscription's
+    /// underlying work alive while anyone still holds the derived value:
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::{AtomicBool, Ordering};
+    /// use fava_live::Value;
+    ///
+    /// struct DropFlag(Arc<AtomicBool>);
+    /// impl Drop for DropFlag {
+    ///     fn drop(&mut self) {
+    ///         self.0.store(true, Ordering::SeqCst);
+    ///     }
+    /// }
+    ///
+    /// let dropped = Arc::new(AtomicBool::new(false));
+    /// let source = Value::new(0);
+    /// let held = Arc::new(DropFlag(Arc::clone(&dropped)));
+    /// let input = source.live().map(|value| *value).retain_registration(Arc::clone(&held));
+    /// drop(held);
+    ///
+    /// let derived = input.map(|value| value + 1); // holds `input`, which retains the registration
+    /// drop(input);
+    /// assert!(!dropped.load(Ordering::SeqCst)); // still retained through `derived`
+    ///
+    /// drop(derived);
+    /// assert!(dropped.load(Ordering::SeqCst)); // released once nothing holds it anymore
+    /// ```
     #[doc(hidden)]
     pub fn retain_registration<R>(mut self, registration: Arc<R>) -> Self
     where

@@ -41,17 +41,27 @@ impl<T: Send + Sync + 'static> Erased for Live<T> {
 }
 
 /// A type-erased input of a view built with [`Live::derived`]. Holding it
-/// keeps the input view alive.
+/// keeps the input view, and whatever it holds, alive for as long as the
+/// derived view exists. See [`Live::derived`]'s example, which builds two
+/// from `&Live<T>` references.
 #[derive(Clone)]
 pub struct Input(Arc<dyn Erased>);
 
 impl<T: Send + Sync + 'static> From<&Live<T>> for Input {
+    /// Wraps a clone of `live` as a declared input, without consuming the
+    /// caller's own handle. See [`Live::derived`]'s example.
     fn from(live: &Live<T>) -> Self {
         Self(Arc::new(live.clone()))
     }
 }
 
 impl<T: Send + Sync + 'static> From<Live<T>> for Input {
+    /// Wraps `live` as a declared input, consuming it instead of cloning —
+    /// useful when the caller has no other use for its own handle. No real
+    /// call site for this exact conversion exists in the repository today;
+    /// every current caller (such as [`Live::derived`]'s example) holds
+    /// onto its own `Live` and uses the `From<&Live<T>>` conversion above
+    /// instead.
     fn from(live: Live<T>) -> Self {
         Self(Arc::new(live))
     }
@@ -146,7 +156,21 @@ impl<T: Send + Sync + 'static> Live<T> {
         }
     }
 
-    /// A view of a value that never changes. It reads as closed.
+    /// A view of a value that never changes. It reads as already closed:
+    /// there is nothing more it could ever wake for. Use it to pass a
+    /// plain value where a live one is expected, such as a fixed relay
+    /// set.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fava_live::Live;
+    ///
+    /// let relays: Live<Vec<String>> = vec!["wss://relay.example".to_owned()].into();
+    ///
+    /// assert_eq!(*relays.snapshot(), vec!["wss://relay.example".to_owned()]);
+    /// assert!(relays.is_closed());
+    /// ```
     pub fn fixed(value: T) -> Self {
         let value = Value::new(value);
         let live = value.live();
@@ -154,13 +178,35 @@ impl<T: Send + Sync + 'static> Live<T> {
         live
     }
 
-    /// A view computed by `compute` from `inputs`, which `compute` reads.
+    /// A view computed by `compute` from `inputs`, which `compute` must
+    /// read exclusively — reading anything else can let its result go
+    /// stale without a wake. `map`/`zip`/`all` are all built on this; call
+    /// it directly for a view with more than two declared inputs, or a
+    /// custom combination. The value is computed when read and reused
+    /// until an input changes; the view wakes whenever an input wakes. A
+    /// derivation with no inputs at all is closed from the start — nothing
+    /// could ever wake it.
     ///
-    /// The value is computed when read and reused until an input changes;
-    /// the view wakes whenever an input wakes. `compute` must read only the
-    /// given inputs, or its result can go stale without a wake. A derivation
-    /// with no inputs is closed from the start, so matching it by value relies
-    /// on `compute` reading only its inputs.
+    /// # Examples
+    ///
+    /// ```
+    /// use fava_live::{Input, Live, Value};
+    ///
+    /// let left = Value::new(2);
+    /// let right = Value::new(3);
+    /// let (left_live, right_live) = (left.live(), right.live());
+    /// let sum = Live::derived([Input::from(&left_live), Input::from(&right_live)], {
+    ///     let (left_live, right_live) = (left_live.clone(), right_live.clone());
+    ///     move || *left_live.snapshot() + *right_live.snapshot()
+    /// });
+    ///
+    /// assert_eq!(*sum.snapshot(), 5);
+    /// left.set(10).unwrap();
+    /// assert_eq!(*sum.snapshot(), 13); // recomputed because a declared input's revision moved
+    ///
+    /// let closed: Live<i32> = Live::derived([], || 0);
+    /// assert!(closed.is_closed()); // no declared inputs: closed from the start
+    /// ```
     pub fn derived(
         inputs: impl IntoIterator<Item = Input>,
         compute: impl Fn() -> T + Send + Sync + 'static,
@@ -179,7 +225,39 @@ impl<T: Send + Sync + 'static> Live<T> {
         })
     }
 
-    /// A view of `f` applied to this view's value.
+    /// A view of `f` applied to this view's value, recomputed lazily on
+    /// read the same way [`Live::derived`] is.
+    ///
+    /// # Examples
+    ///
+    /// `visible` below reads `follows` and `mutes`, both derived from the
+    /// same `account`. A derived read never mixes two different values of
+    /// a shared input, so switching accounts mid-flight never produces
+    /// Bob's follows minus Alice's mutes.
+    ///
+    /// ```
+    /// use std::collections::BTreeSet;
+    /// use fava_live::Value;
+    ///
+    /// fn follows_of(account: &str) -> BTreeSet<String> {
+    ///     BTreeSet::from([format!("{account}-friend"), "carol".to_owned()])
+    /// }
+    /// fn mutes_of(_account: &str) -> BTreeSet<String> {
+    ///     BTreeSet::from(["carol".to_owned()])
+    /// }
+    ///
+    /// let account = Value::new("alice".to_owned());
+    /// let follows = account.live().map(|account| follows_of(account));
+    /// let mutes = account.live().map(|account| mutes_of(account));
+    /// let visible = follows.zip(&mutes).map(|(follows, mutes)| {
+    ///     follows.difference(mutes).cloned().collect::<BTreeSet<_>>()
+    /// });
+    ///
+    /// assert_eq!(*visible.snapshot(), BTreeSet::from(["alice-friend".to_owned()]));
+    ///
+    /// account.set("bob".to_owned()).unwrap();
+    /// assert_eq!(*visible.snapshot(), BTreeSet::from(["bob-friend".to_owned()]));
+    /// ```
     pub fn map<U: Send + Sync + 'static>(
         &self,
         f: impl Fn(&T) -> U + Send + Sync + 'static,
@@ -188,7 +266,10 @@ impl<T: Send + Sync + 'static> Live<T> {
         Live::derived([Input::from(self)], move || f(&input.snapshot()))
     }
 
-    /// A view of this view's value paired with `other`'s.
+    /// A view of this view's value paired with `other`'s, as
+    /// `(Arc<T>, Arc<U>)`. See [`Live::map`]'s example, which builds
+    /// `follows.zip(&mutes)` and reads it consistently across an account
+    /// switch.
     pub fn zip<U: Send + Sync + 'static>(&self, other: &Live<U>) -> Live<(Arc<T>, Arc<U>)> {
         let (left, right) = (self.clone(), other.clone());
         Live::derived([Input::from(self), Input::from(other)], move || {
@@ -198,14 +279,41 @@ impl<T: Send + Sync + 'static> Live<T> {
 }
 
 impl<T: Send + Sync + 'static> From<T> for Live<T> {
+    /// Same as [`Live::fixed`]; see its example.
     fn from(value: T) -> Self {
         Self::fixed(value)
     }
 }
 
 impl<T: Send + Sync + 'static> Live<Vec<Live<T>>> {
-    /// A view of the current value of each view in this view's list. It wakes
-    /// when the list changes and when any listed view changes.
+    /// A view of the current value of each view in this view's list. It
+    /// wakes when the list changes and when any view currently in the
+    /// list wakes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use fava_live::Value;
+    ///
+    /// let alice = Value::new(1);
+    /// let carol = Value::new(10);
+    /// let list = Value::new(vec![alice.live()]);
+    /// let collected = list.live().all();
+    /// let mut changes = collected.changes();
+    ///
+    /// assert_eq!(collected.snapshot().iter().map(|v| **v).collect::<Vec<_>>(), [1]);
+    ///
+    /// list.set(vec![alice.live(), carol.live()]).unwrap(); // carol joins the list
+    /// changes.changed().await.unwrap();
+    /// assert_eq!(collected.snapshot().iter().map(|v| **v).collect::<Vec<_>>(), [1, 10]);
+    ///
+    /// carol.set(11).unwrap(); // a value already in the list changes
+    /// changes.changed().await.unwrap();
+    /// assert_eq!(collected.snapshot().iter().map(|v| **v).collect::<Vec<_>>(), [1, 11]);
+    /// # }
+    /// ```
     pub fn all(&self) -> Live<Vec<Arc<T>>> {
         let stamp = self.clone();
         let compute = self.clone();
