@@ -24,9 +24,12 @@ pub struct Event {
     pub created_at: Timestamp,
     /// The event kind, which decides whether it is ordinary, replaceable or addressable.
     pub kind: Kind,
-    /// The event's tags.
+    /// Structured metadata attached to the event: NIP-01 tags, including (where present)
+    /// the addressable `d` identifier `coordinate()` reads and the NIP-40 `expiration`
+    /// deadline `expired()` checks.
     pub tags: Tags,
-    /// The event's content string.
+    /// The kind-defined payload. Its shape depends on `kind`; this crate treats it as an
+    /// opaque string with no meaning of its own.
     pub content: String,
     /// The author's signature over the event, or `None` while a locally created event is
     /// still waiting on a signer.
@@ -246,7 +249,8 @@ fn tags_match(event: &Event, filter: &Filter) -> bool {
 
 /// Absolute wall clock and wait boundary shared by cache adapters.
 pub trait Clock: Clone + Send + Sync + 'static {
-    /// The current time.
+    /// The current absolute wall-clock time, the same kind of value `created_at` and a
+    /// NIP-40 `expiration` deadline use for supersession and expiry comparisons.
     fn now(&self) -> Timestamp;
     /// A future that resolves once `now()` would be at or past `deadline`.
     fn wait_until(&self, deadline: Timestamp)

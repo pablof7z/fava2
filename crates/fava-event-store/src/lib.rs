@@ -18,8 +18,10 @@ pub trait StoreBackend {
     fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error>;
     /// Returns the stored records matching any of `filters`, ignoring each filter's limit.
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error>;
-    /// Returns the stored facts (deletions, coordinate winners, relay facts) for `lookup`'s
-    /// named ids and coordinates.
+    /// Returns stored event bodies and relay facts for `lookup`'s named ids, the current
+    /// coordinate winner for `lookup`'s named coordinates, and every stored NIP-09 deletion
+    /// event. Deletions are not filtered to `lookup`: any one of them may apply to a
+    /// candidate the caller hasn't named, so the backend returns the full known set.
     fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error>;
     /// Returns the number of records currently stored.
     fn count(&self) -> Result<u64, Self::Error>;
@@ -34,8 +36,10 @@ pub trait StoreBackend {
 pub trait EventCache: Send + Sync {
     /// Returns matching records and the supporting facts their coordinates need.
     fn read(&self, filters: &[Filter]) -> CacheRead;
-    /// Returns facts (deletions, coordinate winners, relay facts) for `lookup`'s named ids
-    /// and coordinates.
+    /// Returns event bodies and relay facts for `lookup`'s named ids, the current
+    /// coordinate winner for `lookup`'s named coordinates, and every known NIP-09 deletion
+    /// event. Deletions are not filtered to `lookup`: any one of them may apply to a
+    /// candidate the caller hasn't named, so this returns the full known set.
     fn read_facts(&self, lookup: &EventLookup) -> EventFacts;
     /// Makes `update`'s records, facts and removals readable, without waiting for the
     /// physical backend to apply them.
@@ -227,7 +231,12 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
     }
 }
 
-/// Merge already-decided facts without regressing a known coordinate winner.
+/// Merges `incoming` into `held`, field by field: an event body is overwritten by
+/// `incoming`'s own body for the same id (not combined the way `merge_record` preserves a
+/// signature); each relay's timestamp only ever moves forward, never back; deletions are
+/// deduplicated by event id rather than appended again; and a coordinate's current winner
+/// only advances to `incoming`'s body when `supersedes` says it should, never regressing to
+/// an older one.
 pub fn merge_facts(held: &mut EventFacts, incoming: &EventFacts) {
     for (id, event) in &incoming.events {
         held.events.insert(*id, Arc::clone(event));
