@@ -14,7 +14,9 @@ use nostr::prelude::{
 /// The availability an attached signer currently reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignerAvailability {
+    /// The signer can sign an event right now.
     Available,
+    /// The signer is attached but currently cannot sign (for example, locked or disconnected).
     Unavailable,
 }
 
@@ -140,6 +142,9 @@ impl AccountsRevision {
 /// Failure of an account change: the account is unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
+    /// Returned by [`Accounts::remove_account`], [`Accounts::select_account`], and
+    /// [`Accounts::refresh_signer_availability`] when the given public key was never added via
+    /// [`Accounts::add_account`] or [`Accounts::add_signer`] (or has since been removed).
     UnknownAccount(PublicKey),
 }
 
@@ -153,12 +158,21 @@ impl fmt::Display for AccountError {
 
 impl std::error::Error for AccountError {}
 
-/// Failure while selecting a signer or attaching its signature.
+/// Failure while selecting a signer or attaching its signature. Returned only by
+/// [`Accounts::sign`], the immediate signing call; a [`SigningRequest`] from
+/// [`Accounts::wait_and_sign`] can only ever resolve to `None` or `Signer`, never the other three
+/// variants (see that method's docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignError {
+    /// No account is selected, and `sign` was called with `account: None`.
     NoCurrentAccount,
+    /// The requested (or currently selected) public key has no entry in `Accounts` at all.
     UnknownAccount(PublicKey),
+    /// The account is known, but it has no signer attached, or its attached signer's last
+    /// reported [`SignerAvailability`] is `Unavailable`.
     SignerUnavailable(PublicKey),
+    /// The signer's own `sign` call failed, or `Accounts` could not parse the string it returned
+    /// as a valid Nostr signature.
     Signer(SignerError),
 }
 
@@ -265,10 +279,19 @@ pub struct SigningRequest {
 }
 
 impl SigningRequest {
+    /// Reads the current state without waiting: `None` while the request is still pending, then
+    /// the signed event or the signing error once it resolves. Does not consume wake
+    /// notifications — call this as many times as you like without affecting `live()`'s cursor.
     pub fn snapshot(&self) -> Arc<Option<Result<Event, SignError>>> {
         self.view.snapshot()
     }
 
+    /// Returns an independently cursor-ed [`Live`] view onto this request's result, for awaiting
+    /// `changed()` without holding the `SigningRequest` itself. Every clone of a `SigningRequest`,
+    /// and every `Live` obtained from it, carries its own clone of the same retained-work
+    /// registration, so dropping this `SigningRequest` while keeping only the returned `Live` does
+    /// not cancel the wait — see [`release`](Self::release) for what does end it, and the crate
+    /// README's "Wait for a signer" example for this pattern in use.
     pub fn live(&self) -> Live<Option<Result<Event, SignError>>> {
         self.view.clone()
     }
@@ -494,7 +517,14 @@ impl Accounts {
         Ok(())
     }
 
-    /// The one signing operation. It mutates no other Fava owner.
+    /// Signs immediately, with `account` or — if `None` — the current selection, failing at once
+    /// with [`SignError::SignerUnavailable`] if no signer is attached and available (or
+    /// [`SignError::NoCurrentAccount`]/[`SignError::UnknownAccount`] for an unset or unknown
+    /// account). Finalizes the builder for the chosen public key, then runs the signer's `sign`
+    /// call on the caller's own thread: a slow signer blocks only this call, never another `sign`
+    /// or `wait_and_sign` caller. This is the only signing path with no wait — use
+    /// [`wait_and_sign`](Self::wait_and_sign) to wait for a signer instead of failing. Reachable
+    /// from an app as `Fava`'s `Scoped::sign`, which resolves the scope's account and calls this.
     pub fn sign(
         &self,
         builder: EventBuilder,
@@ -532,10 +562,17 @@ impl Accounts {
         Self::sign_with(signer, unsigned)
     }
 
-    /// Starts an observable request for one exact builder and author.
+    /// Starts an observable request to sign for exactly `author`, waiting — with no timeout — for
+    /// a signer to attach and become available, however long that takes.
     ///
-    /// The builder is finalized before this method returns, so later account
-    /// selection and signer availability changes cannot change its identity.
+    /// The builder is finalized before this method returns, so later account selection and signer
+    /// availability changes cannot change its identity. Unlike [`sign`](Self::sign), a missing,
+    /// unattached, or currently-unavailable signer is *not* an error here: the background
+    /// scheduler simply leaves the request waiting and re-checks it on every later account-state
+    /// change, for as long as it's retained. Once a signer is available, the actual `sign` call
+    /// runs on its own background worker thread, so one waiting request never blocks another, or
+    /// `sign`. `fava-publications` is the one real caller of this method today — see the crate
+    /// README's "Wait for a signer" section for the pattern it uses.
     pub fn wait_and_sign(&self, builder: EventBuilder, author: PublicKey) -> SigningRequest {
         let mut unsigned = builder.finalize_unsigned(author);
         unsigned.ensure_id();
