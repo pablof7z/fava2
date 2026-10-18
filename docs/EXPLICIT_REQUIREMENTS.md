@@ -1979,10 +1979,9 @@ writes:
     one-sentence rule for descriptions; stay laconic, but length follows what the symbol needs.
 
   This is not a separate or competing requirement: it is the concrete pilot-and-rollout mechanism
-  for the 2026-09-06 "at least 90% of the public interfaces have documentation with examples"
-  requirement (above) and the same point in [Verification](verification.md):400-402, carried out
-  one crate at a time per [Verification](verification.md) A24/A25 and piloted first per
-  [Misc](misc.md) A9/A10.
+  for the 2026-09-06 requirement that at least 90% of the public interfaces have documentation
+  with examples (above) and the same point (see Verification), carried out one crate at a time
+  per Verification A24/A25 and piloted first per Misc A9/A10.
 
 ## Miscellaneous
 

@@ -851,7 +851,7 @@ giving every public symbol its own Rustdoc and real doctest (A34).
   `Subscription` and `Subscription::demands` — carries its own `///` Rustdoc: a non-circular
   first paragraph and, where a real call site exists to adapt one from, a `# Examples` doctest.
   Every added doctest is adapted from this crate's own README samples and this crate's own
-  `#[cfg(test)] mod tests` (`crates/fava-subscriptions/src/lib.rs:365-418`); none is invented.
+  `#[cfg(test)] mod tests` (`crates/fava-subscriptions/src/lib.rs:350-424`); none is invented.
   `fava`'s assembly (`crates/fava/src/lib.rs`) is not a source for these: dependency direction
   runs from `fava` to `fava-subscriptions`, not the other way, so `fava-subscriptions`'s own
   doctests can never call into `fava` — noted here so the next crate's pilot does not re-litigate
