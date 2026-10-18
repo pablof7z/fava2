@@ -24,25 +24,25 @@ supporting facts. Every call into this crate that needs candidates — `observe`
 and a view's own refilter/refresh — takes filter `limit`s out before calling `Seed`, and reapplies
 them only once every candidate source has been combined.
 
-## Requesting records: `Request`
+## Requesting records: `FilterInput`
 
 ```text
-pub enum Request {
+pub enum FilterInput {
     Fixed(Arc<[Filter]>),
     Live(Live<Vec<Filter>>),
 }
-impl Request {
+impl FilterInput {
     fn live(filters: Live<Vec<Filter>>) -> Self
 }
-impl From<Filter> for Request
-impl From<Vec<Filter>> for Request
-impl<const N: usize> From<[Filter; N]> for Request
+impl From<Filter> for FilterInput
+impl From<Vec<Filter>> for FilterInput
+impl<const N: usize> From<[Filter; N]> for FilterInput
 ```
 
-`observe` accepts anything `Into<Request>`: a bare `Filter`, a `Vec<Filter>`/array of `Filter`, or
-an explicit `Request::live(filters)` wrapping a `Live<Vec<Filter>>` the caller can change later.
-`Request::Fixed` keeps its filter set constant while event-fact changes update the view's records.
-`Request::Live` also follows changes to the caller's `Live<Vec<Filter>>` through a Tokio task.
+`observe` accepts anything `Into<FilterInput>`: a bare `Filter`, a `Vec<Filter>`/array of `Filter`, or
+an explicit `FilterInput::live(filters)` wrapping a `Live<Vec<Filter>>` the caller can change later.
+`FilterInput::Fixed` keeps its filter set constant while event-fact changes update the view's records.
+`FilterInput::Live` also follows changes to the caller's `Live<Vec<Filter>>` through a Tokio task.
 `query` and `count` evaluate a plain `&[Filter]` once.
 
 ## API
@@ -52,11 +52,12 @@ pub type Seed = Arc<dyn Fn(&[nostr::Filter]) -> fava_event_store::CacheRead + Se
 
 impl Observations { // Clone, Default
     fn new() -> Self
-    /// Applies event-fact changes to active observations through a weak reference.
-    fn receiver(&self) -> fava_event_model::EventChangeCallback
+    /// Holds the registry only weakly: a view's own `Arc` into the registry, not this
+    /// callback, is what keeps it alive after the last `Observations` clone drops.
+    fn change_callback(&self) -> fava_event_model::EventChangeCallback
     fn observe(
         &self,
-        request: impl Into<Request>,
+        filter_input: impl Into<FilterInput>,
         seed: Seed,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
     ) -> Observation
@@ -83,7 +84,7 @@ impl Observation {
 impl Drop for Observation // calls close()
 ```
 
-`receiver()` returns a `fava_event_model::EventChangeCallback`: a plain function any producer of
+`change_callback()` returns a `fava_event_model::EventChangeCallback`: a plain function any producer of
 `EventChange`s can call directly to update this registry's active views. It closes over a weak
 reference to the shared registry, so it keeps updating views for as long as any `Observations`
 clone or any outstanding `Observation` keeps that registry alive; once none do, a change arriving
@@ -128,7 +129,7 @@ whichever filter actually matches it (see Selection above for exactly which filt
 An incoming change's own `record`, `superseded` and `removed` are spliced into that same re-seed's
 candidates directly: `removed` ids are dropped from the candidate set outright.
 
-An incoming `EventChange`, delivered through `receiver()`, refreshes only the views it can
+An incoming `EventChange`, delivered through `change_callback()`, refreshes only the views it can
 actually affect: views already holding the incoming record's own id (regardless of whether their
 filters would currently match it), views already holding an id the change superseded or removed,
 views whose live filters match the incoming record, and views holding a record the incoming event
@@ -165,7 +166,7 @@ let views = Observations::new();
 let seed: Seed = Arc::new(|_| CacheRead::default());
 let latest = views.observe(Filter::new().kind(Kind::Metadata), seed.clone(), None);
 let exact = views.observe(Filter::new().id(first.id()), seed, None);
-let receive = views.receiver();
+let receive = views.change_callback();
 receive(EventChange { record: Some(first.clone()), ..Default::default() });
 receive(EventChange {
     record: Some(second.clone()),
@@ -210,7 +211,7 @@ let scoped = views.observe(
     seed,
     Some(BTreeSet::from([admitted_relay])),
 );
-views.receiver()(EventChange { record: Some(record), ..Default::default() });
+views.change_callback()(EventChange { record: Some(record), ..Default::default() });
 
 assert_eq!(unrestricted.records().snapshot().len(), 1);
 assert!(scoped.records().snapshot().is_empty()); // not observed on an admitted relay

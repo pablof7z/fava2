@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fava_accounts::Accounts;
 use fava_event_model::EventRecordCallback;
 use fava_event_model::{Event, EventRecord};
-use fava_relay::{Relay, Send as RelaySend, SendReply, Sent};
+use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{RouteRequest, Routing};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{PublicKey, RelayUrl, Timestamp};
@@ -81,7 +81,7 @@ pub struct PublicationRecord {
     pub id: PublicationId,
     /// The event itself plus each known relay's intended/observed timestamp (see
     /// [`fava_event_model::EventRecord`]). Unsigned until a signer signs it during delivery.
-    pub record: EventRecord,
+    pub event_record: EventRecord,
     /// The resolved scope this event was published with; fixes which relays apply and whether
     /// routing is used (see [`fava_scope::ResolvedScope`]).
     pub scope: ResolvedScope,
@@ -157,11 +157,11 @@ pub trait PublicationStore: Send + Sync + 'static {
 struct Delivery {
     accounts: Accounts,
     routing: Routing,
-    relay: Arc<dyn Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
+    relay_for: Arc<dyn Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
 }
 
 enum SendResult {
-    Answer(Sent),
+    Answer(SendOutcome),
     GaveUp(SendReply),
 }
 
@@ -169,12 +169,12 @@ impl Delivery {
     fn new(
         accounts: Accounts,
         routing: Routing,
-        relay: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
+        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
     ) -> Self {
         Self {
             accounts,
             routing,
-            relay: Arc::new(relay),
+            relay_for: Arc::new(relay_for),
         }
     }
 }
@@ -183,7 +183,7 @@ impl Delivery {
 #[derive(Debug)]
 pub enum PublishError {
     /// The resolved scope has nowhere to deliver to: relay work is turned off entirely
-    /// (`ResolvedScope::relays()` is `false`), or there is neither an exclusive relay set nor a
+    /// (`ResolvedScope::uses_relays()` is `false`), or there is neither an exclusive relay set nor a
     /// router in play (`work_relays()` is empty and `uses_routers()` is `false`). Checked before
     /// the store is touched at all, so this never calls `save` and leaves nothing to retry.
     NoDeliveryPath,
@@ -299,7 +299,7 @@ impl Publications {
     /// ```
     pub fn open(
         store: impl PublicationStore,
-        emitted: EventRecordCallback,
+        on_record: EventRecordCallback,
     ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records = store
@@ -310,7 +310,7 @@ impl Publications {
         Ok(Self {
             store,
             records: Arc::new(Mutex::new(records)),
-            emitted,
+            emitted: on_record,
             delivery: None,
             running: Arc::new(Mutex::new(BTreeMap::new())),
         })
@@ -331,8 +331,8 @@ impl Publications {
         store: impl PublicationStore,
         accounts: Accounts,
         routing: Routing,
-        relay: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
-        emitted: EventRecordCallback,
+        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
+        on_record: EventRecordCallback,
     ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records: BTreeMap<_, _> = store
@@ -343,8 +343,8 @@ impl Publications {
         let publications = Self {
             store,
             records: Arc::new(Mutex::new(records)),
-            emitted,
-            delivery: Some(Delivery::new(accounts, routing, relay)),
+            emitted: on_record,
+            delivery: Some(Delivery::new(accounts, routing, relay_for)),
             running: Arc::new(Mutex::new(BTreeMap::new())),
         };
         let restored = publications
@@ -355,7 +355,7 @@ impl Publications {
             .cloned()
             .collect::<Vec<_>>();
         for publication in &restored {
-            (publications.emitted)(publication.record.clone());
+            (publications.emitted)(publication.event_record.clone());
         }
         for publication in restored {
             let id = publication.id;
@@ -382,7 +382,7 @@ impl Publications {
         record: EventRecord,
         scope: ResolvedScope,
     ) -> Result<PublicationId, PublishError> {
-        if !scope.relays() || (scope.work_relays().is_empty() && !scope.uses_routers()) {
+        if !scope.uses_relays() || (scope.work_relays().is_empty() && !scope.uses_routers()) {
             return Err(PublishError::NoDeliveryPath);
         }
         let mut relays = record.relays().clone();
@@ -393,7 +393,7 @@ impl Publications {
         }
         let publication = PublicationRecord {
             id: PublicationId::allocate(),
-            record: EventRecord::new(Arc::clone(record.event()), relays),
+            event_record: EventRecord::new(Arc::clone(record.event()), relays),
             scope,
             targets,
             answers: BTreeMap::new(),
@@ -406,7 +406,7 @@ impl Publications {
             .lock()
             .expect("publication records lock poisoned")
             .insert(id, publication.clone());
-        (self.emitted)(publication.record.clone());
+        (self.emitted)(publication.event_record.clone());
         self.resume(id);
         Ok(id)
     }
@@ -446,10 +446,10 @@ impl Publications {
                 publication.answers.entry(relay.clone())
             {
                 if let RelayAnswer::Accepted { at, .. } = &answer {
-                    let mut relays = publication.record.relays().clone();
+                    let mut relays = publication.event_record.relays().clone();
                     relays.insert(relay.clone(), Some(*at));
-                    publication.record =
-                        EventRecord::new(Arc::clone(publication.record.event()), relays);
+                    publication.event_record =
+                        EventRecord::new(Arc::clone(publication.event_record.event()), relays);
                 }
                 entry.insert(answer);
             }
@@ -470,16 +470,16 @@ impl Publications {
             .values()
             .filter(|p| {
                 !p.stopped
-                    && (p.record.event().sig.is_none()
+                    && (p.event_record.event().sig.is_none()
                         || !p.routing_finished
                         || p.unanswered_relays().next().is_some())
             })
             .filter(|p| {
                 filters
                     .iter()
-                    .any(|f| fava_event_model::matches_filter(p.record.event(), f))
+                    .any(|f| fava_event_model::matches_filter(p.event_record.event(), f))
             })
-            .map(|p| p.record.clone())
+            .map(|p| p.event_record.clone())
             .collect()
     }
 
@@ -519,7 +519,7 @@ impl Publications {
         };
         let mut publication = publication;
         change(&mut publication);
-        let record = publication.record.clone();
+        let record = publication.event_record.clone();
         records.insert(id, publication.clone());
         let _ = self.store.save(&publication);
         drop(records);
@@ -565,9 +565,9 @@ impl Publications {
             return;
         }
         let mut route = (!record.routing_finished && record.scope.uses_routers()).then(|| {
-            delivery
-                .routing
-                .route(RouteRequest::publication((**record.record.event()).clone()))
+            delivery.routing.route(RouteRequest::publication(
+                (**record.event_record.event()).clone(),
+            ))
         });
         let mut route_progress = route.as_ref().map(|route| route.live());
         if let Some(current) = &route {
@@ -633,12 +633,12 @@ impl Publications {
                 answer = sends.join_next(), if !sends.is_empty() => {
                     if let Some(Ok(Some((relay, result)))) = answer {
                         match result {
-                            SendResult::Answer(Sent::Accepted { message }) => {
+                            SendResult::Answer(SendOutcome::Accepted { message }) => {
                                 if self
                                     .record_relay_answer(
                                         id,
                                         relay,
-                                        Sent::Accepted { message },
+                                        SendOutcome::Accepted { message },
                                         &accepted,
                                     )
                                     .is_err()
@@ -646,12 +646,12 @@ impl Publications {
                                     return;
                                 }
                             }
-                            SendResult::Answer(Sent::Refused { message }) => {
+                            SendResult::Answer(SendOutcome::Refused { message }) => {
                                 if self
                                     .record_relay_answer(
                                         id,
                                         relay,
-                                        Sent::Refused { message },
+                                        SendOutcome::Refused { message },
                                         &accepted,
                                     )
                                     .is_err()
@@ -682,11 +682,11 @@ impl Publications {
         &self,
         id: PublicationId,
         relay: RelayUrl,
-        answer: Sent,
+        answer: SendOutcome,
         accepted: &tokio::sync::watch::Sender<bool>,
     ) -> Result<(), StoreFailure> {
         match answer {
-            Sent::Accepted { message } => {
+            SendOutcome::Accepted { message } => {
                 self.answer(
                     id,
                     relay,
@@ -697,7 +697,7 @@ impl Publications {
                 )?;
                 accepted.send_replace(true);
             }
-            Sent::Refused { message } => {
+            SendOutcome::Refused { message } => {
                 self.answer(id, relay, RelayAnswer::Refused { message })?;
             }
         }
@@ -710,10 +710,10 @@ impl Publications {
         delivery: &Delivery,
         record: &PublicationRecord,
     ) -> Option<nostr::prelude::Event> {
-        if let Some(event) = record.record.event().to_signed_event() {
+        if let Some(event) = record.event_record.event().to_signed_event() {
             return Some(event);
         }
-        let body = record.record.event();
+        let body = record.event_record.event();
         let builder = nostr::prelude::EventBuilder::new(body.kind, body.content.clone())
             .tags(body.tags.clone())
             .custom_created_at(body.created_at);
@@ -724,8 +724,10 @@ impl Publications {
                 let signed = result.as_ref().ok()?.clone();
                 let event: Event = signed.clone().into();
                 self.change(id, |publication| {
-                    publication.record =
-                        EventRecord::new(Arc::new(event), publication.record.relays().clone());
+                    publication.event_record = EventRecord::new(
+                        Arc::new(event),
+                        publication.event_record.relays().clone(),
+                    );
                 })
                 .ok()?;
                 return Some(signed);
@@ -740,12 +742,13 @@ impl Publications {
         targets: impl IntoIterator<Item = RelayUrl>,
     ) -> Result<(), StoreFailure> {
         self.change(id, |publication| {
-            let mut relays = publication.record.relays().clone();
+            let mut relays = publication.event_record.relays().clone();
             for relay in targets {
                 publication.targets.insert(relay.clone());
                 relays.entry(relay).or_insert(None);
             }
-            publication.record = EventRecord::new(Arc::clone(publication.record.event()), relays);
+            publication.event_record =
+                EventRecord::new(Arc::clone(publication.event_record.event()), relays);
         })
     }
 
@@ -787,9 +790,9 @@ impl Publications {
             if started.contains(&relay) {
                 continue;
             }
-            let owner = (delivery.relay)(relay.clone(), record.scope.account());
+            let relay_handle = (delivery.relay_for)(relay.clone(), record.scope.account());
             started.insert(relay.clone());
-            let send = owner.send(event.clone());
+            let send = relay_handle.send(event.clone());
             let accepted_elsewhere = accepted.subscribe();
             sends.spawn(async move {
                 wait_for_send(send, accepted_elsewhere)
@@ -801,7 +804,7 @@ impl Publications {
 }
 
 async fn wait_for_send(
-    mut send: RelaySend,
+    mut send: SendHandle,
     mut accepted_elsewhere: tokio::sync::watch::Receiver<bool>,
 ) -> Option<SendResult> {
     let mut progress = send.progress();
@@ -1200,7 +1203,7 @@ mod tests {
 
         let publication = publications.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
-        assert_eq!(publication.record.relays().get(&relay), Some(&None));
+        assert_eq!(publication.event_record.relays().get(&relay), Some(&None));
     }
 
     #[test]
@@ -1396,7 +1399,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(publication.record.event().sig.is_some());
+        assert!(publication.event_record.event().sig.is_some());
         assert!(matches!(
             publication.answers.get(&relay_url),
             Some(RelayAnswer::Accepted { message, .. }) if message == "stored"
@@ -1449,7 +1452,7 @@ mod tests {
         .await
         .unwrap();
         assert!(publication.targets.contains(&relay));
-        assert!(publication.record.event().sig.is_none());
+        assert!(publication.event_record.event().sig.is_none());
 
         let reopened_store = MemoryStore(Arc::new(Mutex::new(vec![publication])));
         let opens = Arc::new(AtomicUsize::new(0));
@@ -1568,7 +1571,7 @@ mod tests {
                 if publication.routing_finished
                     && publication.targets.contains(&final_relay)
                     && publication.answers.contains_key(&direct)
-                    && publication.record.event().sig.is_some()
+                    && publication.event_record.event().sig.is_some()
                 {
                     return publication;
                 }

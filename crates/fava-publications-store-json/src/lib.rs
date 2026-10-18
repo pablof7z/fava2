@@ -103,7 +103,7 @@ mod tests {
             Publications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
         let publication = reopened.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
-        assert_eq!(publication.record.relays().get(&relay), Some(&None));
+        assert_eq!(publication.event_record.relays().get(&relay), Some(&None));
 
         std::fs::remove_dir_all(directory).unwrap();
     }

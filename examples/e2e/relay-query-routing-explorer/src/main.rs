@@ -10,11 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
-    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, live_author_request,
+    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, live_author_filters,
     subscribe_on, wait_for_records, wait_until,
 };
 use e2e_support::MemoryPublicationStore;
-use fava::{Demand, Fava, Scope, Sources, Subscription, Update};
+use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
 use fava_event_model::EventRecord;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -210,7 +210,7 @@ fn event_ids(records: &[EventRecord]) -> BTreeSet<EventId> {
 
 fn demand_replies(subscription: &Subscription) -> Vec<(RelayUrl, &'static str)> {
     subscription
-        .demands()
+        .requests()
         .snapshot()
         .iter()
         .map(|demand| {
@@ -500,7 +500,7 @@ impl QueryCommand {
                             .chain(followed.iter().copied())
                             .collect::<BTreeSet<PublicKey>>()
                     });
-                let subscription = scope.subscribe(live_author_request(Kind::TextNote, authors));
+                let subscription = scope.subscribe(live_author_filters(Kind::TextNote, authors));
                 let queries = &mut session.state::<Reads>().queries;
                 queries.push(Query {
                     subscription,
@@ -579,10 +579,10 @@ enum RouteCommand {
 }
 
 fn asked_relays(subscription: &Subscription) -> BTreeSet<RelayUrl> {
-    demand_relays(subscription.demands().snapshot().as_ref())
+    demand_relays(subscription.requests().snapshot().as_ref())
 }
 
-fn demand_relays(demands: &[Demand]) -> BTreeSet<RelayUrl> {
+fn demand_relays(demands: &[RelayRequest]) -> BTreeSet<RelayUrl> {
     demands.iter().map(|demand| demand.relay.clone()).collect()
 }
 

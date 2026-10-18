@@ -48,8 +48,8 @@ shared cache runtime enqueues like any other, with disk-versus-memory retention 
 backend; the cache as a required contributor to a read.
 
 - Cross-crate trace: `subscribe` → observation + route → REQ → verification at the receiving
-  connection → the shared synchronous callback → `Events::update` → Observations' receiver → wake
-  → the app's bound records view.
+  connection → the shared synchronous callback → `Events::accept` → Observations'
+  `change_callback` → wake → the app's bound records view.
 - Selection figure — one-shot and live reads meeting at one combined selection.
 - Relay-fact table (absent / intended / observed), ordinary versus exclusive read.
 - One id, three arrivals: unsigned → signed → observed.

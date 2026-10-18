@@ -45,7 +45,7 @@ impl Outbox {
         let local = fava.scoped(Scope {
             account: Update::set(None),
             sources: Sources {
-                relays: Some(false),
+                use_relays: Some(false),
                 on_relays: Some(BTreeSet::new()),
                 exclusive_relays: Update::set(None),
             },
@@ -53,7 +53,7 @@ impl Outbox {
         let on_indexers = fava.scoped(Scope {
             account: Update::set(None),
             sources: Sources {
-                relays: Some(true),
+                use_relays: Some(true),
                 on_relays: Some(BTreeSet::new()),
                 exclusive_relays: Update::set(Some(indexers.clone())),
             },
@@ -132,7 +132,7 @@ impl Outbox {
         }
         drop(entries);
 
-        let demands = lookup._indexer.demands().snapshot().as_ref().to_vec();
+        let demands = lookup._indexer.requests().snapshot().as_ref().to_vec();
         let shared = Arc::clone(&self.shared);
         let keys = unknown;
         let eose = tokio::spawn(async move {
@@ -340,7 +340,11 @@ async fn run_held(shared: Weak<Shared>, key: PublicKey, mut records: Live<Arc<[E
     }
 }
 
-async fn wait_for_eose(shared: Arc<Shared>, keys: BTreeSet<PublicKey>, demands: Vec<fava::Demand>) {
+async fn wait_for_eose(
+    shared: Arc<Shared>,
+    keys: BTreeSet<PublicKey>,
+    demands: Vec<fava::RelayRequest>,
+) {
     join_all(demands.into_iter().map(|demand| async move {
         let mut progress = demand.progress;
         while !progress.snapshot().eose {

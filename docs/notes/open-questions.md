@@ -220,10 +220,10 @@ fava keeps trying forever. You said "give up after a while" (2026-08-18 21:01). 
 publication show for relay3?
 
 ```rust
-enum Sent { Accepted { message: String }, Refused { message: String }, GaveUp }
+enum SendOutcome { Accepted { message: String }, Refused { message: String }, GaveUp }
 ```
 
-Recommendation: 7 days from when the post was queued, counted across restarts, then `Sent::GaveUp`. That settles
+Recommendation: 7 days from when the post was queued, counted across restarts, then `SendOutcome::GaveUp`. That settles
 relay3 like an answer. The relay itself never gives up while something holds it; only the publication stops waiting.
 
 **Q3. Does a scope reach the reads nested inside a read on its own?** Your sketch

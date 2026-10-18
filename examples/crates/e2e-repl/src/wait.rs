@@ -1,6 +1,6 @@
 //! The one wait on a live value.
 
-use fava_live::{Level, Live};
+use fava_live::{Capture, Live};
 
 use crate::output::CommandError;
 
@@ -13,9 +13,9 @@ use crate::output::CommandError;
 pub async fn wait_until<T: Send + Sync + 'static>(
     live: &mut Live<T>,
     mut done: impl FnMut(&T) -> Result<bool, CommandError>,
-) -> Result<Level<T>, CommandError> {
+) -> Result<Capture<T>, CommandError> {
     loop {
-        let level = live.level();
+        let level = live.capture();
         if done(level.value())? {
             return Ok(level);
         }

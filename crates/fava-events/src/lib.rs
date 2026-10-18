@@ -34,12 +34,12 @@ struct Expiry {
 impl Events {
     /// Creates `Events` over a required cache and a required output callback, both
     /// fixed for the life of this instance, and starts its background expiry thread.
-    pub fn new(cache: Arc<dyn EventCache>, output: EventChangeCallback) -> Self {
+    pub fn new(cache: Arc<dyn EventCache>, on_change: EventChangeCallback) -> Self {
         let expiry = Arc::new(Expiry::default());
         let inner = Arc::new(Inner {
             changes: Mutex::new(()),
             cache,
-            output,
+            output: on_change,
             expiry: Arc::clone(&expiry),
         });
         std::thread::spawn({
@@ -51,7 +51,7 @@ impl Events {
 
     /// Merges full records and announces relationships. Storage is made readable
     /// before notifying readers, and no Events lock spans the external callback.
-    pub fn update(&self, mut record: EventRecord) {
+    pub fn accept(&self, mut record: EventRecord) {
         let change = {
             let _change = self
                 .inner
@@ -334,7 +334,7 @@ mod tests {
             .insert(coordinate.clone(), Arc::clone(new.event()));
         backend.write(std::slice::from_ref(&new), &facts).unwrap();
         let (events, changes) = owner(backend);
-        events.update(old.clone());
+        events.accept(old.clone());
         assert_eq!(
             changes.recv().unwrap().superseded,
             BTreeSet::from([old.id()])
@@ -352,15 +352,15 @@ mod tests {
         body.sig = None;
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let unsigned = EventRecord::new(Arc::new(body), BTreeMap::from([(relay.clone(), None)]));
-        events.update(unsigned.clone());
+        events.accept(unsigned.clone());
         changes.recv().unwrap();
         let confirmed = EventRecord::new(
             Arc::clone(signed.event()),
             BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(3)))]),
         );
-        events.update(confirmed.clone());
+        events.accept(confirmed.clone());
         assert_eq!(changes.recv().unwrap().record, Some(confirmed.clone()));
-        events.update(unsigned);
+        events.accept(unsigned);
         let seed = events.seed(&[Filter::new()], &|_| vec![]);
         assert_eq!(seed.records, vec![confirmed]);
     }
@@ -373,7 +373,7 @@ mod tests {
             1,
             vec![Tag::expiration(Timestamp::now())],
         );
-        events.update(record.clone());
+        events.accept(record.clone());
         assert_eq!(changes.recv().unwrap().record, Some(record.clone()));
         let expired = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(expired.removed, BTreeSet::from([record.id()]));
@@ -398,7 +398,7 @@ mod tests {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let keys = Keys::generate();
         let target = record(&keys, 1, vec![]);
-        events.update(target.clone());
+        events.accept(target.clone());
         changes.recv().unwrap();
         let coordinate = target.event().coordinate().unwrap();
         let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
@@ -407,7 +407,7 @@ mod tests {
             .finalize(&keys)
             .unwrap()
             .into();
-        events.update(EventRecord::new(Arc::new(deletion), Default::default()));
+        events.accept(EventRecord::new(Arc::new(deletion), Default::default()));
         assert_eq!(
             changes.recv().unwrap().removed,
             BTreeSet::from([target.id()])
@@ -437,7 +437,7 @@ mod tests {
                 .records,
             vec![old.clone()]
         );
-        events.update(record(&keys, 2, vec![]));
+        events.accept(record(&keys, 2, vec![]));
         assert!(changes.recv().unwrap().superseded.contains(&old.id()));
         backend.remove(&BTreeSet::from([old.id()])).unwrap();
         assert!(!backend.contains(&old.id()).unwrap());

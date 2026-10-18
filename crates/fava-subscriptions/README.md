@@ -9,27 +9,28 @@ handle drops, deciding which relay gets asked for a filter and with what.
 - `Subscriptions::new(routing, relay_for)` takes a `fava_routing::Routing` and a relay factory,
   `Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>`, that supplies the
   `fava_relay::Relay` for one `(relay, account)` pair.
-- `subscribe(filters, scope)` returns one `Subscription`, whose `demands()` exposes the live
-  `Demand` set it currently holds (see `Demand` below). What can be cloned and shared is the
-  `Live` value `demands()` returns, via `fava_live`'s registration retention (see Lifetime below).
+- `subscribe(filters, scope)` returns one `RelayRequests`, whose `requests()` exposes the live
+  `RelayRequest` set it currently holds (see `RelayRequest` below). What can be cloned and shared
+  is the `Live` value `requests()` returns, via `fava_live`'s registration retention (see Lifetime
+  below).
 
-## `Demand`
+## `RelayRequest`
 
 ```text
 #[derive(Clone)]
-pub struct Demand {
+pub struct RelayRequest {
     pub relay: RelayUrl,
     pub filters: Arc<[Filter]>,
     pub progress: Live<ReqProgress>,
 }
 ```
 
-One `Demand` per relay this subscription currently asks something of: the filters actually sent
+One `RelayRequest` per relay this subscription currently asks something of: the filters actually sent
 there (which can be narrower than the subscription's own filters — see Routing below) and that
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
-what EOSE means there). Retaining a `Demand`, or just cloning its `progress`, keeps the underlying
-`Arc<Req>` alive through `fava_live`'s registration retention, independently of the subscription's
-own bookkeeping (see Lifetime below).
+what EOSE means there). Retaining a `RelayRequest`, or just cloning its `progress`, keeps the
+underlying `Arc<Req>` alive through `fava_live`'s registration retention, independently of the
+subscription's own bookkeeping (see Lifetime below).
 
 ## `subscribe(filters, scope)`
 
@@ -39,13 +40,13 @@ impl Subscriptions { // Clone
         routing: Routing,
         relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
     ) -> Self
-    fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> Subscription
+    fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> RelayRequests
 }
 ```
 
 `subscribe` accepts the caller's own `filters: fava_live::Live<Vec<Filter>>` and a
 `scope: fava_scope::ResolvedScope`; changing the scope means calling `subscribe` again to start a
-new subscription. A relay-level failure surfaces inside one `Demand`'s own `progress`, as
+new subscription. A relay-level failure surfaces inside one `RelayRequest`'s own `progress`, as
 `ReqState::Closed(message)` (see `fava-relay`'s README for `ReqState`).
 
 On the calling thread, `subscribe`:
@@ -56,7 +57,7 @@ On the calling thread, `subscribe`:
 2. Computes the initial demand synchronously (see Routing below), on the calling thread; if the
    factory constructs a new `Relay` here with `Relay::new`, that call needs a Tokio runtime
    available already, since `Relay::new` always spawns its own connection task.
-3. When `scope.relays()` is true, spawns one background `tokio::task` that loops on whichever
+3. When `scope.uses_relays()` is true, spawns one background `tokio::task` that loops on whichever
    changes first, the live filters or the route's own live state, and recomputes demand each time;
    a route, once opened, is re-opened from inside this task whenever the filters change and the
    scope still uses routers.
@@ -84,25 +85,25 @@ that moment.
 ## Lifetime: what keeps a REQ open
 
 ```text
-pub struct Subscription;
-impl Subscription {
-    fn demands(&self) -> Live<Arc<[Demand]>>
+pub struct RelayRequests;
+impl RelayRequests {
+    fn requests(&self) -> Live<Arc<[RelayRequest]>>
 }
 ```
 
-Dropping every clone of a `Subscription`'s `demands()` `Live` value, and the `Subscription` value
+Dropping every clone of a `RelayRequests`'s `requests()` `Live` value, and the `RelayRequests` value
 itself, is what actually ends the subscription: it aborts the background refilter task (if any),
 drops every currently held `fava_relay::Req` (sending `CLOSE` for each one still connected), and
-closes the `demands()` `Live` value so an outstanding `changes()` waiter on it ends.
+closes the `requests()` `Live` value so an outstanding `changes()` waiter on it ends.
 
-`demands()` retains the whole subscription (`fava_live`'s registration retention) for as long as
+`requests()` retains the whole subscription (`fava_live`'s registration retention) for as long as
 that particular `Live` handle, or any clone of it, is kept: the background task and every current
-REQ stay alive until every such clone is dropped, even after the `Subscription` value itself is.
-Symmetrically, a clone of one `Demand`'s own `progress` retains only that one REQ (`Arc<Req>`),
-independently of the subscription's own bookkeeping: if a refresh later replaces that relay's REQ
-(a refilter, or the relay dropping out of `work_relays()`), a caller who kept the superseded
-`Demand`'s `progress` clone keeps that specific REQ open on the relay until that clone, too, is
-dropped.
+REQ stay alive until every such clone is dropped, even after the `RelayRequests` value itself is.
+Symmetrically, a clone of one `RelayRequest`'s own `progress` retains only that one REQ
+(`Arc<Req>`), independently of the subscription's own bookkeeping: if a refresh later replaces
+that relay's REQ (a refilter, or the relay dropping out of `work_relays()`), a caller who kept the
+superseded `RelayRequest`'s `progress` clone keeps that specific REQ open on the relay until that
+clone, too, is dropped.
 
 ## Using it
 
@@ -122,14 +123,14 @@ let subscriptions = Subscriptions::new(
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
 let local = ResolvedScope::from(Scope {
-    sources: Sources { relays: Some(false), ..Default::default() },
+    sources: Sources { use_relays: Some(false), ..Default::default() },
     ..Default::default()
 });
 let demand = subscriptions.subscribe(filters.live(), local);
-assert!(demand.demands().snapshot().is_empty());
+assert!(demand.requests().snapshot().is_empty());
 ```
 
-Retaining a `demands()` live value keeps its demand handle alive; retaining a demand's progress
+Retaining a `requests()` live value keeps its demand handle alive; retaining a demand's progress
 keeps that particular relay REQ alive.
 
 Refiltering replaces a relay's REQ only when the filters it was asked actually change, and empty
@@ -171,7 +172,7 @@ let scope = ResolvedScope::from(Scope {
 });
 
 let subscription = owner.subscribe(filters.live(), scope);
-let demands = subscription.demands();
+let demands = subscription.requests();
 assert_eq!(demands.snapshot()[0].relay, relay);
 let mut changes = demands.changes();
 

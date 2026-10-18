@@ -495,4 +495,4 @@ The app installs its routers on `fava.routing()` after construction. A router th
 - Accounts: `accounts()` only (A6, A7; [Accounts](accounts.md)).
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`) and the
-subscription types (`Subscription`, `Request`, `Demand`) used by normal scoped operations (A11).
+subscription types (`Subscription`, `FilterInput`, `RelayRequest`) used by normal scoped operations (A11).

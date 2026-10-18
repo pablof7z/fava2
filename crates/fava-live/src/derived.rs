@@ -9,13 +9,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::{Changes, Level, Live, Value, View};
+use crate::{Capture, Changes, Live, Value, View};
 
 /// Source identities with the revision each had when a value was computed.
 pub(crate) type Stamp = Vec<(usize, u64)>;
 
 pub(crate) trait Node<T>: Send + Sync {
-    fn read(&self) -> (Level<T>, Stamp);
+    fn read(&self) -> (Capture<T>, Stamp);
     fn changes(&self) -> Changes;
     fn is_closed(&self) -> bool;
 }
@@ -78,7 +78,7 @@ struct Derivation<T> {
 }
 
 impl<T: Send + Sync> Node<T> for Derivation<T> {
-    fn read(&self) -> (Level<T>, Stamp) {
+    fn read(&self) -> (Capture<T>, Stamp) {
         loop {
             let before = (self.stamp)();
             if let Some(memo) = self
@@ -88,7 +88,7 @@ impl<T: Send + Sync> Node<T> for Derivation<T> {
                 .as_ref()
                 .filter(|memo| memo.stamp == before)
             {
-                return (self.level(memo), before);
+                return (self.capture(memo), before);
             }
             // Computed outside the memo lock: the function may read other
             // views or owners.
@@ -98,12 +98,12 @@ impl<T: Send + Sync> Node<T> for Derivation<T> {
                 continue;
             }
             let retired;
-            let level = {
+            let capture = {
                 let mut memo = self.memo.lock().expect("derived memo poisoned");
                 if let Some(held) = memo.as_ref().filter(|memo| memo.stamp == after) {
                     // Another reader stored the same inputs first.
                     retired = Some(value);
-                    self.level(held)
+                    self.capture(held)
                 } else {
                     let revision = memo.as_ref().map_or(0, |memo| memo.revision + 1);
                     let stored = Memo {
@@ -111,13 +111,13 @@ impl<T: Send + Sync> Node<T> for Derivation<T> {
                         stamp: after.clone(),
                         revision,
                     };
-                    let level = self.level(&stored);
+                    let capture = self.capture(&stored);
                     retired = memo.replace(stored).map(|memo| memo.value);
-                    level
+                    capture
                 }
             };
             drop(retired);
-            return (level, after);
+            return (capture, after);
         }
     }
 
@@ -131,8 +131,8 @@ impl<T: Send + Sync> Node<T> for Derivation<T> {
 }
 
 impl<T> Derivation<T> {
-    fn level(&self, memo: &Memo<T>) -> Level<T> {
-        Level {
+    fn capture(&self, memo: &Memo<T>) -> Capture<T> {
+        Capture {
             current: Arc::clone(&memo.value),
             revision: memo.revision,
             closed: (self.closed)(),
@@ -512,7 +512,7 @@ mod tests {
         let input = source
             .live()
             .map(|value| *value)
-            .retain_registration(Arc::clone(&held));
+            .keep_alive(Arc::clone(&held));
         drop(held);
         let derived = input.map(|value| value + 1);
         drop(input);

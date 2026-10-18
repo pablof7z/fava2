@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use fava::{Request, Scoped};
+use fava::{FilterInput, Scoped};
 use fava_event_model::Event;
 use fava_live::Live;
 use nostr::prelude::{EventBuilder, Filter, Kind, PublicKey, Tag};
@@ -25,7 +25,7 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
             ]
         }
     });
-    let records = scope.subscribe(Request::live(filters)).records();
+    let records = scope.subscribe(FilterInput::live(filters)).records();
     records.map(|records| {
         records
             .iter()

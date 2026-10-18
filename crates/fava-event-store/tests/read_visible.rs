@@ -71,12 +71,12 @@ fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
         store.read(&[Filter::new().id(record.id())]).records,
         vec![record.clone()]
     );
-    let facts = store.read_facts(&EventLookup {
+    let found = store.read_facts(&EventLookup {
         ids: BTreeSet::from([record.id()]),
         coordinates: BTreeSet::from([coordinate.clone()]),
     });
-    assert_eq!(facts.events[&record.id()].id, record.id());
-    assert_eq!(facts.latest_versions[&coordinate].id, record.id());
+    assert_eq!(found.events[&record.id()].id, record.id());
+    assert_eq!(found.latest_versions[&coordinate].id, record.id());
     permit.send(()).unwrap();
     done.recv().unwrap();
     assert_eq!(backend.count().unwrap(), 1);

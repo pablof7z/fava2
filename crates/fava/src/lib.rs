@@ -8,8 +8,8 @@ use fava_accounts::Accounts;
 use fava_event_model::{EventRecord, EventRecordCallback};
 use fava_event_store::EventCache;
 use fava_events::Events;
-use fava_live::{Level, Live};
-pub use fava_observations::Request;
+use fava_live::{Capture, Live};
+pub use fava_observations::FilterInput;
 use fava_observations::{Observation, Observations, Seed};
 use fava_publications::{
     PublicationId, PublicationRecord, PublicationStore, Publications, PublishError, StoreFailure,
@@ -17,12 +17,12 @@ use fava_publications::{
 use fava_relay::{Relay, ReqProgress, Transport};
 use fava_routing::Routing;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
-pub use fava_subscriptions::Demand;
+pub use fava_subscriptions::RelayRequest;
 use fava_subscriptions::Subscriptions;
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
 
 /// The relay registry, transport and record sink relay creation needs.
-/// Held on its own, separate from the rest of `Inner`, so a `relay_owner`
+/// Held on its own, separate from the rest of `Inner`, so a `relay_for`
 /// closure handed to `Subscriptions`/`Publications` can own exactly this and
 /// nothing more: an infallible factory with no dependency on `Fava` itself
 /// surviving.
@@ -57,10 +57,10 @@ impl Fava {
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
         let observations = Observations::new();
-        let events = Events::new(event_cache, observations.receiver());
+        let events = Events::new(event_cache, observations.change_callback());
         let records: EventRecordCallback = {
             let events = events.clone();
-            Arc::new(move |record| events.update(record))
+            Arc::new(move |record| events.accept(record))
         };
         let registry = Arc::new(RelayRegistry {
             transport,
@@ -75,12 +75,12 @@ impl Fava {
             registry: Arc::clone(&registry),
             defaults: Mutex::new(ResolvedScope::default()),
         });
-        let relay_owner = {
+        let relay_for = {
             let registry = Arc::clone(&registry);
             Arc::new(move |url: &RelayUrl, account| relay(&registry, url.clone(), account))
         };
-        let subscriptions = Subscriptions::new(inner.routing.clone(), relay_owner);
-        let relay_owner = {
+        let subscriptions = Subscriptions::new(inner.routing.clone(), relay_for);
+        let relay_for = {
             let registry = Arc::clone(&registry);
             move |url, account| relay(&registry, url, account)
         };
@@ -88,7 +88,7 @@ impl Fava {
             publication_store,
             inner.accounts.clone(),
             inner.routing.clone(),
-            relay_owner,
+            relay_for,
             Arc::clone(&records),
         )?;
         Ok(Self {
@@ -195,12 +195,12 @@ impl Scoped {
         self.observations
             .count(filters, &self.seed(), self.scope.admitted_relays().as_ref())
     }
-    /// Opens a live observation for `request`, with relay demand on this scope's work relays
-    /// (and routers' incremental destinations, unless an exclusive set was supplied).
-    pub fn subscribe(&self, request: impl Into<Request>) -> Subscription {
+    /// Opens a live observation for `filter_input`, with relay demand on this scope's work
+    /// relays (and routers' incremental destinations, unless an exclusive set was supplied).
+    pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> Subscription {
         let observation =
             self.observations
-                .observe(request, self.seed(), self.scope.admitted_relays());
+                .observe(filter_input, self.seed(), self.scope.admitted_relays());
         let demand = self
             .subscriptions
             .subscribe(observation.filters(), self.scope.clone());
@@ -237,15 +237,15 @@ impl Scoped {
 
 struct SubscriptionOwner {
     observation: Observation,
-    demand: fava_subscriptions::Subscription,
+    demand: fava_subscriptions::RelayRequests,
 }
 
-/// One `Subscription::current()` sample: result records, each relay's demand, and each
-/// demand's progress as a live cursor paired with its current level.
+/// One `Subscription::sample()` sample: result records, each relay's demand, and each
+/// demand's progress as a live cursor paired with its current capture.
 type SubscriptionSample = (
-    Level<Arc<[EventRecord]>>,
-    Arc<[Demand]>,
-    Vec<(Live<ReqProgress>, Level<ReqProgress>)>,
+    Capture<Arc<[EventRecord]>>,
+    Arc<[RelayRequest]>,
+    Vec<(Live<ReqProgress>, Capture<ReqProgress>)>,
 );
 
 /// A live event observation and the relay demand that supplies it.
@@ -260,29 +260,29 @@ impl Subscription {
         self.owner
             .observation
             .records()
-            .retain_registration(Arc::clone(&self.owner))
+            .keep_alive(Arc::clone(&self.owner))
     }
     /// The relay demand this subscription opened, live. Keeping this handle keeps the demand
     /// open independently of the `Scoped` or `Fava` handle that opened it.
-    pub fn demands(&self) -> Live<Arc<[Demand]>> {
+    pub fn requests(&self) -> Live<Arc<[RelayRequest]>> {
         self.owner
             .demand
-            .demands()
-            .retain_registration(Arc::clone(&self.owner))
+            .requests()
+            .keep_alive(Arc::clone(&self.owner))
     }
     /// Samples observation results and relay progress from their independent owners.
-    pub fn current(&self) -> SubscriptionSample {
-        let records = self.owner.observation.records().level();
-        let demands = (*self.owner.demand.demands().snapshot()).clone();
-        let progress = demands
+    pub fn sample(&self) -> SubscriptionSample {
+        let records = self.owner.observation.records().capture();
+        let requests = (*self.owner.demand.requests().snapshot()).clone();
+        let progress = requests
             .iter()
-            .map(|demand| {
-                let live = demand.progress.clone();
-                let level = live.level();
-                (live, level)
+            .map(|request| {
+                let live = request.progress.clone();
+                let capture = live.capture();
+                (live, capture)
             })
             .collect();
-        (records, demands, progress)
+        (records, requests, progress)
     }
 }
 
@@ -406,7 +406,7 @@ mod tests {
         let subscription = fava
             .scoped(Scope {
                 sources: Sources {
-                    relays: Some(false),
+                    use_relays: Some(false),
                     ..Default::default()
                 },
                 ..Default::default()
@@ -470,9 +470,9 @@ mod tests {
             })
             .subscribe(Filter::new().kind(Kind::TextNote));
 
-        let demands = subscription.demands().snapshot();
-        assert_eq!(demands.len(), 1);
-        assert_eq!(demands[0].relay, relay);
+        let requests = subscription.requests().snapshot();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].relay, relay);
     }
 
     #[tokio::test]

@@ -383,7 +383,7 @@ primitive, payload, public method or replacement of readable current values.
 
 - A1. The producer is `Value<T>`, the view is `Live<T>`, and the wake-only cursor is `Changes`.
   `snapshot()` and `live()` are the user's choice (2026-09-06, said of the current account);
-  `Value`, `Changes`, `changed()`, `changes()`, `Level`, `Notification`, `Input` and `Closed` are
+  `Value`, `Changes`, `changed()`, `changes()`, `Capture`, `Notification`, `Input` and `Closed` are
   agent names.
 - A2. A wake carries no value and means "this may have changed, read again". The user agreed that
   signals only say "changed" (2026-09-10); a wake on every `set`, even of an equal value, and a
@@ -407,8 +407,8 @@ primitive, payload, public method or replacement of readable current values.
 - A8. `Value::close`, or dropping every clone of a `Value`, closes it. Views keep the last value
   and `changed()` returns `Closed`; a derived view is closed once all its inputs are; a fixed value
   reads as closed.
-- A9. Every value carries a revision, and `level()` captures value, revision and closure together.
-  `Value::replace` installs a value without waking and returns a `Notification`, so an owner can
+- A9. Every value carries a revision, and `capture()` captures value, revision and closure together.
+  `Value::set_notify_later` installs a value without waking and returns a `Notification`, so an owner can
   finish its own transition before readers wake; no lock is held while wakers run.
 - A10. Live is opt-in at the input: `Live::fixed` or `From<T>` puts a plain value where a live one
   is expected, and whoever produces a changing value names it live once. This is the agent's answer
@@ -440,12 +440,12 @@ protocol crate's follow set are read the same way.
 ### Values and views
 
 A `Value<T>` is the producer. `Value::new(initial)` creates it; `set(value)` installs a new value
-and wakes every view, and fails with `Closed` once closed; `replace(value)` installs it and returns
-a `Notification` whose `notify()` wakes the views later (A9). `snapshot()`, `revision()`, `level()`
+and wakes every view, and fails with `Closed` once closed; `set_notify_later(value)` installs it and returns
+a `Notification` whose `notify()` wakes the views later (A9). `snapshot()`, `revision()`, `capture()`
 and `is_closed()` read it; clones share the one value.
 
 A `Live<T>` is a view. `snapshot()` returns the current value as an `Arc<T>` without consuming a
-wake; `level()` returns a `Level` with the value, its revision and whether the producer has closed,
+wake; `capture()` returns a `Capture` with the value, its revision and whether the producer has closed,
 all from one instant; `revision()` and `is_closed()` read those parts. `Value::live()` attaches a
 view at the current value (A1).
 

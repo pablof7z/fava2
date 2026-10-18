@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use clap::Subcommand;
-use fava::{Fava, Request, Scope, Sources, Subscription, Update};
+use fava::{Fava, FilterInput, Scope, Sources, Subscription, Update};
 use fava_event_model::EventRecord;
-use fava_live::{Level, Live};
+use fava_live::{Capture, Live};
 use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -109,7 +109,7 @@ fn default_relay_scope(relays: BTreeSet<RelayUrl>) -> Scope {
 }
 
 /// Opens one current public scoped read on exactly one relay.
-pub fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<Request>) -> Subscription {
+pub fn subscribe_on(fava: &Fava, relay: RelayUrl, filter_input: impl Into<FilterInput>) -> Subscription {
     fava.scoped(Scope {
         sources: Sources {
             on_relays: Some(BTreeSet::new()),
@@ -118,7 +118,7 @@ pub fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<Request>) -
         },
         ..Default::default()
     })
-    .subscribe(request)
+    .subscribe(filter_input)
 }
 
 /// Waits for every current relay demand to reach EOSE, failing on CLOSED.
@@ -130,15 +130,15 @@ async fn wait_for_eose_after_first_read(
     subscription: &Subscription,
     after_first_read: impl std::future::Future<Output = ()>,
 ) -> Result<(), CommandError> {
-    let mut demands = subscription.demands();
+    let mut demands = subscription.requests();
     let mut after_first_read = Some(after_first_read);
     loop {
-        let current = demands.level();
+        let current = demands.capture();
         let mut complete = !current.value().is_empty();
         let mut progress_changes = FuturesUnordered::new();
         for demand in current.value().iter() {
             let mut progress = demand.progress.clone();
-            let frozen = progress.level();
+            let frozen = progress.capture();
             if let Some(after_first_read) = after_first_read.take() {
                 after_first_read.await;
             }
@@ -171,11 +171,11 @@ async fn wait_for_eose_after_first_read(
 pub async fn wait_for_records(
     subscription: &Subscription,
     records: &mut Live<Arc<[EventRecord]>>,
-    mut done: impl FnMut(&[EventRecord], &[fava::Demand]) -> bool,
-) -> Result<Level<Arc<[EventRecord]>>, CommandError> {
-    let mut demands = subscription.demands();
+    mut done: impl FnMut(&[EventRecord], &[fava::RelayRequest]) -> bool,
+) -> Result<Capture<Arc<[EventRecord]>>, CommandError> {
+    let mut demands = subscription.requests();
     loop {
-        let (level, current_demands, current_progress) = subscription.current();
+        let (level, current_demands, current_progress) = subscription.sample();
         let mut complete = !current_demands.is_empty();
         let mut progress_changes = FuturesUnordered::new();
         for (demand, (mut progress, current)) in
@@ -204,10 +204,10 @@ pub async fn wait_for_records(
     }
 }
 
-/// Builds the current live request path for an author set. Replacing `authors`
+/// Builds the current live filter input for an author set. Replacing `authors`
 /// refilters the existing subscription instead of opening another read path.
-pub fn live_author_request(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> Request {
-    Request::live(
+pub fn live_author_filters(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> FilterInput {
+    FilterInput::live(
         authors.map(move |authors| vec![Filter::new().kind(kind).authors(authors.iter().copied())]),
     )
 }
@@ -302,7 +302,7 @@ mod tests {
         let subscription = subscribe_on(
             &fava,
             relay,
-            live_author_request(Kind::TextNote, authors.live()),
+            live_author_filters(Kind::TextNote, authors.live()),
         );
         let mut records = subscription.records();
         let mut changes = records.changes();
@@ -521,7 +521,7 @@ mod tests {
             } => subscription_id,
             frame => panic!("expected a query request, got {frame:?}"),
         };
-        let mut observed = subscription.demands().snapshot()[0].progress.clone();
+        let mut observed = subscription.requests().snapshot()[0].progress.clone();
 
         tokio::time::timeout(
             Duration::from_secs(1),
@@ -531,7 +531,7 @@ mod tests {
                     .await
                     .unwrap();
                 loop {
-                    let current = observed.level();
+                    let current = observed.capture();
                     if current.value().eose {
                         break;
                     }

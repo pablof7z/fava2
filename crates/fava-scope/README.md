@@ -29,7 +29,7 @@ and suppresses routers. Read admission is unrestricted without exclusivity; with
 events attributed to either the exclusive or additive relay set qualify. Intended attribution
 qualifies as well as observed attribution.
 
-`relays: false` prevents REQs and publishing delivery; it does not hide events already known
+`use_relays: false` prevents REQs and publishing delivery; it does not hide events already known
 locally. Publishing with relay work disabled fails rather than creating an undeliverable intent.
 An empty exclusive set suppresses routing and creates no relay work. Defaults use relay work,
 no account override, no additive destinations and no exclusive set.

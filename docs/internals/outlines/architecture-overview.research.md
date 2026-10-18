@@ -114,10 +114,10 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   derived read re-checks no input moved.
 - [target] `product.md:1152` ("Nothing polls. Owners wake dependants"); "favour signals over
   cross-domain knowledge" (`product.md:623`, also `live-values.md:137`, `misc.md:1058`).
-- [current] `crates/fava-live/src/lib.rs:270-310` (`replace`/`Notification`), `:154-162` (no
-  observation lock held while a waker or destructor runs), `:313-320` (closure/registration
-  release ordering), `:613-626` (`retain_registration`).
-- [current] `crates/fava-subscriptions/src/lib.rs:455-476` (`records()`/`demands()` retain
+- [current] `crates/fava-live/src/lib.rs:270-310` (`set_notify_later`/`Notification`), `:154-162`
+  (no observation lock held while a waker or destructor runs), `:313-320` (closure/registration
+  release ordering), `:613-626` (`keep_alive`).
+- [current] `crates/fava-subscriptions/src/lib.rs:455-476` (`records()`/`requests()` retain
   registration); `:19-40` (fixed filters vs. one live filter value — a live request changes the
   existing observation rather than opening a second read).
 - [target behavior, name unproven] the reactive-input capability is firm (`subscriptions.md:1005-
@@ -135,7 +135,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   `EXPLICIT_REQUIREMENTS.md:793, 866-869` carry the same ruling. The agent-attribution note at
   `publications.md:929-931` ("Events stores only the verified signed copy; the unsigned event
   reaches reads through Subscriptions") is **stale** — not current-master fact — superseded by the
-  one-sink/`Events::update` mechanism actually in master; `Subscriptions` no longer depends on
+  one-sink/`Events::accept` mechanism actually in master; `Subscriptions` no longer depends on
   `Publications` at all.
 - [target] `publications.md:945` / `product.md:956` (2026-09-19): no "should this be shown"
   question; signed or not is the same code.
@@ -160,7 +160,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   assembly-provided sender on admission, on each change, and again on reopening; "neither calls
   Events nor becomes an Events source."
 - [current, corrects a prior outline revision] one sink, two producers: `crates/fava/src/lib.rs:
-  58-64` builds one `EventRecordCallback`; `:106-123` drains it into `Events::update`; `:272` hands the same
+  58-64` builds one `EventRecordCallback`; `:106-123` drains it into `Events::accept`; `:272` hands the same
   sink to `Relay::new`; `:101-106` hands it to Publications. `relays.md:953-956` (A12) and
   `events.md:804-806` (A18) describe `Events::accept(events, Source::Relay(url))`, which no longer
   exists; `relays.md:883-888` (A37, 2026-10-14) replaces it.

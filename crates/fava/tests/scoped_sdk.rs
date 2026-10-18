@@ -223,7 +223,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     .await
     .unwrap();
     assert!(matches!(
-        accepted.record.relays().get(&relay),
+        accepted.event_record.relays().get(&relay),
         Some(Some(_))
     ));
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -468,18 +468,16 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         let saved = JsonPublicationStore::new(root.join("publications"))
             .load()
             .unwrap();
-        assert!(
-            saved
-                .iter()
-                .any(|p| p.id == publication && p.record.id() == c.id && p.answers.is_empty())
-        );
+        assert!(saved.iter().any(|p| {
+            p.id == publication && p.event_record.id() == c.id && p.answers.is_empty()
+        }));
         // Signing succeeds offline; wait for its actual durable updates before the second restart.
         wait_for(|| {
             JsonPublicationStore::new(root.join("publications"))
                 .load()
                 .unwrap()
                 .into_iter()
-                .find(|p| p.id == publication && p.record.event().sig.is_some())
+                .find(|p| p.id == publication && p.event_record.event().sig.is_some())
         })
         .await;
         wait_for(|| {
@@ -509,7 +507,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         );
         assert_eq!(exact_a.records().snapshot()[0].id(), a.id);
         assert_eq!(broad.records().snapshot()[0], view.records().snapshot()[0]);
-        let pinned_revision = exact_a.records().level().revision();
+        let pinned_revision = exact_a.records().capture().revision();
         let (incoming, mut outbound) = connect(&mut sessions).await;
         let mut request = None;
         let mut sent_c = false;
@@ -557,7 +555,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             view.records().snapshot()[0].relays().get(&relay),
             Some(&None)
         );
-        assert_eq!(exact_a.records().level().revision(), pinned_revision);
+        assert_eq!(exact_a.records().capture().revision(), pinned_revision);
         assert_eq!(broad.records().snapshot()[0], view.records().snapshot()[0]);
         incoming
             .send(Ok(InboundFrame::Ok {

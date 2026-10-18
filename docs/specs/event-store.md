@@ -892,13 +892,15 @@ only the record row; deletion and coordinate facts remain available to `read_fac
 support when Events retires a body without creating a second Nostr usefulness or replacement
 reducer in the adapter.
 
-Following an independent naming-authority review of the public event-model/event-store surface,
-`Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
+Following an independent naming-authority review of the public event-model/event-store surface
+(2026-10-18), `Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
 `EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
 `merge_facts`, with `Names.addresses` as `EventLookup.coordinates`, `Supporting.newest` as
-`EventFacts.latest_versions`, and `Event::signed` as `Event::to_signed_event`. A subsequent addition
+`EventFacts.latest_versions`, `CacheRead.support`/`CacheWrite.support` as `CacheRead.facts`/
+`CacheWrite.facts`, and `Event::signed` as `Event::to_signed_event`. A subsequent addition
 to that same review renames `EventCache::persist` to `EventCache::write`, with its parameter renamed
-from `write: CacheWrite` to `update: CacheWrite`.
+from `write: CacheWrite` to `update: CacheWrite`. This is the canonical copy of that renamed-symbol
+map; [Events](events.md) cross-references it rather than repeating it.
 
 ## Superseded cache-store design (historical)
 

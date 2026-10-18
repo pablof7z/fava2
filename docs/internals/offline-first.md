@@ -10,7 +10,7 @@ this guide assumes them and goes deeper only where offline behavior adds somethi
 
 ## 1. Reading without a relay
 
-A read's relay work and a read's result are two different things. `Scope.sources.relays` decides
+A read's relay work and a read's result are two different things. `Scope.sources.use_relays` decides
 whether a `subscribe` opens any REQs at all; it has no effect on what that same read can already
 see. With relay work off, or with every relay simply unreachable, a read still resolves against
 the same combined selection the architecture overview describes (§3): direct accepted records —
@@ -19,7 +19,7 @@ contributes, plus any other attached source.
 
 ```rust
 let offline = fava.scoped(Scope {
-    sources: Sources { relays: Some(false), ..Default::default() },
+    sources: Sources { use_relays: Some(false), ..Default::default() },
     ..Default::default()
 });
 let drafts = offline.subscribe(Filter::new().kind(Kind::TextNote).author(me));
@@ -65,7 +65,7 @@ is always present on the event itself; what varies is who signs it — an unsign
 the scope's account if one is set, else its own `pubkey`, while an already-signed input keeps the
 author it arrived with. A delivery path is a property of the scope, not of the network: the
 default scope has one, because routers are free to look for destinations, whether or not any
-relay actually answers right now. That's a different `relays` setting than §1's read, which
+relay actually answers right now. That's a different `use_relays` setting than §1's read, which
 turned relay work off on purpose; a publish still names where it means to go even while nothing
 is reachable.
 
@@ -85,7 +85,7 @@ let record = EventRecord::new(Arc::new(event), BTreeMap::new());
 let id = fava.default().publish(record)?;
 
 let state = fava.default().publication(id).expect("just admitted");
-state.record.event().sig;                       // still None, if no signer answered yet
+state.event_record.event().sig;                  // still None, if no signer answered yet
 state.targets;                                   // destinations so far
 state.answers;                                   // relay -> Accepted{..} | Refused{..}, so far
 ```
