@@ -688,23 +688,25 @@ named explicitly. See A24–A26 below and [Subscriptions](subscriptions.md) A34 
   `fava-router-fallback`, `fava-router-outbox`, `fava-signer-local`,
   `fava-transport-websocket`); those, and any crate outside this list, are out of scope for this
   pass.
-- A26. **`fava`'s README sample never executes its own body (found 2026-10-18, not yet fixed).**
-  `crates/fava/README.md` lines 23–46 wrap its whole sample in
+- A26. **`fava`'s README sample never executed its own body (found 2026-10-18, fixed 2026-10-18).**
+  `crates/fava/README.md` lines 23–46 wrapped its whole sample in
   `# async fn example(transport: ...) -> Result<...> { ... # Ok(()) # }` with no explicit `fn
-  main`, so rustdoc wraps that in an implicit `fn main() { <block> }`: `example` becomes an unused
-  inner function the implicit `main` never calls. The doctest compiles and "runs" — there is
+  main`, so rustdoc wrapped that in an implicit `fn main() { <block> }`: `example` became an unused
+  inner function the implicit `main` never called. The doctest compiled and "ran" — there was
   nothing in the implicit `main` to run — but none of its `fava.accounts()...`, `fava.apply(...)`,
-  `fava.default().subscribe(...)` lines or its asserts ever execute, so A15's "compiled by one
-  gate" does not establish that this sample's own usage is correct, only that it type-checks. This
-  predates the `fava-subscriptions`/`fava-observations` pilot pair and neither pilot commit
-  touched it. Deliberately out of scope here: this pass does no broad README restructuring, and
-  `fava` itself is not due for the per-symbol pass until after `fava-observations` (A25). The
-  standard the pilot pair holds itself to instead:
+  `fava.default().subscribe(...)` lines or its asserts ever executed, so A15's "compiled by one
+  gate" did not establish that this sample's own usage was correct, only that it type-checked. This
+  predated the `fava-subscriptions`/`fava-observations` pilot pair, and neither pilot commit
+  touched it. Fixed as part of the per-symbol pass over `fava`, `fava-routing` and `fava-scope`:
+  the sample now has an explicit `#[tokio::main] async fn main() -> Result<...>` that the doctest
+  actually calls, runs against a minimal offline `Transport` stand-in in place of the former
+  `transport` parameter, and uses a per-run temp directory for its publication store. Verified by
+  temporarily corrupting one of its assertions and confirming the doctest fails, then restoring it.
+  The standard the pilot pair holds itself to, which this fix now also meets:
   every `# Examples` block either has an explicit `fn main` (or none at all, for a plain
   expression-style doctest) so there is no implicit-`main` wrapper to hide an uncalled helper
   inside, and actually executes the usage it demonstrates behind an assertion, not just a type
-  check. Open: whether `fava`'s README sample gets an explicit `fn main` (or is restructured some
-  other way) when `fava`'s own per-symbol pass happens.
+  check.
 - A16. No test asserts that an older or malformed stored layout is refused, and no fixture holds
   one: "a test to explicit ensure we are not able to read an old journal row is still a way of
   backwards compatibility" (2026-07-28 22:53) and tests of a schema "that will never be seen" are
