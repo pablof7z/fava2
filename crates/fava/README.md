@@ -41,7 +41,13 @@ use nostr::prelude::{EventBuilder, Filter, Keys, Kind, RelayUrl};
 let cache = Arc::new(EventStore::new(MemoryStoreBackend::new(
     NonZeroUsize::new(1000).unwrap(),
 )));
-let directory = std::env::temp_dir().join(format!("fava-readme-doctest-{}", std::process::id()));
+let directory = std::env::temp_dir().join(format!(
+    "fava-readme-doctest-{}-{}",
+    std::process::id(),
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos()
+));
 let fava = Fava::new(
     JsonPublicationStore::new(directory),
     cache,
@@ -58,10 +64,13 @@ fava.apply(Scope {
         ..Default::default()
     },
 });
-let subscription = fava.default().subscribe(Filter::new().kind(Kind::TextNote));
+let filter = Filter::new().kind(Kind::TextNote);
+let subscription = fava.default().subscribe(filter.clone());
 let signed = fava.default().sign(EventBuilder::new(Kind::TextNote, "hello"))?;
 let publication = fava.default().publish(EventRecord::new(Arc::new(signed.into()), Default::default()))?;
 assert!(fava.default().publication(publication).is_some());
+assert_eq!(fava.default().query(&[filter.clone()]).len(), 1);
+assert_eq!(fava.default().count(&[filter]), 1);
 let records = subscription.records();
 assert_eq!(records.snapshot().len(), 1);
 # Ok(())

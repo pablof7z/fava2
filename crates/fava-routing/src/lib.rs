@@ -417,7 +417,50 @@ struct Owner {
 }
 
 /// One shared routing owner. Routes opened before installation stay empty
-/// until the app's routers arrive.
+/// until the app's routers arrive, then `install` starts every route still retained:
+///
+/// ```rust
+/// use std::collections::BTreeSet;
+///
+/// use fava_routing::{
+///     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+/// };
+/// use nostr::prelude::{Filter, RelayUrl};
+///
+/// struct FixedRelay(RelayUrl);
+/// impl Router for FixedRelay {
+///     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
+///         Box::new(FixedRelayWork {
+///             relay: self.0.clone(),
+///             filters: request.as_read().map(|read| read.filters().to_vec()).unwrap_or_default(),
+///         })
+///     }
+/// }
+/// struct FixedRelayWork { relay: RelayUrl, filters: Vec<Filter> }
+/// impl RouterWork for FixedRelayWork {
+///     fn routes(&self, _earlier: &[Destination]) -> RouterObservation {
+///         RouterObservation {
+///             destinations: vec![Destination {
+///                 relay: self.relay.clone(),
+///                 filters: self.filters.clone(),
+///                 covers: BTreeSet::new(),
+///             }],
+///             finished: true,
+///         }
+///     }
+/// }
+///
+/// let relay: RelayUrl = "wss://app.example".parse().unwrap();
+/// let routing = Routing::new();
+///
+/// // Opened before `install`, this route retains its registration but starts empty.
+/// let route = routing.route(RouteRequest::read([Filter::new()], []));
+/// assert!(route.snapshot().destinations().is_empty());
+///
+/// // `install` starts every still-retained route against the newly installed routers.
+/// routing.install(Routers::new().with(FixedRelay(relay.clone())));
+/// assert_eq!(route.snapshot().destinations()[0].relay(), &relay);
+/// ```
 #[derive(Clone)]
 pub struct Routing {
     owner: Arc<Owner>,
@@ -428,7 +471,7 @@ impl Default for Routing {
     }
 }
 impl Routing {
-    /// A routing owner with no routers installed; routes opened before `install` stay empty.
+    /// A routing owner with no routers installed yet.
     pub fn new() -> Self {
         Self {
             owner: Arc::new(Owner {

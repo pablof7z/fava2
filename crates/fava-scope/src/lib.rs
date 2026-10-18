@@ -53,7 +53,40 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// Composes inner over this scope without changing omitted fields.
+    /// Composes inner over this scope without changing omitted fields:
+    ///
+    /// ```rust
+    /// use std::collections::BTreeSet;
+    ///
+    /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
+    /// use nostr::prelude::{Keys, RelayUrl};
+    ///
+    /// let app_relay: RelayUrl = "wss://a.example".parse().unwrap();
+    /// let operation_relay: RelayUrl = "wss://b.example".parse().unwrap();
+    /// let account = Keys::generate().public_key();
+    ///
+    /// // An app-level scope: an account override and an additive relay.
+    /// let app = Scope {
+    ///     account: Update::set(Some(account)),
+    ///     sources: Sources {
+    ///         on_relays: Some(BTreeSet::from([app_relay.clone()])),
+    ///         ..Default::default()
+    ///     },
+    /// };
+    /// // One operation's override: an exclusive relay set, nothing else.
+    /// let operation = Scope {
+    ///     sources: Sources {
+    ///         exclusive_relays: Update::set(Some(BTreeSet::from([operation_relay.clone()]))),
+    ///         ..Default::default()
+    ///     },
+    ///     ..Default::default()
+    /// };
+    ///
+    /// let merged = ResolvedScope::from(app.merge(&operation));
+    /// assert_eq!(merged.account(), Some(account)); // kept: `operation` didn't set it
+    /// assert_eq!(merged.on_relays(), &BTreeSet::from([app_relay])); // kept, same reason
+    /// assert_eq!(merged.work_relays(), &BTreeSet::from([operation_relay])); // overridden
+    /// ```
     pub fn merge(&self, inner: &Self) -> Self {
         Self {
             account: choose(&self.account, &inner.account),
@@ -111,7 +144,38 @@ impl From<Scope> for ResolvedScope {
 }
 
 impl ResolvedScope {
-    /// Applies supplied values without changing either relay set implicitly.
+    /// Applies supplied values without changing either relay set implicitly:
+    ///
+    /// ```rust
+    /// use std::collections::BTreeSet;
+    ///
+    /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
+    /// use nostr::prelude::RelayUrl;
+    ///
+    /// let on: RelayUrl = "wss://on.example".parse().unwrap();
+    /// let exclusive: RelayUrl = "wss://exclusive.example".parse().unwrap();
+    /// let mut resolved = ResolvedScope::from(Scope {
+    ///     sources: Sources {
+    ///         on_relays: Some(BTreeSet::from([on.clone()])),
+    ///         exclusive_relays: Update::set(Some(BTreeSet::from([exclusive]))),
+    ///         ..Default::default()
+    ///     },
+    ///     ..Default::default()
+    /// });
+    /// assert!(!resolved.uses_routers()); // the exclusive set suppresses routers
+    ///
+    /// // A later `apply` clearing only `exclusive_relays` restores routing, and leaves
+    /// // `on_relays` exactly as an earlier `apply` left it.
+    /// resolved.apply(&Scope {
+    ///     sources: Sources {
+    ///         exclusive_relays: Update::set(None),
+    ///         ..Default::default()
+    ///     },
+    ///     ..Default::default()
+    /// });
+    /// assert!(resolved.uses_routers());
+    /// assert_eq!(resolved.on_relays(), &BTreeSet::from([on]));
+    /// ```
     pub fn apply(&mut self, scope: &Scope) {
         if let Update::Set(account) = scope.account {
             self.account = account;
@@ -127,7 +191,8 @@ impl ResolvedScope {
         }
     }
 
-    /// Who signs, publishes, and answers relay AUTH for this operation.
+    /// Who signs and publishes for this operation, and which `(relay URL, account)` connection
+    /// its reads and publishes use.
     pub const fn account(&self) -> Option<PublicKey> {
         self.account
     }

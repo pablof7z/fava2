@@ -17,8 +17,6 @@ use fava_publications::{
 use fava_relay::{Relay, ReqProgress, Transport};
 use fava_routing::Routing;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
-/// One relay's current filters and REQ progress for a subscription (`relay`, `filters`,
-/// `progress`; from `fava_subscriptions`).
 pub use fava_subscriptions::Demand;
 use fava_subscriptions::Subscriptions;
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
@@ -172,6 +170,9 @@ fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) ->
 }
 
 /// A snapshot of configured operation context. All app operations enter here.
+///
+/// See the [crate-level example](crate) for `query`, `count`, `subscribe`, `sign`, `publish`
+/// and `publication` used together in one flow.
 #[derive(Clone)]
 pub struct Scoped {
     subscriptions: Subscriptions,
