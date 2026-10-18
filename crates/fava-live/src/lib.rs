@@ -703,11 +703,10 @@ impl Changes {
         }
     }
 
-    /// Reports whether this cursor's inputs can produce no further wake,
-    /// following the same all-inputs rule as [`Live::is_closed`]. This can
-    /// read `true` even while `changed()` still has a wake to deliver: each
-    /// underlying cursor keeps at most one unconsumed wake past its
-    /// producer closing, and `changed()` always delivers it before ever
+    /// Whether all inputs are closed and can generate no new wakes,
+    /// following the same all-inputs rule as [`Live::is_closed`].
+    ///
+    /// [`changed`](Self::changed) may still deliver pending wakes before
     /// returning [`Closed`].
     pub fn is_closed(&self) -> bool {
         match &self.kind {

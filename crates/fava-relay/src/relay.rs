@@ -48,15 +48,13 @@ pub struct RelayDocument {
 
 type DocumentState = Option<Result<RelayDocument, String>>;
 
-/// Count of connection attempts made while a [`Send`] is retained.
-///
-/// Incremented once per connection attempt, before that attempt's connect
-/// completes — a connect that fails, or a connection that never gets to
-/// write the event, still counts. A second `Send` for the same event, made
-/// after the first one already wrote it, starts its own count at zero. See
-/// [`Relay::new`]'s example, which reads `attempts` right after the event
-/// is first written, and [`Send::release`]'s example, which reads it again
-/// across a reconnect.
+/// Count of connection attempts made while a [`Send`] is retained. A
+/// connect that fails, or a connection that never gets to write the event,
+/// still counts. A second `Send` for the same event, made after the first
+/// one already wrote it, starts its own count at zero. See [`Relay::new`]'s
+/// example, which reads `attempts` right after the event is first written,
+/// and [`Send::release`]'s example, which reads it again across a
+/// reconnect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendProgress {
     /// How many connection attempts have been made, including ones that
