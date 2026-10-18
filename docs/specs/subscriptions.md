@@ -850,10 +850,13 @@ giving every public symbol its own Rustdoc and real doctest (A34).
   and its three fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`,
   `Subscription` and `Subscription::demands` — carries its own `///` Rustdoc: a non-circular
   first paragraph and, where a real call site exists to adapt one from, a `# Examples` doctest.
-  Every added doctest is adapted from this crate's own README samples or from `fava`'s assembly
-  (`crates/fava/src/lib.rs`), which is the only other crate calling this one directly; none is
-  invented. See [Verification](verification.md) A24 for the request this satisfies and A25 for
-  which other crates get the same treatment, which remains open.
+  Every added doctest is adapted from this crate's own README samples and this crate's own
+  `#[cfg(test)] mod tests` (`crates/fava-subscriptions/src/lib.rs:365-418`); none is invented.
+  `fava`'s assembly (`crates/fava/src/lib.rs`) is not a source for these: dependency direction
+  runs from `fava` to `fava-subscriptions`, not the other way, so `fava-subscriptions`'s own
+  doctests can never call into `fava` — noted here so the next crate's pilot does not re-litigate
+  it. See [Verification](verification.md) A24 for the scope this satisfies and A25 for the
+  rollout order, which [Misc](misc.md) A9/A10 already governs.
 - A33. **Relay-demand owner split (2026-10-17).** Subscriptions owns routing, retained per-relay
   REQs and their progress, and accepts the request from Observations. It has no observation,
   event result map, final matcher or Events dependency. Observations owns the app-facing live

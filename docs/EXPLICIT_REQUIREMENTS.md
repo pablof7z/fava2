@@ -1978,6 +1978,12 @@ writes:
   - Paraphrased, no verbatim text supplied (`/fava-old/1634/transcript^3184`): no hard
     one-sentence rule for descriptions; stay laconic, but length follows what the symbol needs.
 
+  This is not a separate or competing requirement: it is the concrete pilot-and-rollout mechanism
+  for the 2026-09-06 "at least 90% of the public interfaces have documentation with examples"
+  requirement (above) and the same point in [Verification](verification.md):400-402, carried out
+  one crate at a time per [Verification](verification.md) A24/A25 and piloted first per
+  [Misc](misc.md) A9/A10.
+
 ## Miscellaneous
 
 Entries dated before 2026-09-03 were said in the predecessor repositories (NMP, Fava) and are kept

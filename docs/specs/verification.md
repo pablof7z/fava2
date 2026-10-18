@@ -674,26 +674,34 @@ rule for descriptions; stay laconic, but length follows what the symbol needs.
   (`rust_doc_test`), so each README sample is a doctest. Setup lines are rustdoc-hidden (`# `), which
   keeps the rendered sample on the functional code, as the user asked. A sample that needs a live relay
   or never ends is `no_run`: it compiles, and does not run. No sample is `ignore`.
-- A24. **Per-symbol Rustdoc with real doctests (2026-10-18).** Every public symbol Symbol Gate
-  reviews (`[symbol_kinds].included` minus `[reviewable].excluded_kinds`, public only, per
-  `.symbol-gate/policy.toml`) carries its own `///`/`//!` Rustdoc, not just the crate-level doc a
-  README supplies: a first paragraph that says what the thing is without restating its own name,
-  and a `# Examples` doctest adapted from a real call site in the repository wherever one exists.
-  No invented example stands in for a missing one; a symbol with no real call site in the repo is
-  named as missing rather than given a fabricated example. `fava-subscriptions` is the pilot
-  (Documentation checks, below).
-- A25. Open: the full set of crates this applies to beyond the `fava-subscriptions` pilot.
-  [Boundaries](boundaries.md) A2 maps fava2 to exactly two crate tiers (from NMP's kernel/NIP-crate
-  split): core crates, and protocol crates (`fava-follows`, the pending `fava-simple-groups`); its
-  owner map (Boundaries, Design) lists every storage, transport and signer implementation
-  (`fava-event-store-sqlite`, `fava-event-store-memory`, `fava-publications-store-json`,
-  `fava-router-fallback`, `fava-router-outbox`, `fava-transport-websocket`, `fava-signer-local`) as
-  an ordinary core-crate row, not a separate tier; `examples/` is a third tier of its own (app vs.
-  example app, same A2). A session proposed treating those implementation crates as lower
-  documentation priority than the primitive crates the user named (`fava`, `fava-subscriptions`,
-  `fava-publications`, `fava-observations`, …) without excluding them, and treating `fava-follows`
-  as its own open question since it is real library surface too (`fava_follows::follows`, `follow`,
-  `unfollow`) but not one of the areas the user named. Not yet the user's decision.
+- A24. **Per-symbol Rustdoc with real doctests (2026-10-18).** Every public struct, enum
+  (including each of its variants), trait, fn, method, type alias, const and struct field carries
+  its own `///`/`//!` Rustdoc, not just the crate-level doc a README supplies: a first paragraph
+  that says what the thing is without restating its own name, and a `# Examples` doctest adapted
+  from a real call site in the repository wherever one exists. No invented example stands in for a
+  missing one; a symbol with no real call site in the repo is named as missing rather than given a
+  fabricated example. This scope is stated directly rather than derived from
+  `.symbol-gate/policy.toml`'s `[symbol_kinds].included` minus `[reviewable].excluded_kinds`: that
+  filter decides what Symbol Gate's UI treats as reviewable, a different job, and taken literally
+  it is wrong in both directions — it would pull in kinds that cannot carry an item-level doc
+  comment the way this applies (`type_parameter`, `lifetime_parameter`, `package`, `repository`;
+  e.g. `fava-live`'s `Value<T>` and `Live<T>`, whose generic parameter `T` has no doc comment of
+  its own), while excluding `enum_variant`, which needs documentation exactly as much as the enum
+  itself (e.g. `fava_relay::ReqState`'s `Pending`, `Active` and `Closed(String)` variants).
+  `fava-subscriptions` is the pilot (Documentation checks, below).
+- A25. Scope beyond the pilot is decided, not open: every workspace crate listed in
+  `.symbol-gate/policy.toml`'s `roots` (20 crates, exactly the `crates/*` entries of root
+  `Cargo.toml`'s `[workspace] members`, `fava-follows` included) per the user's own "at least 90%
+  or more of the publicly consumable interfaces, types, apis, etc, must have proper doucmentation"
+  (quoted above) — tier-blind, no core/protocol split. [Boundaries](boundaries.md)'s owner map
+  names crates such as `fava-relay-pools`, `fava-router-app`, `fava-router-hints` and
+  `fava-simple-groups` as if a tiering question followed from them, but none of those names are
+  `Cargo.toml` workspace members or directories under `crates/`; they are design vocabulary for
+  crates not yet built, not evidence for scoping documentation work today. What remains open is
+  only the order of rollout, not which crates: [Misc](misc.md) A9/A10 already set that policy for
+  the sibling crate-README effort (piloted on one crate first; "No bulk rollout runs ahead of the
+  user's feedback on the pilot") and the same discipline governs this effort — `fava-subscriptions`
+  is the one pilot; no other crate gets this treatment until the user has seen it.
 - A16. No test asserts that an older or malformed stored layout is refused, and no fixture holds
   one: "a test to explicit ensure we are not able to read an old journal row is still a way of
   backwards compatibility" (2026-07-28 22:53) and tests of a schema "that will never be seen" are
@@ -833,10 +841,11 @@ refused (A16).
 
 Beyond the README-level sample a crate root doc-includes, each public symbol gets its own
 Rustdoc with a real doctest where the repository has a real call site to adapt one from (A24).
-`fava-subscriptions` has this done for all six of its public items (`Demand` and its three
-fields, `Subscriptions::new`, `Subscriptions::subscribe`, `Subscription` and
+`fava-subscriptions` has this done for all nine of its public items (`Demand` and its three
+fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`, `Subscription` and
 `Subscription::demands`); every added doctest passes under `cargo test --doc -p
-fava-subscriptions`. Which other crates get this treatment is open (A25).
+fava-subscriptions`. Which other crates get the same treatment, and in what order, is governed
+by A25.
 
 ### Requested, not yet verified
 

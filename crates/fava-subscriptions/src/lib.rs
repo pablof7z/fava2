@@ -21,40 +21,39 @@ use std::sync::{Arc, Mutex};
 /// ```
 /// # #[tokio::main]
 /// # async fn main() {
-/// use std::sync::Arc;
-/// use fava_live::Value;
-/// use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
-/// use fava_routing::Routing;
-/// use fava_scope::{ResolvedScope, Scope, Sources, Update};
-/// use fava_subscriptions::Subscriptions;
-/// use nostr::prelude::{Filter, Kind, RelayUrl};
-///
-/// struct Offline;
-/// impl Transport for Offline {
-///     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-///         Box::pin(async { Err(TransportError::new("offline")) })
-///     }
-///     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-///         Box::pin(async { Ok(None) })
-///     }
-/// }
-///
-/// let relay = RelayUrl::parse("wss://relay.example").unwrap();
-/// let subscriptions = Subscriptions::new(
-///     Routing::new(),
-///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
-/// );
-/// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
-/// let scope = ResolvedScope::from(Scope {
-///     sources: Sources {
-///         exclusive_relays: Update::set(Some([relay.clone()].into())),
-///         ..Default::default()
-///     },
-///     ..Default::default()
-/// });
-///
-/// let subscription = subscriptions.subscribe(filters.live(), scope);
-/// let demand = &subscription.demands().snapshot()[0];
+/// # use std::sync::Arc;
+/// # use fava_live::Value;
+/// # use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
+/// # use fava_routing::Routing;
+/// # use fava_scope::{ResolvedScope, Scope, Sources, Update};
+/// # use fava_subscriptions::Subscriptions;
+/// # use nostr::prelude::{Filter, Kind, RelayUrl};
+/// #
+/// # struct Offline;
+/// # impl Transport for Offline {
+/// #     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+/// #         Box::pin(async { Err(TransportError::new("offline")) })
+/// #     }
+/// #     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+/// #         Box::pin(async { Ok(None) })
+/// #     }
+/// # }
+/// #
+/// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
+/// # let subscriptions = Subscriptions::new(
+/// #     Routing::new(),
+/// #     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
+/// # );
+/// # let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+/// # let scope = ResolvedScope::from(Scope {
+/// #     sources: Sources {
+/// #         exclusive_relays: Update::set(Some([relay.clone()].into())),
+/// #         ..Default::default()
+/// #     },
+/// #     ..Default::default()
+/// # });
+/// #
+/// let demand = &subscriptions.subscribe(filters.live(), scope).demands().snapshot()[0];
 /// assert_eq!(demand.relay, relay);
 /// assert_eq!(demand.filters.as_ref(), &[Filter::new().kind(Kind::TextNote)]);
 /// # }
@@ -79,9 +78,13 @@ struct Demands {
 }
 
 /// The owner of relay demand for every subscription an app opens: a cheap, `Clone` handle onto
-/// the shared `fava_routing::Routing` and the assembly-supplied relay factory used to acquire
-/// one relay per `(relay, account)` pair. It holds no subscription state itself — each call to
-/// `subscribe` creates and owns its own demand.
+/// the shared `fava_routing::Routing` and a relay factory callback supplied at construction,
+/// called to get or create a relay for one `(relay, account)` pair whenever demand needs it —
+/// whether that factory pools relays or builds a fresh one each time is entirely its own choice,
+/// not this crate's.
+///
+/// `Subscriptions` holds no subscription state itself: each call to `subscribe` creates and owns
+/// its own demand.
 #[derive(Clone)]
 pub struct Subscriptions {
     routing: Routing,
@@ -122,23 +125,23 @@ impl Subscriptions {
     /// # Examples
     ///
     /// ```
-    /// use std::sync::Arc;
-    /// use fava_live::Value;
-    /// use fava_routing::Routing;
-    /// use fava_scope::{ResolvedScope, Scope, Sources};
-    /// use fava_subscriptions::Subscriptions;
-    /// use nostr::prelude::{Filter, Kind};
-    ///
-    /// let subscriptions = Subscriptions::new(
-    ///     Routing::new(),
-    ///     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
-    /// );
-    /// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
-    /// let scope = ResolvedScope::from(Scope {
-    ///     sources: Sources { relays: Some(false), ..Default::default() },
-    ///     ..Default::default()
-    /// });
-    ///
+    /// # use std::sync::Arc;
+    /// # use fava_live::Value;
+    /// # use fava_routing::Routing;
+    /// # use fava_scope::{ResolvedScope, Scope, Sources};
+    /// # use fava_subscriptions::Subscriptions;
+    /// # use nostr::prelude::{Filter, Kind};
+    /// #
+    /// # let subscriptions = Subscriptions::new(
+    /// #     Routing::new(),
+    /// #     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
+    /// # );
+    /// # let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+    /// # let scope = ResolvedScope::from(Scope {
+    /// #     sources: Sources { relays: Some(false), ..Default::default() },
+    /// #     ..Default::default()
+    /// # });
+    /// #
     /// let subscription = subscriptions.subscribe(filters.live(), scope);
     /// assert!(subscription.demands().snapshot().is_empty());
     /// ```
@@ -270,14 +273,16 @@ impl Drop for Owner {
 }
 /// One subscription's relay demand: which relays it currently asks something of, and with what
 /// filters. It retains only routing and relay demand; event results live in
-/// `fava-observations`'s `Observation`, not here. Dropping every clone of its `demands()` value
-/// (and the `Subscription` itself) stops the background refilter task, if any, and drops every
-/// currently held `fava_relay::Req`.
+/// `fava-observations`'s `Observation`, not here.
+///
+/// Dropping every clone of its `demands()` value (and the `Subscription` itself) stops the
+/// background refilter task, if any, and drops every currently held `fava_relay::Req`.
 pub struct Subscription {
     owner: Arc<Owner>,
 }
 impl Subscription {
-    /// Returns the live, currently-held set of relay demands this subscription keeps open.
+    /// Returns the relays this subscription is currently asking something of, and the exact
+    /// filters sent to each.
     ///
     /// The returned `Live` value retains this `Subscription`'s whole owner for as long as it (or
     /// any clone of it) is kept, even after the `Subscription` value itself is dropped.
@@ -287,38 +292,38 @@ impl Subscription {
     /// ```
     /// # #[tokio::main]
     /// # async fn main() {
-    /// use std::sync::Arc;
-    /// use fava_live::Value;
-    /// use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
-    /// use fava_routing::Routing;
-    /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
-    /// use fava_subscriptions::Subscriptions;
-    /// use nostr::prelude::{Filter, Kind, RelayUrl};
-    ///
-    /// struct Offline;
-    /// impl Transport for Offline {
-    ///     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-    ///         Box::pin(async { Err(TransportError::new("offline")) })
-    ///     }
-    ///     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-    ///         Box::pin(async { Ok(None) })
-    ///     }
-    /// }
-    ///
-    /// let relay = RelayUrl::parse("wss://relay.example").unwrap();
-    /// let owner = Subscriptions::new(
-    ///     Routing::new(),
-    ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
-    /// );
-    /// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
-    /// let scope = ResolvedScope::from(Scope {
-    ///     sources: Sources {
-    ///         exclusive_relays: Update::set(Some([relay.clone()].into())),
-    ///         ..Default::default()
-    ///     },
-    ///     ..Default::default()
-    /// });
-    ///
+    /// # use std::sync::Arc;
+    /// # use fava_live::Value;
+    /// # use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
+    /// # use fava_routing::Routing;
+    /// # use fava_scope::{ResolvedScope, Scope, Sources, Update};
+    /// # use fava_subscriptions::Subscriptions;
+    /// # use nostr::prelude::{Filter, Kind, RelayUrl};
+    /// #
+    /// # struct Offline;
+    /// # impl Transport for Offline {
+    /// #     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+    /// #         Box::pin(async { Err(TransportError::new("offline")) })
+    /// #     }
+    /// #     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+    /// #         Box::pin(async { Ok(None) })
+    /// #     }
+    /// # }
+    /// #
+    /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    /// # let owner = Subscriptions::new(
+    /// #     Routing::new(),
+    /// #     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
+    /// # );
+    /// # let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+    /// # let scope = ResolvedScope::from(Scope {
+    /// #     sources: Sources {
+    /// #         exclusive_relays: Update::set(Some([relay.clone()].into())),
+    /// #         ..Default::default()
+    /// #     },
+    /// #     ..Default::default()
+    /// # });
+    /// #
     /// let subscription = owner.subscribe(filters.live(), scope);
     /// let demands = subscription.demands();
     /// assert_eq!(demands.snapshot()[0].relay, relay);
