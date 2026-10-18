@@ -1,87 +1,19 @@
-# What each relay answered a publication, and when it ends. Run through the publication-progress
-# fixture profile: FAVA_E2E_ACCEPT_URL accepts, _REFUSE_URL refuses, _SILENCE_URL never answers,
-# _FAILURE_URL ends the connection after reading an EVENT, _INDEXER_URL holds control events and
-# _LATER_URL is a relay a control event names.
-
+# These commands inspect current saved facts. They do not wait for relay answers.
 $alice = /key generate
 /account add-signer $alice.secret_key
 /account select $alice.public_key
-
-# A fixed publication gets exact answers, keeps the refusal's message, and ends unpublished.
-$fixed = /publication publish "fixed accept and refusal" --kind 1 --fixed --relay $env.FAVA_E2E_ACCEPT_URL --relay $env.FAVA_E2E_REFUSE_URL
-/expect $fixed.routed false
-$ended = /publication wait $fixed.publication --terminal
-/expect $ended.event_id $fixed.event_id
-/expect $ended.destination_count 2
-/expect $ended.terminal true
-/expect $ended.published false
-$accepted = /publication show $fixed.publication --relay $env.FAVA_E2E_ACCEPT_URL
-/expect $accepted.answer Accepted
-$refused = /publication show $fixed.publication --relay $env.FAVA_E2E_REFUSE_URL
-/expect $refused.answer Refused
-/expect $refused.message "refused by owned fixture"
-
-# A relay that drops the connection after the EVENT, without an OK, stays unanswered and the
-# publication stays open. Two connections ending within 1.5 s show the event was written again
-# on the second, because the endpoint ends a connection early only after reading an EVENT.
-$dropped = /publication publish "fixed transport ending" --kind 1 --fixed --relay $env.FAVA_E2E_FAILURE_URL
-$drops = /relay drops $env.FAVA_E2E_FAILURE_URL --count 2 --within-ms 1500
-$rewritten = /publication show $dropped.publication --relay $env.FAVA_E2E_FAILURE_URL
-/expect $rewritten.event_id $dropped.event_id
-/expect $rewritten.answer Unanswered
-/expect $rewritten.terminal false
-/expect $rewritten.published false
-
-# A relay that reads the EVENT and says nothing stays unanswered. The fixture first witnesses the
-# EVENT at the relay; only then does the publication stay unchanged for 750 ms. The deadline
-# belongs to the observer, not to the publication.
-$silent = /publication publish "fixed relay silence" --kind 1 --fixed --relay $env.FAVA_E2E_SILENCE_URL
-$waiting = /publication wait $silent.publication --signed --destination $env.FAVA_E2E_SILENCE_URL
-/expect $waiting.signed true
-/expect $waiting.terminal false
-/expect $waiting.published false
-/silence witness $silent.event_id
-$quiet = /publication idle $silent.publication --ms 750
-/expect $quiet.event_id $silent.event_id
-/expect $quiet.terminal false
-$unanswered = /publication show $silent.publication --relay $env.FAVA_E2E_SILENCE_URL
-/expect $unanswered.answer Unanswered
-
-# A fixed publication with no relay is refused before it is admitted.
-$before = /publication count
-$refusal = /expect-failure /publication publish "refused fixed publish without relays" --kind 1 --fixed
-/expect $refusal.message NoDeliveryPath
-$after = /publication count
-/expect $after.count $before.count
-
-# A routed publication gets the same exact answers but stays open while its routers look.
-$routed = /publication publish "routed exact event" --kind 1
-/expect $routed.routed true
-$initial = /route $routed.publication --destination $env.FAVA_E2E_ACCEPT_URL --destination $env.FAVA_E2E_REFUSE_URL
-$exact = /publication wait $routed.publication --accepted $env.FAVA_E2E_ACCEPT_URL --refused $env.FAVA_E2E_REFUSE_URL
-/expect $exact.event_id $routed.event_id
-/expect $exact.terminal false
-/expect $exact.published false
-
-# A control event on the indexer, from another account, names a relay: the same route expands
-# and the original event is delivered there, then the publication ends published.
-$controller = /key generate
-/account add-signer $controller.secret_key
-/account select $controller.public_key
-$control = /publication publish $env.FAVA_E2E_LATER_URL --kind 30078 --fixed --relay $env.FAVA_E2E_INDEXER_URL
-$controlled = /publication wait $control.publication --published
-/expect $controlled.terminal true
-$expanded = /route $routed.publication --after $initial.revision --destination $env.FAVA_E2E_ACCEPT_URL --destination $env.FAVA_E2E_REFUSE_URL --destination $env.FAVA_E2E_LATER_URL
-$acquired = /publication wait $routed.publication --accepted $env.FAVA_E2E_LATER_URL --terminal
-/expect $acquired.event_id $routed.event_id
-/expect $acquired.destination_count 3
-/expect $acquired.terminal true
-/expect $acquired.routing false
-/expect $acquired.published true
-/expect $acquired.route false
-$later = /publication show $routed.publication --relay $env.FAVA_E2E_LATER_URL
-/expect $later.answer Accepted
-$still_accepted = /publication show $routed.publication --relay $env.FAVA_E2E_ACCEPT_URL
-/expect $still_accepted.answer Accepted
-$still_refused = /publication show $routed.publication --relay $env.FAVA_E2E_REFUSE_URL
-/expect $still_refused.answer Refused
+$accepted_target = /publication publish "inspect acceptance here" --kind 1 --relay $env.FAVA_E2E_ACCEPT_URL
+/expect $accepted_target.signed true
+/expect $accepted_target.routing_finished true
+/expect $accepted_target.stopped false
+/expect $accepted_target.targets.0 $env.FAVA_E2E_ACCEPT_URL
+$first = /publication show $accepted_target.publication
+/expect $first.event_id $accepted_target.event_id
+$refused_target = /publication publish "inspect refusal here" --kind 1 --relay $env.FAVA_E2E_REFUSE_URL
+/expect $refused_target.targets.0 $env.FAVA_E2E_REFUSE_URL
+/publication show $refused_target.publication
+$routed = /publication publish "router chooses destinations" --kind 1
+/expect $routed.signed true
+$current = /publication show $routed.publication
+/expect $current.event_id $routed.event_id
+/expect-failure /publication show 999

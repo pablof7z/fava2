@@ -838,6 +838,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava2-account"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "e2e-repl",
+ "fava",
+ "fava-event-model",
+ "nostr",
+]
+
+[[package]]
+name = "fava2-publication-progress"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "e2e-repl",
+ "fava",
+ "fava-event-model",
+ "fava-publications",
+ "fava-router-fallback",
+ "fava-routing",
+ "nostr",
+]
+
+[[package]]
 name = "fava2-relay-query-routing-explorer"
 version = "0.1.0"
 dependencies = [
@@ -859,6 +884,18 @@ dependencies = [
  "nostr",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "fava2-replaceable-update"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "e2e-repl",
+ "fava",
+ "fava-event-model",
+ "fava-follows",
+ "nostr",
 ]
 
 [[package]]

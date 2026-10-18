@@ -21,8 +21,8 @@ fn accounts_script_passes() {
 }
 
 #[test]
-fn watch_script_passes() {
-    scenarios::checked_in(&binary(), "watch.txt", &script("watch.txt"));
+fn selection_script_passes() {
+    scenarios::checked_in(&binary(), "selection.txt", &script("selection.txt"));
 }
 
 #[test]

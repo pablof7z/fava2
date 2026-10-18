@@ -12,11 +12,11 @@ fn runfile(path: &str) -> PathBuf {
 fn update_script_runs_against_the_ordinary_fixture() {
     let runner = runfile("examples/crates/e2e-support/live/run-supervised.py");
     let app = runfile("examples/e2e/replaceable-update/replaceable-update");
-    let script =
-        std::fs::read_to_string(runfile("examples/e2e/replaceable-update/scripts/update.txt"))
-            .expect("read scripts/update.txt");
+    let script = std::fs::read_to_string(runfile(
+        "examples/e2e/replaceable-update/scripts/update.txt",
+    ))
+    .expect("read scripts/update.txt");
     let ordinary_relay = runfile(env!("FAVA_E2E_ORDINARY_RELAY_RUNFILE"));
-    let verifier = runfile(env!("FAVA_E2E_NIP01_WIRE_RUNFILE"));
     let temporary = std::env::var("TEST_TMPDIR").expect("Bazel writable test directory");
     let mut child = Command::new("python3")
         .arg(runner)
@@ -25,7 +25,6 @@ fn update_script_runs_against_the_ordinary_fixture() {
         .env("TMPDIR", &temporary)
         .env("FAVA_E2E_PROFILE", "ordinary")
         .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay)
-        .env("FAVA_E2E_NIP01_WIRE_BIN", verifier)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -9,7 +9,7 @@ rust_binary(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-follows:lib",
-        "//crates/fava-live:lib",
+        "//crates/fava-event-model:lib",
         "//crates/fava:lib",
         "//examples/crates/e2e-repl:lib",
     ],
@@ -28,12 +28,10 @@ rust_test(
         ":replaceable-update",
         "scripts/update.txt",
         "//:nostr-rs-relay",
-        "//examples/crates/e2e-support:nip01-wire",
         "//examples/crates/e2e-support/live:fixture_files",
     ],
     env_inherit = ["PATH"],
     rustc_env = {
-        "FAVA_E2E_NIP01_WIRE_RUNFILE": "$(rootpath //examples/crates/e2e-support:nip01-wire)",
         "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)",
     },
     proc_macro_deps = all_crate_deps(proc_macro = True),

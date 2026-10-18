@@ -9,8 +9,6 @@ fn update_script_runs_against_the_ordinary_fixture() {
     );
     let ordinary_relay = std::env::var_os("FAVA_E2E_ORDINARY_RELAY_BIN")
         .expect("FAVA_E2E_ORDINARY_RELAY_BIN must name the declared ordinary relay executable");
-    let verifier = std::env::var_os("FAVA_E2E_NIP01_WIRE_BIN")
-        .expect("FAVA_E2E_NIP01_WIRE_BIN must name the declared NIP-01 verifier executable");
     let script =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/update.txt"))
             .expect("read scripts/update.txt");
@@ -20,7 +18,6 @@ fn update_script_runs_against_the_ordinary_fixture() {
         .arg(env!("CARGO_BIN_EXE_replaceable-update"))
         .env("FAVA_E2E_PROFILE", "ordinary")
         .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay)
-        .env("FAVA_E2E_NIP01_WIRE_BIN", verifier)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

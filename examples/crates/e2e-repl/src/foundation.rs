@@ -167,7 +167,7 @@ async fn wait_for_eose_after_first_read(
 /// Waits for every current relay demand to reach EOSE and for the record
 /// observation to satisfy `done`. EOSE says the relay caught up; it does not
 /// prove that a later accepted relay occurrence has reached the observation.
-/// `done` receives records and demands from the same applied transition.
+/// `done` receives independently sampled record and demand levels.
 pub async fn wait_for_records(
     subscription: &Subscription,
     records: &mut Live<Arc<[EventRecord]>>,

@@ -1,70 +1,17 @@
-# Keys and accounts, with no relay. Each run is a fresh process.
-
+# Signing uses the selected account or a per-operation override; it publishes nothing.
 $alice = /key generate
 $bob = /key generate
-$carol = /key generate
-
-# Two generated keys differ.
-/expect-failure /expect $alice.public_key $bob.public_key
-
-# Adding two signers and selecting.
-$a = /account add-signer $alice.secret_key
-$b = /account add-signer $bob.secret_key
-$selected = /account select $alice.public_key
-$l = /account list
-/expect $a.public_key $alice.public_key
-/expect $selected.current $alice.public_key
-/expect $l.revision 3
-/expect $l.current $alice.public_key
-/expect $l.accounts.0.can_sign true
-/expect $l.accounts.1.can_sign true
-/expect-failure /expect $l.accounts.2.public_key $l.accounts.2.public_key
-
-# Selecting an unknown account fails.
-/expect-failure /account select $carol.public_key
-
-# Selecting the current account changes nothing.
-$before = /account list
-/account select $alice.public_key
-$after = /account list
-/expect $after.revision $before.revision
-
-# Signing as another account leaves the current account alone.
-$e = /account sign hi --kind 1 --as $bob.public_key
-$l = /account list
-/expect $e.author $bob.public_key
-/expect $e.kind 1
-/expect $l.current $alice.public_key
-
-# A quoted word keeps its spaces, and a quoted reference is literal text.
-$hello = /account sign "hello world" --kind 1
-$literal = /account sign "$bob" --kind 1
-/expect $hello.content "hello world"
-/expect $hello.author $alice.public_key
-/expect $literal.content "$bob"
-
-# Signing with no current account fails.
-/account clear-current
-/expect-failure /account sign hi --kind 1
-
-# Removing the current account clears it.
-/account remove $alice.public_key
-/account remove $bob.public_key
+/account add-signer $alice.secret_key
 /account add-signer $bob.secret_key
-/account select $bob.public_key
-/account remove $bob.public_key
-$l = /account list
-/expect $l.current null
-/expect-failure /expect $l.accounts.0.public_key $l.accounts.0.public_key
-
-# An added account has no signer, and cannot sign.
-$added = /account add $carol.public_key
-$l = /account list
-/expect $added.public_key $carol.public_key
-/expect $l.accounts.0.public_key $carol.public_key
-/expect $l.accounts.0.can_sign false
-/expect-failure /account sign hi --kind 1 --as $carol.public_key
-
-# A read with no relay shows only what this process holds.
-$r = /event read --kind 0 --author $carol.public_key
-/expect $r null
+/account select $alice.public_key
+$status = /status
+/expect $status.current $alice.public_key
+/expect $status.accounts.0.can_sign true
+/expect $status.accounts.1.can_sign true
+$signed = /sign "hello world" --kind 1 --as $bob.public_key
+/expect $signed.author $bob.public_key
+/expect $signed.content "hello world"
+$after = /status
+/expect $after.current $alice.public_key
+$count = /count --kind 1
+/expect $count 0

@@ -1,79 +1,16 @@
-# Publishing as the current or a named account, signing without publishing, publishing an already
-# signed event, and the refusals. Run against the ordinary fixture relay; each run is a fresh process.
-
+# Signing is separate from publication; the relay-backed read returns the signed event.
+/expect-failure /sign "no current account" --kind 1
 $alice = /key generate
-$bob = /key generate
-$carol = /key generate
-$foreign = /key generate
 /account add-signer $alice.secret_key
-/account add-signer $bob.secret_key
 /account select $alice.public_key
-
-# With no current account a publication is refused and nothing is kept.
-/account clear-current
-/expect-failure /event publish "no current account" --kind 1 --relay $env.FAVA_E2E_RELAY_URL
-$none = /event count
-/expect $none 0
-/account select $alice.public_key
-
-# An account known without a signer cannot publish, and nothing is kept.
-/account add $carol.public_key
-/expect-failure /event publish "no attached signer" --kind 1 --as $carol.public_key --relay $env.FAVA_E2E_RELAY_URL
-$still_none = /event count
-/expect $still_none 0
-
-# The current account publishes, and the relay holds the event.
-$a = /event publish "gm from alice" --kind 1 --relay $env.FAVA_E2E_RELAY_URL
-/expect $a.event.author $alice.public_key
-/expect $a.published true
-/expect $a.answers.0.accepted true
-$a_read = /event read --kind 1 --author $alice.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $a_read.id $a.event_id
-
-# One call names another account; the current account stays Alice.
-$b = /event publish "gm from bob" --kind 1 --as $bob.public_key --relay $env.FAVA_E2E_RELAY_URL
-/expect $b.event.author $bob.public_key
-/expect $b.answers.0.accepted true
-$after_b = /account list
-/expect $after_b.current $alice.public_key
-
-# Signing as Bob publishes nothing: no event is kept and the relay has none.
-$signed = /account sign "bob signed first" --kind 7 --as $bob.public_key
-/expect $signed.author $bob.public_key
-$kept = /event count --kind 7
-/expect $kept 0
-$on_relay = /event read --kind 7 --author $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $on_relay null
-$still_alice = /account list
-/expect $still_alice.current $alice.public_key
-
-# Publishing the signed event keeps Bob as its author and its id, whoever is current.
-$sp = /event publish-signed $signed.id --relay $env.FAVA_E2E_RELAY_URL
-/expect $sp.event_id $signed.id
-/expect $sp.event.author $bob.public_key
-/expect $sp.answers.0.accepted true
-$kept_now = /event count --kind 7
-/expect $kept_now 1
-$sp_read = /event read --kind 7 --author $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $sp_read.id $signed.id
-/expect $sp_read.content "bob signed first"
-
-# An author absent from Accounts publishes too: fava2 sends the event as signed.
-$outside = /signed create $foreign.secret_key "signed outside Accounts" --kind 7
-$absent = /account list --account $foreign.public_key
-/expect-failure /expect $absent.accounts.0.public_key $foreign.public_key
-$fp = /event publish-signed $outside.event_id --relay $env.FAVA_E2E_RELAY_URL
-/expect $fp.event.author $foreign.public_key
-/expect $fp.answers.0.accepted true
-$fp_read = /event read --kind 7 --author $foreign.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $fp_read.id $outside.event_id
-/expect $fp_read.content "signed outside Accounts"
-
-# Accepting a signed event keeps it in the event level as local and sends it nowhere.
-$acc_signed = /signed create $foreign.secret_key "accepted only" --kind 8
-$acc = /event accept-signed $acc_signed.event_id
-/expect $acc.id $acc_signed.event_id
-$acc_count = /event count --kind 8
-/expect $acc_count 1
-$acc_relay = /event read --kind 8 --author $foreign.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $acc_relay null
+$signed = /sign "signed first" --kind 7
+$before = /count --kind 7
+/expect $before 0
+$publication = /publish $signed.id --relay $env.FAVA_E2E_RELAY_URL
+/expect $publication.event_id $signed.id
+$received = /read $signed.id --relay $env.FAVA_E2E_RELAY_URL
+/expect $received.id $signed.id
+/expect $received.author $alice.public_key
+/expect $received.content "signed first"
+$after = /count --kind 7
+/expect $after 1

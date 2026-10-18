@@ -15,7 +15,8 @@ fn binary() -> PathBuf {
 
 fn script(name: &str) -> String {
     let path = runfile("examples/e2e/account/scripts").join(name);
-    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {}: {error}", Path::new(&path).display()))
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", Path::new(&path).display()))
 }
 
 #[test]
@@ -24,8 +25,8 @@ fn accounts_script_passes() {
 }
 
 #[test]
-fn watch_script_passes() {
-    scenarios::checked_in(&binary(), "watch.txt", &script("watch.txt"));
+fn selection_script_passes() {
+    scenarios::checked_in(&binary(), "selection.txt", &script("selection.txt"));
 }
 
 #[test]

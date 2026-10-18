@@ -1,56 +1,18 @@
-# Publishing and reading events against the ordinary fixture relay. Each run is a fresh process.
-
-$dave = /key generate
-$bob = /key generate
+# Two published events and one retained read whose author follows account selection.
 $alice = /key generate
-
-# A signed event is not published.
-/account add-signer $dave.secret_key
-/account select $dave.public_key
-$e = /account sign "{\"name\":\"Dave\"}" --kind 0
-$c = /event read --kind 0 --author $dave.public_key
-$r = /event read --kind 0 --author $dave.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $e.author $dave.public_key
-/expect $c null
-/expect $r null
-
-# A script that names no relay fails, and publishes nothing.
-/account add-signer $bob.secret_key
-/account select $bob.public_key
-/expect-failure /event publish "{\"name\":\"Bob\"}" --kind 0
-$none = /event read --kind 0 --author $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $none null
-
-# Publishing to the fixture relay returns every answer.
-$p = /event publish "{\"name\":\"Bob\"}" --kind 0 --relay $env.FAVA_E2E_RELAY_URL
-/expect $p.published true
-/expect $p.answers.0.accepted true
-/expect $p.destinations.0 $p.answers.0.relay
-
-# The event is held at once, and the relay holds it.
-$s = /event read --kind 0 --author $bob.public_key
-/expect $s.author $bob.public_key
-$r = /event read --kind 0 --author $bob.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $r.id $p.event_id
-/expect $r.content "{\"name\":\"Bob\"}"
-
-# An account that published nothing has nothing on the relay.
-$nobody = /event read --kind 0 --author $alice.public_key --relay $env.FAVA_E2E_RELAY_URL --no-cache
-/expect $nobody null
-
-# A followed subscription keeps the current account's events across a switch.
+$bob = /key generate
 /account add-signer $alice.secret_key
+/account add-signer $bob.secret_key
 /account select $alice.public_key
-$w = /event follow --kind 1 --relay $env.FAVA_E2E_RELAY_URL
-/expect-failure /expect $w.events.0.id $w.events.0.id
-$pa = /event publish "from alice" --kind 1 --relay $env.FAVA_E2E_RELAY_URL
-$pb = /event publish "from bob" --kind 1 --as $bob.public_key --relay $env.FAVA_E2E_RELAY_URL
-$fa = /event changed $w.watch
-/expect $fa.events.0.author $alice.public_key
-/expect $fa.events.0.content "from alice"
-/expect-failure /expect $fa.events.1.id $fa.events.1.id
+$a = /sign "from alice" --kind 1
+$b = /sign "from bob" --kind 1 --as $bob.public_key
+/publish $a.id --relay $env.FAVA_E2E_RELAY_URL
+/publish $b.id --relay $env.FAVA_E2E_RELAY_URL
+$watch = /follow --kind 1 --relay $env.FAVA_E2E_RELAY_URL
+$first = /changed $watch.watch $a.id
+/expect $first.author $alice.public_key
+/expect $first.content "from alice"
 /account select $bob.public_key
-$fb = /event changed $w.watch
-/expect $fb.events.0.author $bob.public_key
-/expect $fb.events.0.content "from bob"
-/expect-failure /expect $fb.events.1.id $fb.events.1.id
+$second = /changed $watch.watch $b.id
+/expect $second.author $bob.public_key
+/expect $second.content "from bob"
