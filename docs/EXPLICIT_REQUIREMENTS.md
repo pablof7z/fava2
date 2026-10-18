@@ -1008,6 +1008,8 @@ explanations of the other three proposals:
   in, from whichever source (commonly the cache, as the faster path, named as an example, not a
   measured guarantee) delivers first. Adjacent (events): the same message's answer on verification
   under `cache: false` is recorded there.
+- `fava-subscriptions` ("subsc") is named explicitly in the per-symbol Rustdoc request quoted in
+  Verification (2026-10-18).
 
 ## Publications
 
@@ -1957,6 +1959,24 @@ writes:
 - Benchmark data: an agent said a real ~1M-event relay dump could only come from the user; the user
   answered to sign a million events with fava using real payloads, or fetch real samples from Damus
   and Primal relays (2026-09-11).
+- "I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff"
+  (2026-10-18, Claude Code session `5aa93b28-0e5c-4235-bd6a-9fc6a9536b27`; exact UTC time
+  unavailable). `fava-subscriptions` ("subsc") is named explicitly. The request bundles
+  requirements the user relayed from other sessions and projects with their own citations, kept
+  here as given rather than looked up in the digdig archive:
+  - "compact, skimmable, no obscure jargon or redundant code" (`/fava-old/1853/transcript^69`).
+  - Paraphrased, no verbatim text supplied (`/symbol-gate/6042/transcript^7`): ordinary Rustdoc
+    owns a symbol's description — the first nonempty paragraph is the short description, the rest
+    is extended documentation with `# Examples` sections — and Symbol Gate gets no invented
+    metadata or explanation beyond what that Rustdoc itself says.
+  - Paraphrased, no verbatim text supplied except the embedded example
+    (`/symbol-gate/3988/transcript^9165`): rejects circular definitions such as `QueryEvidence =
+    "complete scoped evidence for one query result"` — a description must say what the thing
+    actually is, not restate its own name.
+  - Paraphrased, no verbatim text supplied (`/symbol-gate/3988/transcript^8553`): examples should
+    be real, valid function samples, ideally sourced from the crate's own end-to-end examples.
+  - Paraphrased, no verbatim text supplied (`/fava-old/1634/transcript^3184`): no hard
+    one-sentence rule for descriptions; stay laconic, but length follows what the symbol needs.
 
 ## Miscellaneous
 

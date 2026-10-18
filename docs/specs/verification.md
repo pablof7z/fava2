@@ -565,6 +565,33 @@ Separate consecutive corrections after the agent claimed completion while broken
 targets remained. The earlier interim permission for a red tree does not make unfinished cleanup
 a completed result.
 
+> I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff
+
+2026-10-18, Claude Code session `5aa93b28-0e5c-4235-bd6a-9fc6a9536b27`; exact UTC time
+unavailable. *Adjacent* (subscriptions): `fava-subscriptions` ("subsc") is named explicitly. The
+request bundles requirements the user relayed from other sessions and projects with their own
+citations, kept as given rather than looked up in the digdig archive:
+
+> compact, skimmable, no obscure jargon or redundant code
+
+`/fava-old/1853/transcript^69`.
+
+Paraphrased, no verbatim text supplied (`/symbol-gate/6042/transcript^7`): ordinary Rustdoc owns a
+symbol's description — the first nonempty paragraph is the short description, the rest is
+extended documentation with `# Examples` sections — and Symbol Gate gets no invented metadata or
+explanation beyond what that Rustdoc itself says.
+
+Paraphrased, no verbatim text supplied except the embedded example
+(`/symbol-gate/3988/transcript^9165`): rejects circular definitions such as `QueryEvidence =
+"complete scoped evidence for one query result"` — a description must say what the thing actually
+is, not restate its own name.
+
+Paraphrased, no verbatim text supplied (`/symbol-gate/3988/transcript^8553`): examples should be
+real, valid function samples, ideally sourced from the crate's own end-to-end examples.
+
+Paraphrased, no verbatim text supplied (`/fava-old/1634/transcript^3184`): no hard one-sentence
+rule for descriptions; stay laconic, but length follows what the symbol needs.
+
 ## Assumptions
 
 - A23. **Complete the migrated example graph (2026-10-18).** The current example cleanup restores
@@ -647,6 +674,26 @@ a completed result.
   (`rust_doc_test`), so each README sample is a doctest. Setup lines are rustdoc-hidden (`# `), which
   keeps the rendered sample on the functional code, as the user asked. A sample that needs a live relay
   or never ends is `no_run`: it compiles, and does not run. No sample is `ignore`.
+- A24. **Per-symbol Rustdoc with real doctests (2026-10-18).** Every public symbol Symbol Gate
+  reviews (`[symbol_kinds].included` minus `[reviewable].excluded_kinds`, public only, per
+  `.symbol-gate/policy.toml`) carries its own `///`/`//!` Rustdoc, not just the crate-level doc a
+  README supplies: a first paragraph that says what the thing is without restating its own name,
+  and a `# Examples` doctest adapted from a real call site in the repository wherever one exists.
+  No invented example stands in for a missing one; a symbol with no real call site in the repo is
+  named as missing rather than given a fabricated example. `fava-subscriptions` is the pilot
+  (Documentation checks, below).
+- A25. Open: the full set of crates this applies to beyond the `fava-subscriptions` pilot.
+  [Boundaries](boundaries.md) A2 maps fava2 to exactly two crate tiers (from NMP's kernel/NIP-crate
+  split): core crates, and protocol crates (`fava-follows`, the pending `fava-simple-groups`); its
+  owner map (Boundaries, Design) lists every storage, transport and signer implementation
+  (`fava-event-store-sqlite`, `fava-event-store-memory`, `fava-publications-store-json`,
+  `fava-router-fallback`, `fava-router-outbox`, `fava-transport-websocket`, `fava-signer-local`) as
+  an ordinary core-crate row, not a separate tier; `examples/` is a third tier of its own (app vs.
+  example app, same A2). A session proposed treating those implementation crates as lower
+  documentation priority than the primitive crates the user named (`fava`, `fava-subscriptions`,
+  `fava-publications`, `fava-observations`, …) without excluding them, and treating `fava-follows`
+  as its own open question since it is real library surface too (`fava_follows::follows`, `follow`,
+  `unfollow`) but not one of the areas the user named. Not yet the user's decision.
 - A16. No test asserts that an older or malformed stored layout is refused, and no fixture holds
   one: "a test to explicit ensure we are not able to read an old journal row is still a way of
   backwards compatibility" (2026-07-28 22:53) and tests of a schema "that will never be seen" are
@@ -783,6 +830,13 @@ Rustdoc examples and README samples are compiled and run by each crate's Bazel `
 lists and signs public symbols outside the gates; its policy roots are kept in sync with the
 current workspace crates, but extraction and signing have not been verified (A14). No test asserts that an older stored layout is
 refused (A16).
+
+Beyond the README-level sample a crate root doc-includes, each public symbol gets its own
+Rustdoc with a real doctest where the repository has a real call site to adapt one from (A24).
+`fava-subscriptions` has this done for all six of its public items (`Demand` and its three
+fields, `Subscriptions::new`, `Subscriptions::subscribe`, `Subscription` and
+`Subscription::demands`); every added doctest passes under `cargo test --doc -p
+fava-subscriptions`. Which other crates get this treatment is open (A25).
 
 ### Requested, not yet verified
 
