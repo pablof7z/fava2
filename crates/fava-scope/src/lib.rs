@@ -23,7 +23,7 @@ impl<T> Update<T> {
     }
 
     /// The set value, or `None` while inheriting.
-    pub const fn setting(&self) -> Option<&T> {
+    pub const fn value(&self) -> Option<&T> {
         match self {
             Self::Inherit => None,
             Self::Set(value) => Some(value),
@@ -35,7 +35,7 @@ impl<T> Update<T> {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sources {
     /// Whether the operation creates relay REQs or publication deliveries.
-    pub relays: Option<bool>,
+    pub use_relays: Option<bool>,
     /// Relay URLs used in addition to destinations discovered by routers.
     pub on_relays: Option<BTreeSet<RelayUrl>>,
     /// The complete relay work set; supplying it suppresses routers.
@@ -91,7 +91,7 @@ impl Scope {
         Self {
             account: choose(&self.account, &inner.account),
             sources: Sources {
-                relays: inner.sources.relays.or(self.sources.relays),
+                use_relays: inner.sources.use_relays.or(self.sources.use_relays),
                 on_relays: inner
                     .sources
                     .on_relays
@@ -180,8 +180,8 @@ impl ResolvedScope {
         if let Update::Set(account) = scope.account {
             self.account = account;
         }
-        if let Some(relays) = scope.sources.relays {
-            self.relays = relays;
+        if let Some(use_relays) = scope.sources.use_relays {
+            self.relays = use_relays;
         }
         if let Some(on_relays) = &scope.sources.on_relays {
             self.on_relays = on_relays.clone();
@@ -198,7 +198,7 @@ impl ResolvedScope {
     }
 
     /// Whether the operation does relay work at all.
-    pub const fn relays(&self) -> bool {
+    pub const fn uses_relays(&self) -> bool {
         self.relays
     }
 
@@ -345,12 +345,12 @@ mod tests {
     fn disabling_relays_suppresses_discovery_without_changing_admission() {
         let resolved = ResolvedScope::from(Scope {
             sources: Sources {
-                relays: Some(false),
+                use_relays: Some(false),
                 ..Default::default()
             },
             ..Default::default()
         });
-        assert!(!resolved.relays());
+        assert!(!resolved.uses_relays());
         assert!(!resolved.uses_routers());
         assert_eq!(resolved.admitted_relays(), None);
     }

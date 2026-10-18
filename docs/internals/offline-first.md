@@ -85,7 +85,7 @@ let record = EventRecord::new(Arc::new(event), BTreeMap::new());
 let id = fava.default().publish(record)?;
 
 let state = fava.default().publication(id).expect("just admitted");
-state.record.event().sig;                       // still None, if no signer answered yet
+state.event_record.event().sig;                  // still None, if no signer answered yet
 state.targets;                                   // destinations so far
 state.answers;                                   // relay -> Accepted{..} | Refused{..}, so far
 ```

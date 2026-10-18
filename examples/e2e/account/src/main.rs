@@ -6,9 +6,9 @@ use std::sync::Arc;
 use clap::Subcommand;
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, Session, event_output,
-    live_author_request, subscribe_on, wait_for_records,
+    live_author_filters, subscribe_on, wait_for_records,
 };
-use fava::{Request, Scope, Sources, Subscription, Update};
+use fava::{FilterInput, Scope, Sources, Subscription, Update};
 use fava_event_model::EventRecord;
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
 
@@ -160,7 +160,7 @@ impl Commands for AccountApp {
                     .accounts()
                     .live()
                     .map(|accounts| accounts.current().into_iter().collect::<BTreeSet<_>>());
-                let request: Request = live_author_request(Kind::from(kind), authors);
+                let request: FilterInput = live_author_filters(Kind::from(kind), authors);
                 let subscription = subscribe_on(session.fava(), relay, request);
                 let state = session.state::<State>();
                 state.next += 1;

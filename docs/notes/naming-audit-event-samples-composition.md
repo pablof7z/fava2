@@ -14,7 +14,7 @@ caught by either gate.
 
 `fetch-events` now opens one ordinary `Fava::scoped(..).subscribe(filter)` read with
 `exclusive_relays` set to its relay list, in place of a hand-built `Events` + `RelayPool` + per-relay
-`JoinSet`. `Subscription::demands()` and each `Demand.progress: Live<ReqProgress>` carry the
+`JoinSet`. `Subscription::requests()` and each `RelayRequest.progress: Live<ReqProgress>` carry the
 per-relay `ReqState`/EOSE facts the tool already printed, proving the open question: an ordinary
 subscription exposes the same per-relay outcomes without a bespoke pool. `sign-events` keeps
 signing directly through `fava_accounts::Signer`/`LocalSigner`, now assembling the finalized `Event`

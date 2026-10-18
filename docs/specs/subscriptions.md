@@ -884,8 +884,8 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   and observation path; Subscriptions performs no second admission or matching step.
   Explicit and routed filters for the same relay are unioned; an unchanged held REQ is not
   reconfigured. A changed held REQ is acquired as a replacement before its prior demand releases.
-  `Subscription::current` captures the selected-record level, current demands and each demand's
-  already-armed progress cursor plus frozen progress level under that subscription's transition
+  `Subscription::sample` captures the selected-record capture, current demands and each demand's
+  already-armed progress cursor plus frozen progress capture under that subscription's transition
   lock. Consumer predicates and waits run only after the lock is released, so they cannot combine
   records and demands from different applied transitions or miss progress after the frozen read.
   Derived records and the outer demands observation retain that whole owner until

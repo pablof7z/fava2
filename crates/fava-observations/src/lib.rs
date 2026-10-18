@@ -17,10 +17,10 @@ use nostr::prelude::{EventId, Filter, RelayUrl, Timestamp};
 /// snapshot of a `Live<Vec<Filter>>` that `observe` re-reads and refilters against every time it
 /// changes.
 ///
-/// A bare `Filter`, `Vec<Filter>` or `[Filter; N]` converts into `Request::Fixed`; build a
-/// `Request::Live` through [`Request::live`].
+/// A bare `Filter`, `Vec<Filter>` or `[Filter; N]` converts into `FilterInput::Fixed`; build a
+/// `FilterInput::Live` through [`FilterInput::live`].
 #[derive(Clone)]
-pub enum Request {
+pub enum FilterInput {
     /// A filter set that stays the same for the whole life of the observation.
     Fixed(Arc<[Filter]>),
     /// The current filters of a `Live<Vec<Filter>>`; `observe` re-reads it and refilters every
@@ -28,7 +28,7 @@ pub enum Request {
     Live(Live<Vec<Filter>>),
 }
 
-impl Request {
+impl FilterInput {
     /// Wraps `filters` so `observe` re-reads it and refilters the observation every time it
     /// changes, instead of watching one fixed set for the observation's whole lifetime.
     ///
@@ -51,20 +51,20 @@ impl Request {
         }
     }
 }
-/// Wraps one fixed `Filter` as a `Request::Fixed` of length one.
-impl From<Filter> for Request {
+/// Wraps one fixed `Filter` as a `FilterInput::Fixed` of length one.
+impl From<Filter> for FilterInput {
     fn from(filter: Filter) -> Self {
         Self::Fixed(Arc::from([filter]))
     }
 }
-/// Wraps a fixed set of filters as `Request::Fixed`.
-impl From<Vec<Filter>> for Request {
+/// Wraps a fixed set of filters as `FilterInput::Fixed`.
+impl From<Vec<Filter>> for FilterInput {
     fn from(filters: Vec<Filter>) -> Self {
         Self::Fixed(Arc::from(filters))
     }
 }
-/// Wraps a fixed, const-sized array of filters as `Request::Fixed`.
-impl<const N: usize> From<[Filter; N]> for Request {
+/// Wraps a fixed, const-sized array of filters as `FilterInput::Fixed`.
+impl<const N: usize> From<[Filter; N]> for FilterInput {
     fn from(filters: [Filter; N]) -> Self {
         Self::Fixed(Arc::from(filters))
     }
@@ -109,11 +109,11 @@ impl Observations {
     /// it straight into `fava_events::Events::new` so every accepted record reaches whichever
     /// live views it affects.
     ///
-    /// The returned closure holds only a weak reference to this registry: once every
-    /// `Observations` clone has been dropped, a change arriving afterward silently does nothing
-    /// instead of erroring or panicking. See [`Observations::observe`]'s example, which calls the
-    /// receiver it returns to deliver two changes to open observations.
-    pub fn receiver(&self) -> EventChangeCallback {
+    /// Holds the registry only weakly: a view's own `Arc` into the registry, not this
+    /// callback, is what keeps it alive after the last `Observations` clone drops. See
+    /// [`Observations::observe`]'s example, which calls the callback it returns to deliver two
+    /// changes to open observations.
+    pub fn change_callback(&self) -> EventChangeCallback {
         let inner = Arc::downgrade(&self.inner);
         Arc::new(move |change| {
             if let Some(inner) = inner.upgrade() {
@@ -123,8 +123,8 @@ impl Observations {
     }
 
     /// Opens a live, filtered view over matching records: an initial seed read now, kept fresh
-    /// afterward by every later `receiver()` change and, for a `Request::Live` filter set, every
-    /// filter change too.
+    /// afterward by every later `change_callback()` change and, for a `FilterInput::Live` filter
+    /// set, every filter change too.
     ///
     /// `seed` supplies candidate records (typically the event cache plus unfinished
     /// publications); `admitted_relays` fixes, for this observation's whole lifetime, which
@@ -157,7 +157,7 @@ impl Observations {
     /// let seed: Seed = Arc::new(|_| CacheRead::default());
     /// let latest = views.observe(Filter::new().kind(Kind::Metadata), seed.clone(), None);
     /// let exact = views.observe(Filter::new().id(first.id()), seed, None);
-    /// let receive = views.receiver();
+    /// let receive = views.change_callback();
     /// receive(EventChange {
     ///     record: Some(first.clone()),
     ///     ..Default::default()
@@ -174,7 +174,7 @@ impl Observations {
     /// ```
     pub fn observe(
         &self,
-        request: impl Into<Request>,
+        request: impl Into<FilterInput>,
         seed: Seed,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
     ) -> Observation {
@@ -358,23 +358,23 @@ pub struct Observation {
 
 impl Observation {
     /// The records this observation currently selects, kept live: it updates on every later
-    /// change this view is affected by, and, for a `Request::Live` request, on every filter
+    /// change this view is affected by, and, for a `FilterInput::Live` request, on every filter
     /// change too.
     ///
     /// See [`Observations::observe`]'s example, which reads this after delivering two changes
-    /// through `receiver()`.
+    /// through `change_callback()`.
     pub fn records(&self) -> Live<Arc<[EventRecord]>> {
         self.inner.records.live()
     }
     /// The filters currently in effect for this observation — the fixed set it was given, or
-    /// the `Request::Live` snapshot most recently refiltered against.
+    /// the `FilterInput::Live` snapshot most recently refiltered against.
     ///
     /// See [`Observation::close`]'s example, which reads this after a live filter change.
     pub fn filters(&self) -> Live<Vec<Filter>> {
         self.inner.filters.live()
     }
     /// Ends this observation now: aborts its live-refilter task if `observe` was given a
-    /// `Request::Live` filter set, closes `records()` and `filters()` so an outstanding
+    /// `FilterInput::Live` filter set, closes `records()` and `filters()` so an outstanding
     /// `changes()` waiter on either ends rather than hanging, and removes it from the shared
     /// registry so a later change never considers it again. `Drop` runs this same logic; calling
     /// it again, or dropping afterward, has no further effect. There is no way to reopen a
@@ -389,7 +389,7 @@ impl Observation {
     /// use fava_event_model::EventRecord;
     /// use fava_event_store::CacheRead;
     /// use fava_live::Value;
-    /// use fava_observations::{Observations, Request, Seed};
+    /// use fava_observations::{FilterInput, Observations, Seed};
     /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
     ///
     /// let keys = Keys::generate();
@@ -421,7 +421,7 @@ impl Observation {
     ///     ..Default::default()
     /// });
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
-    /// let view = views.observe(Request::live(filters.live()), seed, None);
+    /// let view = views.observe(FilterInput::live(filters.live()), seed, None);
     /// assert_eq!(view.records().snapshot()[0].id(), note.id());
     ///
     /// // Changing the live filters refilters this same view...
@@ -744,14 +744,14 @@ mod tests {
             Filter::new().kind(Kind::from(30000)),
         ];
         let mixed = views.observe(mixed_filters.clone(), source.seed(), None);
-        let exact_revision = exact.records().level().revision();
+        let exact_revision = exact.records().capture().revision();
         let second = record(&author, Kind::from(30000), 2, Some("not-rust"));
         source.put(&views, second.clone());
         assert!(ids(&rust).is_empty());
         assert_eq!(ids(&other), vec![second.id()]);
         assert_eq!(ids(&latest), vec![second.id()]);
         assert_eq!(ids(&exact), vec![first.id()]);
-        assert_eq!(exact.records().level().revision(), exact_revision);
+        assert_eq!(exact.records().capture().revision(), exact_revision);
         assert_eq!(ids(&mixed), vec![second.id(), first.id()]);
         assert_eq!(
             views
@@ -851,7 +851,7 @@ mod tests {
         source.put(&views, note.clone());
         source.put(&views, profile.clone());
         let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
-        let view = views.observe(Request::live(filters.live()), source.seed(), None);
+        let view = views.observe(FilterInput::live(filters.live()), source.seed(), None);
         let mut changed = view.records().changes();
         filters
             .set(vec![Filter::new().kind(Kind::Metadata)])

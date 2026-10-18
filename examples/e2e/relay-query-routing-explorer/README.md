@@ -72,7 +72,7 @@ let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
-let subscription = scope.subscribe(live_author_request(Kind::TextNote, authors));
+let subscription = scope.subscribe(live_author_filters(Kind::TextNote, authors));
 let mut records = subscription.records();
 let records = wait_for_records(&subscription, &mut records, |records, _demands| {
     /* every current demand reached EOSE and these records are expected */
@@ -92,5 +92,5 @@ fava.routing().install(Routers::new().with(outbox).with(Fallback::new([fallback]
 Public surface exercised includes `Fava::{new, relay, routing, scoped, default}`, `Scoped::{sign,
 publish, subscribe}`, `Scope`, `Sources`, `EventCache`, `EventStore`, `SqliteStoreBackend`,
 `Routers::{new, with}`, `Outbox::new`, `Fallback::new`, `Relay::nip11`, `fava_follows::follows`,
-`Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::{records, demands, current}`,
-`Demand::progress`, and `EventRecord::{event, relays}`.
+`Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::{records, requests, sample}`,
+`RelayRequest::progress`, and `EventRecord::{event, relays}`.

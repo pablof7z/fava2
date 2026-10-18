@@ -9,7 +9,7 @@ reader always reads the same way regardless of which crate produced the value.
 
 - A `Value<T>` is the producer: it holds one current immutable value, a monotonic revision, and
   whether it has closed. `Value::new(initial)` creates one. `Value` is a cheap `Clone`: clones
-  share the same underlying producer, so `set`/`replace`/`close` through any clone is visible to
+  share the same underlying producer, so `set`/`set_notify_later`/`close` through any clone is visible to
   every other clone and every attached view. The producer stays open while any `Value` clone is
   alive; dropping the last clone closes it the same as an explicit `close()`.
 - A `Live<T>` is a view: either a *source* view following one `Value` (`Value::live()`), or a
@@ -24,12 +24,12 @@ reader always reads the same way regardless of which crate produced the value.
   but hasn't been consumed yet, so a clone taken right after a change still observes that same
   pending wake once awaited (see Using it). A derived view's `Changes::is_closed()` follows the
   same all-inputs rule as `Live::is_closed()`: closed only once every input it reads is closed.
-- A `Level<T>` is one coherent snapshot: a value, its revision, and whether the producer had
+- A `Capture<T>` is one coherent snapshot: a value, its revision, and whether the producer had
   closed, all read together so they can never disagree with each other. `value_arc()` clones the
   retained `Arc<T>` itself — the same payload instance behind `snapshot()` — not the data, so
-  holding onto it is cheap and keeps that exact value alive past the level's own scope.
+  holding onto it is cheap and keeps that exact value alive past the capture's own scope.
 - `Closed` is the error every wait, and `Value::set`, returns once a producer has closed for good;
-  it implements `std::error::Error`. `Value::replace` is different: once closed, it rejects with
+  it implements `std::error::Error`. `Value::set_notify_later` is different: once closed, it rejects with
   `Err(value)` — the exact input handed back, not `Closed` — so the caller gets it back to reuse
   or drop itself (see Using it).
 
@@ -41,12 +41,12 @@ change (see Derived values). `Value::set(value)` installs a value and wakes ever
 immediately; it returns `Err(Closed)` once the producer has closed, without touching the current
 value. Several `set` calls that land before a reader gets around to reading again coalesce into
 one wake — and the intermediate values are genuinely gone, not merely un-notified: a reader that
-only reads after the coalesced wake sees the latest level and nothing in between (see Using it).
+only reads after the coalesced wake sees the latest capture and nothing in between (see Using it).
 Each view's `changed()` is a separate cursor: two views (or a view and its clone) each see only
 wakes that happen after they were created.
 
-`Value::replace(value)` installs the value and bumps the revision immediately — a direct
-`snapshot()`/`level()` read already sees it — but returns a `Notification` instead of waking
+`Value::set_notify_later(value)` installs the value and bumps the revision immediately — a direct
+`snapshot()`/`capture()` read already sees it — but returns a `Notification` instead of waking
 anyone right away: no wake happens, and the value it replaced isn't dropped, until
 `notification.notify()` runs. This only defers the *wake and the retired value's destructor*, not
 the value becoming current; it lets an owner decide when wake-driven readers learn about an
@@ -54,7 +54,7 @@ already-installed change, not stage several values behind one atomic switch.
 `Notification` holds its producer only weakly, so a pending one does not keep a `Value` with no
 other clones open (see Using it). Dropping a `Notification` without calling `notify()` leaves the
 new value installed but never wakes anyone for it specifically — a later wake from some other
-`set`/`replace`/`notify` still picks it up, since every wake just means "read the current level
+`set`/`set_notify_later`/`notify` still picks it up, since every wake just means "read the current level
 again."
 
 ## Derived values
@@ -98,8 +98,8 @@ tracks recomputation, not a change in the result.
   shares.
 - A derived view is closed once every one of its inputs is closed; a `derived` built with no
   inputs starts out already closed.
-- `Live::retain_registration` (used by producer crates, not ordinary application code — see
-  below) ties an arbitrary `Arc<R>` registration's lifetime to this view, and clones share one
+- `Live::keep_alive` (used by producer crates, not ordinary application code — see
+  below) ties an arbitrary `Arc<R>` held value's lifetime to this view, and clones share one
   retained registration either way, but the release trigger depends on which kind of view it's
   called on:
   - On a *source* view (one following a `Value` directly), the registration releases at
@@ -123,10 +123,10 @@ pub struct Value<T> {
     fn new(initial: T) -> Self
     fn snapshot(&self) -> Arc<T>
     fn revision(&self) -> u64
-    fn level(&self) -> Level<T>
+    fn capture(&self) -> Capture<T>
     fn live(&self) -> Live<T>
     fn set(&self, value: T) -> Result<(), Closed>
-    fn replace(&self, value: T) -> Result<Notification<T>, T>
+    fn set_notify_later(&self, value: T) -> Result<Notification<T>, T>
     fn close(&self)
     fn is_closed(&self) -> bool
 }
@@ -140,11 +140,11 @@ pub struct Live<T> {
     fn ptr_eq(&self, other: &Live<T>) -> bool
     fn snapshot(&self) -> Arc<T>
     fn revision(&self) -> u64
-    fn level(&self) -> Level<T>
+    fn capture(&self) -> Capture<T>
     fn changes(&self) -> Changes
     async fn changed(&mut self) -> Result<(), Closed>
     fn is_closed(&self) -> bool
-    fn retain_registration<R>(self, registration: Arc<R>) -> Self // crate-author use
+    fn keep_alive<R>(self, held: Arc<R>) -> Self // crate-author use
 
     fn map<U>(&self, f: impl Fn(&T) -> U + ..) -> Live<U>
     fn zip<U>(&self, other: &Live<U>) -> Live<(Arc<T>, Arc<U>)>
@@ -159,7 +159,7 @@ impl Live<Vec<Live<T>>> {
 
 pub struct Input; // From<&Live<T>>, From<Live<T>>
 
-pub struct Level<T> {
+pub struct Capture<T> {
     fn value_arc(&self) -> Arc<T>
     fn value(&self) -> &T
     fn revision(&self) -> u64
@@ -243,17 +243,17 @@ assert_eq!(*live.snapshot(), 3); // the reader jumps straight to 3: 1 and 2 are 
 # }
 ```
 
-### Read value, revision and closure together with level()
+### Read value, revision and closure together with capture()
 
-`level()` is the one call that can't disagree with itself: a plain `snapshot()` followed by
-`is_closed()` could observe a close in between the two reads, but `level()` can't.
+`capture()` is the one call that can't disagree with itself: a plain `snapshot()` followed by
+`is_closed()` could observe a close in between the two reads, but `capture()` can't.
 
 ```rust
 use std::sync::Arc;
 use fava_live::Value;
 
 let counter = Value::new(0);
-let before = counter.level();
+let before = counter.capture();
 assert_eq!(*before.value(), 0);
 assert_eq!(before.revision(), 0);
 assert!(!before.is_closed());
@@ -264,7 +264,7 @@ assert!(Arc::ptr_eq(&retained, &before.value_arc())); // same payload instance, 
 counter.set(1).unwrap();
 counter.close();
 
-let after = counter.level();
+let after = counter.capture();
 assert_eq!(*after.value(), 1);
 assert_eq!(after.revision(), 1);
 assert!(after.is_closed());
@@ -422,9 +422,9 @@ assert!(!mapped_a.ptr_eq(&mapped_b)); // each `map` call builds its own derivati
 assert!(mapped_a.ptr_eq(&mapped_a.clone()));
 ```
 
-### Control when readers wake with replace() and Notification
+### Control when readers wake with set_notify_later() and Notification
 
-`replace` installs the new value immediately — any direct `snapshot()`/`level()` read already
+`set_notify_later` installs the new value immediately — any direct `snapshot()`/`capture()` read already
 sees it — but defers only the wake (and the retired value's destructor) until `notify()` runs:
 
 ```rust
@@ -434,9 +434,9 @@ use fava_live::Value;
 
 let value = Value::new(0);
 let live = value.live();
-let mut changes = live.changes(); // armed before the replace below
+let mut changes = live.changes(); // armed before the set_notify_later below
 
-let notification = value.replace(1).unwrap();
+let notification = value.set_notify_later(1).unwrap();
 assert_eq!(*value.snapshot(), 1); // already current for every direct reader...
 assert_eq!(*live.snapshot(), 1);
 
@@ -463,7 +463,7 @@ use fava_live::Value;
 
 let value = Value::new(0);
 let live = value.live();
-let notification = value.replace(1).unwrap(); // installed; notification still pending
+let notification = value.set_notify_later(1).unwrap(); // installed; notification still pending
 drop(value); // the only Value clone: this closes the producer despite the pending notification
 
 assert!(live.is_closed());
@@ -472,7 +472,7 @@ assert_eq!(*live.snapshot(), 1); // the replaced value is still visible
 notification.notify(); // harmless now: only drops the retired value, wakes nobody
 ```
 
-Once a producer is closed, `replace` rejects outright — it hands the exact input value back as
+Once a producer is closed, `set_notify_later` rejects outright — it hands the exact input value back as
 `Err`, not `Closed`, since there is no `Notification` to return for a write that never happened:
 
 ```rust
@@ -481,7 +481,7 @@ use fava_live::Value;
 let value = Value::new(0);
 value.close();
 
-match value.replace(1) {
+match value.set_notify_later(1) {
     Ok(_) => panic!("a closed producer accepted a replacement"),
     Err(rejected) => assert_eq!(rejected, 1), // the exact input, handed back unchanged
 }
@@ -512,7 +512,7 @@ assert_eq!(live.changed().await, Err(Closed)); // no further wake can ever come 
 
 ### A source view's retained registration can release before its clones do
 
-On a source view, `retain_registration`'s release races the producer's `close()` against the last
+On a source view, `keep_alive`'s release races the producer's `close()` against the last
 clone dropping — whichever comes first. Attaching to an already-closed producer releases the
 registration immediately, before the call even returns.
 
@@ -531,7 +531,7 @@ impl Drop for DropFlag {
 // Retained while open; released by close() even though both clones below are still alive.
 let dropped = Arc::new(AtomicBool::new(false));
 let value = Value::new(0);
-let first = value.live().retain_registration(Arc::new(DropFlag(Arc::clone(&dropped))));
+let first = value.live().keep_alive(Arc::new(DropFlag(Arc::clone(&dropped))));
 let second = first.clone(); // shares the same retained registration as `first`
 
 value.set(1).unwrap();
@@ -542,7 +542,7 @@ assert_eq!(*second.snapshot(), 1);
 
 // Attaching to an already-closed producer drops the registration immediately.
 let dropped_immediately = Arc::new(AtomicBool::new(false));
-value.live().retain_registration(Arc::new(DropFlag(Arc::clone(&dropped_immediately))));
+value.live().keep_alive(Arc::new(DropFlag(Arc::clone(&dropped_immediately))));
 assert!(dropped_immediately.load(Ordering::SeqCst));
 ```
 
@@ -567,7 +567,7 @@ impl Drop for DropFlag {
 let dropped = Arc::new(AtomicBool::new(false));
 let source = Value::new(0);
 let held = Arc::new(DropFlag(Arc::clone(&dropped)));
-let input = source.live().map(|value| *value).retain_registration(Arc::clone(&held));
+let input = source.live().map(|value| *value).keep_alive(Arc::clone(&held));
 drop(held);
 
 let derived = input.map(|value| value + 1); // holds `input`, which retains the registration

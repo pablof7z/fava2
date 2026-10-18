@@ -206,7 +206,7 @@ impl<T> Notification<T> {
     ///
     /// let value = Value::new(0);
     /// let live = value.live();
-    /// let notification = value.replace(1).unwrap(); // installed; notification still pending
+    /// let notification = value.set_notify_later(1).unwrap(); // installed; notification still pending
     /// drop(value); // the only Value clone: this closes the producer despite the pending notification
     ///
     /// assert!(live.is_closed());
@@ -287,14 +287,14 @@ impl<T> Value<T> {
     /// [`Value`]'s own example, which reads this through an attached
     /// [`Live`] view.
     pub fn snapshot(&self) -> Arc<T> {
-        self.level().value_arc()
+        self.capture().value_arc()
     }
 
     /// Returns the revision of the current immutable value. See
-    /// [`Value::level`]'s example, which reads this paired with the value
+    /// [`Value::capture`]'s example, which reads this paired with the value
     /// it belongs to.
     pub fn revision(&self) -> u64 {
-        self.level().revision()
+        self.capture().revision()
     }
 
     /// Captures the value, revision, and closure fact from one coherent
@@ -309,7 +309,7 @@ impl<T> Value<T> {
     /// use fava_live::Value;
     ///
     /// let counter = Value::new(0);
-    /// let before = counter.level();
+    /// let before = counter.capture();
     /// assert_eq!(*before.value(), 0);
     /// assert_eq!(before.revision(), 0);
     /// assert!(!before.is_closed());
@@ -320,14 +320,14 @@ impl<T> Value<T> {
     /// counter.set(1).unwrap();
     /// counter.close();
     ///
-    /// let after = counter.level();
+    /// let after = counter.capture();
     /// assert_eq!(*after.value(), 1);
     /// assert_eq!(after.revision(), 1);
     /// assert!(after.is_closed());
     /// assert_eq!(*retained, 0); // held separately: unaffected by the later set/close
     /// ```
-    pub fn level(&self) -> Level<T> {
-        self.producer.shared.level()
+    pub fn capture(&self) -> Capture<T> {
+        self.producer.shared.capture()
     }
 
     /// Attaches a live view at the current level with an independent cursor.
@@ -422,7 +422,7 @@ impl<T> Value<T> {
     /// let live = value.live();
     /// let mut changes = live.changes(); // armed before the replace below
     ///
-    /// let notification = value.replace(1).unwrap();
+    /// let notification = value.set_notify_later(1).unwrap();
     /// assert_eq!(*value.snapshot(), 1); // already current for every direct reader...
     /// assert_eq!(*live.snapshot(), 1);
     ///
@@ -437,7 +437,7 @@ impl<T> Value<T> {
     /// changes.changed().await.unwrap();
     /// # }
     /// ```
-    pub fn replace(&self, value: T) -> Result<Notification<T>, T> {
+    pub fn set_notify_later(&self, value: T) -> Result<Notification<T>, T> {
         self.replace_inner(value, false)
     }
 
@@ -541,46 +541,46 @@ enum View<T> {
 
 /// One coherent captured level of a live value: a value, its revision, and
 /// whether the producer had closed, all read together so they can never
-/// disagree with each other. See [`Value::level`]'s example, which captures
+/// disagree with each other. See [`Value::capture`]'s example, which captures
 /// one.
-pub struct Level<T> {
+pub struct Capture<T> {
     current: Arc<T>,
     revision: u64,
     closed: bool,
 }
 
-impl<T> Level<T> {
+impl<T> Capture<T> {
     /// Clones the captured immutable value handle — the same payload
     /// instance behind `snapshot()`, not the data, so holding onto it is
     /// cheap and keeps that exact value alive past the level's own scope.
-    /// See [`Value::level`]'s example.
+    /// See [`Value::capture`]'s example.
     pub fn value_arc(&self) -> Arc<T> {
         Arc::clone(&self.current)
     }
 
-    /// Borrows the captured immutable value. See [`Value::level`]'s
+    /// Borrows the captured immutable value. See [`Value::capture`]'s
     /// example.
     pub fn value(&self) -> &T {
         &self.current
     }
 
     /// Returns the revision paired with the captured value. See
-    /// [`Value::level`]'s example.
+    /// [`Value::capture`]'s example.
     pub fn revision(&self) -> u64 {
         self.revision
     }
 
     /// Reports whether the producer was closed at this captured level. See
-    /// [`Value::level`]'s example.
+    /// [`Value::capture`]'s example.
     pub fn is_closed(&self) -> bool {
         self.closed
     }
 }
 
 impl<T> Shared<T> {
-    fn level(&self) -> Level<T> {
+    fn capture(&self) -> Capture<T> {
         let state = self.state.read().expect("live value lock poisoned");
-        Level {
+        Capture {
             current: Arc::clone(&state.current),
             revision: state.revision,
             closed: state.closed,
@@ -840,7 +840,7 @@ impl<T> Live<T> {
     /// Returns the current immutable snapshot without consuming a wake. See
     /// [`Value`]'s own example, which reads this through an attached view.
     pub fn snapshot(&self) -> Arc<T> {
-        self.level().value_arc()
+        self.capture().value_arc()
     }
 
     /// Returns the revision of the current immutable value. For a derived
@@ -881,16 +881,16 @@ impl<T> Live<T> {
     /// assert_eq!(doubled.revision(), first_revision + 1); // advanced by exactly one actual recompute
     /// ```
     pub fn revision(&self) -> u64 {
-        self.level().revision()
+        self.capture().revision()
     }
 
     /// Captures the value, revision, and closure fact from one coherent
     /// level. For a derived view this computes the value if an input
-    /// changed since it was last computed. See [`Value::level`]'s example,
+    /// changed since it was last computed. See [`Value::capture`]'s example,
     /// which captures one from a source view.
-    pub fn level(&self) -> Level<T> {
+    pub fn capture(&self) -> Capture<T> {
         match &self.view {
-            View::Source { shared, .. } => shared.level(),
+            View::Source { shared, .. } => shared.capture(),
             View::Derived { node, .. } => node.read().0,
         }
     }
@@ -967,7 +967,7 @@ impl<T> Live<T> {
     /// // Retained while open; released by close() even though both clones below are still alive.
     /// let dropped = Arc::new(AtomicBool::new(false));
     /// let value = Value::new(0);
-    /// let first = value.live().retain_registration(Arc::new(DropFlag(Arc::clone(&dropped))));
+    /// let first = value.live().keep_alive(Arc::new(DropFlag(Arc::clone(&dropped))));
     /// let second = first.clone(); // shares the same retained registration as `first`
     ///
     /// value.set(1).unwrap();
@@ -978,7 +978,7 @@ impl<T> Live<T> {
     ///
     /// // Attaching to an already-closed producer drops the registration immediately.
     /// let dropped_immediately = Arc::new(AtomicBool::new(false));
-    /// value.live().retain_registration(Arc::new(DropFlag(Arc::clone(&dropped_immediately))));
+    /// value.live().keep_alive(Arc::new(DropFlag(Arc::clone(&dropped_immediately))));
     /// assert!(dropped_immediately.load(Ordering::SeqCst));
     /// ```
     ///
@@ -1002,7 +1002,7 @@ impl<T> Live<T> {
     /// let dropped = Arc::new(AtomicBool::new(false));
     /// let source = Value::new(0);
     /// let held = Arc::new(DropFlag(Arc::clone(&dropped)));
-    /// let input = source.live().map(|value| *value).retain_registration(Arc::clone(&held));
+    /// let input = source.live().map(|value| *value).keep_alive(Arc::clone(&held));
     /// drop(held);
     ///
     /// let derived = input.map(|value| value + 1); // holds `input`, which retains the registration
@@ -1013,16 +1013,16 @@ impl<T> Live<T> {
     /// assert!(dropped.load(Ordering::SeqCst)); // released once nothing holds it anymore
     /// ```
     #[doc(hidden)]
-    pub fn retain_registration<R>(mut self, registration: Arc<R>) -> Self
+    pub fn keep_alive<R>(mut self, held: Arc<R>) -> Self
     where
         R: Send + Sync + 'static,
     {
-        let registration: Arc<Retained> = registration;
+        let held: Arc<Retained> = held;
         match &mut self.view {
             View::Source {
                 shared, retention, ..
-            } => *retention = Some(shared.retain(registration)),
-            View::Derived { retention, .. } => *retention = Some(registration),
+            } => *retention = Some(shared.retain(held)),
+            View::Derived { retention, .. } => *retention = Some(held),
         }
         self
     }
@@ -1033,7 +1033,7 @@ impl<T> Live<T> {
             View::Source { shared, .. } => {
                 vec![(
                     Arc::as_ptr(shared) as *const () as usize,
-                    shared.level().revision,
+                    shared.capture().revision,
                 )]
             }
             View::Derived { node, .. } => node.read().1,
@@ -1195,7 +1195,7 @@ mod tests {
         }));
         let live = value.live();
 
-        let notification = match value.replace(CallbackPayload::inert(1)) {
+        let notification = match value.set_notify_later(CallbackPayload::inert(1)) {
             Ok(notification) => notification,
             Err(_) => panic!("open producer rejected replacement"),
         };
@@ -1220,7 +1220,7 @@ mod tests {
         let value = Value::new(NonClone(1));
         value.close();
 
-        let rejected = match value.replace(NonClone(2)) {
+        let rejected = match value.set_notify_later(NonClone(2)) {
             Ok(_) => panic!("closed producer accepted replacement"),
             Err(rejected) => rejected,
         };
@@ -1233,7 +1233,7 @@ mod tests {
     fn pending_notification_does_not_keep_the_producer_open() {
         let value = Value::new(0);
         let live = value.live();
-        let notification = value.replace(1).unwrap();
+        let notification = value.set_notify_later(1).unwrap();
 
         drop(value);
 
@@ -1245,13 +1245,13 @@ mod tests {
     #[test]
     fn delayed_notifications_never_reinstall_an_older_level() {
         let value = Value::new(0);
-        let older = value.replace(1).unwrap();
-        let newer = value.replace(2).unwrap();
+        let older = value.set_notify_later(1).unwrap();
+        let newer = value.set_notify_later(2).unwrap();
 
         newer.notify();
         older.notify();
 
-        let level = value.level();
+        let level = value.capture();
         assert_eq!(level.value(), &2);
         assert_eq!(level.revision(), 2);
     }
@@ -1269,14 +1269,14 @@ mod tests {
         });
         tokio::time::timeout(Duration::from_secs(1), async {
             while live.changed().await.is_ok() {
-                let level = live.level();
+                let level = live.capture();
                 assert_eq!(*level.value(), level.revision());
             }
         })
         .await
         .unwrap();
         thread.join().unwrap();
-        let level = live.level();
+        let level = live.capture();
         assert_eq!(*level.value(), level.revision());
         assert!(level.is_closed());
     }
@@ -1530,7 +1530,7 @@ mod tests {
         let registration = Arc::new(Registration {
             open: Arc::clone(&open),
         });
-        let first = value.live().retain_registration(registration);
+        let first = value.live().keep_alive(registration);
         let second = first.clone();
         assert_eq!(open.load(Ordering::SeqCst), 1);
 
@@ -1570,7 +1570,7 @@ mod tests {
             started,
             release: Arc::clone(&release),
         });
-        let mut live = value.live().retain_registration(registration);
+        let mut live = value.live().keep_alive(registration);
         let mut changed = Box::pin(live.changed());
         let mut context = Context::from_waker(Waker::noop());
         assert_eq!(changed.as_mut().poll(&mut context), Poll::Pending);
@@ -1607,7 +1607,7 @@ mod tests {
             assert!(probe.is_closed());
             dropped.send(()).expect("drop observation remains open");
         }));
-        let attach = thread::spawn(move || live.retain_registration(registration));
+        let attach = thread::spawn(move || live.keep_alive(registration));
 
         observed_drop
             .recv_timeout(Duration::from_secs(1))

@@ -91,11 +91,10 @@ pub struct EventRecord {
     relays: BTreeMap<RelayUrl, Option<Timestamp>>,
 }
 
-/// An injected full-record input, independent of its producer or receiver.
+/// Receives a full event record.
 pub type EventRecordCallback = Arc<dyn Fn(EventRecord) + Send + Sync>;
 
-/// One change in shared event knowledge. Supersession leaves named bodies usable;
-/// deletion and expiry remove them from every view.
+/// Describes updated records and superseded, deleted or expired ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventChange {
     /// The admitted record, present for a change produced by handling one input
@@ -155,7 +154,7 @@ impl EventRecord {
     }
 }
 
-/// Bodies and coordinates a selection needs to resolve its current result.
+/// Identifies ids and coordinates to read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventLookup {
     /// Event ids a selection needs resolved.
@@ -164,7 +163,7 @@ pub struct EventLookup {
     pub coordinates: BTreeSet<Coordinate>,
 }
 
-/// Facts a source has about selected names.
+/// Known bodies, relay facts, deletions and latest coordinate versions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventFacts {
     /// Known event bodies, keyed by id.

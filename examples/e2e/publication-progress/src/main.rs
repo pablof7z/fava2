@@ -110,8 +110,11 @@ impl Commands for App {
 fn snapshot(number: u64, publication: &PublicationRecord) -> Output {
     Output::record([
         ("publication", number.into()),
-        ("event_id", publication.record.id().into()),
-        ("signed", publication.record.event().sig.is_some().into()),
+        ("event_id", publication.event_record.id().into()),
+        (
+            "signed",
+            publication.event_record.event().sig.is_some().into(),
+        ),
         ("routing_finished", publication.routing_finished.into()),
         ("stopped", publication.stopped.into()),
         (

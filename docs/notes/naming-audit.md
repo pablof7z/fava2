@@ -87,7 +87,7 @@ source evidence, not successful execution of a future change. Links and line num
 | 4 | [main_auth](../../crates/fava-relay/src/relay/auth.rs#L237), lines 237–268: `Auth` is translated into integer states 0–3 before dispatch. | Match the existing enum directly. Deletes a second encoding of authentication state. | Low / high | Relay `tests`, including AUTH decline/reconnect outcomes |
 | 8 | [ReaderQueue.eager_view](../../crates/fava-subscriptions/src/reader.rs#L119): production constructs only `eager()`; four unit tests use the alternate default mode. | Keep the production batch model; remove lazy pop/drain branches and mode flag. Adapt tests to exercise real batching. | Medium / high on unused mode | Subscription `tests`, `stream`; unread coalescing, ephemeral events, removals and stalled-reader shrinking |
 | 9 | [AppliedRequest](../../crates/fava-subscriptions/src/request.rs#L97), [SubscriptionReader](../../crates/fava-subscriptions/src/lib.rs#L1068), [ClockOwner](../../crates/fava-subscriptions/src/level.rs#L60) | Replace wrappers with `applied_filters: Vec<Filter>`, `reader_id: Option<usize>`, and a direct private `ExpiryClock` implementation for `C: Clock`. Preserve reader registration/drop and object-safe clock storage. | Low / high | Subscription `tests`, `stream`, `doc`; sharing, live-filter and expiry scenarios |
-| 11 | [Relay.inner/shared](../../crates/fava-relay/src/relay.rs#L306), [routing Work](../../crates/fava-routing/src/lib.rs#L242), [websocket Command](../../crates/fava-transport-websocket/src/lib.rs#L17), [Update::setting](../../crates/fava-scope/src/lib.rs#L42), [Condition](../../crates/fava-publications/src/lib.rs#L331) | Relay field `shared`; `Arc<[Box<dyn RouterWork>]>`; `WriteRequest { frame, completion }`; fold the single-caller helper into `normalized`; `closed: Mutex<bool>`. Preserve lifecycle/locking. Each is independently useful. | Low / high | Affected owner `tests`/`doc`; routing retention, transport completion and closure outcomes |
+| 11 | [Relay.inner/shared](../../crates/fava-relay/src/relay.rs#L306), [routing Work](../../crates/fava-routing/src/lib.rs#L242), [websocket Command](../../crates/fava-transport-websocket/src/lib.rs#L17), [Condition](../../crates/fava-publications/src/lib.rs#L331) | Relay field `shared`; `Arc<[Box<dyn RouterWork>]>`; `WriteRequest { frame, completion }`; `closed: Mutex<bool>`. Preserve lifecycle/locking. Each is independently useful. | Low / high | Affected owner `tests`/`doc`; routing retention, transport completion and closure outcomes |
 | 12 | [AcceptError](../../crates/fava-events/src/lib.rs#L32) repeats `VerifyEventError`; three consumers translate/match the same invalid-ID/signature facts. | `AcceptError::Invalid(VerifyEventError)`; delete the duplicate variants/translation. Preserve existing conflicting-copy handling and relay forged counts. | Low–medium / high | Events ingestion, Relay tests, Publications acceptance, Fava tests |
 | 13 | Duplicate app `fixture_url` and `answer_name`, explorer `fail`, [CommandError::from_error](../../examples/crates/e2e-repl/src/output.rs#L234) taking `&impl Debug` | Shared helpers in `e2e-repl`; `from_debug` takes the error by value and removes forwarding `fail`. | Low / high | REPL `tests`; relevant E2E app targets |
 | 14 | [relay_inspection.py](../../examples/crates/e2e-support/live/relay_inspection.py): importers use only WebSocket/error; `sign_auth` ×3 and `challenge` ×2 | Delete unused inspection code; rename file `ws_client.py`, `InspectionError → WebSocketError`; consolidate auth/challenge helpers there. | Low / high on helper usage | `e2e-support:{auth-profiles,ordinary-checks}` and fixture lifetime checks |
@@ -126,9 +126,6 @@ by compatibility concerns. These are recommendations, not user-approved vocabula
 | [SigningControl, Cancellation](../../crates/fava-accounts/src/lib.rs#L229) | Shared signing job; cancellation on last guard drop | `SigningJob`, `CancelOnDrop`; internal |
 | [Stream, emit](../../crates/fava-events/src/lib.rs#L439) | Delivery classification/action for accepted events | `Delivery`, `deliver`; internal |
 | [Watch::live](../../crates/fava-events/src/lib.rs#L364) | A revision change signal, not event results | `change_signal()`; public |
-| [retain_registration](../../crates/fava-live/src/lib.rs#L613) | Keep a guard alive with the view; guards include cancellation | `keep_alive(guard)`; public hidden method |
-| [Level<T>, level()](../../crates/fava-live/src/lib.rs#L351) | Current value with revision and closed status | `LiveSnapshot<T>`, `snapshot_with_revision()`; public; update five external callers and doc wording |
-| [Value::replace](../../crates/fava-live/src/lib.rs#L274) | Install value immediately, defer notification until caller releases its lock | `set_notify_later`; public. `stage` would falsely imply installation is deferred. |
 | [SqliteEventStore::create](../../crates/fava-event-store-sqlite/src/lib.rs#L131) | Open or create the database | `open`; public, eleven caller sites |
 | [source_id, source_ids](../../crates/fava-event-store-sqlite/src/lib.rs#L266) | Intern a source, look up existing source IDs | `intern_source`, `lookup_source_ids`; internal |
 | [low, high](../../crates/fava-event-store-sqlite/src/lib.rs#L1021) | Newest and oldest stored ranks; `low` comes from `until` | `newest_rank`, `oldest_rank`; internal |
@@ -175,10 +172,12 @@ is not supported by this review.
   progression exists. The public manual hooks are used and designed as library surface.
 - Keep `Scope::merge`: composing two partial scopes differs from applying scope to a resolved
   handle. Keep signing APIs pending the already-open question in Accounts.
-- Keep `follows`, `join_request`, `leave_request`, `/event follow`, `Demand`, `REQ_DEBOUNCE`,
+- Keep `follows`, `join_request`, `leave_request`, `/event follow`, `REQ_DEBOUNCE`,
   `Conn`, `Auth`, `Id`, `parse_sub`, `Decline` and `PublishError` where their present contexts are
   clear. A prior name ruling is evidence; the reason to retain them is their meaning and lack of
-  a clearer proposed replacement, not their mere presence in the specs.
+  a clearer proposed replacement, not their mere presence in the specs. `Demand` does not belong
+  on this list: the user's standing rejection of that word applies to this public role too, and it
+  is renamed to `RelayRequest`.
 - Reject splitting SQLite `save_event` solely because it is long: the split removes no concept.
   A local helper for its four repeated row-ID lookups is worth considering separately.
 - Reject changing vendored relay patches for one readiness-prefix spelling, splitting Launcher
@@ -215,7 +214,7 @@ The audit makes no deletion recommendation for that config.
 4. **Snapshot/public API vocabulary.** `AccountsRevision` travels with detached snapshots;
    `Live::revision` belongs to the live reader. Current counters matching is insufficient proof
    that one can go. `Req::forged()` exposes a relay-wide fact on a REQ handle; moving it is an API decision.
-   `Sent::message()` could simplify several caller matches, but adds library surface.
+   `SendOutcome::message()` could simplify several caller matches, but adds library surface.
 5. **Numbered REPL handles.** Counter increment/insert/return repeats eight times across Session
    and apps. A small `Numbered<T>` in existing `e2e-repl` could replace these copies. Preserve the
    shared account-watch/followed-event counter and output key `watch` required by E2E apps A17.

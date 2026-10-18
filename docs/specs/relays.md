@@ -966,8 +966,8 @@ The user decided these; master does not do them.
   connection. Dropping the future stops it.
 - A15. The reply timeout for counts and sends is 30 s from the moment the frame is written; it is
   a constant, not settable.
-- A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(Sent::Accepted { message })`
-  or `Some(Sent::Refused { message })`, with the relay's message. It gives `None` only when a
+- A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(SendOutcome::Accepted { message })`
+  or `Some(SendOutcome::Refused { message })`, with the relay's message. It gives `None` only when a
   released or otherwise discarded send's answer sender drops without an answer having arrived.
   Its `progress()` reports each actual connection attempt while that send is
   held; it does not decide when a caller stops holding it. The event is written again after a
@@ -1074,7 +1074,7 @@ let connection = relay.connect();                       // holds the connection
 let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
 let state = req.state();                                // Live<ReqState>
 let count = relay.count([Filter::new().kind(Kind::Reaction)]).await; // Result<Count, String>
-let sent = relay.send(signed_note).await;               // Option<Sent>
+let sent = relay.send(signed_note).await;               // Option<SendOutcome>
 let document = relay.nip11();                           // Live<Option<Result<RelayDocument, String>>>
 let connected = relay.connected();                      // Live<bool>
 ```

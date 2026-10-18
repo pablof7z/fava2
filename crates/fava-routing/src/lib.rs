@@ -248,7 +248,7 @@ struct Registration {
 impl Registration {
     fn handle(self: &Arc<Self>) -> Route {
         Route {
-            view: self.value.live().retain_registration(Arc::clone(self)),
+            view: self.value.live().keep_alive(Arc::clone(self)),
             registration: Arc::downgrade(self),
         }
     }
@@ -374,7 +374,7 @@ impl Registration {
                     })
                     .collect();
                 self.value
-                    .replace(RouteState {
+                    .set_notify_later(RouteState {
                         revision: RouteRevision(previous.revision.0 + 1),
                         destinations,
                         finished,

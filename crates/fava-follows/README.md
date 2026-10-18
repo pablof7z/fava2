@@ -18,7 +18,7 @@ them. It holds no state of its own beyond that mapping: the subscription's relay
 observation, and when either stops, are entirely `fava`'s (specifically `fava-subscriptions`')
 concern, not this crate's.
 
-`follows` always calls `scope.subscribe(Request::live(..))` internally — never a fixed request — so
+`follows` always calls `scope.subscribe(FilterInput::live(..))` internally — never a fixed request — so
 it always needs an active Tokio runtime around it, with no exception: it spawns a background
 refresh task every time, unlike a plain `Scoped::subscribe` call with fixed filters under a
 non-router scope (see `fava-subscriptions`' README).
@@ -34,10 +34,10 @@ empty until `authors` becomes non-empty again.
 **Lifetime:** `follows` never returns a handle to the `Subscription` it opens — only the derived
 `Live<BTreeSet<PublicKey>>` computed from its records. That derived `Live` is produced by
 `fava_live::Live::map`, and a mapped view retains whatever its source view retained (verified by
-reading `fava-live`'s `Live::clone`/`Live::map`/`retain_registration`: a derived view's closures
+reading `fava-live`'s `Live::clone`/`Live::map`/`keep_alive`: a derived view's closures
 hold a clone of its source view, and cloning a view preserves any retention already attached to it).
 `Subscription::records()` — what `follows` calls internally — already retains the subscription via
-`retain_registration` (see `fava-subscriptions`' README); that retention survives being cloned into
+`keep_alive` (see `fava-subscriptions`' README); that retention survives being cloned into
 the derived view `follows` returns. In practice this means: the `Live<BTreeSet<PublicKey>>` that
 `follows` hands back keeps the underlying subscription (and its relay demand) alive on its own —
 holding onto it is enough; there is no separate subscription handle a caller needs to keep alive
@@ -198,7 +198,7 @@ refilters whenever the followed set changes:
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
 #     }
 # }
-use fava::{Request, Scoped, Subscription};
+use fava::{FilterInput, Scoped, Subscription};
 use fava_follows::follows;
 use fava_live::Live;
 use nostr::prelude::{Filter, Kind, PublicKey};
@@ -217,7 +217,7 @@ fn notes_from_followed(scope: &Scoped, viewer: PublicKey) -> Subscription {
             })
             .unwrap_or_default()
     });
-    scope.subscribe(Request::live(filters))
+    scope.subscribe(FilterInput::live(filters))
 }
 
 # #[tokio::main]
@@ -262,11 +262,11 @@ let contact_list_subscription_id = match outbound.recv().await.unwrap() {
     }
     frame => panic!("expected the contact-list REQ, got {frame:?}"),
 };
-assert!(notes.demands().snapshot().is_empty());
+assert!(notes.requests().snapshot().is_empty());
 
 // Deliver a real contact list naming one followed key.
 let followed = Keys::generate().public_key();
-let mut notes_demand_changes = notes.demands().changes();
+let mut notes_demand_changes = notes.requests().changes();
 let list = EventBuilder::new(Kind::ContactList, "")
     .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
     .custom_created_at(Timestamp::from_secs(1))
@@ -289,7 +289,7 @@ match outbound.recv().await.unwrap() {
     }
     frame => panic!("expected the notes REQ for the followed author, got {frame:?}"),
 }
-let notes_demands = notes.demands().snapshot();
+let notes_demands = notes.requests().snapshot();
 assert_eq!(notes_demands.len(), 1);
 assert_eq!(notes_demands[0].relay, relay);
 # }

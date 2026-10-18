@@ -30,7 +30,7 @@ the store's `load` returns.
 `PublicationId` is a stable identity allocated once, at `publish`. Its `Display` is 32 lowercase
 hex characters.
 
-`PublicationRecord` is every durable fact for one publication: `record` (the `EventRecord` itself,
+`PublicationRecord` is every durable fact for one publication: `event_record` (the `EventRecord` itself,
 with each known relay's intended/observed timestamp — see `fava-event-model`'s README),
 `scope` (the `ResolvedScope` it was published with — see `fava-scope`'s README), `targets` (every
 relay it's supposed to reach), `answers` (what each relay that answered said), `routing_finished`
@@ -45,7 +45,7 @@ it reads.
 
 `publish` can refuse admission before anything is retained, two ways. `PublishError::NoDeliveryPath`
 is for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in
-play (`ResolvedScope::relays()` false, or `work_relays()` empty with `uses_routers()` false); it's
+play (`ResolvedScope::uses_relays()` false, or `work_relays()` empty with `uses_routers()` false); it's
 checked before the store is touched at all. `PublishError::Store(StoreFailure)` is for a failure of
 that first `save` itself.
 
@@ -99,13 +99,13 @@ reads `targets`, `answers` and `unanswered_relays()` itself to decide whether a 
 done.
 
 With `open_with_delivery`, every destination without a settled answer is held with
-`relay.send(event)`; its `Sent::Accepted`/`Sent::Refused` are turned into the `RelayAnswer` above
-automatically (`Accepted` gets `at: Timestamp::now()`). If a destination has made twenty live
-connection attempts with no answer while some other destination has already been accepted,
-`Publications` releases that send (`fava_relay::Send::release`) instead of continuing to hold and
-retry it; that relay then goes unanswered for the rest of this delivery run unless an answer was
-already on its way (see `fava-relay`'s README for `Relay::send`'s own connection and resend
-contract).
+`relay.send(event)`; its `SendOutcome::Accepted`/`SendOutcome::Refused` are turned into the
+`RelayAnswer` above automatically (`Accepted` gets `at: Timestamp::now()`). If a destination has
+made twenty live connection attempts with no answer while some other destination has already been
+accepted, `Publications` releases that send (`fava_relay::SendHandle::release`) instead of
+continuing to hold and retry it; that relay then goes unanswered for the rest of this delivery run
+unless an answer was already on its way (see `fava-relay`'s README for `Relay::send`'s own
+connection and resend contract).
 
 ## Signing during delivery
 
@@ -159,7 +159,7 @@ enum RelayAnswer {
 
 struct PublicationRecord {
     id: PublicationId,
-    record: fava_event_model::EventRecord,
+    event_record: fava_event_model::EventRecord,
     scope: fava_scope::ResolvedScope,
     targets: BTreeSet<RelayUrl>,
     answers: BTreeMap<RelayUrl, RelayAnswer>,
@@ -188,14 +188,14 @@ enum PublishError {
 // PublishError: Display + std::error::Error
 
 impl Publications { // Clone
-    fn open(store: impl PublicationStore, emitted: EventRecordCallback)
+    fn open(store: impl PublicationStore, on_record: EventRecordCallback)
         -> Result<Publications, StoreFailure>
     fn open_with_delivery(
         store: impl PublicationStore,
         accounts: fava_accounts::Accounts,
         routing: fava_routing::Routing,
-        relay: impl Fn(RelayUrl, Option<PublicKey>) -> fava_relay::Relay + Send + Sync + 'static,
-        emitted: EventRecordCallback,
+        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> fava_relay::Relay + Send + Sync + 'static,
+        on_record: EventRecordCallback,
     ) -> Result<Publications, StoreFailure>
     fn publish(&self, record: fava_event_model::EventRecord, scope: fava_scope::ResolvedScope)
         -> Result<PublicationId, PublishError>

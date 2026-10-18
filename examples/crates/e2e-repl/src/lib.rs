@@ -13,7 +13,7 @@ mod run;
 mod wait;
 
 pub use foundation::{
-    AccountCommand, KeyCommand, ScopeCommand, live_author_request, subscribe_on, wait_for_eose,
+    AccountCommand, KeyCommand, ScopeCommand, live_author_filters, subscribe_on, wait_for_eose,
     wait_for_records,
 };
 pub use output::{CommandError, Output, event_output, tags_output};

@@ -852,20 +852,20 @@ pub struct Scope {
 }
 
 pub struct Sources {
-    pub relays: Option<bool>,
+    pub use_relays: Option<bool>,
     pub on_relays: Option<BTreeSet<RelayUrl>>,
     pub exclusive_relays: Update<Option<BTreeSet<RelayUrl>>>,
 }
 ```
 
 - `account`: who signs, publishes, and answers relay AUTH for this operation (A12).
-- `relays`: whether the operation does relay work at all (A9).
+- `use_relays`: whether the operation does relay work at all (A9).
 - `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
 - `exclusive_relays`: the complete network work set, with no router discovery. Read admission also
   includes `on_relays` attribution and retained intent; publication ignores that on-relay set (A6).
 
 `Scope::merge` composes one Scope over another. A `ResolvedScope` starts at the root defaults (A3)
-and is read through `account()`, `relays()`,
+and is read through `account()`, `uses_relays()`,
 `on_relays()` and `exclusive_relays()`, and changed only by
 `ResolvedScope::apply(&Scope)`. `ResolvedScope::from(Scope)` starts from root defaults.
 `work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;

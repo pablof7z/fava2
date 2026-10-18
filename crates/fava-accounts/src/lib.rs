@@ -601,7 +601,7 @@ impl Accounts {
         let view = control
             .value
             .live()
-            .retain_registration(Arc::new(Cancellation(Arc::downgrade(&control))));
+            .keep_alive(Arc::new(Cancellation(Arc::downgrade(&control))));
         self.owner.runtime.wake_workers();
         SigningRequest { view, observation }
     }
@@ -735,7 +735,7 @@ impl Accounts {
             .expect("Accounts controls poisoned")
             .remove(&control.id);
         if let Some(result) = result
-            && let Ok(notification) = control.value.replace(Some(result))
+            && let Ok(notification) = control.value.set_notify_later(Some(result))
         {
             notification.notify();
         }
@@ -765,7 +765,7 @@ impl Accounts {
         state.revision = state.revision.next();
         inner
             .value
-            .replace(state.snapshot())
+            .set_notify_later(state.snapshot())
             .expect("Accounts live value remains open while its owner exists")
     }
 }

@@ -1557,8 +1557,8 @@ found. Signing and acceptance still precede every send.
 
 For each destination without a settled result, Publications holds `relays.relay(url).send(event)`, which
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
-the app's policy, and completes with the relay's `OK` as `Sent::Accepted { message }` or
-`Sent::Refused { message }` ([Relays](relays.md), [Authentication](authentication.md)). An intended
+the app's policy, and completes with the relay's `OK` as `SendOutcome::Accepted { message }` or
+`SendOutcome::Refused { message }` ([Relays](relays.md), [Authentication](authentication.md)). An intended
 destination is updated with the full event, relay and no observation time; acceptance updates the
 same full-event relay fact with its observation time. Successful acceptance also puts that full
 event in the event cache, regardless of the publication scope's cache flag (A29). The first relay

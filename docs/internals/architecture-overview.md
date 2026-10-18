@@ -17,7 +17,7 @@ The design rests on four mechanisms:
   `fava-observations` is the only owner that turns those facts into a read's final, admitted set.
 - **One synchronous callback.** Everything that produces events — a relay connection receiving an
   `EVENT`, a publication being accepted — calls one shared, synchronous callback that `fava` builds
-  at assembly time and hands to both. The call runs `Events::update` inline, on the producer's own
+  at assembly time and hands to both. The call runs `Events::accept` inline, on the producer's own
   call stack; there is no queue and nothing to drain.
 - **One way to observe a value.** A subscription's results, a connection's state, a route's
   destinations: each is a live value read with the same two calls, `snapshot()` for the current
@@ -89,8 +89,8 @@ this pair rather than beneath it.
 
 1. Build `Observations`, empty.
 2. Build `Events` over the app's required event cache, with its change output wired straight to
-   Observations' receiver.
-3. Wrap `Events::update` in one synchronous callback — the single call any producer uses to hand a
+   Observations' change callback.
+3. Wrap `Events::accept` in one synchronous callback — the single call any producer uses to hand a
    full event record to Events. The call runs inline, on the producer's own call stack; there is no
    channel and no background thread.
 4. Build `Accounts` and `Routing`, both empty: accounts and routers are added afterwards.
@@ -196,13 +196,13 @@ app: scoped.subscribe(request)
             the connection calls the shared synchronous callback
                 │
                 ▼
-    fava-events → Events::update(record)        (inline, same call, no queue or thread)
+    fava-events → Events::accept(record)        (inline, same call, no queue or thread)
                 │
          body merged by id, relay facts accumulated, cache input made readable,
          a physical cache write queued (asynchronous, on the cache's own worker)
                 │
                 ▼
-    Events' output calls Observations' receiver, in that same call
+    Events' output calls Observations' change callback, in that same call
                 │
                 ▼
          every observation matching the record, or already holding an affected id,
@@ -482,7 +482,7 @@ of this app's ever targeted.
 Relay connections and Publications both reach Events only through the one shared callback, by
 calling it with a full record. A connection calls it with a verified inbound event; Publications
 calls it on acceptance and again on every later change — a signature arriving, a destination's
-answer landing. Each call runs `Events::update` inline, on the producer's own call stack; there is
+answer landing. Each call runs `Events::accept` inline, on the producer's own call stack; there is
 no queue and nothing drains it.
 
 That hand-off is synchronous: by the time `publish` returns, or a relay connection's `EVENT`

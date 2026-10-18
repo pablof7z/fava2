@@ -554,12 +554,12 @@ async fn fetch_until_done(
     });
     let subscription = scoped.subscribe(filter);
     let mut records_live = subscription.records();
-    let mut demands_live = subscription.demands();
+    let mut demands_live = subscription.requests();
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
     let timed_out = loop {
-        let (level, current_demands, current_progress) = subscription.current();
+        let (level, current_demands, current_progress) = subscription.sample();
         for record in level.value().iter() {
             appender.append(record);
         }
@@ -595,7 +595,7 @@ async fn fetch_until_done(
         }
     };
 
-    let (level, final_demands, final_progress) = subscription.current();
+    let (level, final_demands, final_progress) = subscription.sample();
     for record in level.value().iter() {
         appender.append(record);
     }

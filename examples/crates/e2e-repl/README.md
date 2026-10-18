@@ -116,7 +116,7 @@ message, below, is a different, narrower condition than that engine timeout, and
 
 - `subscribe_on` opens one scoped subscription restricted to exactly one relay (`exclusive_relays`
   set to that relay alone, `on_relays` cleared), the shape every shared read helper below assumes.
-- `live_author_request` builds a `fava::Request` whose filter's `authors` tracks a
+- `live_author_filters` builds a `fava::FilterInput` whose filter's `authors` tracks a
   `Live<BTreeSet<PublicKey>>`: replacing the author set refilters the existing subscription instead
   of opening a new one.
 - `wait_for_eose` waits until every one of a subscription's current relay demands has reached
@@ -130,14 +130,14 @@ message, below, is a different, narrower condition than that engine timeout, and
   zero demands is likewise never vacuously satisfied — *and* a caller predicate over the current
   independently sampled records and demands holds, re-checking them on every record or
   demand change (failing with `the record observation closed` if the record observation itself
-  closes); a route added after it starts is picked up and awaited too. It returns the exact `Level`
+  closes); a route added after it starts is picked up and awaited too. It returns the exact `Capture`
   that made the predicate true; read that returned value instead of taking a fresh snapshot
   afterward, since the live value can have already moved on by the time you look again.
 - `wait_until` is the lower-level primitive both build on: given a `&mut Live<T>` and a predicate,
   it rereads the live value and awaits a change until the predicate holds, failing with
   `the observation closed` if the live value itself closes first (or returning a caller-supplied
   `Err` to stop early on a value that can never become right — two winners, a closed REQ), and
-  otherwise returning the `Level` that satisfied it. It consumes wakes from the view's own cursor,
+  otherwise returning the `Capture` that satisfied it. It consumes wakes from the view's own cursor,
   so reuse the same `&mut Live<T>` across calls that should pick up where the last one left off —
   a fresh `.records()`/`.changes()` view starts its own cursor from the current snapshot and
   shares no history with it.
@@ -146,7 +146,7 @@ message, below, is a different, narrower condition than that engine timeout, and
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use e2e_repl::{live_author_request, subscribe_on, wait_for_eose, wait_for_records};
+use e2e_repl::{live_author_filters, subscribe_on, wait_for_eose, wait_for_records};
 use e2e_support::MemoryPublicationStore;
 use fava::Fava;
 use fava_live::Value;
@@ -163,7 +163,7 @@ async fn read_for_author(
     ));
     let fava = Fava::new(MemoryPublicationStore::new(), cache, transport)?;
     let authors = Value::new(BTreeSet::from([author]));
-    let subscription = subscribe_on(&fava, relay, live_author_request(Kind::TextNote, authors.live()));
+    let subscription = subscribe_on(&fava, relay, live_author_filters(Kind::TextNote, authors.live()));
 
     wait_for_eose(&subscription).await?; // every current demand reached EOSE
     let mut records = subscription.records(); // reused below, so its cursor keeps moving forward
@@ -251,18 +251,18 @@ impl AccountCommand { async fn run(self, session: &mut Session) -> Result<Output
 enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }
 impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
 
-fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<Request>) -> Subscription
-fn live_author_request(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> Request
+fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<FilterInput>) -> Subscription
+fn live_author_filters(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> FilterInput
 async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError>
 async fn wait_for_records(
     subscription: &Subscription,
     records: &mut Live<Arc<[EventRecord]>>,
-    done: impl FnMut(&[EventRecord], &[fava::Demand]) -> bool,
-) -> Result<Level<Arc<[EventRecord]>>, CommandError>
+    done: impl FnMut(&[EventRecord], &[fava::RelayRequest]) -> bool,
+) -> Result<Capture<Arc<[EventRecord]>>, CommandError>
 async fn wait_until<T: Send + Sync + 'static>(
     live: &mut Live<T>,
     done: impl FnMut(&T) -> Result<bool, CommandError>,
-) -> Result<Level<T>, CommandError>
+) -> Result<Capture<T>, CommandError>
 
 enum Output { Null, Bool(bool), Number(u64), Text(String), List(Vec<Output>), Record(Vec<(String, Output)>) }
 impl Output {
@@ -281,7 +281,7 @@ impl CommandError {
 }
 ```
 
-`Subscription`, `Fava`, `Request`, `fava::Demand` are `fava`'s own types; `Live<T>`, `Level<T>` are
+`Subscription`, `Fava`, `FilterInput`, `fava::RelayRequest` are `fava`'s own types; `Live<T>`, `Capture<T>` are
 `fava_live`'s; `EventRecord` is `fava_event_model`'s; `EventCache` is `fava_event_store`'s —
 each crate's own README documents its own contract. This crate only adds the REPL-facing
 plumbing around them.
@@ -289,6 +289,6 @@ plumbing around them.
 ## Public surface
 
 `run`, `Commands`, `Session`, `States`, `Output`, `CommandError`, `event_output`, `tags_output`,
-`KeyCommand`, `AccountCommand`, `ScopeCommand`, `live_author_request`, `subscribe_on`,
+`KeyCommand`, `AccountCommand`, `ScopeCommand`, `live_author_filters`, `subscribe_on`,
 `wait_for_eose`, `wait_for_records`, `wait_until`. See
 the four [workspace E2E apps](../../e2e/README.md) for current consumers of this surface.

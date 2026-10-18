@@ -6,7 +6,8 @@ mod transport;
 mod wire;
 
 pub use relay::{
-    Relay, RelayDocument, Req, ReqProgress, ReqState, Send, SendProgress, SendReply, Sent,
+    Relay, RelayDocument, Req, ReqProgress, ReqState, SendHandle, SendOutcome, SendProgress,
+    SendReply,
 };
 pub use transport::{BoxFuture, Transport, TransportError, TransportSession, TransportWriter};
 pub use wire::{InboundFrame, OutboundFrame, WireError, decode, encode};

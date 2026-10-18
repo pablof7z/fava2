@@ -626,7 +626,7 @@ an account by its public key ([Accounts](accounts.md)).
 - A14. When AUTH does not happen (the policy declines, signing fails, or the relay answers the AUTH
   with `OK` false), what was refused on that connection ends with a message: a REQ reads
   `ReqState::Closed(message)`, a COUNT fails with the message, and a send is answered
-  `Sent::Refused { message }`. The message is the relay's `auth-required:` text, or its refusal of
+  `SendOutcome::Refused { message }`. The message is the relay's `auth-required:` text, or its refusal of
   the AUTH. Nothing else marks the ending as authentication. A REQ the relay did not refuse stays
   open. A decline for one author ends only that author's sends.
 - A15. When the relay accepts the AUTH, every open REQ on that connection is written again under its

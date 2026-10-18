@@ -16,9 +16,9 @@ use crate::{InboundFrame, OutboundFrame, Transport, TransportSession};
 /// The relay's own answer to one published event, carried in its `OK`
 /// frame.
 ///
-/// See [`Relay::new`]'s example, which awaits a [`Send`] to this value.
+/// See [`Relay::new`]'s example, which awaits a [`SendHandle`] to this value.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Sent {
+pub enum SendOutcome {
     /// The relay stored the event.
     Accepted {
         /// The relay's human-readable reason, or an empty string if it
@@ -48,13 +48,13 @@ pub struct RelayDocument {
 
 type DocumentState = Option<Result<RelayDocument, String>>;
 
-/// Count of connection attempts made while a [`Send`] is retained.
+/// Count of connection attempts made while a [`SendHandle`] is retained.
 ///
 /// A connect that fails, or a connection that never gets to write the
-/// event, still counts. A second `Send` for the same event, made after the
+/// event, still counts. A second `SendHandle` for the same event, made after the
 /// first one already wrote it, starts its own count at zero. See
 /// [`Relay::new`]'s example, which reads `attempts` right after the event
-/// is first written, and [`Send::release`]'s example, which reads it again
+/// is first written, and [`SendHandle::release`]'s example, which reads it again
 /// across a reconnect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendProgress {
@@ -116,7 +116,7 @@ impl Req {
     /// only no-op is calling this with filters that already equal what this
     /// `Req` currently has. See [`Relay::request`]'s example, which
     /// refilters one shared subscription without closing a sibling `Req`.
-    pub fn filters(&self, filters: Vec<Filter>) {
+    pub fn set_filters(&self, filters: Vec<Filter>) {
         move_demand(&self.inner, self.demand, self.progress.clone(), filters);
         self.inner.wake.notify.notify_one();
     }
@@ -130,26 +130,26 @@ impl Drop for Req {
 }
 
 /// A retained request to publish one event, from [`Relay::send`]. Implements
-/// `Future<Output = Option<Sent>>`, resolving only on the relay's own `OK`
+/// `Future<Output = Option<SendOutcome>>`, resolving only on the relay's own `OK`
 /// for this event id. While retained it is written again on every new
 /// connection, indefinitely, until that `OK` arrives. Dropping it, or
-/// calling [`release`](Send::release), stops the retries once this was the
-/// event's last unreleased `Send`; a sibling `Send` for the same event id
+/// calling [`release`](SendHandle::release), stops the retries once this was the
+/// event's last unreleased `SendHandle`; a sibling `SendHandle` for the same event id
 /// (from another `Relay::send` call) keeps it retried until that one, too,
 /// drops or releases.
 ///
 /// See [`Relay::new`]'s example, which sends an event through a real sink
 /// and awaits this value.
-pub struct Send {
-    answer: Option<oneshot::Receiver<Sent>>,
+pub struct SendHandle {
+    answer: Option<oneshot::Receiver<SendOutcome>>,
     progress: Value<SendProgress>,
     event_id: EventId,
     demand: u64,
     inner: Arc<Inner>,
 }
 
-impl Send {
-    /// Actual connection attempts made while this `Send` is retained. See
+impl SendHandle {
+    /// Actual connection attempts made while this `SendHandle` is retained. See
     /// [`Relay::new`]'s example, which reads this right after the event is
     /// first written.
     pub fn progress(&self) -> Live<SendProgress> {
@@ -158,7 +158,7 @@ impl Send {
 
     /// Stops reconnecting and rewriting this event through this handle,
     /// while retaining an answer that may already arrive on the current
-    /// connection. A sibling `Send` for the same event id keeps it retried
+    /// connection. A sibling `SendHandle` for the same event id keeps it retried
     /// until that one also drops or releases.
     ///
     /// # Examples
@@ -167,7 +167,7 @@ impl Send {
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
     /// use std::sync::Arc;
-    /// use fava_relay::{BoxFuture, Relay, Sent, Transport, TransportError, TransportSession, TransportWriter};
+    /// use fava_relay::{BoxFuture, Relay, SendOutcome, Transport, TransportError, TransportSession, TransportWriter};
     /// use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, RelayUrl};
     /// use tokio::sync::{mpsc, oneshot};
     ///
@@ -238,7 +238,7 @@ impl Send {
     ///     accepted: true,
     ///     message: Some("stored".into()),
     /// })).await.unwrap();
-    /// assert_eq!(reply.await, Some(Sent::Accepted { message: "stored".into() }));
+    /// assert_eq!(reply.await, Some(SendOutcome::Accepted { message: "stored".into() }));
     /// # }
     /// ```
     pub fn release(mut self) -> SendReply {
@@ -252,27 +252,27 @@ impl Send {
     }
 }
 
-/// A released [`Send`]'s still-pending answer: `Future<Output = Option<Sent>>`.
-/// Unlike `Send`, it keeps none of the relay's shared state alive on its
+/// A released [`SendHandle`]'s still-pending answer: `Future<Output = Option<SendOutcome>>`.
+/// Unlike `SendHandle`, it keeps none of the relay's shared state alive on its
 /// own. It resolves to `None` if the connection the event was last written
-/// on ends before an `OK` arrives, and also if [`Send::release`] was called
+/// on ends before an `OK` arrives, and also if [`SendHandle::release`] was called
 /// before the event was ever written on any connection. See
-/// [`Send::release`]'s example, which awaits one after the event was
+/// [`SendHandle::release`]'s example, which awaits one after the event was
 /// already written once.
 pub struct SendReply {
-    answer: oneshot::Receiver<Sent>,
+    answer: oneshot::Receiver<SendOutcome>,
 }
 
 impl Future for SendReply {
-    type Output = Option<Sent>;
+    type Output = Option<SendOutcome>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(&mut self.answer).poll(cx).map(Result::ok)
     }
 }
 
-impl Future for Send {
-    type Output = Option<Sent>;
+impl Future for SendHandle {
+    type Output = Option<SendOutcome>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         Pin::new(
             self.answer
@@ -284,7 +284,7 @@ impl Future for Send {
     }
 }
 
-impl Drop for Send {
+impl Drop for SendHandle {
     fn drop(&mut self) {
         if self.answer.is_none() {
             return;
@@ -342,7 +342,7 @@ struct Pending {
 
 struct PendingAnswer {
     demand: u64,
-    sender: oneshot::Sender<Sent>,
+    sender: oneshot::Sender<SendOutcome>,
     progress: Value<SendProgress>,
     active: bool,
     reply_on: Option<u64>,
@@ -387,7 +387,7 @@ impl Drop for Inner {
 }
 
 /// One shared reconnecting relay runtime: a connection that opens once
-/// anything creates demand (a retained [`Req`] or [`Send`]) and closes once
+/// anything creates demand (a retained [`Req`] or [`SendHandle`]) and closes once
 /// nothing holds any. `Relay` is a cheap `Clone` `Arc` handle over this
 /// shared state: cloning it does not add or remove demand, it is another
 /// handle to the same connection, the same pending sends and the same REQs.
@@ -401,7 +401,7 @@ impl Relay {
     /// calling `records` for every event it accepts. Must be called from
     /// inside a Tokio runtime: it spawns one background task that drives
     /// the relay for as long as any strong handle to its shared state
-    /// exists (a `Relay` clone, a retained `Req`, or an unreleased `Send`),
+    /// exists (a `Relay` clone, a retained `Req`, or an unreleased `SendHandle`),
     /// and ends on its own once the last one drops.
     ///
     /// # Examples
@@ -410,7 +410,7 @@ impl Relay {
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
     /// use std::sync::Arc;
-    /// use fava_relay::{BoxFuture, Relay, Sent, Transport, TransportError, TransportSession, TransportWriter};
+    /// use fava_relay::{BoxFuture, Relay, SendOutcome, Transport, TransportError, TransportSession, TransportWriter};
     /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
     /// use tokio::sync::{mpsc, oneshot};
     ///
@@ -481,7 +481,7 @@ impl Relay {
     ///     message: Some("stored".into()),
     /// })).await.unwrap();
     ///
-    /// assert_eq!(send.await, Some(Sent::Accepted { message: "stored".into() }));
+    /// assert_eq!(send.await, Some(SendOutcome::Accepted { message: "stored".into() }));
     /// // An accepted `OK` re-emits the caller's own event to the sink.
     /// assert_eq!(arrived.recv().await.unwrap().id(), sent_id);
     ///
@@ -493,7 +493,7 @@ impl Relay {
     pub fn new(
         relay: RelayUrl,
         transport: Arc<dyn Transport>,
-        records: EventRecordCallback,
+        on_record: EventRecordCallback,
     ) -> Self {
         let wake = Arc::new(Wake {
             notify: Notify::new(),
@@ -501,7 +501,7 @@ impl Relay {
         let relay = Self(Arc::new(Inner {
             relay,
             transport,
-            records,
+            records: on_record,
             pending: Mutex::new(BTreeMap::new()),
             requests: Mutex::new(BTreeMap::new()),
             next_request: AtomicU64::new(1),
@@ -517,13 +517,13 @@ impl Relay {
     }
 
     /// Retains a request to publish `event` (already signed). Returns a
-    /// [`Send`] at once; two `send()` calls for the same event share one
-    /// tracked entry and one wire write, but each caller's own `Send` keeps
+    /// [`SendHandle`] at once; two `send()` calls for the same event share one
+    /// tracked entry and one wire write, but each caller's own `SendHandle` keeps
     /// an independent [`SendProgress`]. See [`Relay::new`]'s example, which
     /// sends an event through a real sink and awaits the answer, and
-    /// [`Send::release`]'s example, which releases one while another demand
+    /// [`SendHandle::release`]'s example, which releases one while another demand
     /// keeps the connection reachable.
-    pub fn send(&self, event: NostrEvent) -> Send {
+    pub fn send(&self, event: NostrEvent) -> SendHandle {
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
@@ -553,7 +553,7 @@ impl Relay {
             progress
         };
         self.0.wake.notify.notify_one();
-        Send {
+        SendHandle {
             answer: Some(receiver),
             progress,
             event_id,
@@ -638,7 +638,7 @@ impl Relay {
     ///
     /// // Refiltering `first` moves its demand to a new subscription;
     /// // `second` alone still holds the old one, so it is not closed by this.
-    /// first.filters(vec![Filter::new().kind(Kind::Metadata)]);
+    /// first.set_filters(vec![Filter::new().kind(Kind::Metadata)]);
     /// let new_subscription_id = match written.recv().await.unwrap() {
     ///     OutboundFrame::Req { subscription_id, filters } => {
     ///         assert_eq!(filters, vec![Filter::new().kind(Kind::Metadata)]);
@@ -1136,11 +1136,11 @@ fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
                 .remove(&event_id);
             if let Some(pending) = pending {
                 let answer = if accepted {
-                    Sent::Accepted {
+                    SendOutcome::Accepted {
                         message: message.unwrap_or_default(),
                     }
                 } else {
-                    Sent::Refused {
+                    SendOutcome::Refused {
                         message: message.unwrap_or_default(),
                     }
                 };
@@ -1521,13 +1521,13 @@ mod tests {
         }
         assert_eq!(
             first_send.await,
-            Some(Sent::Accepted {
+            Some(SendOutcome::Accepted {
                 message: "stored".into()
             })
         );
         assert_eq!(
             second_send.await,
-            Some(Sent::Accepted {
+            Some(SendOutcome::Accepted {
                 message: "stored".into()
             })
         );
@@ -1627,7 +1627,7 @@ mod tests {
 
         assert_eq!(
             other.await,
-            Some(Sent::Accepted {
+            Some(SendOutcome::Accepted {
                 message: "stored".into()
             })
         );
@@ -1706,7 +1706,7 @@ mod tests {
                 .is_err()
         );
 
-        first.filters(vec![Filter::new().kind(Kind::Metadata)]);
+        first.set_filters(vec![Filter::new().kind(Kind::Metadata)]);
 
         assert!(
             matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::Metadata)])
@@ -1814,7 +1814,7 @@ mod tests {
             } => subscription_id,
             frame => panic!("expected REQ, got {frame:?}"),
         };
-        request.filters(vec![Filter::new().kind(Kind::Metadata)]);
+        request.set_filters(vec![Filter::new().kind(Kind::Metadata)]);
         permits.send(()).unwrap();
         assert!(
             matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id }) if subscription_id == old_id)
