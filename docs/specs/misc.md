@@ -1714,7 +1714,7 @@ being routed through a subagent instead of answered directly.
 > I have literally not read beyond this single paragraph, but I would be shocked if this is not
 > something that has been repeated all over the place....
 
-Current conversation; exact message time and session are not established. Rejects the just-landed
+2026-10-18 15:13 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Rejects the just-landed
 four-crate README rollout for attributing another crate's owned responsibilities to the crate being
 documented and for naming the actual producers/consumers that wire a crate up, after reading only
 the first paragraph of one README (A11).
@@ -1726,14 +1726,14 @@ the first paragraph of one README (A11).
 > write that it's not optional and that there's no way to change it later???!?!?! ffs sake!!!!
 > FUCK!!
 
-Current conversation; exact message time and session are not established. Rejects stating a
+2026-10-18 15:14 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Rejects stating a
 settled design as an absence instead of its positive contract (A11).
 
 > "I'm removing that negative"... I seriously hope you fucking retard don't just remove THAT one
 > negative instead of ensuring that you don't leave that kind of fucking bullshit behind in other
 > places
 
-Current conversation; exact message time and session are not established. Clarifies that the fault
+2026-10-18 15:16 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Clarifies that the fault
 named from one paragraph (above) is a demand to sweep the whole document, not a point patch on the
 one sentence quoted (A11).
 

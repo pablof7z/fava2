@@ -10,9 +10,8 @@ handle drops, deciding which relay gets asked for a filter and with what.
   `Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>`, that supplies the
   `fava_relay::Relay` for one `(relay, account)` pair.
 - `subscribe(filters, scope)` returns one `Subscription`, whose `demands()` exposes the live
-  `Demand` set it currently holds (see `Demand` below).
-- `Subscription` itself is not `Clone`; what can be cloned and shared is the `Live` value
-  `demands()` returns, via `fava_live`'s registration retention (see Lifetime below).
+  `Demand` set it currently holds (see `Demand` below). What can be cloned and shared is the
+  `Live` value `demands()` returns, via `fava_live`'s registration retention (see Lifetime below).
 
 ## `Demand`
 

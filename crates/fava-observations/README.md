@@ -41,9 +41,11 @@ impl<const N: usize> From<[Filter; N]> for Request
 
 `observe` accepts anything `Into<Request>`: a bare `Filter`, a `Vec<Filter>`/array of `Filter`, or
 an explicit `Request::live(filters)` wrapping a `Live<Vec<Filter>>` the caller can change later.
-`Request::Fixed` selects once, on the calling thread. `Request::Live` spawns one `tokio::task` per
-observation that wakes on `filters.changes()` and calls the view's refresh with the new filter set
-each time. `query` and `count` each select once, from a plain `&[Filter]`.
+`Request::Fixed` fixes the filter set itself: it spawns no refiltering task, but the resulting
+view still refreshes on every incoming change like any other (see Live refresh below).
+`Request::Live` additionally spawns one `tokio::task` per observation that wakes on
+`filters.changes()` and calls the view's refresh with the new filter set each time. `query` and
+`count` each select once, from a plain `&[Filter]`, and register no view at all.
 
 ## API
 
@@ -100,11 +102,11 @@ still counts) in that set.
 
 ## Selection: supersession, deletion, expiry, limits
 
-`select` is the one place every read (`observe`'s initial seed, its every later refresh, `query`
-and `count`) decides what is actually returned, from a seed's records and its `EventFacts` facts
-plus any locally re-derived ones (a deletion or coordinate-replaceable event that shows up as a
-candidate body contributes its own deletion/`latest_versions` fact too, even if the seed's own `EventFacts`
-missed it):
+Every read (`observe`'s initial seed, its every later refresh, `query` and `count`) applies the
+same selection rules to decide what is actually returned, from a seed's records and its
+`EventFacts` facts plus any locally re-derived ones (a deletion or coordinate-replaceable event
+that shows up as a candidate body contributes its own deletion/`latest_versions` fact too, even if
+the seed's own `EventFacts` missed it):
 
 - Records with the same id merge into one (`fava_event_model::merge_record`).
 - A record whose NIP-40 `expiration` has passed, or that a known NIP-09 deletion targets, is
@@ -123,12 +125,10 @@ missed it):
 An `observe`d view remembers its own currently-held records across refreshes. On every refresh (an
 incoming `EventChange`, or a live filter changing) the view re-seeds from the `Seed` closure, then
 appends its *previously held* records to those candidates before selecting again — so a body the
-backend has since evicted remains a candidate for this pass, and `select` re-admits it through
-whichever filter actually matches it. Every record `select` returns matches a current filter; the
-one exemption is that an exact-id filter keeps its match through supersession, never through
-deletion or expiry. An incoming change's own `record`, `superseded` and `removed` are spliced into
-that same re-seed's candidates directly: `removed` ids are dropped from the candidate set outright,
-and a removed id is pruned from the shared holder index.
+backend has since evicted remains a candidate for this pass, and selection re-admits it through
+whichever filter actually matches it (see Selection above for exactly which filter that can be).
+An incoming change's own `record`, `superseded` and `removed` are spliced into that same re-seed's
+candidates directly: `removed` ids are dropped from the candidate set outright.
 
 An incoming `EventChange`, delivered through `receiver()`, refreshes only the views it can
 actually affect: views already holding the incoming record's own id (regardless of whether their

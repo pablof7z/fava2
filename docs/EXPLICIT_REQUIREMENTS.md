@@ -2429,7 +2429,7 @@ as directions on how agents work with the user.
   > I have literally not read beyond this single paragraph, but I would be shocked if this is not
   > something that has been repeated all over the place....
 
-  Current conversation; exact message time and session are not established. The fault is named
+  2026-10-18 15:13 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. The fault is named
   from one paragraph; the agent's reading of what a crate README should state instead, including
   the dependency-naming exception, is recorded in A11 (misc.md) rather than here.
 
@@ -2444,7 +2444,7 @@ as directions on how agents work with the user.
   > write that it's not optional and that there's no way to change it later???!?!?! ffs sake!!!!
   > FUCK!!
 
-  Current conversation; exact message time and session are not established. Rejects stating a
+  2026-10-18 15:14 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Rejects stating a
   settled design as what it lacks or cannot later become, throughout a README, not only its
   introduction; the agent's reading of the positive form this takes is recorded in A11 (misc.md).
 
@@ -2456,5 +2456,5 @@ as directions on how agents work with the user.
   > negative instead of ensuring that you don't leave that kind of fucking bullshit behind in
   > other places
 
-  Current conversation; exact message time and session are not established. The fix is a sweep of
+  2026-10-18 15:16 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. The fix is a sweep of
   every section for the same pattern, not a point patch on the sentence quoted.
