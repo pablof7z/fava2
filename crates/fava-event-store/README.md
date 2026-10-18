@@ -3,9 +3,9 @@
 The required logical event cache and its physical backend contract.
 
 - `EventCache::read(filters) -> CacheRead` supplies matching records and supporting facts.
-- `EventCache::support(names) -> Supporting` resolves named bodies and relationship facts.
-- `EventCache::persist(CacheWrite)` makes accepted input readable without waiting for disk.
-- `CacheWrite` carries full records, explicitly supplied `Supporting` facts, and deletion/expiry
+- `EventCache::read_facts(lookup) -> EventFacts` resolves named bodies and relationship facts.
+- `EventCache::write(CacheWrite)` makes accepted input readable without waiting for disk.
+- `CacheWrite` carries full records, explicitly supplied `EventFacts`, and deletion/expiry
   removals. Supersession updates a coordinate fact; it does not mandate physical body removal.
 
 `EventStore<B>` implements the logical cache over a `StoreBackend`. One cache-owned pending queue
@@ -13,7 +13,7 @@ overlays unflushed input on backend reads; one writer applies the submitted reco
 then removals. No flush receipt, retry protocol or Events-side mirror exists. Reads are synchronous.
 Physical errors increment `EventStoreStatus` counters; reads return empty cache data on errors.
 
-`StoreBackend` supplies `write(records, support)`, `read(filters)`, `read_named(names)`,
+`StoreBackend` supplies `write(records, facts)`, `read(filters)`, `read_facts(lookup)`,
 `count`, `contains` and `remove`. Reads ignore filter limits. Backends store supplied
 relationship facts instead of choosing coordinate winners from body-write order. A backend owns
 its retention and storage behavior. `EventStore` does not proxy physical count.
@@ -30,7 +30,7 @@ both the record and its relationship facts are already readable.
 
 ```rust
 use std::sync::Arc;
-use fava_event_model::{EventRecord, Names, Supporting};
+use fava_event_model::{EventFacts, EventLookup, EventRecord};
 use fava_event_store::{CacheWrite, EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind};
@@ -39,22 +39,22 @@ let signed = EventBuilder::new(Kind::Metadata, r#"{"name":"alice"}"#)
     .finalize(&Keys::generate()).unwrap();
 let record = EventRecord::new(Arc::new(signed.into()), Default::default());
 let coordinate = record.event().coordinate().unwrap();
-let mut facts = Supporting::default();
-facts.newest.insert(coordinate.clone(), record.event().clone());
+let mut facts = EventFacts::default();
+facts.latest_versions.insert(coordinate.clone(), record.event().clone());
 // Seed a physical backend to model records from an earlier app run.
 let backend = SqliteStoreBackend::open(":memory:").unwrap();
 backend.write(std::slice::from_ref(&record), &facts).unwrap();
 let cache = EventStore::new(backend);
 assert_eq!(cache.read(&[Filter::new().id(record.id())]).records, vec![record.clone()]);
-let named = cache.support(&Names {
+let found = cache.read_facts(&EventLookup {
     ids: [record.id()].into(),
-    addresses: [coordinate.clone()].into(),
+    coordinates: [coordinate.clone()].into(),
 });
-assert_eq!(named.newest[&coordinate].id, record.id());
+assert_eq!(found.latest_versions[&coordinate].id, record.id());
 // Events supplies subsequent changes without waiting for the writer.
-cache.persist(CacheWrite {
+cache.write(CacheWrite {
     records: vec![record],
-    support: facts,
+    facts,
     ..Default::default()
 });
 ```

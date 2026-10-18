@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
-use fava_event_model::{Event, EventRecord, RecordSink};
+use fava_event_model::{Event, EventRecord, EventRecordCallback};
 use fava_live::{Live, Value};
 use nostr::prelude::{Event as NostrEvent, EventId, Filter, PublicKey, RelayUrl, Timestamp};
 use serde_json::Value as JsonValue;
@@ -211,7 +211,7 @@ struct Wake {
 struct Inner {
     relay: RelayUrl,
     transport: Arc<dyn Transport>,
-    records: RecordSink,
+    records: EventRecordCallback,
     pending: Mutex<BTreeMap<EventId, Pending>>,
     requests: Mutex<BTreeMap<String, Request>>,
     next_request: AtomicU64,
@@ -234,7 +234,11 @@ impl Drop for Inner {
 pub struct Relay(Arc<Inner>);
 
 impl Relay {
-    pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, records: RecordSink) -> Self {
+    pub fn new(
+        relay: RelayUrl,
+        transport: Arc<dyn Transport>,
+        records: EventRecordCallback,
+    ) -> Self {
         let wake = Arc::new(Wake {
             notify: Notify::new(),
         });
@@ -738,13 +742,13 @@ mod tests {
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
-    fn record_sink(records: mpsc::UnboundedSender<EventRecord>) -> RecordSink {
+    fn record_sink(records: mpsc::UnboundedSender<EventRecord>) -> EventRecordCallback {
         Arc::new(move |record| {
             let _ = records.send(record);
         })
     }
 
-    fn discarded_records() -> RecordSink {
+    fn discarded_records() -> EventRecordCallback {
         Arc::new(|_| {})
     }
 

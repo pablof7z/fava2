@@ -15,7 +15,7 @@ run publications — delivery is what the product's actual publication owner has
 
 - Every publication's current `PublicationRecord`, keyed by `PublicationId`, held in memory and
   mirrored to the app's `PublicationStore` on every durable change.
-- One `RecordSink` from `fava-event-model`: it carries only the `EventRecord` — the event
+- One `EventRecordCallback` from `fava-event-model`: it carries only the `EventRecord` — the event
   and its relay facts, not the `PublicationId`, `answers`, or `stopped`. Every retained record, on
   creation and after every later durable change, is pushed through it, synchronously, on whichever
   thread made that change — the caller's own thread for `publish`/`answer`/`stop`, or a background
@@ -69,7 +69,7 @@ is for a scope with relay work turned off entirely, or with an empty exclusive s
 play (`ResolvedScope::relays()` false, or `work_relays()` empty with `uses_routers()` false); it's
 checked before the store is touched at all, so it never calls `save` and leaves nothing to retry.
 `PublishError::Store(StoreFailure)` is for a failure of that first `save` itself. That failure means
-`Publications` retains no in-memory entry for the attempt, pushes nothing through the `RecordSink`,
+`Publications` retains no in-memory entry for the attempt, pushes nothing through the `EventRecordCallback`,
 starts no delivery task, and returns no `PublicationId` — it does *not* mean the backend has no
 physical trace at all. Whether a failed `save` left a partially- or fully-written record on disk is
 the adapter's own write-atomicity contract, not something `Publications` controls or checks. If a
@@ -103,7 +103,7 @@ encoding, which is exactly what `JsonPublicationStore` does.
 `save` runs under different conditions depending on the caller. `publish`'s own first `save` runs
 before the in-memory records map is touched at all, with no lock held. Every later
 `save` — from `answer`, `stop`, or routing/signing progress during delivery — runs while the
-records `Mutex` is still held (it's released only afterward, before the `RecordSink` push): a slow
+records `Mutex` is still held (it's released only afterward, before the `EventRecordCallback` push): a slow
 or blocking `save` implementation delays every other `answer`/`stop`/`publication`/`publish` call on
 this `Publications` value for its duration, and one that calls back into the same `Publications`
 value would deadlock on that mutex.
@@ -112,12 +112,12 @@ A `save` failure is only sometimes visible to the caller. The first one — insi
 fails admission and reaches the caller as `PublishError::Store`, and the publication is never
 created. Every later `save` goes through an internal path that always resolves `Ok(())` regardless
 of what the store actually did: `answer` and `stop` are declared `Result<(), StoreFailure>`, but
-nothing in current code ever returns their `Err` case. In-memory progress and the `RecordSink` push
+nothing in current code ever returns their `Err` case. In-memory progress and the `EventRecordCallback` push
 continue either way; a store failure on a later write loses that write without stopping anything
 else, and a caller cannot detect the loss from a return value.
 
 `answer` and `stop` share that one internal update path: an unknown `id` is simply ignored — no
-`save`, no `RecordSink` push, `Ok(())` regardless. A known `id` always goes through `save` and the
+`save`, no `EventRecordCallback` push, `Ok(())` regardless. A known `id` always goes through `save` and the
 sink, even when the call changes nothing: calling `answer` again for a relay already in `answers`,
 or calling `stop` on an already-`stopped` publication, still re-saves and re-emits that otherwise
 unchanged record.
@@ -270,14 +270,14 @@ enum PublishError {
 // PublishError: Display + std::error::Error
 
 impl Publications { // Clone
-    fn open(store: impl PublicationStore, emitted: RecordSink)
+    fn open(store: impl PublicationStore, emitted: EventRecordCallback)
         -> Result<Publications, StoreFailure>
     fn open_with_delivery(
         store: impl PublicationStore,
         accounts: fava_accounts::Accounts,
         routing: fava_routing::Routing,
         relay: impl Fn(RelayUrl, Option<PublicKey>) -> fava_relay::Relay + Send + Sync + 'static,
-        emitted: RecordSink,
+        emitted: EventRecordCallback,
     ) -> Result<Publications, StoreFailure>
     fn publish(&self, record: fava_event_model::EventRecord, scope: fava_scope::ResolvedScope)
         -> Result<PublicationId, PublishError>
@@ -288,11 +288,11 @@ impl Publications { // Clone
     fn stop(&self, id: PublicationId) -> Result<(), StoreFailure>
 }
 
-type RecordSink = std::sync::Arc<dyn Fn(fava_event_model::EventRecord) + Send + Sync>;
+type EventRecordCallback = std::sync::Arc<dyn Fn(fava_event_model::EventRecord) + Send + Sync>;
 ```
 
 An external crate names these shared values from its own dependencies:
-`fava-event-model` (`EventRecord`, `Event`, `RecordSink`),
+`fava-event-model` (`EventRecord`, `Event`, `EventRecordCallback`),
 `fava-scope` (`ResolvedScope`, `Scope`, `Sources`, `Update`), `fava-accounts` (`Accounts`,
 `SignError`) and `fava-relay`/`fava-routing` for the delivery assembly (`Relay`, `Routing`).
 
@@ -302,7 +302,7 @@ An external crate names these shared values from its own dependencies:
 
 `Publications::open` is the constructor without a delivery assembly: nothing about accounts,
 routing or relays is involved, so the app itself decides how to reach each relay and reports back
-through `answer`. It's also the clearest way to see exactly when `save` and the `RecordSink` fire,
+through `answer`. It's also the clearest way to see exactly when `save` and the `EventRecordCallback` fire,
 without delivery's own calls to the same path mixed in. The store below is a minimal in-memory
 stand-in to make that visible — not a real persistence example; see the store contract above for
 a real one.
@@ -341,7 +341,7 @@ let event: Event = EventBuilder::new(Kind::TextNote, "gm")
     .unwrap()
     .into();
 
-// Count every RecordSink push to see exactly when it fires.
+// Count every EventRecordCallback push to see exactly when it fires.
 let emitted_count = Arc::new(AtomicUsize::new(0));
 let emitted = {
     let emitted_count = Arc::clone(&emitted_count);
@@ -551,7 +551,7 @@ let transport: Arc<dyn Transport> = Arc::new(LoopbackTransport(connects));
 let pool = Arc::new(Mutex::new(BTreeMap::new()));
 
 let (sent, mut received) = mpsc::unbounded_channel::<EventRecord>();
-let emitted: fava_event_model::RecordSink = Arc::new(move |record| {
+let emitted: fava_event_model::EventRecordCallback = Arc::new(move |record| {
     let _ = sent.send(record);
 });
 
@@ -631,7 +631,7 @@ assert!(matches!(
 // new connection is made — but open_with_delivery still re-emits every restored
 // record once, which `open` never does.
 let (sent_again, mut received_again) = mpsc::unbounded_channel::<EventRecord>();
-let emitted_again: fava_event_model::RecordSink = Arc::new(move |record| {
+let emitted_again: fava_event_model::EventRecordCallback = Arc::new(move |record| {
     let _ = sent_again.send(record);
 });
 let reopened = Publications::open_with_delivery(

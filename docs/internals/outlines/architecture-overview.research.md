@@ -124,7 +124,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   1021`); the `LiveFilter` type name in that spec sample is implementation text, not a proven final
   spelling.
 - [current] ephemeral records use ordinary selection and snapshots: Events spec A36;
-  `EventStore::persist` excludes ephemeral writes before enqueueing (Event store spec A35).
+  `EventStore::write` excludes ephemeral writes before enqueueing (Event store spec A35).
 
 ## 5. Publishing
 
@@ -160,7 +160,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   assembly-provided sender on admission, on each change, and again on reopening; "neither calls
   Events nor becomes an Events source."
 - [current, corrects a prior outline revision] one sink, two producers: `crates/fava/src/lib.rs:
-  58-64` builds one `RecordSink`; `:106-123` drains it into `Events::update`; `:272` hands the same
+  58-64` builds one `EventRecordCallback`; `:106-123` drains it into `Events::update`; `:272` hands the same
   sink to `Relay::new`; `:101-106` hands it to Publications. `relays.md:953-956` (A12) and
   `events.md:804-806` (A18) describe `Events::accept(events, Source::Relay(url))`, which no longer
   exists; `relays.md:883-888` (A37, 2026-10-14) replaces it.

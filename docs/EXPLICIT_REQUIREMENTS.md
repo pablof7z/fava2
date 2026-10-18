@@ -153,6 +153,16 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   asked to identify bad or generic names throughout the entire codebase and recommend improvements
   and simplification; code that can be simplified or removed is "a gain, not something to fight"
   (2026-10-01). The request is for recommendations.
+- Naming pilot: the user reacted to a specific obscure symbol, then demanded a full review of
+  every public symbol:
+
+  > what on earth is "fava_event_model::ChangeSink" --- that name is insanely obscure; what the fuck is it?!??!?!?!?!
+  >
+  > review every fucking public symbol and make sure they don't have obscure, stupid, obtuse names; NAMING THINGS CORRECTLY IS FUNDAMENTAL!
+
+  2026-10-18, current Claude Code conversation; session id unavailable. *Adjacent* (event-store,
+  events): the first quote names a `fava-event-model` symbol that is also part of the event
+  store's read/cache cascade.
 - Crate READMEs: the user asked for a README per crate explaining purpose, responsibilities and
   owned state, with code samples (2026-09-06); that samples are real code is in Verification. The
   earlier symbol lists in READMEs were removed (see Verification).

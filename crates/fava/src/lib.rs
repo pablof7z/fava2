@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::Accounts;
-use fava_event_model::{EventRecord, RecordSink};
+use fava_event_model::{EventRecord, EventRecordCallback};
 use fava_event_store::EventCache;
 use fava_events::Events;
 use fava_live::{Level, Live};
@@ -29,7 +29,7 @@ use nostr::prelude::{Filter, PublicKey, RelayUrl};
 struct RelayRegistry {
     transport: Arc<dyn Transport>,
     relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>,
-    records: RecordSink,
+    records: EventRecordCallback,
 }
 
 struct Inner {
@@ -58,7 +58,7 @@ impl Fava {
     ) -> Result<Self, StoreFailure> {
         let observations = Observations::new();
         let events = Events::new(event_cache, observations.receiver());
-        let records: RecordSink = {
+        let records: EventRecordCallback = {
             let events = events.clone();
             Arc::new(move |record| events.update(record))
         };

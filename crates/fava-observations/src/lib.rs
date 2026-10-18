@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::{
-    ChangeSink, EventChange, EventRecord, deletes, expired, matches_filter, merge_record,
+    EventChange, EventChangeCallback, EventRecord, deletes, expired, matches_filter, merge_record,
     supersedes,
 };
 use fava_event_store::CacheRead;
@@ -105,15 +105,15 @@ impl Observations {
         Self::default()
     }
 
-    /// Returns the `ChangeSink` that feeds this registry's observations: the host wires it
-    /// straight into `fava_events::Events::new` so every accepted record reaches whichever live
-    /// views it affects.
+    /// Returns the `EventChangeCallback` that feeds this registry's observations: the host wires
+    /// it straight into `fava_events::Events::new` so every accepted record reaches whichever
+    /// live views it affects.
     ///
     /// The returned closure holds only a weak reference to this registry: once every
     /// `Observations` clone has been dropped, a change arriving afterward silently does nothing
     /// instead of erroring or panicking. See [`Observations::observe`]'s example, which calls the
     /// receiver it returns to deliver two changes to open observations.
-    pub fn receiver(&self) -> ChangeSink {
+    pub fn receiver(&self) -> EventChangeCallback {
         let inner = Arc::downgrade(&self.inner);
         Arc::new(move |change| {
             if let Some(inner) = inner.upgrade() {
@@ -478,16 +478,16 @@ impl View {
             if let Some(record) = &change.record {
                 seeded.records.push(record.clone());
                 if record.event().kind == nostr::prelude::Kind::EventDeletion {
-                    seeded.support.deletions.push(Arc::clone(record.event()));
+                    seeded.facts.deletions.push(Arc::clone(record.event()));
                 }
                 if let Some(coordinate) = record.event().coordinate() {
                     seeded
-                        .support
-                        .newest
+                        .facts
+                        .latest_versions
                         .entry(coordinate)
-                        .and_modify(|held| {
-                            if supersedes(record.event(), held) {
-                                *held = Arc::clone(record.event());
+                        .and_modify(|latest| {
+                            if supersedes(record.event(), latest) {
+                                *latest = Arc::clone(record.event());
                             }
                         })
                         .or_insert_with(|| Arc::clone(record.event()));
@@ -589,10 +589,10 @@ fn select(
             .or_insert(record);
     }
     for record in records.values_mut() {
-        if let Some(event) = seed.support.events.get(&record.id()) {
+        if let Some(event) = seed.facts.events.get(&record.id()) {
             let known = EventRecord::new(
                 Arc::clone(event),
-                seed.support
+                seed.facts
                     .relays
                     .get(&record.id())
                     .cloned()
@@ -601,15 +601,15 @@ fn select(
             merge_record(record, &known);
         }
         if record.event().kind == nostr::prelude::Kind::EventDeletion {
-            seed.support.deletions.push(Arc::clone(record.event()));
+            seed.facts.deletions.push(Arc::clone(record.event()));
         }
         if let Some(coordinate) = record.event().coordinate() {
-            seed.support
-                .newest
+            seed.facts
+                .latest_versions
                 .entry(coordinate)
-                .and_modify(|held| {
-                    if supersedes(record.event(), held) {
-                        *held = Arc::clone(record.event());
+                .and_modify(|latest| {
+                    if supersedes(record.event(), latest) {
+                        *latest = Arc::clone(record.event());
                     }
                 })
                 .or_insert_with(|| Arc::clone(record.event()));
@@ -620,7 +620,7 @@ fn select(
         .filter(|record| {
             !expired(record.event(), Timestamp::now())
                 && !seed
-                    .support
+                    .facts
                     .deletions
                     .iter()
                     .any(|deletion| deletes(deletion, record.event()))
@@ -645,8 +645,8 @@ fn select(
                         && (explicit_id(filter, &record.id())
                             || (!superseded.is_some_and(|ids| ids.contains(&record.id()))
                                 && !record.event().coordinate().is_some_and(|coordinate| {
-                                    seed.support
-                                        .newest
+                                    seed.facts
+                                        .latest_versions
                                         .get(&coordinate)
                                         .is_some_and(|newer| supersedes(newer, record.event()))
                                 })))
@@ -687,8 +687,8 @@ mod tests {
             state.records.push(record.clone());
             if let Some(coordinate) = record.event().coordinate() {
                 state
-                    .support
-                    .newest
+                    .facts
+                    .latest_versions
                     .insert(coordinate, Arc::clone(record.event()));
             }
             drop(state);

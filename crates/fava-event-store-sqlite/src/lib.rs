@@ -1,4 +1,4 @@
-//! SQLite physical storage for event records and support facts.
+//! SQLite physical storage for event records and their facts.
 #![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -6,7 +6,7 @@ use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use fava_event_model::{EventRecord, Names, Supporting, matches_filter, merge_record};
+use fava_event_model::{EventFacts, EventLookup, EventRecord, matches_filter, merge_record};
 use fava_event_store::StoreBackend;
 use nostr::prelude::{EventId, Filter};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -54,7 +54,7 @@ impl From<serde_json::Error> for SqliteStoreError {
     }
 }
 
-/// One SQLite database holding physical records and their selection support.
+/// One SQLite database holding physical records and their selection facts.
 #[derive(Clone)]
 pub struct SqliteStoreBackend {
     connection: Arc<Mutex<Connection>>,
@@ -81,7 +81,7 @@ impl SqliteStoreBackend {
 impl StoreBackend for SqliteStoreBackend {
     type Error = SqliteStoreError;
 
-    fn write(&self, records: &[EventRecord], support: &Supporting) -> Result<(), Self::Error> {
+    fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error> {
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         for record in records {
@@ -120,7 +120,7 @@ impl StoreBackend for SqliteStoreBackend {
                 ],
             )?;
         }
-        for event in &support.deletions {
+        for event in &facts.deletions {
             transaction.execute(
                 "INSERT INTO deletion_facts (id, event) VALUES (?1, ?2) \
                      ON CONFLICT(id) DO UPDATE SET event = excluded.event",
@@ -130,7 +130,7 @@ impl StoreBackend for SqliteStoreBackend {
                 ],
             )?;
         }
-        for (coordinate, event) in &support.newest {
+        for (coordinate, event) in &facts.latest_versions {
             transaction.execute(
                 "INSERT INTO coordinate_facts (coordinate, event) VALUES (?1, ?2) \
                      ON CONFLICT(coordinate) DO UPDATE SET event = excluded.event",
@@ -180,18 +180,18 @@ impl StoreBackend for SqliteStoreBackend {
         Ok(records)
     }
 
-    fn read_named(&self, names: &Names) -> Result<Supporting, Self::Error> {
+    fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error> {
         let connection = self.connection();
-        let mut support = Supporting::default();
-        for id in &names.ids {
+        let mut facts = EventFacts::default();
+        for id in &lookup.ids {
             if let Some(record) = self
                 .transient
                 .lock()
                 .expect("SQLite transient lock poisoned")
                 .get(id)
             {
-                support.events.insert(*id, Arc::clone(record.event()));
-                support.relays.insert(*id, record.relays().clone());
+                facts.events.insert(*id, Arc::clone(record.event()));
+                facts.relays.insert(*id, record.relays().clone());
                 continue;
             }
             let record = connection
@@ -203,20 +203,20 @@ impl StoreBackend for SqliteStoreBackend {
                 .optional()?;
             if let Some(record) = record {
                 let record: EventRecord = serde_json::from_str(&record)?;
-                support.events.insert(*id, Arc::clone(record.event()));
-                support.relays.insert(*id, record.relays().clone());
+                facts.events.insert(*id, Arc::clone(record.event()));
+                facts.relays.insert(*id, record.relays().clone());
             }
         }
 
         let mut deletions = connection.prepare("SELECT event FROM deletion_facts")?;
         let mut rows = deletions.query([])?;
         while let Some(row) = rows.next()? {
-            support
+            facts
                 .deletions
                 .push(Arc::new(serde_json::from_str(&row.get::<_, String>(0)?)?));
         }
 
-        for coordinate in &names.addresses {
+        for coordinate in &lookup.coordinates {
             let event = connection
                 .query_row(
                     "SELECT event FROM coordinate_facts WHERE coordinate = ?1",
@@ -225,12 +225,12 @@ impl StoreBackend for SqliteStoreBackend {
                 )
                 .optional()?;
             if let Some(event) = event {
-                support
-                    .newest
+                facts
+                    .latest_versions
                     .insert(coordinate.clone(), Arc::new(serde_json::from_str(&event)?));
             }
         }
-        Ok(support)
+        Ok(facts)
     }
 
     fn count(&self) -> Result<u64, Self::Error> {
@@ -302,31 +302,31 @@ mod tests {
         let old = record(&keys, Kind::Metadata, 1);
         let new = record(&keys, Kind::Metadata, 2);
         let coordinate = new.event().coordinate().unwrap();
-        let mut support = Supporting::default();
-        support
-            .newest
+        let mut facts = EventFacts::default();
+        facts
+            .latest_versions
             .insert(coordinate.clone(), Arc::clone(new.event()));
-        backend.write(std::slice::from_ref(&new), &support).unwrap();
+        backend.write(std::slice::from_ref(&new), &facts).unwrap();
         backend
-            .write(std::slice::from_ref(&old), &Supporting::default())
+            .write(std::slice::from_ref(&old), &EventFacts::default())
             .unwrap();
         assert!(backend.contains(&old.id()).unwrap());
         let facts = backend
-            .read_named(&Names {
-                addresses: BTreeSet::from([coordinate.clone()]),
+            .read_facts(&EventLookup {
+                coordinates: BTreeSet::from([coordinate.clone()]),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(facts.newest[&coordinate].id, new.id());
+        assert_eq!(facts.latest_versions[&coordinate].id, new.id());
         backend.remove(&BTreeSet::from([new.id()])).unwrap();
         assert_eq!(
             backend
-                .read_named(&Names {
-                    addresses: BTreeSet::from([coordinate.clone()]),
+                .read_facts(&EventLookup {
+                    coordinates: BTreeSet::from([coordinate.clone()]),
                     ..Default::default()
                 })
                 .unwrap()
-                .newest[&coordinate]
+                .latest_versions[&coordinate]
                 .id,
             new.id()
         );
@@ -337,7 +337,7 @@ mod tests {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let record = record(&Keys::generate(), Kind::Custom(20001), 1);
         backend
-            .write(std::slice::from_ref(&record), &Supporting::default())
+            .write(std::slice::from_ref(&record), &EventFacts::default())
             .unwrap();
         assert_eq!(
             backend.read(&[Filter::new().id(record.id())]).unwrap(),
@@ -349,13 +349,13 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM records", [], |row| row.get(0))
             .unwrap();
         assert_eq!(disk_count, 0);
-        let support = backend
-            .read_named(&Names {
+        let facts = backend
+            .read_facts(&EventLookup {
                 ids: BTreeSet::from([record.id()]),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(support.events[&record.id()].id, record.id());
+        assert_eq!(facts.events[&record.id()].id, record.id());
         backend.remove(&BTreeSet::from([record.id()])).unwrap();
         assert_eq!(backend.count().unwrap(), 0);
     }
@@ -369,16 +369,16 @@ mod tests {
         let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
         let unsigned = EventRecord::new(Arc::new(event), BTreeMap::from([(relay.clone(), None)]));
         backend
-            .write(std::slice::from_ref(&unsigned), &Supporting::default())
+            .write(std::slice::from_ref(&unsigned), &EventFacts::default())
             .unwrap();
         let confirmed = EventRecord::new(
             Arc::clone(signed.event()),
             BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(3)))]),
         );
         backend
-            .write(std::slice::from_ref(&confirmed), &Supporting::default())
+            .write(std::slice::from_ref(&confirmed), &EventFacts::default())
             .unwrap();
-        backend.write(&[unsigned], &Supporting::default()).unwrap();
+        backend.write(&[unsigned], &EventFacts::default()).unwrap();
         assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![confirmed]);
     }
 
@@ -394,17 +394,20 @@ mod tests {
             .unwrap()
             .into();
         let deletion = EventRecord::new(Arc::new(event), Default::default());
-        let mut support = Supporting::default();
-        support.deletions.push(Arc::clone(deletion.event()));
+        let mut facts = EventFacts::default();
+        facts.deletions.push(Arc::clone(deletion.event()));
         backend
-            .write(&[target.clone(), deletion.clone()], &support)
+            .write(&[target.clone(), deletion.clone()], &facts)
             .unwrap();
         backend
             .remove(&BTreeSet::from([target.id(), deletion.id()]))
             .unwrap();
         assert_eq!(
-            backend.read_named(&Names::default()).unwrap().deletions,
-            support.deletions
+            backend
+                .read_facts(&EventLookup::default())
+                .unwrap()
+                .deletions,
+            facts.deletions
         );
     }
 }

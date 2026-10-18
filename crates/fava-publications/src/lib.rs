@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::Accounts;
-use fava_event_model::RecordSink;
+use fava_event_model::EventRecordCallback;
 use fava_event_model::{Event, EventRecord};
 use fava_relay::{Relay, Send as RelaySend, SendReply, Sent};
 use fava_routing::{RouteRequest, Routing};
@@ -142,13 +142,16 @@ impl std::error::Error for PublishError {}
 pub struct Publications {
     store: Arc<dyn PublicationStore>,
     records: Arc<Mutex<BTreeMap<PublicationId, PublicationRecord>>>,
-    emitted: RecordSink,
+    emitted: EventRecordCallback,
     delivery: Option<Delivery>,
     running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
 }
 
 impl Publications {
-    pub fn open(store: impl PublicationStore, emitted: RecordSink) -> Result<Self, StoreFailure> {
+    pub fn open(
+        store: impl PublicationStore,
+        emitted: EventRecordCallback,
+    ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records = store
             .load()?
@@ -170,7 +173,7 @@ impl Publications {
         accounts: Accounts,
         routing: Routing,
         relay: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
-        emitted: RecordSink,
+        emitted: EventRecordCallback,
     ) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records: BTreeMap<_, _> = store
@@ -505,7 +508,7 @@ impl Publications {
         delivery: &Delivery,
         record: &PublicationRecord,
     ) -> Option<nostr::prelude::Event> {
-        if let Some(event) = record.record.event().signed() {
+        if let Some(event) = record.record.event().to_signed_event() {
             return Some(event);
         }
         let body = record.record.event();
@@ -621,13 +624,13 @@ async fn wait_for_send(
 mod tests {
     use super::*;
 
-    fn sink(records: mpsc::UnboundedSender<EventRecord>) -> RecordSink {
+    fn sink(records: mpsc::UnboundedSender<EventRecord>) -> EventRecordCallback {
         Arc::new(move |record| {
             let _ = records.send(record);
         })
     }
 
-    fn discarded() -> RecordSink {
+    fn discarded() -> EventRecordCallback {
         Arc::new(|_| {})
     }
 

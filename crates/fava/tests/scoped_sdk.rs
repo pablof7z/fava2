@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use fava::{Fava, Scope, Sources, Update};
 use fava_accounts::Signer;
-use fava_event_model::{Event, EventRecord, Names, Supporting, matches_filter};
+use fava_event_model::{Event, EventFacts, EventLookup, EventRecord, matches_filter};
 use fava_event_store::{EventStore, StoreBackend};
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
@@ -37,7 +37,7 @@ struct MemoryCache(Arc<Mutex<BTreeMap<EventId, EventRecord>>>);
 impl StoreBackend for MemoryCache {
     type Error = std::convert::Infallible;
 
-    fn write(&self, records: &[EventRecord], _: &Supporting) -> Result<(), Self::Error> {
+    fn write(&self, records: &[EventRecord], _: &EventFacts) -> Result<(), Self::Error> {
         let mut held = self.0.lock().unwrap();
         for record in records {
             held.insert(record.id(), record.clone());
@@ -60,8 +60,8 @@ impl StoreBackend for MemoryCache {
             .collect())
     }
 
-    fn read_named(&self, _: &Names) -> Result<Supporting, Self::Error> {
-        Ok(Supporting::default())
+    fn read_facts(&self, _: &EventLookup) -> Result<EventFacts, Self::Error> {
+        Ok(EventFacts::default())
     }
 
     fn count(&self) -> Result<u64, Self::Error> {
@@ -150,7 +150,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         .into();
     let cached = EventRecord::new(Arc::new(cached), BTreeMap::new());
     cache_backend
-        .write(std::slice::from_ref(&cached), &Supporting::default())
+        .write(std::slice::from_ref(&cached), &EventFacts::default())
         .unwrap();
     let subscription = fava.default().subscribe(filter.clone());
     let records = subscription.records();

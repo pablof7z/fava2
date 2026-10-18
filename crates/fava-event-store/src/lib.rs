@@ -1,7 +1,9 @@
 //! Cache-local read visibility over physical event storage.
 #![doc = include_str!("../README.md")]
 
-use fava_event_model::{EventRecord, Names, Supporting, matches_filter, merge_record, supersedes};
+use fava_event_model::{
+    EventFacts, EventLookup, EventRecord, matches_filter, merge_record, supersedes,
+};
 use nostr::prelude::{EventId, Filter};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
@@ -11,9 +13,9 @@ use std::sync::{Arc, Mutex, mpsc};
 /// Physical operations; relationship facts are supplied, never inferred from body-write order.
 pub trait StoreBackend {
     type Error: Error + Send + Sync + 'static;
-    fn write(&self, records: &[EventRecord], support: &Supporting) -> Result<(), Self::Error>;
+    fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error>;
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error>;
-    fn read_named(&self, names: &Names) -> Result<Supporting, Self::Error>;
+    fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error>;
     fn count(&self) -> Result<u64, Self::Error>;
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error>;
     fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error>;
@@ -21,21 +23,21 @@ pub trait StoreBackend {
 
 pub trait EventCache: Send + Sync {
     fn read(&self, filters: &[Filter]) -> CacheRead;
-    fn support(&self, names: &Names) -> Supporting;
-    fn persist(&self, write: CacheWrite);
+    fn read_facts(&self, lookup: &EventLookup) -> EventFacts;
+    fn write(&self, update: CacheWrite);
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheRead {
     pub records: Vec<EventRecord>,
-    pub support: Supporting,
+    pub facts: EventFacts,
 }
 
 /// Supersession updates facts, not removals; backend retention owns body availability.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheWrite {
     pub records: Vec<EventRecord>,
-    pub support: Supporting,
+    pub facts: EventFacts,
     pub removed: BTreeSet<EventId>,
 }
 
@@ -71,7 +73,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
             move || {
                 for write in receiver {
                     let result = backend
-                        .write(&write.records, &write.support)
+                        .write(&write.records, &write.facts)
                         .and_then(|()| backend.remove(&write.removed));
                     if result.is_err() {
                         status.write_failures.fetch_add(1, Ordering::Relaxed);
@@ -139,68 +141,64 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             }
             records.retain(|id, _| !write.removed.contains(id));
         }
-        let names = Names {
+        let lookup = EventLookup {
             ids: BTreeSet::new(),
-            addresses: records
+            coordinates: records
                 .values()
                 .filter_map(|r| r.event().coordinate())
                 .collect(),
         };
-        let Ok(mut support) = self.backend.read_named(&names) else {
+        let Ok(mut facts) = self.backend.read_facts(&lookup) else {
             self.status.read_failures.fetch_add(1, Ordering::Relaxed);
             return CacheRead::default();
         };
         for write in &pending {
-            merge_support(&mut support, &write.support);
+            merge_facts(&mut facts, &write.facts);
         }
         CacheRead {
             records: records.into_values().collect(),
-            support,
+            facts,
         }
     }
-    fn support(&self, names: &Names) -> Supporting {
-        let Ok(mut support) = self.backend.read_named(names) else {
+    fn read_facts(&self, lookup: &EventLookup) -> EventFacts {
+        let Ok(mut facts) = self.backend.read_facts(lookup) else {
             self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            return Supporting::default();
+            return EventFacts::default();
         };
         for write in self.pending() {
-            merge_support(&mut support, &write.support);
+            merge_facts(&mut facts, &write.facts);
             for record in &write.records {
-                if names.ids.contains(&record.id()) {
-                    let mut held = support
+                if lookup.ids.contains(&record.id()) {
+                    let mut held = facts
                         .events
                         .get(&record.id())
                         .map(|event| {
                             EventRecord::new(
                                 Arc::clone(event),
-                                support
-                                    .relays
-                                    .get(&record.id())
-                                    .cloned()
-                                    .unwrap_or_default(),
+                                facts.relays.get(&record.id()).cloned().unwrap_or_default(),
                             )
                         })
                         .unwrap_or_else(|| record.clone());
                     merge_record(&mut held, record);
-                    support.events.insert(record.id(), Arc::clone(held.event()));
-                    support.relays.insert(record.id(), held.relays().clone());
+                    facts.events.insert(record.id(), Arc::clone(held.event()));
+                    facts.relays.insert(record.id(), held.relays().clone());
                 }
             }
-            support.events.retain(|id, _| !write.removed.contains(id));
-            support.relays.retain(|id, _| !write.removed.contains(id));
+            facts.events.retain(|id, _| !write.removed.contains(id));
+            facts.relays.retain(|id, _| !write.removed.contains(id));
         }
-        support
+        facts
     }
-    fn persist(&self, write: CacheWrite) {
-        let write = Arc::new(write);
+    fn write(&self, update: CacheWrite) {
+        let update = Arc::new(update);
         let mut pending = self.pending.lock().expect("cache pending lock poisoned");
-        pending.push_back(Arc::clone(&write));
-        let _ = self.sender.send(write);
+        pending.push_back(Arc::clone(&update));
+        let _ = self.sender.send(update);
     }
 }
 
 /// Merge already-decided facts without regressing a known coordinate winner.
-pub fn merge_support(held: &mut Supporting, incoming: &Supporting) {
+pub fn merge_facts(held: &mut EventFacts, incoming: &EventFacts) {
     for (id, event) in &incoming.events {
         held.events.insert(*id, Arc::clone(event));
     }
@@ -222,12 +220,12 @@ pub fn merge_support(held: &mut Supporting, incoming: &Supporting) {
             held.deletions.push(Arc::clone(deletion));
         }
     }
-    for (coordinate, event) in &incoming.newest {
-        held.newest
+    for (coordinate, event) in &incoming.latest_versions {
+        held.latest_versions
             .entry(coordinate.clone())
-            .and_modify(|known| {
-                if supersedes(event, known) {
-                    *known = Arc::clone(event);
+            .and_modify(|latest| {
+                if supersedes(event, latest) {
+                    *latest = Arc::clone(event);
                 }
             })
             .or_insert_with(|| Arc::clone(event));

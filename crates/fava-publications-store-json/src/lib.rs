@@ -60,7 +60,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use fava_event_model::RecordSink;
+    use fava_event_model::EventRecordCallback;
     use fava_event_model::{Event, EventRecord};
     use fava_publications::Publications;
     use fava_scope::{ResolvedScope, Scope, Sources};
@@ -68,7 +68,7 @@ mod tests {
 
     use super::JsonPublicationStore;
 
-    fn discarded() -> RecordSink {
+    fn discarded() -> EventRecordCallback {
         Arc::new(|_| {})
     }
 

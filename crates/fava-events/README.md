@@ -13,7 +13,7 @@ assembles the three.
 - One required cache, `Arc<dyn fava_event_store::EventCache>`, fixed at construction. There is no
   optional or toggleable cache and no way to change it later: `Events::new(cache, output)` takes
   it directly, not `Option<_>`.
-- One `fava_event_model::ChangeSink` (`Arc<dyn Fn(EventChange) + Send + Sync>`), also fixed at
+- One `fava_event_model::EventChangeCallback` (`Arc<dyn Fn(EventChange) + Send + Sync>`), also fixed at
   construction. `update` and the expiry worker both call it synchronously, on whichever thread
   triggered the change — the caller's own thread for `update`, the background expiry thread for a
   deadline firing. No `Events`-owned lock is held during that call (see below).
@@ -47,7 +47,7 @@ lock — and a callback that calls back into `update` does not deadlock on it (i
 to contend for whatever lock the cache itself takes). `seed` never takes this lock at all (see
 Seeding a read below):
 
-1. It asks the cache for named support (`EventCache::support`) on the record's own id and
+1. It asks the cache for named support (`EventCache::read_facts`) on the record's own id and
    coordinate — and, for a NIP-09 deletion, every id and coordinate the deletion names — to find
    facts that same-process state alone cannot supply yet (a cold cache, a coordinate winner
    written by an earlier process run).
@@ -68,7 +68,7 @@ Seeding a read below):
    output call, no expiry scheduling. A resend of a record `Events` already holds, unchanged, is a
    genuine no-op (see Using it).
 7. Otherwise it schedules the record's own expiry deadline, queues the record and its support
-   facts to the cache (`EventCache::persist`, expected to make that write immediately visible
+   facts to the cache (`EventCache::write`, expected to make that write immediately visible
    without this call waiting on physical storage) and builds one `EventChange { record,
    superseded, removed }`.
 8. The mutation lock is released, then the output sink is called once with that `EventChange`.
@@ -83,7 +83,7 @@ publication) owns whatever checks it needs before calling `update`.
 closure) gets a starting read for a new or refiltering observation. It takes the cache's own
 matching read (`EventCache::read(filters)`) and a caller-borrowed closure over not-yet-visible
 unfinished publications (typically `Publications::pending`), merges their supporting facts
-(deletions, coordinate winners) into one `Supporting`, appends the pending records to the cache's
+(deletions, coordinate winners) into one `EventFacts`, appends the pending records to the cache's
 own, schedules expiry for every returned record that carries an `expiration` tag, and returns the
 combined `fava_event_store::CacheRead`. `fava-observations` does the actual filter matching,
 admission and limiting over what `seed` returns; `Events` holds no second filter matcher, no
@@ -96,8 +96,8 @@ handoff here.
 ## Errors
 
 Neither `update` nor `seed` returns a `Result`: there is no `fava-events`-specific error type.
-A `fava_event_store::EventCache::read`/`support`/`persist` failure is absorbed inside that trait's
-own implementation — a failing read comes back as an empty `CacheRead`/`Supporting`, a failing
+A `fava_event_store::EventCache::read`/`read_facts`/`write` failure is absorbed inside that trait's
+own implementation — a failing read comes back as an empty `CacheRead`/`EventFacts`, a failing
 write is only visible through that cache's own `EventStoreStatus` counters (see
 `fava-event-store`'s README) — so a cache outage shows up here as "nothing known" rather than as
 an error `Events` surfaces.
@@ -106,7 +106,7 @@ an error `Events` surfaces.
 
 ```text
 impl Events { // Clone
-    fn new(cache: Arc<dyn fava_event_store::EventCache>, output: fava_event_model::ChangeSink) -> Self
+    fn new(cache: Arc<dyn fava_event_store::EventCache>, output: fava_event_model::EventChangeCallback) -> Self
     fn update(&self, record: fava_event_model::EventRecord)
     fn seed(
         &self,
@@ -116,7 +116,7 @@ impl Events { // Clone
 }
 ```
 
-`EventRecord`, `EventChange` and `ChangeSink` are `fava-event-model`'s (see that crate's README
+`EventRecord`, `EventChange` and `EventChangeCallback` are `fava-event-model`'s (see that crate's README
 for `EventRecord`'s relay-fact shape and the NIP-09/version-ordering helpers `update` uses);
 `EventCache` and `CacheRead` are `fava-event-store`'s.
 
@@ -143,8 +143,8 @@ let profile = |at: u64| {
 let first = profile(1);
 let second = profile(2);
 let backend = SqliteStoreBackend::open(":memory:").unwrap();
-let mut facts = fava_event_model::Supporting::default();
-facts.newest.insert(first.event().coordinate().unwrap(), first.event().clone());
+let mut facts = fava_event_model::EventFacts::default();
+facts.latest_versions.insert(first.event().coordinate().unwrap(), first.event().clone());
 backend.write(std::slice::from_ref(&first), &facts).unwrap();
 let (sent, changes) = mpsc::channel();
 let events = Events::new(

@@ -2,10 +2,10 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    ChangeSink, EventChange, EventRecord, Names, Supporting, deletes, expired, merge_record,
-    supersedes,
+    EventChange, EventChangeCallback, EventFacts, EventLookup, EventRecord, deletes, expired,
+    merge_record, supersedes,
 };
-use fava_event_store::{CacheRead, CacheWrite, EventCache, merge_support};
+use fava_event_store::{CacheRead, CacheWrite, EventCache, merge_facts};
 use nostr::prelude::{EventId, Filter, Kind, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -18,7 +18,7 @@ pub struct Events {
 struct Inner {
     changes: Mutex<()>,
     cache: Arc<dyn EventCache>,
-    output: ChangeSink,
+    output: EventChangeCallback,
     expiry: Arc<Expiry>,
 }
 #[derive(Default)]
@@ -28,7 +28,7 @@ struct Expiry {
 }
 
 impl Events {
-    pub fn new(cache: Arc<dyn EventCache>, output: ChangeSink) -> Self {
+    pub fn new(cache: Arc<dyn EventCache>, output: EventChangeCallback) -> Self {
         let expiry = Arc::new(Expiry::default());
         let inner = Arc::new(Inner {
             changes: Mutex::new(()),
@@ -53,15 +53,15 @@ impl Events {
                 .lock()
                 .expect("event changes lock poisoned");
             let event = record.event();
-            let mut names = Names {
+            let mut lookup = EventLookup {
                 ids: BTreeSet::from([record.id()]),
-                addresses: event.coordinate().into_iter().collect(),
+                coordinates: event.coordinate().into_iter().collect(),
             };
             if event.kind == Kind::EventDeletion {
-                names.ids.extend(event.tags.event_ids());
-                names.addresses.extend(event.tags.coordinates());
+                lookup.ids.extend(event.tags.event_ids());
+                lookup.coordinates.extend(event.tags.coordinates());
             }
-            let known = self.inner.cache.support(&names);
+            let known = self.inner.cache.read_facts(&lookup);
             let previous = known.events.get(&record.id()).map(|event| {
                 EventRecord::new(
                     Arc::clone(event),
@@ -72,25 +72,25 @@ impl Events {
                 merge_record(&mut record, previous);
             }
 
-            let mut support = Supporting::default();
+            let mut facts = EventFacts::default();
             let mut superseded = BTreeSet::new();
             if let Some(coordinate) = record.event().coordinate() {
-                let winner = match known.newest.get(&coordinate) {
-                    Some(winner) if supersedes(winner, record.event()) => {
+                let latest = match known.latest_versions.get(&coordinate) {
+                    Some(latest) if supersedes(latest, record.event()) => {
                         superseded.insert(record.id());
-                        Arc::clone(winner)
+                        Arc::clone(latest)
                     }
-                    Some(winner) if supersedes(record.event(), winner) => {
-                        superseded.insert(winner.id);
+                    Some(latest) if supersedes(record.event(), latest) => {
+                        superseded.insert(latest.id);
                         Arc::clone(record.event())
                     }
                     _ => Arc::clone(record.event()),
                 };
-                support.newest.insert(coordinate, winner);
+                facts.latest_versions.insert(coordinate, latest);
             }
             let mut removed = BTreeSet::new();
             if record.event().kind == Kind::EventDeletion {
-                support.deletions.push(Arc::clone(record.event()));
+                facts.deletions.push(Arc::clone(record.event()));
                 let mut candidates = known.events.values().cloned().collect::<Vec<_>>();
                 for coordinate in record.event().tags.coordinates() {
                     let mut filter = Filter::new()
@@ -127,9 +127,9 @@ impl Events {
                 return;
             }
             self.schedule(std::slice::from_ref(&record));
-            self.inner.cache.persist(CacheWrite {
+            self.inner.cache.write(CacheWrite {
                 records: vec![record.clone()],
-                support,
+                facts,
                 removed: removed.clone(),
             });
             // Even an expired deletion/replacement carries causal facts. The
@@ -152,24 +152,26 @@ impl Events {
     ) -> CacheRead {
         let mut seed = self.inner.cache.read(filters);
         let pending = pending(filters);
-        let names = Names {
+        let lookup = EventLookup {
             ids: pending.iter().map(EventRecord::id).collect(),
-            addresses: pending
+            coordinates: pending
                 .iter()
                 .filter_map(|r| r.event().coordinate())
                 .collect(),
         };
-        merge_support(&mut seed.support, &self.inner.cache.support(&names));
+        merge_facts(&mut seed.facts, &self.inner.cache.read_facts(&lookup));
         for record in &pending {
             if let Some(coordinate) = record.event().coordinate() {
-                let mut facts = Supporting::default();
-                facts.newest.insert(coordinate, Arc::clone(record.event()));
-                merge_support(&mut seed.support, &facts);
+                let mut facts = EventFacts::default();
+                facts
+                    .latest_versions
+                    .insert(coordinate, Arc::clone(record.event()));
+                merge_facts(&mut seed.facts, &facts);
             }
             if record.event().kind == Kind::EventDeletion {
-                let mut facts = Supporting::default();
+                let mut facts = EventFacts::default();
                 facts.deletions.push(Arc::clone(record.event()));
-                merge_support(&mut seed.support, &facts);
+                merge_facts(&mut seed.facts, &facts);
             }
         }
         seed.records.extend(pending);
@@ -216,7 +218,7 @@ impl Events {
                 .collect();
             deadlines.retain(|id, _| !removed.contains(id));
             if !removed.is_empty() {
-                self.inner.cache.persist(CacheWrite {
+                self.inner.cache.write(CacheWrite {
                     removed: removed.clone(),
                     ..Default::default()
                 });
@@ -320,11 +322,11 @@ mod tests {
         let old = record(&keys, 1, vec![]);
         let new = record(&keys, 2, vec![]);
         let coordinate = new.event().coordinate().unwrap();
-        let mut support = Supporting::default();
-        support
-            .newest
+        let mut facts = EventFacts::default();
+        facts
+            .latest_versions
             .insert(coordinate.clone(), Arc::clone(new.event()));
-        backend.write(std::slice::from_ref(&new), &support).unwrap();
+        backend.write(std::slice::from_ref(&new), &facts).unwrap();
         let (events, changes) = owner(backend);
         events.update(old.clone());
         assert_eq!(
@@ -333,7 +335,7 @@ mod tests {
         );
         let seed = events.seed(&[Filter::new().id(old.id())], &|_| vec![]);
         assert_eq!(seed.records, vec![old]);
-        assert_eq!(seed.support.newest[&coordinate].id, new.id());
+        assert_eq!(seed.facts.latest_versions[&coordinate].id, new.id());
     }
 
     #[test]
@@ -417,11 +419,11 @@ mod tests {
                 Timestamp::now().as_secs() + 1,
             ))],
         );
-        let mut support = Supporting::default();
-        support
-            .newest
+        let mut facts = EventFacts::default();
+        facts
+            .latest_versions
             .insert(old.event().coordinate().unwrap(), Arc::clone(old.event()));
-        backend.write(std::slice::from_ref(&old), &support).unwrap();
+        backend.write(std::slice::from_ref(&old), &facts).unwrap();
         let (events, changes) = owner(backend.clone());
         assert_eq!(
             events
