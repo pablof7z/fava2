@@ -1982,6 +1982,21 @@ writes:
   for the 2026-09-06 requirement that at least 90% of the public interfaces have documentation
   with examples (above) and the same point (see Verification), carried out one crate at a time
   per Verification A24/A25 and piloted first per Misc A9/A10.
+- "Independent review recommends subscriptions/observations as representative pilot (real
+  assembly/runtime needs), then facade. First Rustdoc paragraph should stand alone in UI; cover
+  fields/type aliases/modules too. Reviewer found facade README hidden async function never
+  called, so compilation alone doesn't prove those existing examples execute: prefer runnable,
+  asserting real API usage when possible. Avoid multiplying Transport setup per item; meaningful
+  examples at entry points, not boilerplate on trivial getters. Do not add lint enforcement/safety
+  machinery or broad README restructuring. Keep public behavior unchanged; give exact scope for
+  rest of work. Send pilot/progress when ready." (2026-10-18, Claude Code session
+  `5aa93b28-0e5c-4235-bd6a-9fc6a9536b27`; exact UTC time unavailable; the same session as the
+  pilot request above, later in the conversation.) An independent review of the
+  `fava-subscriptions` pilot: it sets the subscriptions-then-observations-then-facade rollout
+  order, requires every first Rustdoc paragraph to stand alone and every module/field/type-alias
+  to be covered, names the facade README's unexecuted example as a gap to record rather than fix
+  now, and asks for one real mock setup per crate at its entry point rather than one per getter
+  (see Verification).
 
 ## Miscellaneous
 

@@ -846,17 +846,27 @@ giving every public symbol its own Rustdoc and real doctest (A34).
 
 ## Assumptions
 
-- A34. **Per-symbol Rustdoc pilot (2026-10-18).** Every public item this crate exports — `Demand`
-  and its three fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`,
-  `Subscription` and `Subscription::demands` — carries its own `///` Rustdoc: a non-circular
-  first paragraph and, where a real call site exists to adapt one from, a `# Examples` doctest.
-  Every added doctest is adapted from this crate's own README samples and this crate's own
-  `#[cfg(test)] mod tests` (`crates/fava-subscriptions/src/lib.rs:350-424`); none is invented.
+- A34. **Per-symbol Rustdoc pilot (2026-10-18, revised 2026-10-18 after independent review).**
+  Every public item this crate exports — `Demand` and its three fields, `Subscriptions`,
+  `Subscriptions::new`, `Subscriptions::subscribe`, `Subscription` and `Subscription::demands` —
+  carries its own `///` Rustdoc: a non-circular first paragraph that stands alone and, where a
+  real call site exists to adapt one from, a `# Examples` doctest. The independent review found
+  the first pass had built the same mock `Transport`/`Offline` scaffold three separate times, once
+  each on `Demand`, `Subscriptions::subscribe` and `Subscription::demands`; it is now built once,
+  on `Subscriptions::subscribe` (the entry point that actually creates relay demand and
+  refilters it), and demonstrates both an initial `Demand` and a refiltered one in that one
+  example. `Demand` and `Subscription::demands` no longer carry their own copy; each points to
+  `Subscriptions::subscribe`'s example instead, since both are data-holder/getter symbols reached
+  only through a subscription `subscribe` already created. `Subscriptions::new`'s own example is
+  unchanged. Every doctest is adapted from this crate's own README samples and this crate's own
+  `#[cfg(test)] mod tests` (`crates/fava-subscriptions/src/lib.rs:290-364`); none is invented; the
+  four resulting doctests pass under `cargo test --doc -p fava-subscriptions`.
   `fava`'s assembly (`crates/fava/src/lib.rs`) is not a source for these: dependency direction
   runs from `fava` to `fava-subscriptions`, not the other way, so `fava-subscriptions`'s own
   doctests can never call into `fava` — noted here so the next crate's pilot does not re-litigate
-  it. See [Verification](verification.md) A24 for the scope this satisfies and A25 for the
-  rollout order, which [Misc](misc.md) A9/A10 already governs.
+  it. See [Verification](verification.md) A24 for the scope this satisfies, A25 for the rollout
+  order (subscriptions → observations → fava → rest, no longer unspecified) and
+  [Observations](observations.md) A8 for the pilot's second half.
 - A33. **Relay-demand owner split (2026-10-17).** Subscriptions owns routing, retained per-relay
   REQs and their progress, and accepts the request from Observations. It has no observation,
   event result map, final matcher or Events dependency. Observations owns the app-facing live

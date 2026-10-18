@@ -33,6 +33,20 @@ disk-flush timing; small seeding races do not justify coordination outside the c
 2026-10-17 19:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Authorizes the agreed event-flow implementation; exact Rust
 interfaces and internal indexes remain agent design decisions.
 
+> Independent review recommends subscriptions/observations as representative pilot (real
+> assembly/runtime needs), then facade. First Rustdoc paragraph should stand alone in UI; cover
+> fields/type aliases/modules too. Reviewer found facade README hidden async function never
+> called, so compilation alone doesn't prove those existing examples execute: prefer runnable,
+> asserting real API usage when possible. Avoid multiplying Transport setup per item; meaningful
+> examples at entry points, not boilerplate on trivial getters. Do not add lint
+> enforcement/safety machinery or broad README restructuring. Keep public behavior unchanged;
+> give exact scope for rest of work. Send pilot/progress when ready.
+
+2026-10-18, Claude Code session `5aa93b28-0e5c-4235-bd6a-9fc6a9536b27`; exact UTC time
+unavailable. *Adjacent* (verification, where the full request and its bundled sourced
+requirements are quoted): this crate is named as the pilot pair's second half, after
+`fava-subscriptions` and before `fava` (A8).
+
 ## Assumptions
 
 - A1. Observations owns filters, held membership, final relay admission, ordering, limits and
@@ -56,6 +70,32 @@ interfaces and internal indexes remain agent design decisions.
 - A7. The facade assembles callbacks between owners. Events has no dependency on the concrete
   Observations or Publications crates. The facade composes an observation with Subscriptions'
   network demand; neither lower owner imports the other.
+- A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18).** Every public item this crate
+  exports — `Request` and its two variants, `Request::live`, `Seed`, `Observations` and its `new`,
+  `receiver`, `observe`, `query` and `count`, and `Observation` and its `records`, `filters` and
+  `close` (plus a one-line doc on each of `Request`'s three `From<_>` conversions) — carries its
+  own `///` Rustdoc: a non-circular first paragraph that stands alone and, where a real call site
+  exists to adapt one from, a `# Examples` doctest. `Observations::observe`'s doctest is adapted
+  from this crate's own README "Using it" example (`crates/fava-observations/README.md:165-194`);
+  `Observations::count`'s is adapted from the limit-ignoring assertion in
+  `removal_refills_limit_and_unrelated_input_does_not_reseed`
+  (`crates/fava-observations/src/lib.rs:767-786`); `Observation::close`'s is adapted from
+  `live_filters_refilter_same_view_and_close_ends_signals`
+  (`crates/fava-observations/src/lib.rs:840-860`), which also exercises `Request::live`'s
+  refiltering; `Observations::query`'s is a simplified new scenario inspired by that method's use
+  in `replacement_moves_tag_views_but_preserves_explicit_ids_per_filter`
+  (`crates/fava-observations/src/lib.rs:727-766`) and in
+  `removal_refills_limit_and_unrelated_input_does_not_reseed`, rewritten because both call sites
+  thread a private `Source` test helper a doctest cannot import. `receiver`, `records`, `filters`
+  and `Request::live` have no example of their own; each points to whichever of the four examples
+  above already exercises it, per the 2026-10-18 independent review's instruction to build a given
+  mock setup once, at its real entry point, not once per getter. `fava`'s assembly
+  (`crates/fava/src/lib.rs`) is confirmed to construct `Observations` and call
+  `observe`/`query`/`count` in the same shape these examples use, but is not itself a source:
+  dependency direction runs from `fava` to `fava-observations`, not the other way, so this crate's
+  own doctests can never call into `fava`. See [Verification](verification.md) A24 for the scope
+  this satisfies, A25 for the rollout order (subscriptions → observations → fava → rest) and A26
+  for the `fava` README gap this pilot does not repeat.
 
 ## Design
 
