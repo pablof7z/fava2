@@ -854,8 +854,10 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   `Subscriptions::new` and `Subscription::demands` carry no example of their own; each points to
   `Subscriptions::subscribe`'s example instead, since none can be meaningfully constructed or
   exercised without that same setup. Every doctest is adapted from this crate's own README samples
-  and this crate's own `#[cfg(test)] mod tests` (`crates/fava-subscriptions/src/lib.rs:290-364`);
-  none is invented; the three resulting doctests pass under `cargo test --doc -p
+  and this crate's own `#[cfg(test)] mod tests`
+  (`local_only_filters_need_neither_relay_nor_tokio_runtime`,
+  `refilter_replaces_and_empty_filters_release_demand`); none is invented; the three resulting
+  doctests pass under `cargo test --doc -p
   fava-subscriptions`. Every example uses only this crate's own public API
   (`fava_subscriptions::{Subscriptions, Subscription, Demand}`) plus the test doubles
   (`Transport`, `Routing`, `ResolvedScope`) its own signatures take; none adapts anything from

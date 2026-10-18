@@ -1960,10 +1960,7 @@ writes:
   answered to sign a million events with fava using real payloads, or fetch real samples from Damus
   and Primal relays (2026-09-11).
 - "I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff"
-  (2026-10-18, current conversation). `fava-subscriptions` ("subsc") is named explicitly. This is
-  not a separate or competing requirement: it is the concrete pilot-and-rollout mechanism for the
-  2026-09-06 requirement that at least 90% of the public interfaces have documentation with
-  examples (above), carried out one crate at a time per Verification A24/A25.
+  (2026-10-18, current conversation). `fava-subscriptions` ("subsc") is named explicitly.
 
 ## Miscellaneous
 
