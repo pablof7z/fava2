@@ -5,9 +5,9 @@ resolved scope, and it retains everything about delivering that one event — it
 relay's answer, whether routing is finished, and whether the app stopped it — across restarts.
 Encoding, files and retention belong to an app-supplied `PublicationStore`; `Publications` only
 tells it what changed and loads what it returns. `Publications::open` manages that durable ledger
-for a caller that drives signing, routing and sending itself. `Publications::open_with_delivery`
-also signs, routes and sends each publication itself, and restores and re-emits every record the
-store's `load` returns.
+for a caller that drives delivery itself. `Publications::open_with_delivery` automates delivery
+using the supplied signing, routing and relay interfaces. It restores and re-emits every record
+the store's `load` returns.
 
 ## State
 
@@ -19,10 +19,8 @@ store's `load` returns.
   signing/routing/send progress (see the store contract below for what's locked just before this
   push, during `save`). `publication(id)` reads the full current `PublicationRecord` on demand,
   each time it is called.
-- Under `open_with_delivery`, automated delivery — signing, routing and sending — runs in a Tokio
-  task: it starts one for every record `load` restores (zero if the store is empty), and `publish`
-  starts another for the admission just made. `Publications::open` manages the ledger
-  synchronously, with no delivery task of its own.
+- With `open_with_delivery`, each restored or newly published record gets a Tokio delivery task.
+  `Publications::open` runs ledger operations synchronously.
 - A publication's delivery run continues until it completes or `stop` cancels it, independently of
   what the caller does with its own `Publications` clones.
 - `Publications` is a cheap `Clone` handle onto all of the above.
@@ -75,10 +73,8 @@ while the record's own lock is held, released only afterward, before the `EventR
 push: an implementation must return from `save` without calling back into the same `Publications`
 value, which would deadlock on that lock.
 
-The first `save` failure reaches the caller directly, as `PublishError::Store`, and the publication
-is never created. Every later `save` failure is not currently surfaced to the caller: `answer` and
-`stop` return `Ok(())` regardless, and in-memory progress and the `EventRecordCallback` push
-continue either way.
+The first `save` failure reaches the caller as `PublishError::Store`. Later updates return
+`Ok(())` even when saving fails; in-memory progress and the record callback continue.
 
 `answer` and `stop` leave an unknown `id` entirely unchanged; a known `id` always goes through
 `save` and the `EventRecordCallback`, even when the call itself changes nothing.
@@ -113,10 +109,8 @@ contract).
 
 ## Signing during delivery
 
-Only `open_with_delivery` signs anything. `publish` accepts an `EventRecord` whose event may
-already carry a valid signature (`fava_event_model::Event::to_signed_event()` returns `Some`) —
-that one is sent as is, no wait involved. For one admitted without a signature, the
-per-publication delivery work asks
+Automatic delivery sends an event that already has a signature as provided
+(`fava_event_model::Event::to_signed_event()` returns `Some`). For an unsigned event, it asks
 `fava_accounts::Accounts::wait_and_sign(builder, author)`, rebuilding a fresh `EventBuilder` from
 the draft's `kind`, `tags`, `content` and `created_at`, with `author` being `scope.account()` if
 set, else the draft's own `pubkey`, and reads its `SigningRequest::live()`. Rebuilding means the
@@ -132,9 +126,7 @@ A `SigningRequest` ends one of three ways:
 - the request is released while still waiting (the caller drops its retaining handle): its `Live`
   closes without ever producing a value at all.
 
-A missing or currently-unavailable signer for `author`, an unknown account, or no account selected
-at all all wait the same way, for as long as the request is retained, until a signer becomes
-available.
+Delivery waits until a signer for the selected author becomes available.
 
 Either of the last two outcomes ends the per-publication delivery task: the draft stays unsigned,
 exactly as admitted, and its durable record remains stored. `stop(id)` cancels a
@@ -226,9 +218,8 @@ An external crate names these shared values from its own dependencies:
 
 ### Drive delivery yourself
 
-`Publications::open` manages the ledger without a delivery assembly: the caller decides how to
-reach each relay itself and reports back through `answer`. The store below is a minimal in-memory
-stand-in; see the store contract above for a real one.
+`Publications::open` saves records while the caller handles delivery and reports each relay's
+answer through `answer`. The example uses an in-memory store.
 
 ```rust
 use std::collections::{BTreeMap, BTreeSet};

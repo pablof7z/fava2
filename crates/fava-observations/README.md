@@ -41,11 +41,9 @@ impl<const N: usize> From<[Filter; N]> for Request
 
 `observe` accepts anything `Into<Request>`: a bare `Filter`, a `Vec<Filter>`/array of `Filter`, or
 an explicit `Request::live(filters)` wrapping a `Live<Vec<Filter>>` the caller can change later.
-`Request::Fixed` fixes the filter set itself: it spawns no refiltering task, but the resulting
-view still refreshes on every incoming change like any other (see Live refresh below).
-`Request::Live` additionally spawns one `tokio::task` per observation that wakes on
-`filters.changes()` and calls the view's refresh with the new filter set each time. `query` and
-`count` each select once, from a plain `&[Filter]`, and register no view at all.
+`Request::Fixed` keeps its filter set constant while event-fact changes update the view's records.
+`Request::Live` also follows changes to the caller's `Live<Vec<Filter>>` through a Tokio task.
+`query` and `count` evaluate a plain `&[Filter]` once.
 
 ## API
 
@@ -54,7 +52,7 @@ pub type Seed = Arc<dyn Fn(&[nostr::Filter]) -> fava_event_store::CacheRead + Se
 
 impl Observations { // Clone, Default
     fn new() -> Self
-    /// A weak-referencing EventChangeCallback: holding it alone does not keep this registry alive.
+    /// Applies event-fact changes to active observations through a weak reference.
     fn receiver(&self) -> fava_event_model::EventChangeCallback
     fn observe(
         &self,

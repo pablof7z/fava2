@@ -22,11 +22,9 @@ expiration removes a record; `Events::new` creates independent state, and clonin
 
 ## Admitting a record (`update`)
 
-`update(record)` admits one full `EventRecord`. Record and expiry transitions serialize against
-each other, one at a time; the callback runs only once a transition is complete, so a reentrant
-`update` call made from inside the callback itself simply queues behind the transition in
-progress and runs once that one ends. `seed` runs alongside these transitions rather than
-serializing with them (see Seeding a read below):
+`update(record)` admits one full `EventRecord`. Record and expiry transitions run one at a time.
+The callback runs after the transition releases its locks and may call `update` again. `seed`
+runs concurrently with these transitions.
 
 1. It asks the cache for named support (`EventCache::read_facts`) on the record's own id and
    coordinate — and, for a NIP-09 deletion, every id and coordinate the deletion names — to find
@@ -34,7 +32,7 @@ serializing with them (see Seeding a read below):
    written by an earlier process run).
 2. If a record with the same id is already known (from that support or from an earlier `update`),
    `fava_event_model::merge_record` combines them: it keeps whichever signature is already held,
-   and keeps each relay's most recent observed timestamp, never moving it backward.
+   and keeps each relay's most recent observed timestamp.
 3. It decides the coordinate winner by `fava_event_model::supersedes` (newer `created_at` wins,
    ties break on the lower event id), selecting the latest version for that coordinate regardless
    of the order its records arrived in, and records that winner as a cache fact.
@@ -59,12 +57,11 @@ winners) into one `EventFacts`, appends the pending records to the cache's own, 
 for every returned record that carries an `expiration` tag, and returns the combined
 `fava_event_store::CacheRead`. `seed` runs concurrently with `update` and with other `seed` calls.
 
-## Errors
+## Results
 
-`update` reports its outcome through the callback, as an `EventChange`; `seed` returns its outcome
-directly, as a `CacheRead`. Neither returns a `Result`. Diagnostics beyond that are whatever the
-concrete `EventCache` implementation in use exposes — the trait itself defines no diagnostics API
-(see that implementation's own README, for example `fava-event-store`'s `EventStoreStatus`).
+`update` reports changed facts through the callback as an `EventChange`. `seed` returns a
+`CacheRead` containing records and facts. See the cache implementation's interface for storage
+diagnostics.
 
 ## API
 

@@ -1708,16 +1708,15 @@ being routed through a subagent instead of answered directly.
 > "Relay and Publications feed it full records through the same injected callback" => fava-events
 > shouldn't care if its fava-events or publications or whatever the fuck, *something* sends it
 > something via the callback; that's it. You even said "neither is a privileged source, and
-> neither becomes an  fava-events  dependency." except that you are even mentioning it on the
+> neither becomes an  fava-events  dependency." except that you are even mentioning it on the
 > fucking eadme?!??!?!?!??!
 >
 > I have literally not read beyond this single paragraph, but I would be shocked if this is not
 > something that has been repeated all over the place....
 
-2026-10-18 15:13 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Rejects the just-landed
-four-crate README rollout for attributing another crate's owned responsibilities to the crate being
-documented and for naming the actual producers/consumers that wire a crate up, after reading only
-the first paragraph of one README (A11).
+2026-10-18 15:13 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`, message `94a170c4`.
+Rejects the first paragraph of `fava-events` for attributing responsibilities it does not own and
+naming the crates feeding it; expects the same faults elsewhere (A11).
 
 > "There is no
 >   optional or toggleable cache and no way to change it later:"
