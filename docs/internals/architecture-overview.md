@@ -20,8 +20,9 @@ The design rests on four mechanisms:
   at assembly time and hands to both. The call runs `Events::update` inline, on the producer's own
   call stack; there is no queue and nothing to drain.
 - **One way to observe a value.** A subscription's results, a connection's state, a route's
-  destinations, a publication's answers: each is a live value read with the same two calls,
-  `snapshot()` for the current value and `changed()` to wait for the next wake.
+  destinations: each is a live value read with the same two calls, `snapshot()` for the current
+  value and `changed()` to wait for the next wake. A publication's facts are the one exception —
+  a copied one-shot snapshot today, not a live value (§5).
 
 This is the crate-level map: which owner holds what, how one operation crosses from crate to crate,
 how a change propagates, and what starting and stopping do. A single crate's own internals — a
@@ -329,9 +330,9 @@ fails, the whole contribution is dropped and the selection proceeds without it (
 
 One producer holds one current immutable value. Any number of views observe it. A wake carries no
 payload: it says only "read again". A value derived from other live values — a subscription's
-results, a follow set, a route's destinations, a REQ's progress, a publication's facts — is itself a
-live value, read with the same two calls. No owner needs a notification type of its own, and no
-owner tracks who is listening.
+results, a follow set, a route's destinations, a REQ's progress — is itself a live value, read with
+the same two calls. No owner needs a notification type of its own, and no owner tracks who is
+listening. (A publication's facts are not a live value today — see the table below and §5.)
 
 ```
 producer transition (locked, serialized)
@@ -385,7 +386,9 @@ last value it held stays readable through `snapshot()`.
 | a REQ's progress | pending, active or closed, and whether it has EOSEd |
 | a route's destinations | a router learned a relay, or finished discovering |
 | the current account, or an account's signer availability | the account picture changed |
-| a publication's facts | its destinations or one destination's answer changed |
+
+A publication's facts are deliberately absent from this table: `Scoped::publication(id)` gives a
+copied one-shot snapshot, not a live value with a wake (§5).
 
 Ephemeral records (§3) use that same current-state observation.
 
@@ -439,7 +442,9 @@ verification happens on a relay connection, over events arriving from that relay
 — a live value any caller could watch. Publications is today's one consumer, for its own delivery,
 and it does not keep an `Err`: its signing step discards it and that delivery run ends, leaving the
 publication waiting exactly as if no attempt had happened. There is no retry policy, and, today, no
-durable signing-failure fact at all — that is a settled requirement, not a built one (§9).
+signing-failure fact at all. The required outcome is a runtime fact — visible apart from the
+durable intent and from any relay answer, not itself durable — and that is a settled requirement,
+not a built one (§9).
 
 | State | Meaning | What an app sees |
 |---|---|---|
@@ -737,11 +742,13 @@ publication intent is the one thing restart is built around.
   requests already share one wire request and its progress; combining different-but-overlapping
   requests before sending, and letting an already-sent broader request cover a narrower one, are not
   built.
-- **A durable signing-failure fact, a live view over publication facts, and a stop facade (§5).**
+- **A signing-failure fact, a live view over publication facts, and a stop facade (§5).**
   `signed_event` discards a signing `Err` outright today, so there is no internal fact to expose,
-  let alone a surface for one. `Scoped::publication(id)` already gives a one-shot snapshot of
-  targets, answers, `routing_finished` and `stopped`; a live, wake-driven view over the same facts
-  has not landed, and neither has an app-facing door for `Publications::stop`.
+  let alone a surface for one. The required fact is a runtime one — distinct from the durable
+  intent and from any relay answer, not itself a persistence guarantee. `Scoped::publication(id)`
+  already gives a one-shot snapshot of targets, answers, `routing_finished` and `stopped`; a live,
+  wake-driven view over the same facts has not landed, and neither has an app-facing door for
+  `Publications::stop`.
 
 **Undecided:**
 

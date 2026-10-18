@@ -25,7 +25,7 @@ holds assembly and lifecycle state but no domain state. Also where protocol and 
 attach — Outbox on the full `fava` surface, Fallback on the routing engine alone.
 
 - Owner table — owns / built on, one row per crate.
-- Dependency figure — everything pointing down into the three leaf crates.
+- Dependency figure — everything pointing down into the four leaf crates.
 - `Fava::new`, step by step.
 
 ## 2. A scope is one operation's context
