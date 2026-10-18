@@ -58,6 +58,12 @@ relay it's supposed to reach), `answers` (what each relay that answered said), `
 (whether a router-discovered target set can still grow) and `stopped` (whether the app ended its
 delivery). `unanswered_relays()` is `targets` minus the keys of `answers`.
 
+`pending(filters)` is the other lookup: it contributes only matching unfinished intents to
+observation seeding, using existing signature, routing, target-answer and stopped facts, with no
+new persisted lifecycle state of its own. Stopped or fully answered, signed, routing-finished
+records remain inspectable by ID through `publication(id)` but are not pending seed sources.
+Limits are applied only after every read source is combined.
+
 `publish` can refuse admission before anything is retained, two ways. `PublishError::NoDeliveryPath`
 is for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in
 play (`ResolvedScope::relays()` false, or `work_relays()` empty with `uses_routers()` false); it's
@@ -139,7 +145,7 @@ and doesn't set any flag; a caller wanting "is this publication done" reads `tar
 `unanswered_relays()` itself. Two things the product's own spec states as settled requirements
 aren't implemented against today's `PublicationRecord`/`Publications` at all: watching one
 publication's destinations and answers change without re-reading `publication(id)` yourself
-(`docs/specs/publications.md` A16), and an app-defined "done" condition over them instead of a
+(`docs/specs/publications.md` A15), and an app-defined "done" condition over them instead of a
 caller deriving one itself (A13a). Neither has a settled interface yet — this isn't a case of an
 existing method or field being incomplete, the capability itself doesn't exist here.
 
@@ -276,6 +282,7 @@ impl Publications { // Clone
     fn publish(&self, record: fava_event_model::EventRecord, scope: fava_scope::ResolvedScope)
         -> Result<PublicationId, PublishError>
     fn publication(&self, id: PublicationId) -> Option<PublicationRecord>
+    fn pending(&self, filters: &[nostr::prelude::Filter]) -> Vec<fava_event_model::EventRecord>
     fn answer(&self, id: PublicationId, relay: RelayUrl, answer: RelayAnswer)
         -> Result<(), StoreFailure>
     fn stop(&self, id: PublicationId) -> Result<(), StoreFailure>
@@ -290,11 +297,6 @@ An external crate names these shared values from its own dependencies:
 `SignError`) and `fava-relay`/`fava-routing` for the delivery assembly (`Relay`, `Routing`).
 
 ## Using it
-
-`pending(filters)` contributes only matching unfinished intents to observation seeding. It uses
-existing signature, routing, target-answer and stopped facts, with no new persisted lifecycle
-state. Stopped or fully answered, signed, routing-finished records remain inspectable by ID but
-are not pending seed sources. Limits are applied only after the read sources are combined.
 
 ### Record a publication without built-in delivery
 
