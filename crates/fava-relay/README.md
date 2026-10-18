@@ -95,7 +95,7 @@ the relay's whole shared state finally drops (see [State](#state)), not from any
 
 ## Accepted events
 
-`Relay::new` takes a `EventRecordCallback` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
+`Relay::new` takes an `EventRecordCallback` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
 once per accepted event, with no relay-internal lock held across the call. It is not spawned or
 debounced: `fava-relay` gives it no nonblocking guarantee of its own, so a sink that blocks or does

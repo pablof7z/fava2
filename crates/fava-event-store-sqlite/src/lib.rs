@@ -311,13 +311,13 @@ mod tests {
             .write(std::slice::from_ref(&old), &EventFacts::default())
             .unwrap();
         assert!(backend.contains(&old.id()).unwrap());
-        let facts = backend
+        let found = backend
             .read_facts(&EventLookup {
                 coordinates: BTreeSet::from([coordinate.clone()]),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(facts.latest_versions[&coordinate].id, new.id());
+        assert_eq!(found.latest_versions[&coordinate].id, new.id());
         backend.remove(&BTreeSet::from([new.id()])).unwrap();
         assert_eq!(
             backend

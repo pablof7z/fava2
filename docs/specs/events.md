@@ -924,13 +924,10 @@ and reading stored matches never prevents requested relay work.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
 - `EventLookup` and `EventFacts` identify bodies and coordinates and carry their causal facts.
 
-Following an independent naming-authority review of the public event-model/event-store surface,
-`Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
-`EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
-`merge_facts`, with `Names.addresses` as `EventLookup.coordinates`, `Supporting.newest` as
-`EventFacts.latest_versions`, and `Event::signed` as `Event::to_signed_event`. A subsequent addition
-to that same review renames `EventCache::persist` to `EventCache::write`, with its parameter renamed
-from `write: CacheWrite` to `update: CacheWrite`.
+An independent naming-authority review of the public event-model/event-store surface (2026-10-18)
+renamed these and other shared symbols (`Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/
+`support`/`merge_support` and `CacheRead`/`CacheWrite.support`, among others); see
+[Event store](event-store.md)'s shared-values section for the full renamed-symbol map.
 
 ### Observation boundary
 
