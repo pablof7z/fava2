@@ -159,9 +159,10 @@ impl fmt::Display for AccountError {
 impl std::error::Error for AccountError {}
 
 /// Failure while selecting a signer or attaching its signature. Returned only by
-/// [`Accounts::sign`], the immediate signing call; a [`SigningRequest`] from
-/// [`Accounts::wait_and_sign`] can only ever resolve to `None` or `Signer`, never the other three
-/// variants (see that method's docs).
+/// [`Accounts::sign`], the immediate signing call. [`Accounts::wait_and_sign`] can only ever fail
+/// with the `Signer` variant — a missing, unattached, or unavailable signer is not an error there;
+/// it just keeps the request waiting. A [`SigningRequest`] that is still pending, or was released
+/// before it finished, reads as `None`, not as one of these variants (see that method's docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignError {
     /// No account is selected, and `sign` was called with `account: None`.
@@ -291,7 +292,7 @@ impl SigningRequest {
     /// and every `Live` obtained from it, carries its own clone of the same retained-work
     /// registration, so dropping this `SigningRequest` while keeping only the returned `Live` does
     /// not cancel the wait — see [`release`](Self::release) for what does end it, and the crate
-    /// README's "Wait for a signer" example for this pattern in use.
+    /// README's "Wait for a signer, keeping only its live view" example for this pattern in use.
     pub fn live(&self) -> Live<Option<Result<Event, SignError>>> {
         self.view.clone()
     }
@@ -572,7 +573,7 @@ impl Accounts {
     /// change, for as long as it's retained. Once a signer is available, the actual `sign` call
     /// runs on its own background worker thread, so one waiting request never blocks another, or
     /// `sign`. `fava-publications` is the one real caller of this method today — see the crate
-    /// README's "Wait for a signer" section for the pattern it uses.
+    /// README's "Wait for a signer, keeping only its live view" section for the pattern it uses.
     pub fn wait_and_sign(&self, builder: EventBuilder, author: PublicKey) -> SigningRequest {
         let mut unsigned = builder.finalize_unsigned(author);
         unsigned.ensure_id();

@@ -225,10 +225,9 @@ pub struct Publications {
 impl Publications {
     /// Opens stored intents without any delivery assembly: nothing about accounts, routing or
     /// relays is involved, so the caller decides how to reach each relay itself and reports back
-    /// through [`answer`](Self::answer)/[`stop`](Self::stop). This is the lower-level constructor
-    /// underneath [`open_with_delivery`](Self::open_with_delivery) — the durable save/sink/store
-    /// seam without the delivery assembly wired in. Needs no Tokio runtime: every `resume` call it
-    /// triggers returns immediately, since there is no delivery to spawn.
+    /// through [`answer`](Self::answer)/[`stop`](Self::stop). Spawns no delivery task for any
+    /// restored record — unlike [`open_with_delivery`](Self::open_with_delivery), this is a
+    /// separate constructor, not a layer underneath it. Needs no Tokio runtime.
     ///
     /// Calls `store.load()` once to seed the in-memory ledger; a load failure aborts construction
     /// and no `Publications` value is produced.
@@ -236,7 +235,7 @@ impl Publications {
     /// # Examples
     ///
     /// ```
-    /// use std::collections::{BTreeMap, BTreeSet};
+    /// use std::collections::BTreeSet;
     /// use std::sync::{Arc, Mutex};
     ///
     /// use fava_event_model::{Event, EventRecord};
@@ -324,11 +323,10 @@ impl Publications {
     ///
     /// `accounts` signs unsigned events (via `wait_and_sign`), `routing` discovers relay targets
     /// for a non-exclusive scope, and `relay` is a factory called once per `(RelayUrl,
-    /// Option<PublicKey>)` pair delivery needs to reach. Calls `store.load()` once, then calls
-    /// `resume` for every restored record (spawning a `tokio::spawn`-ed delivery task per record
-    /// that still has unfinished work) — so this constructor must run inside a Tokio runtime. See
-    /// the crate README's "Automatic signing, a relay's answer, and reopening after" section for a
-    /// full worked example with a real (in-process) transport.
+    /// Option<PublicKey>)` pair delivery needs to reach. Calls `store.load()` once, then spawns a
+    /// delivery task per record that still has unfinished work — so this constructor must run
+    /// inside a Tokio runtime. See the crate README's "Automatic signing, a relay's answer, and
+    /// reopening after" section for a full worked example with a real (in-process) transport.
     pub fn open_with_delivery(
         store: impl PublicationStore,
         accounts: Accounts,
@@ -433,6 +431,10 @@ impl Publications {
     /// a given relay is kept: calling this again for a relay already in `answers` leaves `answers`
     /// unchanged, but still re-saves and re-emits the otherwise-identical record. See
     /// [`Publications::open`]'s example for this in use.
+    ///
+    /// Declared `Result<(), StoreFailure>`, but nothing in current code ever returns `Err`: a
+    /// `save` failure here is silently discarded and this always resolves `Ok(())` regardless of
+    /// what the store did (see the crate README's "The store contract" section).
     pub fn answer(
         &self,
         id: PublicationId,
@@ -486,6 +488,10 @@ impl Publications {
     /// recorded. Unknown `id`s are silently ignored. [`answer`](Self::answer) keeps working on a
     /// stopped publication afterward: delivery state and the durable record are separate things.
     /// There is no way to resume delivery for a stopped publication from this crate.
+    ///
+    /// Declared `Result<(), StoreFailure>`, but nothing in current code ever returns `Err`: a
+    /// `save` failure here is silently discarded and this always resolves `Ok(())` regardless of
+    /// what the store did (see the crate README's "The store contract" section).
     pub fn stop(&self, id: PublicationId) -> Result<(), StoreFailure> {
         self.change(id, |publication| publication.stopped = true)?;
         if let Some(cancellation) = self
