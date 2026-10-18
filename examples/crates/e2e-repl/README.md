@@ -128,7 +128,7 @@ message, below, is a different, narrower condition than that engine timeout, and
 - `wait_for_records` waits for that same EOSE condition on every current relay demand — the same
   `<relay> closed the query: <message>` and `the demand observation closed` failures apply, and
   zero demands is likewise never vacuously satisfied — *and* a caller predicate over the current
-  records and demands holds at the same instant, re-checking both together on every record or
+  independently sampled records and demands holds, re-checking them on every record or
   demand change (failing with `the record observation closed` if the record observation itself
   closes); a route added after it starts is picked up and awaited too. It returns the exact `Level`
   that made the predicate true; read that returned value instead of taking a fresh snapshot
@@ -291,5 +291,4 @@ plumbing around them.
 `run`, `Commands`, `Session`, `States`, `Output`, `CommandError`, `event_output`, `tags_output`,
 `KeyCommand`, `AccountCommand`, `ScopeCommand`, `live_author_request`, `subscribe_on`,
 `wait_for_eose`, `wait_for_records`, `wait_until`. See
-`examples/e2e/relay-query-routing-explorer/src/main.rs` for the only Cargo workspace-member E2E
-app using this surface.
+the four [workspace E2E apps](../../e2e/README.md) for current consumers of this surface.
