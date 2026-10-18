@@ -21,12 +21,14 @@ use crate::{InboundFrame, OutboundFrame, Transport, TransportSession};
 pub enum Sent {
     /// The relay stored the event.
     Accepted {
-        /// The relay's human-readable reason, if it sent one.
+        /// The relay's human-readable reason, or an empty string if it
+        /// didn't send one.
         message: String,
     },
     /// The relay rejected the event.
     Refused {
-        /// The relay's human-readable reason, if it sent one.
+        /// The relay's human-readable reason, or an empty string if it
+        /// didn't send one.
         message: String,
     },
 }
@@ -46,15 +48,17 @@ pub struct RelayDocument {
 
 type DocumentState = Option<Result<RelayDocument, String>>;
 
-/// Actual connection attempts made while a [`Send`] is retained.
-///
-/// A second `Send` for the same event, made after the first one already
-/// wrote it, starts its own count at zero. See [`Relay::new`]'s example,
-/// which reads `attempts` right after the event is first written, and
-/// [`Send::release`]'s example, which reads it again across a reconnect.
+/// Count of connection attempts made while a [`Send`] is retained. A
+/// connect that fails, or a connection that never gets to write the event,
+/// still counts. A second `Send` for the same event, made after the first
+/// one already wrote it, starts its own count at zero. See [`Relay::new`]'s
+/// example, which reads `attempts` right after the event is first written,
+/// and [`Send::release`]'s example, which reads it again across a
+/// reconnect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendProgress {
-    /// How many connections this `Send` has been written on.
+    /// How many connection attempts have been made, including ones that
+    /// failed to connect or never got to write the event.
     pub attempts: u32,
 }
 
@@ -128,7 +132,10 @@ impl Drop for Req {
 /// `Future<Output = Option<Sent>>`, resolving only on the relay's own `OK`
 /// for this event id. While retained it is written again on every new
 /// connection, indefinitely, until that `OK` arrives. Dropping it, or
-/// calling [`release`](Send::release), stops the retries.
+/// calling [`release`](Send::release), stops the retries once this was the
+/// event's last unreleased `Send`; a sibling `Send` for the same event id
+/// (from another `Relay::send` call) keeps it retried until that one, too,
+/// drops or releases.
 ///
 /// See [`Relay::new`]'s example, which sends an event through a real sink
 /// and awaits this value.
@@ -148,8 +155,10 @@ impl Send {
         self.progress.live()
     }
 
-    /// Stops reconnecting and rewriting this event, while retaining an answer
-    /// that may already arrive on the current connection.
+    /// Stops reconnecting and rewriting this event through this handle,
+    /// while retaining an answer that may already arrive on the current
+    /// connection. A sibling `Send` for the same event id keeps it retried
+    /// until that one also drops or releases.
     ///
     /// # Examples
     ///
@@ -245,8 +254,10 @@ impl Send {
 /// A released [`Send`]'s still-pending answer: `Future<Output = Option<Sent>>`.
 /// Unlike `Send`, it keeps none of the relay's shared state alive on its
 /// own. It resolves to `None` if the connection the event was last written
-/// on ends before an `OK` arrives. See [`Send::release`]'s example, which
-/// awaits one.
+/// on ends before an `OK` arrives, and also if [`Send::release`] was called
+/// before the event was ever written on any connection. See
+/// [`Send::release`]'s example, which awaits one after the event was
+/// already written once.
 pub struct SendReply {
     answer: oneshot::Receiver<Sent>,
 }
@@ -676,6 +687,12 @@ impl Relay {
     /// but calling this for the first time is itself a side effect: it
     /// always starts one HTTP fetch right away, even though it never opens
     /// a WebSocket.
+    ///
+    /// The returned value reads `None` until the first fetch completes,
+    /// then `Some(Ok(document))` once one is fetched successfully, or
+    /// `Some(Err(message))` if the fetch failed — including the case where
+    /// the relay answers but serves no NIP-11 document at all, which counts
+    /// as a failure rather than a document with nothing in it.
     ///
     /// # Examples
     ///

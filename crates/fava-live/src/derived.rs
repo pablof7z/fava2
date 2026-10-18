@@ -57,11 +57,7 @@ impl<T: Send + Sync + 'static> From<&Live<T>> for Input {
 
 impl<T: Send + Sync + 'static> From<Live<T>> for Input {
     /// Wraps `live` as a declared input, consuming it instead of cloning —
-    /// useful when the caller has no other use for its own handle. No real
-    /// call site for this exact conversion exists in the repository today;
-    /// every current caller (such as [`Live::derived`]'s example) holds
-    /// onto its own `Live` and uses the `From<&Live<T>>` conversion above
-    /// instead.
+    /// useful when the caller has no other use for its own handle.
     fn from(live: Live<T>) -> Self {
         Self(Arc::new(live))
     }
