@@ -68,7 +68,7 @@ Seeding a read below):
    output call, no expiry scheduling. A resend of a record `Events` already holds, unchanged, is a
    genuine no-op (see Using it).
 7. Otherwise it schedules the record's own expiry deadline, queues the record and its support
-   facts to the cache (`EventCache::persist`, expected to make that write immediately visible
+   facts to the cache (`EventCache::write`, expected to make that write immediately visible
    without this call waiting on physical storage) and builds one `EventChange { record,
    superseded, removed }`.
 8. The mutation lock is released, then the output sink is called once with that `EventChange`.
@@ -96,7 +96,7 @@ handoff here.
 ## Errors
 
 Neither `update` nor `seed` returns a `Result`: there is no `fava-events`-specific error type.
-A `fava_event_store::EventCache::read`/`read_facts`/`persist` failure is absorbed inside that trait's
+A `fava_event_store::EventCache::read`/`read_facts`/`write` failure is absorbed inside that trait's
 own implementation — a failing read comes back as an empty `CacheRead`/`EventFacts`, a failing
 write is only visible through that cache's own `EventStoreStatus` counters (see
 `fava-event-store`'s README) — so a cache outage shows up here as "nothing known" rather than as

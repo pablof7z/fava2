@@ -127,7 +127,7 @@ impl Events {
                 return;
             }
             self.schedule(std::slice::from_ref(&record));
-            self.inner.cache.persist(CacheWrite {
+            self.inner.cache.write(CacheWrite {
                 records: vec![record.clone()],
                 facts,
                 removed: removed.clone(),
@@ -218,7 +218,7 @@ impl Events {
                 .collect();
             deadlines.retain(|id, _| !removed.contains(id));
             if !removed.is_empty() {
-                self.inner.cache.persist(CacheWrite {
+                self.inner.cache.write(CacheWrite {
                     removed: removed.clone(),
                     ..Default::default()
                 });

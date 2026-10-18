@@ -732,7 +732,7 @@ and exact-ID direction is quoted in [Observations](observations.md).
   admission, selection and snapshot path for every kind. Direct and cached ephemeral
   records participate in queries, counts, same-id merging, relay admission, deletion and expiry.
   Notifications may coalesce; no arrival queue or occurrence handle remains. Events submits useful
-  full records and all retirements to the cache; `EventStore::persist` owns ephemeral write
+  full records and all retirements to the cache; `EventStore::write` owns ephemeral write
   exclusion before enqueueing. Reads and physical adapters are unchanged. This replaces A29/A34's
   occurrence-only behavior and A31's ephemeral exclusion at Events.
 
@@ -928,7 +928,9 @@ Following an independent naming-authority review of the public event-model/event
 `Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
 `EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
 `merge_facts`, with `Names.addresses` as `EventLookup.coordinates`, `Supporting.newest` as
-`EventFacts.latest_versions`, and `Event::signed` as `Event::to_signed_event`.
+`EventFacts.latest_versions`, and `Event::signed` as `Event::to_signed_event`. A subsequent addition
+to that same review renames `EventCache::persist` to `EventCache::write`, with its parameter renamed
+from `write: CacheWrite` to `update: CacheWrite`.
 
 ### Observation boundary
 

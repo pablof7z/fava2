@@ -62,7 +62,7 @@ causes, not just that fact, so the old body can't resurface later.
 ## 4. Ephemeral events: ordinary records, excluded cache writes
 
 Teaches: ephemeral records use direct state and §3's ordinary reduction, queries, counts and
-observation snapshots. The shared `EventStore::persist` runtime excludes their writes before
+observation snapshots. The shared `EventStore::write` runtime excludes their writes before
 enqueueing, preserving all retirements. Reads and physical adapters remain unchanged.
 
 - Example: an id two incoming records describe differently (one intended, one observed) qualifying two

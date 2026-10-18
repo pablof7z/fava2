@@ -124,7 +124,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   1021`); the `LiveFilter` type name in that spec sample is implementation text, not a proven final
   spelling.
 - [current] ephemeral records use ordinary selection and snapshots: Events spec A36;
-  `EventStore::persist` excludes ephemeral writes before enqueueing (Event store spec A35).
+  `EventStore::write` excludes ephemeral writes before enqueueing (Event store spec A35).
 
 ## 5. Publishing
 

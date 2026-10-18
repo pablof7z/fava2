@@ -24,7 +24,7 @@ pub trait StoreBackend {
 pub trait EventCache: Send + Sync {
     fn read(&self, filters: &[Filter]) -> CacheRead;
     fn read_facts(&self, lookup: &EventLookup) -> EventFacts;
-    fn persist(&self, write: CacheWrite);
+    fn write(&self, update: CacheWrite);
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -189,11 +189,11 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         }
         facts
     }
-    fn persist(&self, write: CacheWrite) {
-        let write = Arc::new(write);
+    fn write(&self, update: CacheWrite) {
+        let update = Arc::new(update);
         let mut pending = self.pending.lock().expect("cache pending lock poisoned");
-        pending.push_back(Arc::clone(&write));
-        let _ = self.sender.send(write);
+        pending.push_back(Arc::clone(&update));
+        let _ = self.sender.send(update);
     }
 }
 

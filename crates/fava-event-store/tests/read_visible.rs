@@ -60,7 +60,7 @@ fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
     facts
         .latest_versions
         .insert(coordinate.clone(), Arc::clone(record.event()));
-    store.persist(CacheWrite {
+    store.write(CacheWrite {
         records: vec![record.clone()],
         facts,
         ..Default::default()

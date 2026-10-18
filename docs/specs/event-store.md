@@ -725,11 +725,11 @@ select an eviction algorithm, constructor spelling or additional retention polic
   decision, not a requirement.
 
 - A36. **Runtime-source removal (2026-10-17).** `EventCache: Send + Sync` retains `read` and
-  `persist` as its complete contract. The standalone source trait and EventStore's implementation
+  `write` as its complete contract. The standalone source trait and EventStore's implementation
   of it are removed. `CacheRead`, every `EventLookup`/`EventFacts` field and backend `read`/`read_facts`
   remain unchanged; this removes an attachment mechanism without changing physical cache reads.
 
-- A35. **Ephemeral write eligibility (2026-10-17).** `EventStore::persist` removes signed and
+- A35. **Ephemeral write eligibility (2026-10-17).** `EventStore::write` removes signed and
   unsigned records whose kind `is_ephemeral()` before enqueueing. It preserves the retired-id set
   unchanged, even when no records remain. Reads, adapters, worker ordering and error handling stay
   unchanged. No signature check, read filter, cleanup or migration is added.
@@ -896,7 +896,9 @@ Following an independent naming-authority review of the public event-model/event
 `Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
 `EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
 `merge_facts`, with `Names.addresses` as `EventLookup.coordinates`, `Supporting.newest` as
-`EventFacts.latest_versions`, and `Event::signed` as `Event::to_signed_event`.
+`EventFacts.latest_versions`, and `Event::signed` as `Event::to_signed_event`. A subsequent addition
+to that same review renames `EventCache::persist` to `EventCache::write`, with its parameter renamed
+from `write: CacheWrite` to `update: CacheWrite`.
 
 ## Superseded cache-store design (historical)
 

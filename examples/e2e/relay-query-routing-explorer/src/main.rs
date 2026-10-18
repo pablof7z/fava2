@@ -737,7 +737,7 @@ mod tests {
             BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(7)))]),
         );
 
-        cache.persist(fava_event_store::CacheWrite {
+        cache.write(fava_event_store::CacheWrite {
             records: vec![record],
             ..Default::default()
         });

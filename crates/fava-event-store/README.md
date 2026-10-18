@@ -4,7 +4,7 @@ The required logical event cache and its physical backend contract.
 
 - `EventCache::read(filters) -> CacheRead` supplies matching records and supporting facts.
 - `EventCache::read_facts(lookup) -> EventFacts` resolves named bodies and relationship facts.
-- `EventCache::persist(CacheWrite)` makes accepted input readable without waiting for disk.
+- `EventCache::write(CacheWrite)` makes accepted input readable without waiting for disk.
 - `CacheWrite` carries full records, explicitly supplied `EventFacts`, and deletion/expiry
   removals. Supersession updates a coordinate fact; it does not mandate physical body removal.
 
@@ -52,7 +52,7 @@ let found = cache.read_facts(&EventLookup {
 });
 assert_eq!(found.latest_versions[&coordinate].id, record.id());
 // Events supplies subsequent changes without waiting for the writer.
-cache.persist(CacheWrite {
+cache.write(CacheWrite {
     records: vec![record],
     facts,
     ..Default::default()
