@@ -146,8 +146,9 @@ index.
 `Observations::update` (driven by the `ChangeSink` from `receiver()`) does not reselect every live
 view on every change: it refreshes only views that already hold the incoming record's own id
 (regardless of whether their filters would currently match it), views already holding an id the
-change superseded or removed, and views whose live filters match the change's incoming record. A
-no-op refresh (nothing in the view's records or filters actually changed) does not bump either
+change superseded or removed, views whose live filters match the incoming record, and views
+holding a record the incoming event supersedes or deletes. A no-op refresh (nothing in the view's
+records or filters actually changed) does not bump either
 `Live` value's revision, so an idle watcher is never woken for nothing.
 
 ## Closing an observation
