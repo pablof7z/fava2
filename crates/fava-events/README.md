@@ -18,13 +18,18 @@ assembles the three.
   triggered the change — the caller's own thread for `update`, the background expiry thread for a
   deadline firing. No `Events`-owned lock is held during that call (see below).
 - One expiry deadline per event that carries a NIP-40 `expiration` tag and is currently known to
-  `Events`, held in a `BTreeMap<EventId, Timestamp>` guarded by its own `Mutex` and `Condvar`,
-  separate from the mutation lock `update`/`seed` use. `Events::new` spawns one plain
-  `std::thread` — not a Tokio task — that sleeps on that condvar until the nearest deadline, then
-  removes every due id, queues their removal to the cache, and calls the output sink with
-  `EventChange { removed, .. }`. Because it is a plain thread, constructing and using `Events`
-  needs no Tokio runtime at all; only `fava-observations`, `fava-subscriptions` and
-  `fava-publications` need one, for their own live refresh and delivery work.
+  `Events`, held in a `BTreeMap<EventId, Timestamp>` guarded by its own `Mutex` and `Condvar` —
+  separate from the mutation lock, which only `update` and the expiry worker's own `expire` take.
+  `update` and `seed` each add to this deadline map through `schedule`; `update` does so while
+  still holding the mutation lock, `seed` takes only this expiry lock and never the mutation one
+  (see Seeding a read below). `Events::new` spawns one plain `std::thread` — not a Tokio task —
+  that sleeps on that condvar until the nearest deadline, then removes every due id under the
+  mutation lock, queues their removal to the cache, and calls the output sink with `EventChange {
+  removed, .. }`. Because it is a plain thread, constructing and using `Events` needs no Tokio
+  runtime at all. Of the other three crates, only `fava-observations`' live-filter refresh,
+  `fava-subscriptions`' relay-enabled demand and `fava-publications`' `open_with_delivery` need
+  one — a fixed-filter observation, relay-disabled subscriptions and storage-only
+  `Publications::open` do not.
 - `Events` is `Clone`: cloning copies one `Arc` onto the same shared state, including the same
   background thread. Nothing about `Events` needs to be dropped explicitly. The expiry thread
   keeps running for as long as any clone (or any other strong reference to the private `Inner`,
@@ -37,8 +42,10 @@ assembles the three.
 `update(record)` is how Relay, Publications, or any other producer hands `Events` one full
 `EventRecord`. Everything it does happens under one internal mutation lock, released again
 *before* the output callback runs, so a slow or reentrant callback cannot block another thread's
-`update`/`seed` call, and a callback that calls back into `update` does not deadlock on that lock
-(it would still have to contend for whatever lock the cache itself takes):
+`update` call or the expiry worker's own `expire` run — the only other place that takes this same
+lock — and a callback that calls back into `update` does not deadlock on it (it would still have
+to contend for whatever lock the cache itself takes). `seed` never takes this lock at all (see
+Seeding a read below):
 
 1. It asks the cache for named support (`EventCache::support`) on the record's own id and
    coordinate — and, for a NIP-09 deletion, every id and coordinate the deletion names — to find

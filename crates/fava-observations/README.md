@@ -134,18 +134,21 @@ missed it):
 An `observe`d view remembers its own currently-held records across refreshes. On every refresh
 (an incoming `EventChange`, or a live filter changing) the view re-seeds from the `Seed` closure,
 then appends its *previously held* records to those candidates before selecting again — so a body
-the backend has since evicted, or that a filter no longer directly matches, is not lost as long as
-`select` still has a reason to keep it (an exact-id filter holding it, or it simply has not been
-superseded/deleted/expired). An incoming change's own `record`, `superseded` and `removed` are
-spliced into that refresh directly, without a second cache read: `removed` ids are dropped from the
-candidate set outright, and a removed id is pruned from the shared holder index.
+the backend has since evicted is not lost: appending it as a candidate lets `select` re-admit it
+through whichever filter actually matches it on this pass. `select` still requires a current
+filter match for every record it returns; the one exemption is that an exact-id filter keeps its
+match through supersession, never through deletion or expiry, and never without matching at all.
+An incoming change's own `record`, `superseded` and `removed` are spliced into that same re-seed's
+candidates directly, with no cache read beyond the one re-seed already performed: `removed` ids
+are dropped from the candidate set outright, and a removed id is pruned from the shared holder
+index.
 
 `Observations::update` (driven by the `ChangeSink` from `receiver()`) does not reselect every live
-view on every change: it refreshes only views already holding an id the change
-superseded/removed, plus views whose live filters match the change's incoming record or whose
-currently-held records are superseded or deleted by it. A no-op refresh (nothing in the view's
-records or filters actually changed) does not bump either `Live` value's revision, so an idle
-watcher is never woken for nothing.
+view on every change: it refreshes only views that already hold the incoming record's own id
+(regardless of whether their filters would currently match it), views already holding an id the
+change superseded or removed, and views whose live filters match the change's incoming record. A
+no-op refresh (nothing in the view's records or filters actually changed) does not bump either
+`Live` value's revision, so an idle watcher is never woken for nothing.
 
 ## Closing an observation
 
@@ -189,8 +192,10 @@ receive(EventChange {
 assert_eq!(latest.records().snapshot()[0].id(), second.id());
 assert_eq!(exact.records().snapshot()[0].id(), first.id());
 
-// Dropping the exact-id observation closes it: it stops being considered for
-// future changes and no longer appears in query()'s combined selection path.
+// Dropping the exact-id observation closes it and removes it from the shared
+// registry other incoming changes consult. It has no effect on `query()`, which
+// is a one-shot read of the seed (always empty here) and never consults the
+// registry at all — `query()` returns nothing before and after this drop.
 drop(exact);
 ```
 
