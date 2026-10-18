@@ -64,18 +64,15 @@ interfaces and internal indexes remain agent design decisions.
   exists to adapt one from, a `# Examples` doctest. `Observations::observe`'s doctest is adapted
   from this crate's own README "Using it" example (`crates/fava-observations/README.md:165-194`);
   `Observations::count`'s is adapted from the limit-ignoring assertion in
-  `removal_refills_limit_and_unrelated_input_does_not_reseed`
-  (`crates/fava-observations/src/lib.rs:767-786`); `Observation::close`'s is adapted from
-  `live_filters_refilter_same_view_and_close_ends_signals`
-  (`crates/fava-observations/src/lib.rs:840-860`), which also exercises `Request::live`'s
-  refiltering; `Observations::query`'s is a simplified new scenario inspired by that method's use
-  in `replacement_moves_tag_views_but_preserves_explicit_ids_per_filter`
-  (`crates/fava-observations/src/lib.rs:727-766`) and in
+  `removal_refills_limit_and_unrelated_input_does_not_reseed`; `Observation::close`'s is adapted
+  from `live_filters_refilter_same_view_and_close_ends_signals`, which also exercises
+  `Request::live`'s refiltering; `Observations::query`'s is a simplified new scenario inspired by
+  that method's use in `replacement_moves_tag_views_but_preserves_explicit_ids_per_filter` and in
   `removal_refills_limit_and_unrelated_input_does_not_reseed`, rewritten because both call sites
-  thread a private `Source` test helper a doctest cannot import. `receiver`, `records`, `filters`
-  and `Request::live` have no example of their own; each points to whichever of the four examples
-  above already exercises it — a given mock setup is built once, at its real entry point, not
-  once per getter (see [Subscriptions](subscriptions.md) A34). Every example uses only this
+  thread a private `Source` test helper a doctest cannot import. Every item with no example of its
+  own points to whichever of these four already exercises it — a given mock setup is built once,
+  at its real entry point, not once per getter (see [Subscriptions](subscriptions.md) A34). Every
+  example uses only this
   crate's own public API (`fava_observations::{Observations, Observation, Request, Seed}`) plus
   the test doubles its own signatures take; none adapts anything from `fava`'s assembly
   (`crates/fava/src/lib.rs`), which is confirmed to construct `Observations` and call
