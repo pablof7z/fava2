@@ -100,7 +100,6 @@ source evidence, not successful execution of a future change. Links and line num
 | 21 | [check_quotes.py](provenance/check_quotes.py#L11) and [fix_trims.py](provenance/fix_trims.py#L6) duplicate `norm` and `STAMP`. | One local provenance module for those definitions; verify remaining loader duplication before moving it. | Low / high on these definitions | Existing quote-check workflow and transcript parsing samples |
 | 22 | [TagValue for Tag](../../crates/fava-publications/src/construction.rs#L141) cannot fail, while fourteen call sites propagate `tag_value` errors. | Use nostr's infallible `builder.tag(..)` after checking each argument type; retain fallible `tag_value` for app-provided typed values. Can accompany row 15. | Low / medium until per-call type confirmation | Publications `tests`, `doc`; event-builder tag behavior |
 | 23 | [wire::decode](../../crates/fava-relay/src/wire.rs) repeats one parse pattern six times. | One local `field::<T>(index, what)` helper; preserve parse error text and variant meanings. Low priority. | Low / medium | Relay `tests`, wire codec cases |
-| 24 | [GroupSet](../../examples/e2e/reactive-feed/src/main.rs#L20) and group/saved/wanted conversion helpers mirror `SimpleGroup { id, relay }` as tuples. | Compare `BTreeSet<SimpleGroup>` directly; construct IDs at saved-row boundary. Fold into group-kind slice. | Low / medium | Reactive-feed app scenarios |
 | 25 | [e2e-support/Cargo.toml](../../examples/crates/e2e-support/Cargo.toml) alone in workspace repeats literal dependency pins and edition. | Inherit workspace declarations; remove duplicate dependency/version policy. | Low / medium | `e2e-support` wire/helper and fixture targets |
 
 ### Names that reveal the subject
@@ -142,7 +141,7 @@ by compatibility concerns. These are recommendations, not user-approved vocabula
 | [Lists::routes](../../crates/fava-router-outbox/src/lib.rs#L687), [CAPACITY, changes](../../crates/fava-router-outbox/src/lib.rs#L24) | A relay-list value, list cache bound and revision | `relay_list`, `RELAY_LIST_CAPACITY`, `lists_revision`; delete stale step-number comments |
 | [relay_sources](../../crates/fava/src/lib.rs#L368) | Sources admitted under resolved scope | `admitted_sources`; internal |
 | [Any<C>, line::Command](../../examples/crates/e2e-repl/src/run.rs#L258) | REPL command union; parsed input line | `ReplCommand<C>`, `ParsedLine`; internal |
-| [Follows](../../examples/e2e/replaceable-update/src/main.rs#L88), [Desk](../../examples/e2e/relay-auth/src/main.rs#L92) | Follow edits; pending authentication prompts | `FollowEdits`, `PendingPrompts`; app-private |
+| [Follows](../../examples/e2e/replaceable-update/src/main.rs) | Follow edits | `FollowEdits`; app-private |
 | [FAVA_E2E_FAILURE_URL](../../examples/crates/e2e-support/live/run-supervised.py#L637), [verify_bin](../../examples/crates/e2e-support/live/nip42_relay.py#L450) | Post-handshake closing fixture URL; wire/signing/key binary | `FAVA_E2E_POST_HANDSHAKE_CLOSE_URL` without alias; `wire_bin` |
 | [Auth fixture modes](../../examples/crates/e2e-support/live/run-supervised.py#L572) | Profile-to-mode mapping uses different names for the same outcome | `reject-error`, `reject-restricted`, `audit-no-auth` used consistently in profile/mode/env names; restricted currently uses `auth-refuse`, `accept-refuse`, `RESTRICTED` |
 
@@ -244,5 +243,8 @@ callers and record changed design in its owning spec. Run the affected format/Cl
 
 ## Settled
 
+- ✓ Removed with the obsolete group/auth executables (2026-10-18): reactive-feed's `GroupSet`
+  tuple mirror and relay-auth's `Desk` prompt container. The baseline's proposed direct
+  `BTreeSet<SimpleGroup>` comparison and `PendingPrompts` rename no longer target existing code.
 - ✓ Done: [remove copied publication routing descriptions and duplicate author](naming-audit-publication-route.md).
 - ✓ Done: [consolidate event-samples onto the Fava facade](naming-audit-event-samples-composition.md).

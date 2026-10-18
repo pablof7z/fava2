@@ -556,8 +556,23 @@ numbers in it are the user's example. A performance result is reported with how 
 refactor: compilation and tests are not progress goals while dependent work is being deleted and
 replaced. It does not withdraw eventual user-facing proof.
 
+> "legacy"? what the fuck is legacy; never any backwards compatib ility!
+>
+> and why didnt you fucking finish it you moron?
+
+2026-10-18, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`; exact UTC times unavailable.
+Separate consecutive corrections after the agent claimed completion while broken example/build
+targets remained. The earlier interim permission for a red tree does not make unfinished cleanup
+a completed result.
+
 ## Assumptions
 
+- A23. **Complete the migrated example graph (2026-10-18).** The current example cleanup restores
+  the supported account, replacement, publication-record and query/routing programs to the same
+  Cargo/Bazel graph. Executable shells for absent group/auth implementations are removed; their
+  product requirements remain. The full repository commands below remain the completion checks;
+  a successful Cargo run does not establish that the Bazel gates passed. Report any outstanding
+  infrastructure failure explicitly rather than calling the work verified.
 - A1. Bazel is the only test runner. The gates are three `tools/bazelw` commands in
   `docs/testing.md`: `test //crates/... //examples/...` (unit, integration, end-to-end and doctests,
   `--nocache_test_results --repository_disable_download`), `build --config=fmt-check` and `build
@@ -690,10 +705,10 @@ output root there and shares the disk cache from `.bazelrc` (A17). Those two scr
 Three Bazel commands must pass on one tree: the tests under `//crates/...` and `//examples/...`
 without cached results, `fmt-check`, and clippy with `-D warnings` (A1). Bazel builds the fixture
 binaries its tests need. They run offline with only local fixtures (A3). Bazel applies a timeout to
-each test target and keeps its log (A4). Master does not pass `fmt-check` or clippy today: the
-formatting and lint drift predates this design and is not fixed by it. These are completion checks,
-not interim goals for the current architecture refactor; its dependent code is deleted rather
-than repaired merely to satisfy a transient build or test failure.
+each test target and keeps its log (A4). These are completion checks over the current workspace,
+including every retained example. Temporary red builds between architecture steps do not establish
+completion. A failed gate is reported with the actual cause and remains outstanding until resolved;
+a successful run through a different runner does not replace it.
 
 ### Relay fixtures
 

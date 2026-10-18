@@ -7,6 +7,9 @@ How to read it:
 - Quotes about NMP or fava v1 concern code fava2 does not have. Only the intent carries over. The stamp names the session; NMP-era sessions are in the earlier repositories.
 - **Applies to fava2**: `yes` (the intent holds as stated), `adapt` (the intent holds, the mechanism differs), `no` (not wanted now, or out of scope), each with the reason. `parked` marks what the user told fava2 not to build yet.
 - **On master today**: checked against `master` (commit `40187b4`) by `git grep` over `crates/`, `examples/` and `docs/specs/`. "No crate: searched X, no hit" names the search that came back empty.
+- The example, group and authentication availability notes were reconciled with the 2026-10-18
+  cleanup. Other source snapshots below retain their original scope and date; this is not a new
+  audit of every capability.
 - Rules that cut across every capability come first. Each capability section below is bounded by them.
 
 ## Rules that cut across every capability
@@ -207,7 +210,10 @@ How to read it:
 
 **Applies to fava2:** adapt. One crate per concept and no umbrella crate hold. The encrypted half is parked with signer encryption.
 
-**On master today:** `fava-simple-groups` reads the saved-group list (`saved_by`, kind 10009). Bookmarks and mutes: no crate, searched `bookmark|NIP-51|nip51|MuteList|Kind::Bookmarks` in `crates/` and `examples/`, no hit. Edits that rebase onto a newer list: not on master (`docs/specs/publications.md`: lossless list-edit conflicts out of scope).
+**Current availability (2026-10-18):** the group implementation and its saved-group helper are absent.
+The desired saved-group, bookmark and mute capabilities remain in scope as described above; removing
+the obsolete executable group example does not implement or withdraw them. Edits that rebase onto a
+newer list remain separate from the chosen-record edit demonstrated by `replaceable-update`.
 
 ## Mutes and blocks
 
@@ -379,7 +385,9 @@ How to read it:
 
 **Applies to fava2:** adapt. The composition and the perspective idea hold; the shape is open (his words: "not sure").
 
-**On master today:** no feed crate (`ls crates/`: none). `fava-subscriptions` gives the matching records then every change; `examples/e2e/reactive-feed` uses `fava_follows::follows` as the authors input.
+**Current availability (2026-10-18):** no dedicated feed crate. Observations supplies filtered live
+records; the query/routing explorer demonstrates live author and follow inputs. The obsolete
+group-dependent `reactive-feed` executable is removed; the desired composed feed remains unimplemented.
 
 ## Articles and content rendering
 
@@ -534,7 +542,10 @@ How to read it:
 
 **Applies to fava2:** yes. NIP-29 support is wanted for its own sake.
 
-**On master today:** `fava-simple-groups`: group values and references, live saved-group lists and state, management builders, and `apply`, which adds a group's `h` tag to a builder. A group is one id at one host relay, so several relays for one group is not met. E2E app: `examples/e2e/simple-groups`.
+**Current availability (2026-10-18):** the NIP-29 implementation is absent. Its obsolete
+`simple-groups` executable is removed instead of being kept as a broken shell. Group creation,
+state, saved groups and several relays per group remain required capabilities; this cleanup does
+not deliver them.
 
 ## Zaps and NWC
 
@@ -905,7 +916,9 @@ How to read it:
 
 **Applies to fava2:** yes.
 
-**On master today:** `fava-relay` owns AUTH with an app policy and signer; `fava` wires it (`with_transport_and_authentication`); one relay per (URL, account) makes "authenticated as whom" part of the connection. Spec: `docs/specs/authentication.md`. Example: `examples/e2e/relay-auth`.
+**Current availability (2026-10-18):** the challenge/policy authentication implementation is absent.
+The obsolete `relay-auth` executable is removed; the intended connection-owned AUTH behavior remains
+in `docs/specs/authentication.md`. Current account and publishing examples do not claim AUTH coverage.
 
 ## Signing
 
@@ -1171,7 +1184,9 @@ How to read it:
 
 **Applies to fava2:** yes. It is the base of the product.
 
-**On master today:** `fava-live`: `Live<T>` (`snapshot()`, `changes()` wakes, read again) and derived values; `fava-subscriptions`: query, count, watch, subscribe over one event level. `examples/e2e/reactive-feed` and `docs/specs/live-values.md`.
+**Current availability (2026-10-18):** `fava-live` provides changing values; Observations owns final
+event selection, and Subscriptions owns relay demand. The query/routing explorer demonstrates live
+author and follow inputs. The removed group-dependent feed is not proof of the desired full chain.
 
 ## Platform bindings
 
@@ -1318,7 +1333,10 @@ How to read it:
 
 **Applies to fava2:** yes.
 
-**On master today:** `examples/crates/e2e-repl` (engine), `examples/crates/e2e-support` (live relay fixtures), and `examples/e2e/` apps: `account`, `publication-progress`, `reactive-feed`, `relay-auth`, `relay-query-routing-explorer`, `replaceable-update`, `simple-groups`. Gates and checks: `docs/specs/verification.md`.
+**Current availability (2026-10-18):** `examples/crates/e2e-repl` is the shared engine and
+`e2e-support` owns relay fixtures. The runnable apps are `account`, `publication-progress`,
+`relay-query-routing-explorer` and `replaceable-update`. Group-dependent feed, NIP-29 and AUTH
+coverage remain unimplemented; their obsolete executables are removed. Gates: `docs/specs/verification.md`.
 
 ## Tooling and developer experience
 
@@ -1437,7 +1455,9 @@ How to read it:
 
 **Applies to fava2:** yes for kind neutrality and app-defined kinds; drafts, wiki and NIP-66 are not requested in fava2.
 
-**On master today:** the store, events and subscriptions are kind-agnostic; only `fava-follows` (NIP-02) and `fava-simple-groups` (NIP-29) are protocol crates. Drafts, wiki, NIP-66: no crate, searched `wiki|draft|NIP-37|NIP-66` in `crates/`, one test string in `fava-publications`. NIP-11 documents: `fava-relay`.
+**Current availability (2026-10-18):** the generic event owners are kind-agnostic; `fava-follows`
+provides NIP-02. The NIP-29 implementation is absent. Drafts, wiki and NIP-66 remain outside this
+cleanup. NIP-11 documents belong to `fava-relay`.
 
 ## Summary
 
@@ -1445,21 +1465,21 @@ How to read it:
 |---|---|---|---|
 | Profiles | yes | no crate | best-effort name and avatar, demand from the presentation layer, no spinner |
 | Social graph | yes / adapt | `fava-follows`; web of trust: none | web of trust wanted as a client-side filter, not requested in fava2 |
-| Lists | adapt | saved groups in `fava-simple-groups`; bookmarks: none | one crate per list concept, no NIP-51 crate; encrypted items parked |
+| Lists | adapt | saved-group implementation absent; bookmarks: none | one crate per list concept, no NIP-51 crate; encrypted items parked |
 | Mutes and blocks | adapt | none | mute list and blocked relays; blocked relays never connected |
 | Reactions | yes | none | builder and reactive count over any filter |
 | Threads and replies | yes | `fava-publications` `reply` and `repost` builders; reading: live query | NIP-10 or NIP-22 chosen from the target |
-| Feeds | adapt | none; `fava-subscriptions` and `examples/e2e/reactive-feed` | one perspective-based API, shape open |
+| Feeds | adapt | generic live observations; query/routing explorer | full composed feed remains unimplemented |
 | Articles and content rendering | adapt | none | typed builder idea; rendering out of scope |
 | Direct messages | parked | none | own routing crate; "no marmot" (2026-07-11) |
-| Groups (NIP-29) | yes | `fava-simple-groups` | one group is one relay on master; several relays per group not met |
+| Groups (NIP-29) | yes | implementation absent | group requirements retained; no runnable group example |
 | Zaps and NWC | parked | none | app says "zap"; not until v2 |
 | Cashu and nutzaps | parked | none | app says "pay X"; not until v2 |
 | Media and Blossom | adapt, later | none | Blossom only, never NIP-96; deleted 2026-08-19 in fava v1 |
 | Search | no | store text match only | NIP-50 removed 2026-09-15 |
 | Notifications | no request | none | live `#p` queries cover the nearest ask |
 | Relay management and outbox | yes | `fava-routing`, four routers, `fava-relay`, `fava-relay-pools` | localhost and private-range policy absent |
-| Authentication | yes | `fava-relay` AUTH policy, `fava` wiring | connection state drives waiting |
+| Authentication | yes | challenge/policy implementation absent | connection-owned behavior still required |
 | Signing | yes; NIP-46 and encryption parked | `fava-signer-local` | parked on 2026-09-24 |
 | Accounts | yes | `fava-accounts` | create-account that publishes kind 0 and 10002: not met |
 | Offline-first and sync | yes; negentropy parked | `fava-publications`, JSON file store; negentropy: none | negentropy never automatic |

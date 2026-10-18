@@ -2041,6 +2041,13 @@ as directions on how agents work with the user.
 
 ### Checking before claiming
 
+- After the event-flow implementation was reported complete while example/build cleanup remained,
+  the user challenged the claim: "and why didnt you fucking finish it you moron?" They also
+  rejected calling the broken examples legacy: "\"legacy\"? what the fuck is legacy; never any
+  backwards compatib ility!" (2026-10-18, Codex session
+  `01a14395-48ee-7860-adb6-e985684bd03c`; exact UTC time unavailable). These corrections concern
+  finishing the authorized work and preserving the no-compatibility rule; they do not select an
+  example migration or removal mechanism.
 - Check what documentation claims instead of trusting it (2026-07-14); read the code, not only
   issues that may be stale (2026-08-12, 2026-08-15).
 - Claims about repository state are true: a file "removed" was still on the branch that was never
