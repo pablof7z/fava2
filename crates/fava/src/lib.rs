@@ -221,7 +221,11 @@ struct SubscriptionOwner {
     demand: fava_subscriptions::Subscription,
 }
 
-type ProgressSample = (Live<ReqProgress>, Level<ReqProgress>);
+type SubscriptionSample = (
+    Level<Arc<[EventRecord]>>,
+    Arc<[Demand]>,
+    Vec<(Live<ReqProgress>, Level<ReqProgress>)>,
+);
 
 /// A live event observation and the relay demand that supplies it.
 pub struct Subscription {
@@ -242,13 +246,7 @@ impl Subscription {
             .retain_registration(Arc::clone(&self.owner))
     }
     /// Samples observation results and relay progress from their independent owners.
-    pub fn current(
-        &self,
-    ) -> (
-        Level<Arc<[EventRecord]>>,
-        Arc<[Demand]>,
-        Vec<ProgressSample>,
-    ) {
+    pub fn current(&self) -> SubscriptionSample {
         let records = self.owner.observation.records().level();
         let demands = (*self.owner.demand.demands().snapshot()).clone();
         let progress = demands
