@@ -4,12 +4,10 @@ Durable publication intents: an app hands `Publications` one event and a resolve
 retains everything about delivering that one event — its targets, each relay's answer, whether
 routing is finished, and whether the app stopped it — across restarts. Encoding, files and
 retention belong to an app-supplied `PublicationStore`; `Publications` only tells it what changed
-and loads what it returns. The publication owner an app actually gets — what `fava` assembles —
-always has signing, routing and relay delivery wired in, through `Publications::open_with_delivery`.
-`Publications::open` is the lower-level constructor underneath that: the same durable save/sink/
-store seam, without the delivery assembly, for a caller that wants to drive signing, routing and
-sending itself, or that only needs the durable ledger. It isn't a second, equally-finished way to
-run publications — delivery is what the product's actual publication owner has.
+and loads what it returns. `Publications::open_with_delivery` constructs that same durable ledger
+with signing, routing and relay delivery wired in. `Publications::open` constructs it without that
+delivery assembly: the same durable save/sink/store seam, for a caller that drives signing, routing
+and sending itself, or that only needs the durable ledger.
 
 ## State
 
@@ -20,14 +18,12 @@ run publications — delivery is what the product's actual publication owner has
   creation and after every later durable change, is pushed through it, synchronously, on whichever
   thread made that change — the caller's own thread for `publish`/`answer`/`stop`, or a background
   delivery task's thread for signing/routing/send progress. No lock is held during the push itself
-  (see the store contract below for what *is* locked just before it, during `save`). `fava`'s own
-  assembly wires this directly into synchronous `fava-events::Events::update` (see that crate's
-  README). It's the only thing `Publications` itself offers toward reacting to one publication's
-  progress today — there's no retained per-publication live/observation handle, and reading
-  `publication(id)` again is a snapshot, not a finished design for watching progress.
+  (see the store contract below for what *is* locked just before it, during `save`). This push is
+  the one way `Publications` itself surfaces a publication's progress: `publication(id)` is a plain
+  snapshot read, not a subscription.
 - An optional delivery assembly (`Accounts`, `Routing`, and a `Fn(RelayUrl, Option<PublicKey>) ->
-  Relay` factory), set once at construction. Present or absent for the whole lifetime of one
-  `Publications` value — there's no way to attach or detach it later.
+  Relay` factory), set once at construction and fixed, present or absent, for the whole lifetime of
+  that `Publications` value.
 - Needing a Tokio runtime tracks whether `resume` actually reaches `tokio::spawn`, not whether
   `resume` is called. `open_with_delivery` calls `resume` once per record its `load` actually
   returns (an empty store calls it zero times), and `publish` always calls it once more, whether or
@@ -142,12 +138,7 @@ still does). An `Accepted` answer sets that relay's observed timestamp (`Refused
 i.e. still only "intended"). Nothing in `PublicationRecord` aggregates these into one pass/fail
 outcome for the whole publication — a `Refused` from one relay doesn't stop delivery to the others,
 and doesn't set any flag; a caller wanting "is this publication done" reads `targets`, `answers` and
-`unanswered_relays()` itself. Two things the product's own spec states as settled requirements
-aren't implemented against today's `PublicationRecord`/`Publications` at all: watching one
-publication's destinations and answers change without re-reading `publication(id)` yourself
-(`docs/specs/publications.md` A15), and an app-defined "done" condition over them instead of a
-caller deriving one itself (A13a). Neither has a settled interface yet — this isn't a case of an
-existing method or field being incomplete, the capability itself doesn't exist here.
+`unanswered_relays()` itself.
 
 With `open_with_delivery`, every destination without a settled answer is held with
 `relay.send(event)` (`fava-relay`'s own contract: it keeps the relay connected, resends after a
@@ -189,27 +180,18 @@ A missing or currently-unavailable signer for `author`, an unknown account, or n
 at all are **not** errors on this path: `fava-accounts`'s scheduler simply leaves the request
 waiting and re-checks it on every later account-state change, for as long as it's retained.
 `SignError::NoCurrentAccount`/`UnknownAccount`/`SignerUnavailable` come from `Accounts::sign`, the
-separate, immediate, non-waiting method reachable as `Scoped::sign` (via `fava`'s `Fava::scoped`/
-`Fava::default`) for interactive signing — `wait_and_sign` never produces them. A required, single
-async, scope-respecting signing operation is meant to replace that immediate `Scoped::sign` door for
-an app: the product's own settled direction is one way to sign, not two ("one way of signing,"
-"signing to go through one door," 2026-08-19; architected around signing being able to "take actual
-real time," 2026-08-12) — but the exact mechanism and interface for it aren't settled yet. That's a
-separate question from whichever async interface the `Signer` trait itself might get, which the
-spec parks on its own (`docs/specs/accounts.md` A5); this crate has no part in either.
+separate, immediate, non-waiting method for interactive signing (see `fava-accounts`'s README) —
+`wait_and_sign` never produces them.
 
 Either of the last two outcomes above ends the per-publication delivery task the same way: nothing
 is written to `PublicationRecord` about why, no `PublishError`-like type is produced, and the draft
 stays unsigned. This is a runtime delivery failure, separate from durable intent and from relay
 answers: no relay is contacted for it, no `RelayAnswer::Refused` is recorded, and nothing marks the
-publication done or failed. The product requires a runtime signing failure like this to be visible
-to the app somehow (`docs/specs/publications.md` A7); today's `PublicationRecord` carries nothing
-about it, and the interface that would make it visible is unsettled, not just missing. There is no
-public method to retry it; `resume`, the only thing that
-starts a delivery task for an already-admitted publication, is private. `stop(id)` cancels a
-publication's delivery task outright, including a signing wait still in progress, without erasing
-its durable intent; `answer(id, ...)` keeps working on it regardless — delivery state and the
-durable record are different things.
+publication done or failed. `resume` — the only thing that starts a delivery task for an
+already-admitted publication — is private, so nothing outside this crate restarts it directly.
+`stop(id)` cancels a publication's delivery task outright, including a signing wait still in
+progress, without erasing its durable intent; `answer(id, ...)` keeps working on it regardless —
+delivery state and the durable record are different things.
 
 ## Routing
 
@@ -468,8 +450,8 @@ assert!(matches!(
 Standing up a real network relay isn't needed to exercise this honestly: the `Transport` below is a
 minimal, fully functional one over in-process channels instead of a socket — the same shape
 `fava-relay`'s own tests use to prove this exact path — and the factory pools one `Relay` per
-`(RelayUrl, Option<PublicKey>)` pair it's asked for, exactly like `fava`'s own real assembly does,
-rather than returning one fixed relay for every input.
+`(RelayUrl, Option<PublicKey>)` pair it's asked for, rather than returning one fixed relay for every
+input.
 
 ```rust
 use std::collections::{BTreeMap, BTreeSet};

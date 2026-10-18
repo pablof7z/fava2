@@ -1,18 +1,17 @@
 # fava-events
 
-Shared event facts and synchronous producer input. `fava-events` is the one place that decides,
-for the whole process, which body is current for a coordinate, what a NIP-09 deletion removes and
-when a NIP-40 expiration takes a record out of every view. Relay and Publications feed it full
-records through the same injected callback; neither is a privileged source, and neither becomes an
-`fava-events` dependency. `fava-observations` owns views, final matching, admission, ordering,
-limits and delivery. `fava-subscriptions` uses routing and manages per-relay demand. `fava`
-assembles the three.
+Shared event facts and synchronous producer input. `Events` is the one place that decides, for the
+whole process, which body is current for a coordinate, what a NIP-09 deletion removes, and when a
+NIP-40 expiration removes a record. Any caller can hand `update` a full record through the same
+injected callback path, and `fava-events` treats every one of them alike: none is a privileged
+source, and none becomes a dependency of `fava-events` itself. Expiry reports a removal the same
+way `update` reports one — as an `EventChange` fact passed to the output callback — rather than by
+editing any view: `fava-events` holds no view of its own.
 
 ## State and lifetime
 
-- One required cache, `Arc<dyn fava_event_store::EventCache>`, fixed at construction. There is no
-  optional or toggleable cache and no way to change it later: `Events::new(cache, output)` takes
-  it directly, not `Option<_>`.
+- One cache, `Arc<dyn fava_event_store::EventCache>`, supplied once at construction and used for
+  the value's whole lifetime: `Events::new(cache, output)` takes it directly.
 - One `fava_event_model::EventChangeCallback` (`Arc<dyn Fn(EventChange) + Send + Sync>`), also fixed at
   construction. `update` and the expiry worker both call it synchronously, on whichever thread
   triggered the change — the caller's own thread for `update`, the background expiry thread for a
@@ -26,10 +25,7 @@ assembles the three.
   that sleeps on that condvar until the nearest deadline, then removes every due id under the
   mutation lock, queues their removal to the cache, and calls the output sink with `EventChange {
   removed, .. }`. Because it is a plain thread, constructing and using `Events` needs no Tokio
-  runtime at all. Of the other three crates, only `fava-observations`' live-filter refresh,
-  `fava-subscriptions`' relay-enabled demand and `fava-publications`' `open_with_delivery` need
-  one — a fixed-filter observation, relay-disabled subscriptions and storage-only
-  `Publications::open` do not.
+  runtime at all.
 - `Events` is `Clone`: cloning copies one `Arc` onto the same shared state, including the same
   background thread. Nothing about `Events` needs to be dropped explicitly. The expiry thread
   keeps running for as long as any clone (or any other strong reference to the private `Inner`,
@@ -39,8 +35,8 @@ assembles the three.
 
 ## Admitting a record (`update`)
 
-`update(record)` is how Relay, Publications, or any other producer hands `Events` one full
-`EventRecord`. Everything it does happens under one internal mutation lock, released again
+`update(record)` is how any producer hands `Events` one full `EventRecord`. Everything it does
+happens under one internal mutation lock, released again
 *before* the output callback runs, so a slow or reentrant callback cannot block another thread's
 `update` call or the expiry worker's own `expire` run — the only other place that takes this same
 lock — and a callback that calls back into `update` does not deadlock on it (it would still have
@@ -74,33 +70,31 @@ Seeding a read below):
 8. The mutation lock is released, then the output sink is called once with that `EventChange`.
 
 `update` performs no signature or id validation: `fava-events` makes no trust judgment on an
-admitted record. The producer that brought the record into the process (a relay receiver, a local
-publication) owns whatever checks it needs before calling `update`.
+admitted record. Whatever produced the record owns whatever checks it needs before calling
+`update`.
 
 ## Seeding a read (`seed`)
 
-`seed(filters, pending)` is how `fava-observations` (through the assembly-provided `Seed`
-closure) gets a starting read for a new or refiltering observation. It takes the cache's own
-matching read (`EventCache::read(filters)`) and a caller-borrowed closure over not-yet-visible
-unfinished publications (typically `Publications::pending`), merges their supporting facts
-(deletions, coordinate winners) into one `EventFacts`, appends the pending records to the cache's
-own, schedules expiry for every returned record that carries an `expiration` tag, and returns the
-combined `fava_event_store::CacheRead`. `fava-observations` does the actual filter matching,
-admission and limiting over what `seed` returns; `Events` holds no second filter matcher, no
-body-query store and no view registration of its own. `seed` takes no mutation lock: it can run
-concurrently with `update` and with other `seed` calls, at the cost of a possible race between a
-concurrent write and a read that is already in flight — `fava-observations`' own live refresh on
-the next `EventChange` is what keeps a long-lived view eventually consistent, not an atomic
-handoff here.
+`seed(filters, pending)` gives a caller a starting read for a new or refiltering observation. It
+takes the cache's own matching read (`EventCache::read(filters)`) and a caller-borrowed closure
+over not-yet-visible unfinished publications, merges their supporting facts (deletions, coordinate
+winners) into one `EventFacts`, appends the pending records to the cache's own, schedules expiry
+for every returned record that carries an `expiration` tag, and returns the combined
+`fava_event_store::CacheRead`. The records it returns are unmatched, unadmitted, unlimited
+candidates: the caller does its own filter matching, admission and limiting over them. `seed`
+takes no mutation lock: it runs concurrently with `update` and with other `seed` calls, at the
+cost of a possible race between a concurrent write and a read already in flight; a caller that
+keeps a long-lived view resolves that race on its own next refresh, not through an atomic handoff
+here.
 
 ## Errors
 
-Neither `update` nor `seed` returns a `Result`: there is no `fava-events`-specific error type.
 A `fava_event_store::EventCache::read`/`read_facts`/`write` failure is absorbed inside that trait's
 own implementation — a failing read comes back as an empty `CacheRead`/`EventFacts`, a failing
 write is only visible through that cache's own `EventStoreStatus` counters (see
-`fava-event-store`'s README) — so a cache outage shows up here as "nothing known" rather than as
-an error `Events` surfaces.
+`fava-event-store`'s README) — so a cache outage shows up here as "nothing known". `update` and
+`seed` both report their results this way, through the returned/merged data itself: neither
+returns a `Result`, and `fava-events` defines no error type of its own.
 
 ## API
 

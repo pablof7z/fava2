@@ -1,10 +1,11 @@
 # fava-observations
 
 Owns event reads: filters, final selection, limits, live results and the records each observation
-holds. [Events](../fava-events/README.md) supplies seeds and change notifications; this crate
-never reads physical storage or a relay itself. It does not route anything or retain relay REQs —
-[Subscriptions](../fava-subscriptions/README.md) does that, driven by the same live filters an
-observation exposes.
+holds. A `Seed` closure supplies candidate records for `observe`, `query` and `count` to select
+over; `Observations` does its own matching, admission, ordering and limiting against whatever that
+closure returns, and reads neither physical storage nor a relay itself. Its own live filters are
+the one surface another crate can drive relay demand from — `fava-observations` itself owns no
+routing and retains no relay REQ.
 
 ## State and ownership
 
@@ -24,10 +25,10 @@ observation exposes.
 
 ## Seeding and the `Seed` closure
 
-`Seed` is `Arc<dyn Fn(&[Filter]) -> fava_event_store::CacheRead + Send + Sync>` — the assembly's
-combined Events/cache/pending-publications read (in practice a closure over
-`Events::seed(filters, &Publications::pending)`, see those crates' READMEs). Every call into this
-crate that needs candidates — `observe`, `query`, `count`, and a view's own refilter/refresh —
+`Seed` is `Arc<dyn Fn(&[Filter]) -> fava_event_store::CacheRead + Send + Sync>`: a caller-supplied
+closure that turns a filter set into a `fava_event_store::CacheRead` of candidate records and their
+supporting facts. Every call into this crate that needs candidates — `observe`, `query`, `count`,
+and a view's own refilter/refresh —
 takes filter `limit`s out before calling `Seed` and reapplies them only after combining every
 candidate source, so a limited filter is never short-changed by a seed source that could not see
 records another source already supplied.
@@ -62,7 +63,7 @@ pub type Seed = Arc<dyn Fn(&[nostr::Filter]) -> fava_event_store::CacheRead + Se
 
 impl Observations { // Clone, Default
     fn new() -> Self
-    /// A weak-referencing EventChangeCallback: Events does not keep this registry alive.
+    /// A weak-referencing EventChangeCallback: holding it alone does not keep this registry alive.
     fn receiver(&self) -> fava_event_model::EventChangeCallback
     fn observe(
         &self,
@@ -93,10 +94,10 @@ impl Observation {
 impl Drop for Observation // calls close()
 ```
 
-`receiver()` returns the `EventChangeCallback` the host wires straight into `Events::new`. It closes over a
-weak reference to the shared registry: if every `Observations` clone has been dropped, a change
-arriving afterward silently does nothing instead of erroring or panicking — there is nothing left
-to update.
+`receiver()` returns a `fava_event_model::EventChangeCallback`: a plain function any producer of
+`EventChange`s can call directly to drive this registry's views. It closes over a weak reference to
+the shared registry: if every `Observations` clone has been dropped, a change arriving afterward
+silently does nothing instead of erroring or panicking — there is nothing left to update.
 
 `query` and `count` are one-shot: they read a seed, select, and return, retaining nothing and
 registering no view. `count` strips every filter's `limit` before selecting (so a `limit`-bounded
@@ -157,8 +158,8 @@ records or filters actually changed) does not bump either
 task if one was spawned, closes the `records` and `filters` `Live` values (so an outstanding
 `changes()` waiter on either ends rather than hanging), and removes the view from the shared
 registry — both its own entry and every holder-index entry naming it — so a later change never
-considers it again. There is no way to reopen a closed `Observation`; a caller needing the same
-filters again calls `observe` once more.
+considers it again. A closed `Observation` stays closed; a caller needing the same filters again
+calls `observe` once more.
 
 ## Using it
 
@@ -200,8 +201,7 @@ assert_eq!(exact.records().snapshot()[0].id(), first.id());
 drop(exact);
 ```
 
-The host supplies `Seed` from Events and forwards its `EventChange`s through `receiver()`;
-the empty seed above makes this example independent of a storage implementation.
+The empty seed above makes this example independent of a storage implementation.
 
 `admitted_relays` restricts which relay facts count, independently of ordinary filter matching:
 

@@ -1,10 +1,9 @@
 # fava-subscriptions
 
-Owns routing and relay demand for an observation's live filters. It watches filters and route
-changes, acquires the required relay REQs, replaces them when necessary, and releases them when
-the last demand handle drops. Event matching, final selection and result membership belong to
-[fava-observations](../fava-observations/README.md); this crate never reads an event body or
-decides what a filter matched — it only decides which relay should be asked for it and with what.
+Owns routing and relay demand for a live filter set. It watches filters and route changes, acquires
+the required relay REQs, replaces them when necessary, and releases them when the last demand
+handle drops. It decides which relay should be asked for a filter and with what; it reads no event
+body and makes no decision about what a filter matched.
 
 ## State and ownership
 
@@ -52,12 +51,11 @@ impl Subscriptions { // Clone
 }
 ```
 
-`filters` is a `fava_live::Live<Vec<Filter>>` — the same filters an `fava-observations`
-`Observation` exposes — and `scope` is a fixed `fava_scope::ResolvedScope`, not itself live: a
-scope change means calling `subscribe` again. `subscribe` never returns an error or a `Result`;
-nothing about relay demand can fail this crate's own API — a relay-level failure only ever shows
-up inside one `Demand`'s own `progress` (as `ReqState::Closed(message)`), which is `fava-relay`'s
-concern, not a `Subscriptions`-level error.
+`filters` is a `fava_live::Live<Vec<Filter>>` the caller owns and can change later, and `scope` is a
+fixed `fava_scope::ResolvedScope`, not itself live: a scope change means calling `subscribe` again.
+`subscribe` itself never returns an error or a `Result`; a relay-level failure always surfaces
+inside one `Demand`'s own `progress`, as `ReqState::Closed(message)` (see `fava-relay`'s README for
+`ReqState`) — `Subscriptions` reports no error of its own.
 
 On the calling thread, `subscribe`:
 

@@ -1698,6 +1698,37 @@ not having it, with prose that was narrated and noisy rather than a normal techn
 same style failure as the first `fava-events` README (A10). Also objects to a direct question
 being routed through a subagent instead of answered directly.
 
+> I've only read the first paragraph of the first readme and I already seek responsibilities that
+> are not owned by fava-events being mentioned in fava-events.
+>
+> "takes a record out of every view." => fava-events doesn't have views! or at least it shouldn't!
+> it just says "this event is expired" or shit like that; the views are something that someone else
+> compputes!
+>
+> "Relay and Publications feed it full records through the same injected callback" => fava-events
+> shouldn't care if its fava-events or publications or whatever the fuck, *something* sends it
+> something via the callback; that's it. You even said "neither is a privileged source, and
+> neither becomes an  fava-events  dependency." except that you are even mentioning it on the
+> fucking eadme?!??!?!?!??!
+>
+> I have literally not read beyond this single paragraph, but I would be shocked if this is not
+> something that has been repeated all over the place....
+
+Current conversation; exact message time and session are not established. Rejects the just-landed
+four-crate README rollout for attributing another crate's owned responsibilities to the crate being
+documented and for naming the actual producers/consumers that wire a crate up, after reading only
+the first paragraph of one README (A11).
+
+> "There is no
+>   optional or toggleable cache and no way to change it later:"
+>
+> FUCKING STOP SAYING WHAT THERE IS NOT AND WHAT IS FUCKING NOT! Why on fucking earth would you
+> write that it's not optional and that there's no way to change it later???!?!?! ffs sake!!!!
+> FUCK!!
+
+Current conversation; exact message time and session are not established. Rejects stating a
+settled design as an absence instead of its positive contract (A11).
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
@@ -1768,6 +1799,17 @@ confirms them.
   headings and structure are the agent's own, not a restatement of the request's wording or order;
   what the crate does not do is a short bullet list, not narrated exceptions; and its public API is
   a structured reference (types and signatures), not prose.
+- A11. After the four-crate rollout (`fava-events`, `fava-observations`, `fava-publications`,
+  `fava-subscriptions`) landed, the user rejected it on reading only the first paragraph of one
+  README, for two faults expected to repeat throughout: attributing another crate's owned state or
+  behavior to the crate being documented (e.g. crediting `fava-events` with removing a record from
+  a "view" it does not own), and naming the actual producers/consumers that wire a crate up (e.g.
+  "Relay and Publications feed it... through the same injected callback") instead of describing the
+  crate's own contract in crate-agnostic terms. Separately, the user rejected stating a settled
+  design as what it lacks or cannot become ("There is no optional or toggleable cache and no way to
+  change it later") instead of stating positively what it does ("`Events::new` takes a cache and a
+  change callback"). Both apply throughout a README, not only its introduction. A real public
+  dependency type is still legitimate to name.
 
 ## Design
 

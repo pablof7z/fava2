@@ -2407,3 +2407,46 @@ as directions on how agents work with the user.
   with its own code path") as a stated non-feature instead of simply not having it, and its prose
   was narrated and noisy rather than a normal technical document — the same style failure as the
   first `fava-events` README's rejection.
+
+- The user rejected the just-delivered `fava-events`, `fava-observations`, `fava-publications` and
+  `fava-subscriptions` READMEs for attributing other crates' responsibilities to `fava-events` and
+  naming the actual producers/consumers that wire it up, after reading only the first paragraph of
+  one README:
+
+  > I've only read the first paragraph of the first readme and I already seek responsibilities that
+  > are not owned by fava-events being mentioned in fava-events.
+  >
+  > "takes a record out of every view." => fava-events doesn't have views! or at least it
+  > shouldn't! it just says "this event is expired" or shit like that; the views are something that
+  > someone else compputes!
+  >
+  > "Relay and Publications feed it full records through the same injected callback" =>
+  > fava-events shouldn't care if its fava-events or publications or whatever the fuck, *something*
+  > sends it something via the callback; that's it. You even said "neither is a privileged source,
+  >   and neither becomes an  fava-events  dependency." except that you are even mentioning it on
+  > the fucking eadme?!??!?!?!??!
+  >
+  > I have literally not read beyond this single paragraph, but I would be shocked if this is not
+  > something that has been repeated all over the place....
+
+  Current conversation; exact message time and session are not established. A crate README
+  describes that crate's own contract, not what another crate does with the facts it emits
+  (expiry emits an event fact; it does not remove a record from a view that a different crate
+  owns), and names no actual producer/consumer by crate name to narrate cross-crate wiring — a
+  real public dependency type is still legitimate to name.
+
+- Continuing the same review, the user separately rejected describing a crate's settled design as
+  an absence — what a feature is not, or cannot be changed to — rather than stating the contract
+  positively:
+
+  > "There is no
+  >   optional or toggleable cache and no way to change it later:"
+  >
+  > FUCKING STOP SAYING WHAT THERE IS NOT AND WHAT IS FUCKING NOT! Why on fucking earth would you
+  > write that it's not optional and that there's no way to change it later???!?!?! ffs sake!!!!
+  > FUCK!!
+
+  Current conversation; exact message time and session are not established. State what a
+  constructor or method does and takes, e.g. "`Events::new` takes a cache and a change callback",
+  never what it lacks or cannot later become; this applies throughout a README, not only its
+  introduction.
