@@ -704,11 +704,14 @@ impl Changes {
     }
 
     /// Reports whether no further wake can come, following the same
-    /// all-inputs rule as [`Live::is_closed`] for a cursor taken from a
-    /// derived view. No real call site in the repository reads this
-    /// directly off a `Changes` (call sites read it off the originating
-    /// [`Live`] or [`Value`] instead); see [`Live::is_closed`]'s callers,
-    /// such as [`Value::close`]'s example, for the equivalent check.
+    /// all-inputs rule as [`Live::is_closed`]: a `Watch` cursor is closed
+    /// once its producer has closed; `Any` is closed once every cursor in
+    /// it is; `Collected` is closed once its outer cursor and every current
+    /// inner cursor are. A wake already in flight when the producer closed
+    /// is still delivered once a later `changed()` is awaited, so
+    /// `is_closed()` can still read `false` right up until that pending
+    /// wake is consumed — it does not guarantee that `changed()` returns
+    /// [`Closed`] immediately.
     pub fn is_closed(&self) -> bool {
         match &self.kind {
             ChangesKind::Watch(receiver) => receiver.has_changed().is_err(),
