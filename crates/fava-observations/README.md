@@ -7,29 +7,22 @@ closure returns.
 
 ## State and ownership
 
-- `Observations` is a cheap `Clone` handle onto one shared, privately held registry: every
-  still-live view, pruned of dead entries on every incoming change, and a reverse index from event
-  id to every view currently holding that record, used so an incoming change only has to reselect
-  views it can actually affect rather than every live view. `Observations::new()` (and the
-  equivalent `Default`) creates a fresh, independent, empty registry — cloning an existing
-  `Observations` is what shares one set of views; constructing a new one never does.
-- Each `observe` call allocates one view the shared registry references only weakly; the registry
-  does not keep it alive on its own. The returned `Observation` is the one strong owner. Dropping
-  it, or calling its `close()` explicitly (see Closing an observation below), ends that view —
-  both run the same closing logic, exactly once.
-- A view tracks its own live `filters` and `records`, a lock serializing its own refresh calls (an
-  incoming change and a live-filter change racing on the same view do not interleave), and, only
-  for a live-filter request, the background task driving its refilter loop.
+- `Observations` is a cheap `Clone` handle onto a shared registry of views. `Observations::new()`
+  (and the equivalent `Default`) creates independent state; cloning an existing `Observations` is
+  what shares one registry.
+- `observe` returns the `Observation` that owns its view: dropping it, or calling its `close()`
+  explicitly (see Closing an observation below), ends that view.
+- Each view tracks its own live `filters` and `records`; its refresh runs serially, so an incoming
+  change and a live-filter change never interleave. A live-filter view also holds the background
+  task driving its refilter loop.
 
 ## Seeding and the `Seed` closure
 
 `Seed` is `Arc<dyn Fn(&[Filter]) -> fava_event_store::CacheRead + Send + Sync>`: a caller-supplied
 closure that turns a filter set into a `fava_event_store::CacheRead` of candidate records and their
 supporting facts. Every call into this crate that needs candidates — `observe`, `query`, `count`,
-and a view's own refilter/refresh —
-takes filter `limit`s out before calling `Seed` and reapplies them only after combining every
-candidate source, so a limited filter is never short-changed by a seed source that could not see
-records another source already supplied.
+and a view's own refilter/refresh — takes filter `limit`s out before calling `Seed`, and reapplies
+them only once every candidate source has been combined.
 
 ## Requesting records: `Request`
 
@@ -47,12 +40,10 @@ impl<const N: usize> From<[Filter; N]> for Request
 ```
 
 `observe` accepts anything `Into<Request>`: a bare `Filter`, a `Vec<Filter>`/array of `Filter`, or
-an explicit `Request::live(filters)` wrapping a `Live<Vec<Filter>>` the caller (or a derived input,
-such as `LiveFilter`'s union) can change later. Only `Request::Live` spawns anything: a
-`Request::Fixed` observation never watches for refiltering and needs no Tokio runtime at all; a
-live one spawns one `tokio::task` per observation that wakes on `filters.changes()` and calls the
-view's refresh with the new filter set each time, so observing with live filters does need a
-runtime. `query` and `count` take plain `&[Filter]` — they have no live form.
+an explicit `Request::live(filters)` wrapping a `Live<Vec<Filter>>` the caller can change later.
+`Request::Fixed` selects once, on the calling thread. `Request::Live` spawns one `tokio::task` per
+observation that wakes on `filters.changes()` and calls the view's refresh with the new filter set
+each time. `query` and `count` each select once, from a plain `&[Filter]`.
 
 ## API
 
@@ -83,7 +74,7 @@ impl Observations { // Clone, Default
     ) -> u64
 }
 
-pub struct Observation; // not Clone
+pub struct Observation;
 impl Observation {
     fn records(&self) -> fava_live::Live<Arc<[fava_event_model::EventRecord]>>
     fn filters(&self) -> fava_live::Live<Vec<nostr::Filter>>
@@ -93,19 +84,19 @@ impl Drop for Observation // calls close()
 ```
 
 `receiver()` returns a `fava_event_model::EventChangeCallback`: a plain function any producer of
-`EventChange`s can call directly to drive this registry's views. It closes over a weak reference to
-the shared registry: once every `Observations` clone has been dropped, a change arriving afterward
-is silently dropped rather than erroring or panicking.
+`EventChange`s can call directly to update this registry's active views. It closes over a weak
+reference to the shared registry, so it keeps updating views for as long as any `Observations`
+clone or any outstanding `Observation` keeps that registry alive; once none do, a change arriving
+afterward is simply ignored.
 
-`query` and `count` are one-shot: they read a seed, select, and return, retaining nothing and
-registering no view. `count` strips every filter's `limit` before selecting (so a `limit`-bounded
-filter does not undercount) and returns the distinct-record count as `u64`.
+`query` and `count` each read a seed, select, and return the result directly. `count` strips every
+filter's `limit` before selecting (so a `limit`-bounded filter does not undercount) and returns the
+distinct-record count as `u64`.
 
-`admitted_relays` is fixed for the whole lifetime of one `observe`/`query`/`count` call — it is not
-a live input. `None` admits every combined record regardless of its relay facts; `Some(set)`
-keeps only records with at least one relay key (confirmed or merely intended — an intended relay
-with no observed timestamp still counts) in that set. It is meant to carry
-`fava_scope::ResolvedScope::admitted_relays()` straight through (see that crate's README).
+`admitted_relays` is fixed for the whole lifetime of one `observe`/`query`/`count` call. `None`
+admits every combined record regardless of its relay facts; `Some(set)` keeps only records with at
+least one relay key (confirmed or merely intended — an intended relay with no observed timestamp
+still counts) in that set.
 
 ## Selection: supersession, deletion, expiry, limits
 
@@ -115,49 +106,43 @@ plus any locally re-derived ones (a deletion or coordinate-replaceable event tha
 candidate body contributes its own deletion/`latest_versions` fact too, even if the seed's own `EventFacts`
 missed it):
 
-- Records with the same id are merged (`fava_event_model::merge_record`) rather than duplicated.
+- Records with the same id merge into one (`fava_event_model::merge_record`).
 - A record whose NIP-40 `expiration` has passed, or that a known NIP-09 deletion targets, is
-  dropped outright — for every filter, with no exemption.
+  dropped for every filter.
 - A record superseded at its coordinate is dropped from an *ordinary* filter match, but kept for a
-  filter whose `ids` names that exact event id: an exact-id view is the one case where an older
-  body survives being superseded (not deletion or expiry — see the worked example in
+  filter whose `ids` names that exact event id: an exact-id filter keeps its match through
+  supersession, not through deletion or expiry (see the worked example in
   `docs/specs/observations.md`). "Superseded" here means either named in the triggering change's
   own `superseded` set or currently dominated by `EventFacts.latest_versions`'s coordinate winner.
 - Surviving records are sorted newest-`created_at`-first, lowest-id-first on a tie (the same order
   `supersedes` uses to pick a winner), then each filter independently takes up to its own `limit`
-  from that order and the results are unioned — so two filters in one request can each keep their
-  own count of matches without one starving the other.
+  from that order, and the results are unioned.
 
 ## Live refresh and why a body can outlive the cache
 
-An `observe`d view remembers its own currently-held records across refreshes. On every refresh
-(an incoming `EventChange`, or a live filter changing) the view re-seeds from the `Seed` closure,
-then appends its *previously held* records to those candidates before selecting again — so a body
-the backend has since evicted is not lost: appending it as a candidate lets `select` re-admit it
-through whichever filter actually matches it on this pass. `select` still requires a current
-filter match for every record it returns; the one exemption is that an exact-id filter keeps its
-match through supersession, never through deletion or expiry, and never without matching at all.
-An incoming change's own `record`, `superseded` and `removed` are spliced into that same re-seed's
-candidates directly, with no cache read beyond the one re-seed already performed: `removed` ids
-are dropped from the candidate set outright, and a removed id is pruned from the shared holder
-index.
+An `observe`d view remembers its own currently-held records across refreshes. On every refresh (an
+incoming `EventChange`, or a live filter changing) the view re-seeds from the `Seed` closure, then
+appends its *previously held* records to those candidates before selecting again — so a body the
+backend has since evicted remains a candidate for this pass, and `select` re-admits it through
+whichever filter actually matches it. Every record `select` returns matches a current filter; the
+one exemption is that an exact-id filter keeps its match through supersession, never through
+deletion or expiry. An incoming change's own `record`, `superseded` and `removed` are spliced into
+that same re-seed's candidates directly: `removed` ids are dropped from the candidate set outright,
+and a removed id is pruned from the shared holder index.
 
-`Observations::update` (driven by the `EventChangeCallback` from `receiver()`) does not reselect every live
-view on every change: it refreshes only views that already hold the incoming record's own id
-(regardless of whether their filters would currently match it), views already holding an id the
-change superseded or removed, views whose live filters match the incoming record, and views
-holding a record the incoming event supersedes or deletes. A no-op refresh (nothing in the view's
-records or filters actually changed) does not bump either
-`Live` value's revision, so an idle watcher is never woken for nothing.
+An incoming `EventChange`, delivered through `receiver()`, refreshes only the views it can
+actually affect: views already holding the incoming record's own id (regardless of whether their
+filters would currently match it), views already holding an id the change superseded or removed,
+views whose live filters match the incoming record, and views holding a record the incoming event
+supersedes or deletes. A view's `Live` revision advances only when its records or filters actually
+changed.
 
 ## Closing an observation
 
-`Observation::close()` (also run by `Drop`) is idempotent and does, once: aborts the live-refilter
-task if one was spawned, closes the `records` and `filters` `Live` values (so an outstanding
-`changes()` waiter on either ends rather than hanging), and removes the view from the shared
-registry — both its own entry and every holder-index entry naming it — so a later change never
-considers it again. A closed `Observation` stays closed; a caller needing the same filters again
-calls `observe` once more.
+`Observation::close()` (also run by `Drop`) is idempotent and runs once: it aborts the
+live-refilter task if one was spawned, closes the `records` and `filters` `Live` values (ending an
+outstanding `changes()` waiter on either), and removes the view from the shared registry. A caller
+needing the same filters again calls `observe` to open a fresh one.
 
 ## Using it
 
@@ -178,7 +163,7 @@ let profile = |at: u64| {
 let first = profile(1);
 let second = profile(2);
 let views = Observations::new();
-// This host has no stored seeds; incoming changes still update its live views.
+// An empty seed; incoming changes alone drive these live views.
 let seed: Seed = Arc::new(|_| CacheRead::default());
 let latest = views.observe(Filter::new().kind(Kind::Metadata), seed.clone(), None);
 let exact = views.observe(Filter::new().id(first.id()), seed, None);
@@ -192,14 +177,10 @@ receive(EventChange {
 assert_eq!(latest.records().snapshot()[0].id(), second.id());
 assert_eq!(exact.records().snapshot()[0].id(), first.id());
 
-// Dropping the exact-id observation closes it and removes it from the shared
-// registry other incoming changes consult. It has no effect on `query()`, which
-// is a one-shot read of the seed (always empty here) and never consults the
-// registry at all — `query()` returns nothing before and after this drop.
+// Dropping the exact-id observation closes it and removes it from the
+// shared registry.
 drop(exact);
 ```
-
-The empty seed above makes this example independent of a storage implementation.
 
 `admitted_relays` restricts which relay facts count, independently of ordinary filter matching:
 

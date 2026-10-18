@@ -2429,11 +2429,9 @@ as directions on how agents work with the user.
   > I have literally not read beyond this single paragraph, but I would be shocked if this is not
   > something that has been repeated all over the place....
 
-  Current conversation; exact message time and session are not established. A crate README
-  describes that crate's own contract, not what another crate does with the facts it emits
-  (expiry emits an event fact; it does not remove a record from a view that a different crate
-  owns), and names no actual producer/consumer by crate name to narrate cross-crate wiring — a
-  real public dependency type is still legitimate to name.
+  Current conversation; exact message time and session are not established. The fault is named
+  from one paragraph; the agent's reading of what a crate README should state instead, including
+  the dependency-naming exception, is recorded in A11 (misc.md) rather than here.
 
 - Continuing the same review, the user separately rejected describing a crate's settled design as
   an absence — what a feature is not, or cannot be changed to — rather than stating the contract
@@ -2446,7 +2444,17 @@ as directions on how agents work with the user.
   > write that it's not optional and that there's no way to change it later???!?!?! ffs sake!!!!
   > FUCK!!
 
-  Current conversation; exact message time and session are not established. State what a
-  constructor or method does and takes, e.g. "`Events::new` takes a cache and a change callback",
-  never what it lacks or cannot later become; this applies throughout a README, not only its
-  introduction.
+  Current conversation; exact message time and session are not established. Rejects stating a
+  settled design as what it lacks or cannot later become, throughout a README, not only its
+  introduction; the agent's reading of the positive form this takes is recorded in A11 (misc.md).
+
+- After a first repair pass only reworded the flagged sentences instead of removing the
+  underlying cross-crate concepts, the user clarified that the demand covers the whole document,
+  not the one sentence pointed at:
+
+  > "I'm removing that negative"... I seriously hope you fucking retard don't just remove THAT one
+  > negative instead of ensuring that you don't leave that kind of fucking bullshit behind in
+  > other places
+
+  Current conversation; exact message time and session are not established. The fix is a sweep of
+  every section for the same pattern, not a point patch on the sentence quoted.

@@ -1729,6 +1729,14 @@ the first paragraph of one README (A11).
 Current conversation; exact message time and session are not established. Rejects stating a
 settled design as an absence instead of its positive contract (A11).
 
+> "I'm removing that negative"... I seriously hope you fucking retard don't just remove THAT one
+> negative instead of ensuring that you don't leave that kind of fucking bullshit behind in other
+> places
+
+Current conversation; exact message time and session are not established. Clarifies that the fault
+named from one paragraph (above) is a demand to sweep the whole document, not a point patch on the
+one sentence quoted (A11).
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
@@ -1796,20 +1804,18 @@ confirms them.
   on the pilot.
 - A10. The pilot's first draft read as a direct, section-by-section reply to the crate-README
   request rather than an ordinary crate README, and the user rejected that. A crate README's
-  headings and structure are the agent's own, not a restatement of the request's wording or order;
-  what the crate does not do is a short bullet list, not narrated exceptions; and its public API is
-  a structured reference (types and signatures), not prose.
+  headings and structure are the agent's own, not a restatement of the request's wording or order,
+  and its public API is a structured reference (types and signatures), not prose. Its guidance that
+  what the crate does not do is a short bullet list is superseded by A11: a crate README does not
+  list another crate's responsibilities at all, as a bullet or otherwise.
 - A11. After the four-crate rollout (`fava-events`, `fava-observations`, `fava-publications`,
   `fava-subscriptions`) landed, the user rejected it on reading only the first paragraph of one
-  README, for two faults expected to repeat throughout: attributing another crate's owned state or
-  behavior to the crate being documented (e.g. crediting `fava-events` with removing a record from
-  a "view" it does not own), and naming the actual producers/consumers that wire a crate up (e.g.
-  "Relay and Publications feed it... through the same injected callback") instead of describing the
-  crate's own contract in crate-agnostic terms. Separately, the user rejected stating a settled
-  design as what it lacks or cannot become ("There is no optional or toggleable cache and no way to
-  change it later") instead of stating positively what it does ("`Events::new` takes a cache and a
-  change callback"). Both apply throughout a README, not only its introduction. A real public
-  dependency type is still legitimate to name.
+  README, and then clarified the same fault was expected throughout the whole document, not just
+  the paragraph read: attributing another crate's owned state or behavior to the crate being
+  documented, and naming the actual producers/consumers that wire a crate up, instead of describing
+  each crate's own contract in crate-agnostic terms. Stating a settled design as what it lacks or
+  cannot become, instead of what it does, is the same fault in another shape. A README names
+  another crate only for a real public dependency type.
 
 ## Design
 
