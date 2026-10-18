@@ -26,10 +26,10 @@ fn verifier() -> PathBuf {
         };
         return runfile(runfile_path);
     }
-    PathBuf::from(
-        option_env!("CARGO_BIN_EXE_nip01_wire")
-            .expect("Cargo must provide the NIP-01 wire verifier artifact"),
-    )
+    let Some(artifact) = option_env!("CARGO_BIN_EXE_nip01_wire") else {
+        panic!("Cargo must provide the NIP-01 wire verifier artifact");
+    };
+    PathBuf::from(artifact)
 }
 
 #[test]

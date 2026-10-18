@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 pub struct PublicationId(u128);
 
 impl PublicationId {
-    pub fn new() -> Self {
+    fn allocate() -> Self {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         Self(
             SystemTime::now()
@@ -218,7 +218,7 @@ impl Publications {
             relays.entry(relay.clone()).or_insert(None);
         }
         let publication = PublicationRecord {
-            id: PublicationId::new(),
+            id: PublicationId::allocate(),
             record: EventRecord::new(Arc::clone(record.event()), relays),
             scope,
             targets,
@@ -461,13 +461,12 @@ impl Publications {
                     }
                 }
                 answer = replies.join_next(), if !replies.is_empty() => {
-                    if let Some(Ok((relay, Some(answer)))) = answer {
-                        if self
+                    if let Some(Ok((relay, Some(answer)))) = answer
+                        && self
                             .record_relay_answer(id, relay, answer, &accepted)
                             .is_err()
-                        {
-                            return;
-                        }
+                    {
+                        return;
                     }
                 }
             }

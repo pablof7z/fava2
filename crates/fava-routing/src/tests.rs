@@ -517,4 +517,3 @@ async fn router_signals_trigger_a_new_pass_without_manual_refresh() {
         .unwrap();
     assert_eq!(relays(&route), vec![relay("alice")]);
 }
-

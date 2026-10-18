@@ -151,10 +151,7 @@ impl Transport for WebSocketTransport {
                 reader_stop.stop();
             });
 
-            let writer = Arc::new(Writer {
-                commands,
-                session,
-            });
+            let writer = Arc::new(Writer { commands, session });
             Ok(TransportSession {
                 writer,
                 incoming: incoming_rx,

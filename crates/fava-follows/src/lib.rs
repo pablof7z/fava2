@@ -15,15 +15,15 @@ use nostr::prelude::{EventBuilder, Filter, Kind, PublicKey, Tag};
 /// tag rows while mapping the selected records into one key set.
 pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTreeSet<PublicKey>> {
     let filters = authors.map(|authors| {
-        (!authors.is_empty())
-            .then(|| {
-                vec![
-                    Filter::new()
-                        .kind(Kind::ContactList)
-                        .authors(authors.iter().copied()),
-                ]
-            })
-            .unwrap_or_default()
+        if authors.is_empty() {
+            Vec::new()
+        } else {
+            vec![
+                Filter::new()
+                    .kind(Kind::ContactList)
+                    .authors(authors.iter().copied()),
+            ]
+        }
     });
     let records = scope.subscribe(Request::live(filters)).records();
     records.map(|records| {

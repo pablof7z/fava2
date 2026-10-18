@@ -473,7 +473,7 @@ impl Accounts {
             )
         };
         let availability = signer.as_ref().map(|signer| signer.availability());
-        Ok(self.mutate(|state| {
+        self.mutate(|state| {
             let Some(account) = state.accounts.get_mut(&public_key) else {
                 return (false, ());
             };
@@ -490,7 +490,8 @@ impl Accounts {
             }
             account.availability = availability;
             (true, ())
-        }))
+        });
+        Ok(())
     }
 
     /// The one signing operation. It mutates no other Fava owner.
