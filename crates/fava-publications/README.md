@@ -226,9 +226,7 @@ value: there's no delivery there to ever finish it.
 ## API
 
 ```text
-impl PublicationId {
-    fn new() -> PublicationId
-}
+struct PublicationId(/* private */); // allocated by Publications::publish
 
 enum RelayAnswer {
     Accepted { message: String, at: nostr::prelude::Timestamp },
@@ -403,11 +401,6 @@ assert!(matches!(
 // ...but still saves and re-emits the otherwise-unchanged record.
 assert_eq!(emitted_count.load(Ordering::SeqCst), 3);
 
-// An unknown id is simply ignored: no save, no emission.
-publications
-    .answer(PublicationId::new(), relay, RelayAnswer::Refused { message: "n/a".into() })
-    .unwrap();
-assert_eq!(emitted_count.load(Ordering::SeqCst), 3); // unchanged
 ```
 
 ### Every way admission can be refused

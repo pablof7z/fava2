@@ -27,26 +27,22 @@ use std::sync::Arc;
 
 use e2e_support::MemoryPublicationStore;
 use fava_event_model::EventRecord;
-use fava_publications::{PublicationId, PublicationRecord, PublicationStore};
+use fava_publications::{PublicationStore, Publications};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
 
 let store = MemoryPublicationStore::new();
 let signed = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate())?;
-let record = PublicationRecord {
-    id: PublicationId::new(),
-    record: EventRecord::new(Arc::new(signed.into()), BTreeMap::new()),
-    scope: ResolvedScope::default(),
-    targets: Default::default(),
-    answers: Default::default(),
-    routing_finished: false,
-    stopped: false,
-};
-
-store.save(&record)?;
+let publications = Publications::open(store.clone(), Arc::new(|_| {}))?;
+let id = publications.publish(
+    EventRecord::new(Arc::new(signed.into()), BTreeMap::new()),
+    ResolvedScope::default(),
+)?;
 let clone = store.clone(); // shares the same backing map
 assert_eq!(clone.load()?.len(), 1);
-assert_eq!(clone.load()?[0].id, record.id);
+assert_eq!(clone.load()?[0].id, id);
+publications.stop(id)?;
+assert!(clone.load()?[0].stopped); // later owner writes reach every clone
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

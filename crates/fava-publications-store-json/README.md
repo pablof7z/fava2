@@ -43,13 +43,12 @@ alongside the store's.
 ## Round-tripping a record
 
 ```rust
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fava_event_model::{Event, EventRecord};
-use fava_publications::{PublicationRecord, PublicationStore};
+use fava_publications::{PublicationStore, Publications};
 use fava_publications_store_json::JsonPublicationStore;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
 
 let directory = std::env::temp_dir().join(format!("fava-pub-json-readme-{}", std::process::id()));
 let store = JsonPublicationStore::new(&directory);
@@ -61,17 +60,9 @@ let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "hello")
     .finalize(&Keys::generate())
     .unwrap();
 let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
-let publication = PublicationRecord {
-    id: fava_publications::PublicationId::new(),
-    record,
-    scope: Default::default(),
-    targets: BTreeSet::from([RelayUrl::parse("wss://relay.example").unwrap()]),
-    answers: BTreeMap::new(),
-    routing_finished: false,
-    stopped: false,
-};
-
-store.save(&publication).unwrap();
+let publications = Publications::open(store.clone(), Arc::new(|_| {})).unwrap();
+let id = publications.publish(record, Default::default()).unwrap();
+let publication = publications.publication(id).unwrap(); // owner allocated the stable id
 
 assert!(directory.join(format!("{}.json", publication.id)).exists());
 assert_eq!(store.load().unwrap(), vec![publication]);
