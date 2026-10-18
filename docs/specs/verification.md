@@ -565,6 +565,12 @@ Separate consecutive corrections after the agent claimed completion while broken
 targets remained. The earlier interim permission for a red tree does not make unfinished cleanup
 a completed result.
 
+> I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff
+
+2026-10-18, current conversation. *Adjacent* (subscriptions): `fava-subscriptions` ("subsc") is
+named explicitly. See A24–A26 below and [Subscriptions](subscriptions.md) A34 and
+[Observations](observations.md) A8 for how this pilot was carried out.
+
 ## Assumptions
 
 - A23. **Complete the migrated example graph (2026-10-18).** The current example cleanup restores
@@ -647,6 +653,58 @@ a completed result.
   (`rust_doc_test`), so each README sample is a doctest. Setup lines are rustdoc-hidden (`# `), which
   keeps the rendered sample on the functional code, as the user asked. A sample that needs a live relay
   or never ends is `no_run`: it compiles, and does not run. No sample is `ignore`.
+- A24. **Per-symbol Rustdoc with real doctests (2026-10-18).** Every public module, struct, enum
+  (including each of its variants), trait, fn, method, type alias, const and struct field carries
+  its own `///`/`//!` Rustdoc, not just the crate-level doc a README supplies: a first paragraph
+  that says what the thing is without restating its own name, stands on its own as Symbol Gate's
+  rendered short description (a reader who stops after it is not left confused or pointed forward
+  to a second paragraph for the sentence to make sense), and a `# Examples` doctest adapted from a
+  real call site in the repository wherever one exists. No invented example stands in for a
+  missing one; a symbol with no real call site in the repo is named as missing rather than given a
+  fabricated example. Not every symbol needs its own runnable example: a data-holder or getter
+  that cannot be meaningfully constructed on its own (for example one only reachable through
+  another symbol's entry-point setup) may instead describe its fields or return value in prose, or
+  point the reader at the entry point's example, rather than re-deriving that setup. This scope is
+  stated directly rather than derived from `.symbol-gate/policy.toml`'s `[symbol_kinds].included`
+  minus `[reviewable].excluded_kinds`: that filter decides what Symbol Gate's UI treats as
+  reviewable, a different job, and taken literally it is wrong in both directions — it would pull
+  in kinds that cannot carry an item-level doc comment the way this applies (`type_parameter`,
+  `lifetime_parameter`, `package`, `repository`; e.g. `fava-live`'s `Value<T>` and `Live<T>`, whose
+  generic parameter `T` has no doc comment of its own), while excluding `enum_variant`, which needs
+  documentation exactly as much as the enum itself (e.g. `fava_relay::ReqState`'s `Pending`,
+  `Active` and `Closed(String)` variants). `fava-subscriptions` and `fava-observations` are the
+  pilot pair (Documentation checks, below).
+- A25. Scope for this pass is twelve core crates: `fava-subscriptions`, `fava-observations`,
+  `fava`, `fava-events`, `fava-publications`, `fava-event-store`, `fava-relay`, `fava-live`,
+  `fava-accounts`, `fava-routing`, `fava-scope` and `fava-event-model`. Rollout order:
+  `fava-subscriptions` and `fava-observations` first (the representative pilot pair, chosen for
+  their real assembly/runtime needs), then `fava` (the facade), then the remaining nine in
+  whatever order an agent chooses. Progressing past the pilot pair is this rollout's own agent
+  decision; it is not gated on user feedback between steps. [Misc](misc.md) A9/A10's
+  no-bulk-rollout-ahead-of-feedback discipline governs the separate crate-README effort it was
+  written for and does not transfer to this per-symbol Rustdoc effort. `.symbol-gate/policy.toml`'s
+  `roots` list eight further crates beyond these twelve (`fava-event-store-sqlite`,
+  `fava-event-store-memory`, `fava-follows`, `fava-publications-store-json`,
+  `fava-router-fallback`, `fava-router-outbox`, `fava-signer-local`,
+  `fava-transport-websocket`); those, and any crate outside this list, are out of scope for this
+  pass.
+- A26. **`fava`'s README sample never executes its own body (found 2026-10-18, not yet fixed).**
+  `crates/fava/README.md` lines 23–46 wrap its whole sample in
+  `# async fn example(transport: ...) -> Result<...> { ... # Ok(()) # }` with no explicit `fn
+  main`, so rustdoc wraps that in an implicit `fn main() { <block> }`: `example` becomes an unused
+  inner function the implicit `main` never calls. The doctest compiles and "runs" — there is
+  nothing in the implicit `main` to run — but none of its `fava.accounts()...`, `fava.apply(...)`,
+  `fava.default().subscribe(...)` lines or its asserts ever execute, so A15's "compiled by one
+  gate" does not establish that this sample's own usage is correct, only that it type-checks. This
+  predates the `fava-subscriptions`/`fava-observations` pilot pair and neither pilot commit
+  touched it. Deliberately out of scope here: this pass does no broad README restructuring, and
+  `fava` itself is not due for the per-symbol pass until after `fava-observations` (A25). The
+  standard the pilot pair holds itself to instead:
+  every `# Examples` block either has an explicit `fn main` (or none at all, for a plain
+  expression-style doctest) so there is no implicit-`main` wrapper to hide an uncalled helper
+  inside, and actually executes the usage it demonstrates behind an assertion, not just a type
+  check. Open: whether `fava`'s README sample gets an explicit `fn main` (or is restructured some
+  other way) when `fava`'s own per-symbol pass happens.
 - A16. No test asserts that an older or malformed stored layout is refused, and no fixture holds
   one: "a test to explicit ensure we are not able to read an old journal row is still a way of
   backwards compatibility" (2026-07-28 22:53) and tests of a schema "that will never be seen" are
@@ -783,6 +841,28 @@ Rustdoc examples and README samples are compiled and run by each crate's Bazel `
 lists and signs public symbols outside the gates; its policy roots are kept in sync with the
 current workspace crates, but extraction and signing have not been verified (A14). No test asserts that an older stored layout is
 refused (A16).
+
+Beyond the README-level sample a crate root doc-includes, each public symbol gets its own
+Rustdoc with a real doctest where the repository has a real call site to adapt one from (A24).
+`fava-subscriptions` has this done for all nine of its public items (`Demand` and its three
+fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`, `Subscription` and
+`Subscription::demands`); one Transport-mock setup is built once, on `Subscriptions::subscribe`
+(the entry point that actually creates relay demand) — `Demand`, `Subscriptions::new` and
+`Subscription::demands` point to that example instead of each re-deriving their own copy of it
+(see [Subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
+--doc -p fava-subscriptions`. `fava-observations` has the same treatment for its thirteen public
+items
+(`Request` and its two variants, `Request::live`, `Seed`, `Observations` and its `new`,
+`receiver`, `observe`, `query` and `count`, and `Observation` and its `records`, `filters` and
+`close`, plus doc comments on its three `From<_> for Request` conversions); its `CacheRead`/`Seed`
+mock setup is built on `Observations::observe` (the entry point that opens a live view) and once
+more, independently, on `Observation::close` (the real call site that also exercises
+`Request::live`'s refiltering and a live observation's end-of-life signal), with `query` and
+`count` each getting their own small one-shot setup since neither returns an `Observation` to
+point back at; `receiver`, `records`, `filters` and `Request::live` point to one of those four
+instead of re-deriving it. All six resulting doctests pass under `cargo test --doc -p
+fava-observations`. Which other crates get the same treatment, and in what order, is governed by
+A25 — `fava` next, then the rest.
 
 ### Requested, not yet verified
 

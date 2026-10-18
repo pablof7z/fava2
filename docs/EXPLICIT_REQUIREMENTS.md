@@ -1018,6 +1018,8 @@ explanations of the other three proposals:
   in, from whichever source (commonly the cache, as the faster path, named as an example, not a
   measured guarantee) delivers first. Adjacent (events): the same message's answer on verification
   under `cache: false` is recorded there.
+- `fava-subscriptions` ("subsc") is named explicitly in the per-symbol Rustdoc request quoted in
+  Verification (2026-10-18).
 
 ## Publications
 
@@ -1967,6 +1969,8 @@ writes:
 - Benchmark data: an agent said a real ~1M-event relay dump could only come from the user; the user
   answered to sign a million events with fava using real payloads, or fetch real samples from Damus
   and Primal relays (2026-09-11).
+- "I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff"
+  (2026-10-18, current conversation). `fava-subscriptions` ("subsc") is named explicitly.
 
 ## Miscellaneous
 

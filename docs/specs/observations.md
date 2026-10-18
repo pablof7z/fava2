@@ -56,6 +56,30 @@ interfaces and internal indexes remain agent design decisions.
 - A7. The facade assembles callbacks between owners. Events has no dependency on the concrete
   Observations or Publications crates. The facade composes an observation with Subscriptions'
   network demand; neither lower owner imports the other.
+- A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18).** Every public item this crate
+  exports — `Request` and its two variants, `Request::live`, `Seed`, `Observations` and its `new`,
+  `receiver`, `observe`, `query` and `count`, and `Observation` and its `records`, `filters` and
+  `close` (plus a one-line doc on each of `Request`'s three `From<_>` conversions) — carries its
+  own `///` Rustdoc: a non-circular first paragraph that stands alone and, where a real call site
+  exists to adapt one from, a `# Examples` doctest. `Observations::observe`'s doctest is adapted
+  from this crate's own README "Using it" example (`crates/fava-observations/README.md:165-194`);
+  `Observations::count`'s is adapted from the limit-ignoring assertion in
+  `removal_refills_limit_and_unrelated_input_does_not_reseed`; `Observation::close`'s is adapted
+  from `live_filters_refilter_same_view_and_close_ends_signals`, which also exercises
+  `Request::live`'s refiltering; `Observations::query`'s is a simplified new scenario inspired by
+  that method's use in `replacement_moves_tag_views_but_preserves_explicit_ids_per_filter` and in
+  `removal_refills_limit_and_unrelated_input_does_not_reseed`, rewritten because both call sites
+  thread a private `Source` test helper a doctest cannot import. Every item with no example of its
+  own points to whichever of these four already exercises it — a given mock setup is built once,
+  at its real entry point, not once per getter (see [Subscriptions](subscriptions.md) A34). Every
+  example uses only this
+  crate's own public API (`fava_observations::{Observations, Observation, Request, Seed}`) plus
+  the test doubles its own signatures take; none adapts anything from `fava`'s assembly
+  (`crates/fava/src/lib.rs`), which is confirmed to construct `Observations` and call
+  `observe`/`query`/`count` in the same shape these examples use. See
+  [Verification](verification.md) A24 for the scope this satisfies, A25 for the rollout order
+  (subscriptions → observations → fava → rest) and A26
+  for the `fava` README gap this pilot does not repeat.
 
 ## Design
 

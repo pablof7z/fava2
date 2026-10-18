@@ -837,8 +837,33 @@ split relay-demand ownership from observation multiplexing. At 12:43 they confir
 go to Observations, not Subscriptions, and Observations owns final matching and selection
 ([Observations](observations.md)).
 
+> I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff
+
+2026-10-18, current conversation. `fava-subscriptions` ("subsc") is named explicitly; it is the
+pilot for giving every public symbol its own Rustdoc and real doctest (A34).
+
 ## Assumptions
 
+- A34. **Per-symbol Rustdoc pilot (2026-10-18).** Every public item this crate exports — `Demand`
+  and its three fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`,
+  `Subscription` and `Subscription::demands` — carries its own `///` Rustdoc: a non-circular first
+  paragraph that stands alone and, where a real call site exists to adapt one from, a `#
+  Examples` doctest. One mock `Transport`/`Offline` scaffold is built once, on
+  `Subscriptions::subscribe` (the entry point that actually creates relay demand and refilters
+  it), demonstrating both an initial `Demand` and a refiltered one in that one example. `Demand`,
+  `Subscriptions::new` and `Subscription::demands` carry no example of their own; each points to
+  `Subscriptions::subscribe`'s example instead, since none can be meaningfully constructed or
+  exercised without that same setup. Every doctest is adapted from this crate's own README samples
+  and this crate's own `#[cfg(test)] mod tests`
+  (`local_only_filters_need_neither_relay_nor_tokio_runtime`,
+  `refilter_replaces_and_empty_filters_release_demand`); none is invented; the three resulting
+  doctests pass under `cargo test --doc -p
+  fava-subscriptions`. Every example uses only this crate's own public API
+  (`fava_subscriptions::{Subscriptions, Subscription, Demand}`) plus the test doubles
+  (`Transport`, `Routing`, `ResolvedScope`) its own signatures take; none adapts anything from
+  `fava`'s assembly. See [Verification](verification.md) A24 for the scope this satisfies, A25 for
+  the rollout order (subscriptions → observations → fava → rest) and
+  [Observations](observations.md) A8 for the pilot's second half.
 - A33. **Relay-demand owner split (2026-10-17).** Subscriptions owns routing, retained per-relay
   REQs and their progress, and accepts the request from Observations. It has no observation,
   event result map, final matcher or Events dependency. Observations owns the app-facing live

@@ -13,14 +13,28 @@ use fava_event_store::CacheRead;
 use fava_live::{Changes, Live, Value};
 use nostr::prelude::{EventId, Filter, RelayUrl, Timestamp};
 
-/// Fixed filters or the current filters of a live request.
+/// What `observe` watches for its filters: either a fixed set that never changes, or the current
+/// snapshot of a `Live<Vec<Filter>>` that `observe` re-reads and refilters against every time it
+/// changes.
+///
+/// A bare `Filter`, `Vec<Filter>` or `[Filter; N]` converts into `Request::Fixed`; build a
+/// `Request::Live` through [`Request::live`].
 #[derive(Clone)]
 pub enum Request {
+    /// A filter set that stays the same for the whole life of the observation.
     Fixed(Arc<[Filter]>),
+    /// The current filters of a `Live<Vec<Filter>>`; `observe` re-reads it and refilters every
+    /// time it changes.
     Live(Live<Vec<Filter>>),
 }
 
 impl Request {
+    /// Wraps `filters` so `observe` re-reads it and refilters the observation every time it
+    /// changes, instead of watching one fixed set for the observation's whole lifetime.
+    ///
+    /// See [`Observation::close`]'s example, which opens an observation through this
+    /// constructor, changes the underlying filters, observes the refiltered result, then closes
+    /// it.
     pub fn live(filters: Live<Vec<Filter>>) -> Self {
         Self::Live(filters)
     }
@@ -37,25 +51,41 @@ impl Request {
         }
     }
 }
+/// Wraps one fixed `Filter` as a `Request::Fixed` of length one.
 impl From<Filter> for Request {
     fn from(filter: Filter) -> Self {
         Self::Fixed(Arc::from([filter]))
     }
 }
+/// Wraps a fixed set of filters as `Request::Fixed`.
 impl From<Vec<Filter>> for Request {
     fn from(filters: Vec<Filter>) -> Self {
         Self::Fixed(Arc::from(filters))
     }
 }
+/// Wraps a fixed, const-sized array of filters as `Request::Fixed`.
 impl<const N: usize> From<[Filter; N]> for Request {
     fn from(filters: [Filter; N]) -> Self {
         Self::Fixed(Arc::from(filters))
     }
 }
 
-/// Assembly's combined Events/cache/pending-publications read.
+/// A closure that reads candidate records matching a filter set from wherever the host combines
+/// them — in `fava`'s assembly, the event cache plus any pending, not-yet-delivered
+/// publications.
+///
+/// Every call into this crate that needs candidates — `observe`, `query`, `count` and a live
+/// observation's own refresh — strips each filter's `limit` before calling this closure and
+/// reapplies limits only after combining every candidate source, so a limited filter is never
+/// short-changed by one source that could not see records another source already supplied.
 pub type Seed = Arc<dyn Fn(&[Filter]) -> CacheRead + Send + Sync>;
 
+/// The shared registry of every still-live observation an app has open: a cheap `Clone` handle
+/// that holds no filters or records of its own, only the registry every `observe`'d view
+/// registers itself in and every incoming change is matched against.
+///
+/// Cloning an existing `Observations` shares that one registry; `Observations::new()` (and the
+/// equivalent `Default`) always starts a fresh, independent, empty one.
 #[derive(Clone, Default)]
 pub struct Observations {
     inner: Arc<Mutex<Registry>>,
@@ -69,11 +99,20 @@ struct Registry {
 }
 
 impl Observations {
+    /// Creates a fresh, independent, empty registry of observations, holding no views yet.
+    /// Equivalent to `Observations::default()`.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The event producer does not keep this registry alive.
+    /// Returns the `EventChangeCallback` that feeds this registry's observations: the host wires
+    /// it straight into `fava_events::Events::new` so every accepted record reaches whichever
+    /// live views it affects.
+    ///
+    /// The returned closure holds only a weak reference to this registry: once every
+    /// `Observations` clone has been dropped, a change arriving afterward silently does nothing
+    /// instead of erroring or panicking. See [`Observations::observe`]'s example, which calls the
+    /// receiver it returns to deliver two changes to open observations.
     pub fn receiver(&self) -> EventChangeCallback {
         let inner = Arc::downgrade(&self.inner);
         Arc::new(move |change| {
@@ -83,6 +122,56 @@ impl Observations {
         })
     }
 
+    /// Opens a live, filtered view over matching records: an initial seed read now, kept fresh
+    /// afterward by every later `receiver()` change and, for a `Request::Live` filter set, every
+    /// filter change too.
+    ///
+    /// `seed` supplies candidate records (typically the event cache plus unfinished
+    /// publications); `admitted_relays` fixes, for this observation's whole lifetime, which
+    /// relay facts count towards a record being included (`None` admits every combined record
+    /// regardless of its relay facts). Dropping the returned `Observation`, or calling its
+    /// `close()`, ends the view — see the crate documentation for exactly how a later refresh
+    /// decides what a view returns.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use fava_event_model::{EventChange, EventRecord};
+    /// use fava_event_store::CacheRead;
+    /// use fava_observations::{Observations, Seed};
+    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
+    ///
+    /// let keys = Keys::generate();
+    /// let profile = |at: u64| {
+    ///     let event = EventBuilder::new(Kind::Metadata, at.to_string())
+    ///         .custom_created_at(Timestamp::from_secs(at))
+    ///         .finalize(&keys)
+    ///         .unwrap();
+    ///     EventRecord::new(Arc::new(event.into()), Default::default())
+    /// };
+    /// let first = profile(1);
+    /// let second = profile(2);
+    /// let views = Observations::new();
+    /// // This host has no stored seeds; incoming changes still update its live views.
+    /// let seed: Seed = Arc::new(|_| CacheRead::default());
+    /// let latest = views.observe(Filter::new().kind(Kind::Metadata), seed.clone(), None);
+    /// let exact = views.observe(Filter::new().id(first.id()), seed, None);
+    /// let receive = views.receiver();
+    /// receive(EventChange {
+    ///     record: Some(first.clone()),
+    ///     ..Default::default()
+    /// });
+    /// receive(EventChange {
+    ///     record: Some(second.clone()),
+    ///     superseded: [first.id()].into(),
+    ///     ..Default::default()
+    /// });
+    /// // `latest` tracks the current kind:0; `exact` keeps the id it asked for even though a
+    /// // newer version superseded it.
+    /// assert_eq!(latest.records().snapshot()[0].id(), second.id());
+    /// assert_eq!(exact.records().snapshot()[0].id(), first.id());
+    /// ```
     pub fn observe(
         &self,
         request: impl Into<Request>,
@@ -130,6 +219,38 @@ impl Observations {
         Observation { inner: view }
     }
 
+    /// Reads every currently matching record for `filters` right now: the same final selection
+    /// `observe` applies, but one-shot — this retains no view and registers nothing in the
+    /// shared registry, so a later change is never delivered for this call the way it would be
+    /// for an open `Observation`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use fava_event_model::EventRecord;
+    /// use fava_event_store::CacheRead;
+    /// use fava_observations::{Observations, Seed};
+    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
+    ///
+    /// let keys = Keys::generate();
+    /// let event = EventBuilder::new(Kind::TextNote, "gm")
+    ///     .custom_created_at(Timestamp::from_secs(1))
+    ///     .finalize(&keys)
+    ///     .unwrap();
+    /// let record = EventRecord::new(Arc::new(event.into()), Default::default());
+    ///
+    /// let views = Observations::new();
+    /// let seeded = record.clone();
+    /// let seed: Seed = Arc::new(move |_| CacheRead {
+    ///     records: vec![seeded.clone()],
+    ///     ..Default::default()
+    /// });
+    /// assert_eq!(
+    ///     views.query(&[Filter::new().kind(Kind::TextNote)], &seed, None)[0].id(),
+    ///     record.id()
+    /// );
+    /// ```
     pub fn query(
         &self,
         filters: &[Filter],
@@ -139,6 +260,43 @@ impl Observations {
         select(read(seed, filters), filters, admitted_relays, None)
     }
 
+    /// Counts every currently matching record for `filters`, the same selection `query` returns
+    /// — except every filter's `limit` is stripped first, so a `limit`-bounded filter does not
+    /// undercount how many records actually match.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use fava_event_model::EventRecord;
+    /// use fava_event_store::CacheRead;
+    /// use fava_observations::{Observations, Seed};
+    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
+    ///
+    /// let keys = Keys::generate();
+    /// let record = |at: u64| {
+    ///     let event = EventBuilder::new(Kind::TextNote, at.to_string())
+    ///         .custom_created_at(Timestamp::from_secs(at))
+    ///         .finalize(&keys)
+    ///         .unwrap();
+    ///     EventRecord::new(Arc::new(event.into()), Default::default())
+    /// };
+    /// let records = vec![record(1), record(2)];
+    ///
+    /// let views = Observations::new();
+    /// let seeded = records.clone();
+    /// let seed: Seed = Arc::new(move |_| CacheRead {
+    ///     records: seeded.clone(),
+    ///     ..Default::default()
+    /// });
+    /// let filters = [Filter::new().kind(Kind::TextNote).limit(1)];
+    ///
+    /// // `observe` with this same limited filter holds only the newest record...
+    /// let view = views.observe(filters.to_vec(), seed.clone(), None);
+    /// assert_eq!(view.records().snapshot().len(), 1);
+    /// // ...but `count` reports every record that matches, limit or not.
+    /// assert_eq!(views.count(&filters, &seed, None), 2);
+    /// ```
     pub fn count(
         &self,
         filters: &[Filter],
@@ -191,17 +349,93 @@ impl Observations {
     }
 }
 
+/// One `observe`d view: its currently selected records, its current filters, and the means to
+/// end it. Not `Clone` — one `Observation` is the one strong owner of its view; the shared
+/// registry only references it weakly.
 pub struct Observation {
     inner: Arc<View>,
 }
 
 impl Observation {
+    /// The records this observation currently selects, kept live: it updates on every later
+    /// change this view is affected by, and, for a `Request::Live` request, on every filter
+    /// change too.
+    ///
+    /// See [`Observations::observe`]'s example, which reads this after delivering two changes
+    /// through `receiver()`.
     pub fn records(&self) -> Live<Arc<[EventRecord]>> {
         self.inner.records.live()
     }
+    /// The filters currently in effect for this observation — the fixed set it was given, or
+    /// the `Request::Live` snapshot most recently refiltered against.
+    ///
+    /// See [`Observation::close`]'s example, which reads this after a live filter change.
     pub fn filters(&self) -> Live<Vec<Filter>> {
         self.inner.filters.live()
     }
+    /// Ends this observation now: aborts its live-refilter task if `observe` was given a
+    /// `Request::Live` filter set, closes `records()` and `filters()` so an outstanding
+    /// `changes()` waiter on either ends rather than hanging, and removes it from the shared
+    /// registry so a later change never considers it again. `Drop` runs this same logic; calling
+    /// it again, or dropping afterward, has no further effect. There is no way to reopen a
+    /// closed `Observation` — call `observe` again for the same filters.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # #[tokio::main]
+    /// # async fn main() {
+    /// use std::sync::Arc;
+    /// use fava_event_model::EventRecord;
+    /// use fava_event_store::CacheRead;
+    /// use fava_live::Value;
+    /// use fava_observations::{Observations, Request, Seed};
+    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
+    ///
+    /// let keys = Keys::generate();
+    /// let note = EventRecord::new(
+    ///     Arc::new(
+    ///         EventBuilder::new(Kind::TextNote, "note")
+    ///             .custom_created_at(Timestamp::from_secs(1))
+    ///             .finalize(&keys)
+    ///             .unwrap()
+    ///             .into(),
+    ///     ),
+    ///     Default::default(),
+    /// );
+    /// let profile = EventRecord::new(
+    ///     Arc::new(
+    ///         EventBuilder::new(Kind::Metadata, "profile")
+    ///             .custom_created_at(Timestamp::from_secs(2))
+    ///             .finalize(&keys)
+    ///             .unwrap()
+    ///             .into(),
+    ///     ),
+    ///     Default::default(),
+    /// );
+    ///
+    /// let views = Observations::new();
+    /// let (seeded_note, seeded_profile) = (note.clone(), profile.clone());
+    /// let seed: Seed = Arc::new(move |_| CacheRead {
+    ///     records: vec![seeded_note.clone(), seeded_profile.clone()],
+    ///     ..Default::default()
+    /// });
+    /// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+    /// let view = views.observe(Request::live(filters.live()), seed, None);
+    /// assert_eq!(view.records().snapshot()[0].id(), note.id());
+    ///
+    /// // Changing the live filters refilters this same view...
+    /// let mut changed = view.records().changes();
+    /// filters.set(vec![Filter::new().kind(Kind::Metadata)]).unwrap();
+    /// changed.changed().await.unwrap();
+    /// assert_eq!(view.records().snapshot()[0].id(), profile.id());
+    /// assert_eq!(view.filters().snapshot().as_slice(), &[Filter::new().kind(Kind::Metadata)]);
+    ///
+    /// // ...and `close()` ends its signals for good.
+    /// view.close();
+    /// assert!(changed.changed().await.is_err());
+    /// # }
+    /// ```
     pub fn close(&self) {
         self.inner.close();
     }
