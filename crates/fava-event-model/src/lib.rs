@@ -249,8 +249,8 @@ fn tags_match(event: &Event, filter: &Filter) -> bool {
 
 /// Absolute wall clock and wait boundary shared by cache adapters.
 pub trait Clock: Clone + Send + Sync + 'static {
-    /// The current absolute wall-clock time, the same kind of value `created_at` and a
-    /// NIP-40 `expiration` deadline use for supersession and expiry comparisons.
+    /// The current time, as a Unix timestamp in seconds. `wait_until` compares this
+    /// against its `deadline` to decide whether to resolve immediately or keep waiting.
     fn now(&self) -> Timestamp;
     /// A future that resolves once `now()` would be at or past `deadline`.
     fn wait_until(&self, deadline: Timestamp)
