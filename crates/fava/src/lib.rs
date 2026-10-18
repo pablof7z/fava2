@@ -195,12 +195,12 @@ impl Scoped {
         self.observations
             .count(filters, &self.seed(), self.scope.admitted_relays().as_ref())
     }
-    /// Opens a live observation for `request`, with relay demand on this scope's work relays
-    /// (and routers' incremental destinations, unless an exclusive set was supplied).
-    pub fn subscribe(&self, request: impl Into<FilterInput>) -> Subscription {
+    /// Opens a live observation for `filter_input`, with relay demand on this scope's work
+    /// relays (and routers' incremental destinations, unless an exclusive set was supplied).
+    pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> Subscription {
         let observation =
             self.observations
-                .observe(request, self.seed(), self.scope.admitted_relays());
+                .observe(filter_input, self.seed(), self.scope.admitted_relays());
         let demand = self
             .subscriptions
             .subscribe(observation.filters(), self.scope.clone());
@@ -240,8 +240,8 @@ struct SubscriptionOwner {
     demand: fava_subscriptions::RelayRequests,
 }
 
-/// One `Subscription::current()` sample: result records, each relay's demand, and each
-/// demand's progress as a live cursor paired with its current level.
+/// One `Subscription::sample()` sample: result records, each relay's demand, and each
+/// demand's progress as a live cursor paired with its current capture.
 type SubscriptionSample = (
     Capture<Arc<[EventRecord]>>,
     Arc<[RelayRequest]>,

@@ -251,7 +251,7 @@ impl AccountCommand { async fn run(self, session: &mut Session) -> Result<Output
 enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }
 impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
 
-fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<FilterInput>) -> Subscription
+fn subscribe_on(fava: &Fava, relay: RelayUrl, filter_input: impl Into<FilterInput>) -> Subscription
 fn live_author_filters(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> FilterInput
 async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError>
 async fn wait_for_records(

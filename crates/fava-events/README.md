@@ -67,7 +67,7 @@ diagnostics.
 
 ```text
 impl Events { // Clone
-    fn new(cache: Arc<dyn fava_event_store::EventCache>, output: fava_event_model::EventChangeCallback) -> Self
+    fn new(cache: Arc<dyn fava_event_store::EventCache>, on_change: fava_event_model::EventChangeCallback) -> Self
     fn accept(&self, record: fava_event_model::EventRecord)
     fn seed(
         &self,

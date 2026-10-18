@@ -57,7 +57,7 @@ impl Observations { // Clone, Default
     fn change_callback(&self) -> fava_event_model::EventChangeCallback
     fn observe(
         &self,
-        request: impl Into<FilterInput>,
+        filter_input: impl Into<FilterInput>,
         seed: Seed,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
     ) -> Observation

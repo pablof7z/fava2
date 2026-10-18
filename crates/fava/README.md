@@ -80,9 +80,9 @@ assert_eq!(records.snapshot().len(), 1);
 `Scoped::query`, `count` and `subscribe` use Observations' one selection implementation. Seeding
 asks Events to combine the cache with unfinished publications. Count ignores filter limits. A
 subscription combines an Observation handle with a relay-demand handle; its `records()` and
-`demands()` retain that composition independently of the original Fava handle.
+`requests()` retain that composition independently of the original Fava handle.
 
-`Subscription::current()` samples results, demands and each relay's progress from independent
+`Subscription::sample()` samples results, demands and each relay's progress from independent
 owners. It is not an atomic snapshot across them. Live values carry wake signals: arm a changes
 cursor, read the current snapshot, await a wake and read again.
 

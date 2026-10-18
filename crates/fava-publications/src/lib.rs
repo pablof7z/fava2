@@ -183,7 +183,7 @@ impl Delivery {
 #[derive(Debug)]
 pub enum PublishError {
     /// The resolved scope has nowhere to deliver to: relay work is turned off entirely
-    /// (`ResolvedScope::relays()` is `false`), or there is neither an exclusive relay set nor a
+    /// (`ResolvedScope::uses_relays()` is `false`), or there is neither an exclusive relay set nor a
     /// router in play (`work_relays()` is empty and `uses_routers()` is `false`). Checked before
     /// the store is touched at all, so this never calls `save` and leaves nothing to retry.
     NoDeliveryPath,

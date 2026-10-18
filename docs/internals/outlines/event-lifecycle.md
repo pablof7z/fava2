@@ -14,7 +14,7 @@ demand, routing and a read's own lifetime are Reading's.
 
 ---
 
-**Opening.** Every full record reaches `Events::update` the same way, through Fava's one
+**Opening.** Every full record reaches `Events::accept` the same way, through Fava's one
 drain — a verified inbound relay event, or Publications emitting a new, restored, or
 later-changed record. The optional constructor cache supplies read snapshots (§6).
 

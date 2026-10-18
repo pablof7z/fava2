@@ -143,7 +143,7 @@ Admission is a separate set: which already-known records may appear in the resul
 the exclusive set together with `on_relays`, because a read can admit a record it already holds
 locally without having asked a relay for it.
 
-There is no scope field that turns the cache off. Every read consults it; `relays: false` only
+There is no scope field that turns the cache off. Every read consults it; `use_relays: false` only
 removes the network side of a read, never the locally known one.
 
 ### A scope reaches the reads an operation causes
@@ -364,7 +364,7 @@ destructor runs, so code woken about a value can turn around and read it without
 
 Keeping the underlying work alive is a separate, opt-in thing rather than a property of every live
 value. A view can carry a registration on the work that feeds it, and the views an app gets from a
-subscription do: `records()` and `demands()` hand back views holding the subscription's own
+subscription do: `records()` and `requests()` hand back views holding the subscription's own
 registration, so a live read result — and the relay demand behind it — stays alive after the code
 that opened it goes out of scope. A plain view over a producer carries no such registration: drop
 the producer and the view closes, with its last value still readable.

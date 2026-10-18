@@ -54,8 +54,8 @@ already-installed change, not stage several values behind one atomic switch.
 `Notification` holds its producer only weakly, so a pending one does not keep a `Value` with no
 other clones open (see Using it). Dropping a `Notification` without calling `notify()` leaves the
 new value installed but never wakes anyone for it specifically — a later wake from some other
-`set`/`set_notify_later`/`notify` still picks it up, since every wake just means "read the current level
-again."
+`set`/`set_notify_later`/`notify` still picks it up, since every wake just means "read the current
+value again."
 
 ## Derived values
 

@@ -177,10 +177,10 @@ pub struct Value<T> {
     producer: Arc<Producer<T>>,
 }
 
-/// A wake and retired value produced by [`Value::replace`].
+/// A wake and retired value produced by [`Value::set_notify_later`].
 ///
 /// The replacement is already installed. Dispatching only wakes attached
-/// views and releases the retired value; it never writes a captured level.
+/// views and releases the retired value; it never writes a captured value.
 /// Keeping a notification pending does not keep the producer or its wake
 /// channel open — this holds its producer only weakly, so a pending one
 /// never keeps an otherwise-unheld `Value` open. See [`notify`](Notification::notify)'s
@@ -298,7 +298,7 @@ impl<T> Value<T> {
     }
 
     /// Captures the value, revision, and closure fact from one coherent
-    /// level — the one call that can't disagree with itself: a plain
+    /// capture — the one call that can't disagree with itself: a plain
     /// `snapshot()` followed by `is_closed()` could observe a close in
     /// between the two reads, but this can't.
     ///
@@ -330,7 +330,7 @@ impl<T> Value<T> {
         self.producer.shared.capture()
     }
 
-    /// Attaches a live view at the current level with an independent cursor.
+    /// Attaches a live view at the current capture with an independent cursor.
     /// See [`Value`]'s own example, which attaches one and waits for a
     /// change through it.
     pub fn live(&self) -> Live<T> {
@@ -362,7 +362,7 @@ impl<T> Value<T> {
     /// Several `set` calls that land before a reader gets around to reading
     /// again coalesce into one wake, and the intermediate values are
     /// genuinely gone, not merely un-notified: a reader that only reads
-    /// after the coalesced wake sees the latest level and nothing in
+    /// after the coalesced wake sees the latest value and nothing in
     /// between. Notification callbacks and replaced or rejected payload
     /// destructors run after observation locks are released, so they may
     /// call observation methods.
@@ -401,7 +401,7 @@ impl<T> Value<T> {
     }
 
     /// Installs a replacement without waking views or dropping either
-    /// payload. The value is current for any direct `snapshot()`/`level()`
+    /// payload. The value is current for any direct `snapshot()`/`capture()`
     /// read immediately; only the wake (and the retired value's destructor)
     /// are deferred until the returned [`Notification::notify`] runs.
     ///
@@ -539,7 +539,7 @@ enum View<T> {
     },
 }
 
-/// One coherent captured level of a live value: a value, its revision, and
+/// One coherent capture of a live value: a value, its revision, and
 /// whether the producer had closed, all read together so they can never
 /// disagree with each other. See [`Value::capture`]'s example, which captures
 /// one.
@@ -552,7 +552,7 @@ pub struct Capture<T> {
 impl<T> Capture<T> {
     /// Clones the captured immutable value handle — the same payload
     /// instance behind `snapshot()`, not the data, so holding onto it is
-    /// cheap and keeps that exact value alive past the level's own scope.
+    /// cheap and keeps that exact value alive past the capture's own scope.
     /// See [`Value::capture`]'s example.
     pub fn value_arc(&self) -> Arc<T> {
         Arc::clone(&self.current)
@@ -570,7 +570,7 @@ impl<T> Capture<T> {
         self.revision
     }
 
-    /// Reports whether the producer was closed at this captured level. See
+    /// Reports whether the producer was closed at this capture. See
     /// [`Value::capture`]'s example.
     pub fn is_closed(&self) -> bool {
         self.closed
@@ -885,7 +885,7 @@ impl<T> Live<T> {
     }
 
     /// Captures the value, revision, and closure fact from one coherent
-    /// level. For a derived view this computes the value if an input
+    /// capture. For a derived view this computes the value if an input
     /// changed since it was last computed. See [`Value::capture`]'s example,
     /// which captures one from a source view.
     pub fn capture(&self) -> Capture<T> {

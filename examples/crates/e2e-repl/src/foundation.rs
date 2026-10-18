@@ -109,7 +109,7 @@ fn default_relay_scope(relays: BTreeSet<RelayUrl>) -> Scope {
 }
 
 /// Opens one current public scoped read on exactly one relay.
-pub fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<FilterInput>) -> Subscription {
+pub fn subscribe_on(fava: &Fava, relay: RelayUrl, filter_input: impl Into<FilterInput>) -> Subscription {
     fava.scoped(Scope {
         sources: Sources {
             on_relays: Some(BTreeSet::new()),
@@ -118,7 +118,7 @@ pub fn subscribe_on(fava: &Fava, relay: RelayUrl, request: impl Into<FilterInput
         },
         ..Default::default()
     })
-    .subscribe(request)
+    .subscribe(filter_input)
 }
 
 /// Waits for every current relay demand to reach EOSE, failing on CLOSED.

@@ -174,13 +174,13 @@ impl Observations {
     /// ```
     pub fn observe(
         &self,
-        request: impl Into<FilterInput>,
+        filter_input: impl Into<FilterInput>,
         seed: Seed,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
     ) -> Observation {
-        let request = request.into();
-        let mut changes = request.changes();
-        let filters = request.filters();
+        let filter_input = filter_input.into();
+        let mut changes = filter_input.changes();
+        let filters = filter_input.filters();
         let id = {
             let mut registry = self.inner.lock().expect("observations lock poisoned");
             let id = registry.next;
@@ -211,7 +211,7 @@ impl Observations {
                     let Some(view) = weak.upgrade() else {
                         return;
                     };
-                    view.refresh(Some(&request.filters()), None);
+                    view.refresh(Some(&filter_input.filters()), None);
                 }
             });
             *view.task.lock().expect("observation task lock poisoned") = Some(task);

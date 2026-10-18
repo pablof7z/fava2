@@ -941,7 +941,8 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
 - A10. `Request` is filters (any one matches) plus `event_references` (NIP-19 references whose
   relay hints routers may use). It names no relays, account or cache choice; those come from the
   scope. `fava.subscribe` takes a `Filter`, `LiveFilter`, an array or `Vec` of either, or a
-  `Request`.
+  `Request`. Today's `FilterInput` covers only the filters half of this; the `event_references`
+  half stays unimplemented, and this requirement's target shape is unchanged by that gap.
 - A11. A subscription's relay work is exactly the demand it holds: one route for its current
   request, and one REQ per (relay, filter) pair that request wants, taken from the scope's
   Scope's explicit work set and, without exclusivity, the route's destinations with their narrowed filters. Each

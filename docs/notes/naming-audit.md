@@ -148,7 +148,7 @@ Keep names that already expose a stable domain concept: `Fava`, `FavaHandle`, `S
 `ResolvedScope`, `Sources`, `Update`, `Routing`, `Router`, `RouterWork`, `RouteRequest`,
 `Relay`, `RelayPool`, `Req`, `EOSE`, `WebSocketTransport`, `Accounts`, `Signer`, `LocalSigner`,
 `Publications`, `PublicationId`, `EventRecord`, `VerifiedEvent`, `Source`, `EventStore`, `Clock`,
-`LiveFilter`, `Request`, `Value`, `Live`, `Input`, `follow_lists` and the
+`LiveFilter`, `Value`, `Live`, `Input`, `follow_lists` and the
 protocol builders. Crate names generally state their owner clearly; a repo-wide crate rename
 is not supported by this review.
 
@@ -178,6 +178,11 @@ is not supported by this review.
   a clearer proposed replacement, not their mere presence in the specs. `Demand` does not belong
   on this list: the user's standing rejection of that word applies to this public role too, and it
   is renamed to `RelayRequest`.
+- `Request` (the observations filter-set type) no longer belongs on the retained-names list above
+  either: that earlier retention call is superseded by the later `FilterInput` rename, which
+  distinguishes it from `nostr::Filter` and from a network request. The retention note stays here
+  as the historical record of what was decided and when; it is not a competing current
+  recommendation.
 - Reject splitting SQLite `save_event` solely because it is long: the split removes no concept.
   A local helper for its four repeated row-ID lookups is worth considering separately.
 - Reject changing vendored relay patches for one readiness-prefix spelling, splitting Launcher

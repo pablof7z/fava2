@@ -186,7 +186,7 @@ failure. `fava-transport-websocket`'s README shows the production implementation
 
 ```text
 impl Relay {
-    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, records: EventRecordCallback) -> Relay
+    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, on_record: EventRecordCallback) -> Relay
     fn send(&self, event: nostr::Event) -> SendHandle
     fn request(&self, filters: Vec<Filter>) -> Req
     fn connected(&self) -> Live<bool>
