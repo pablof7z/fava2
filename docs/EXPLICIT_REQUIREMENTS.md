@@ -2411,3 +2411,50 @@ as directions on how agents work with the user.
   with its own code path") as a stated non-feature instead of simply not having it, and its prose
   was narrated and noisy rather than a normal technical document — the same style failure as the
   first `fava-events` README's rejection.
+
+- After reading the first paragraph of the `fava-events` README, the user objected to it
+  mentioning responsibilities the crate does not own and the crates feeding it, and expected the
+  same faults elsewhere:
+
+  > I've only read the first paragraph of the first readme and I already seek responsibilities that
+  > are not owned by fava-events being mentioned in fava-events.
+  >
+  > "takes a record out of every view." => fava-events doesn't have views! or at least it
+  > shouldn't! it just says "this event is expired" or shit like that; the views are something that
+  > someone else compputes!
+  >
+  > "Relay and Publications feed it full records through the same injected callback" =>
+  > fava-events shouldn't care if its fava-events or publications or whatever the fuck, *something*
+  > sends it something via the callback; that's it. You even said "neither is a privileged source,
+  >   and neither becomes an  fava-events  dependency." except that you are even mentioning it on
+  > the fucking eadme?!??!?!?!??!
+  >
+  > I have literally not read beyond this single paragraph, but I would be shocked if this is not
+  > something that has been repeated all over the place....
+
+  2026-10-18 15:13 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`, message `94a170c4`.
+
+- Continuing the same review, the user separately rejected describing a crate's settled design as
+  an absence — what a feature is not, or cannot be changed to — rather than stating the contract
+  positively:
+
+  > "There is no
+  >   optional or toggleable cache and no way to change it later:"
+  >
+  > FUCKING STOP SAYING WHAT THERE IS NOT AND WHAT IS FUCKING NOT! Why on fucking earth would you
+  > write that it's not optional and that there's no way to change it later???!?!?! ffs sake!!!!
+  > FUCK!!
+
+  2026-10-18 15:14 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Rejects stating a
+  settled design as what it lacks or cannot later become, throughout a README, not only its
+  introduction; the agent's reading of the positive form this takes is recorded in A11 (misc.md).
+
+- After the assistant said it was “removing that negative”, the user clarified that the
+  correction must cover the same pattern in other places:
+
+  > "I'm removing that negative"... I seriously hope you fucking retard don't just remove THAT one
+  > negative instead of ensuring that you don't leave that kind of fucking bullshit behind in
+  > other places
+
+  2026-10-18 15:16 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. The fix is a sweep of
+  every section for the same pattern, not a point patch on the sentence quoted.

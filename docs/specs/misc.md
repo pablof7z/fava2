@@ -1698,6 +1698,44 @@ not having it, with prose that was narrated and noisy rather than a normal techn
 same style failure as the first `fava-events` README (A10). Also objects to a direct question
 being routed through a subagent instead of answered directly.
 
+> I've only read the first paragraph of the first readme and I already seek responsibilities that
+> are not owned by fava-events being mentioned in fava-events.
+>
+> "takes a record out of every view." => fava-events doesn't have views! or at least it shouldn't!
+> it just says "this event is expired" or shit like that; the views are something that someone else
+> compputes!
+>
+> "Relay and Publications feed it full records through the same injected callback" => fava-events
+> shouldn't care if its fava-events or publications or whatever the fuck, *something* sends it
+> something via the callback; that's it. You even said "neither is a privileged source, and
+> neither becomes an  fava-events  dependency." except that you are even mentioning it on the
+> fucking eadme?!??!?!?!??!
+>
+> I have literally not read beyond this single paragraph, but I would be shocked if this is not
+> something that has been repeated all over the place....
+
+2026-10-18 15:13 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`, message `94a170c4`.
+Rejects the first paragraph of `fava-events` for attributing responsibilities it does not own and
+naming the crates feeding it; expects the same faults elsewhere (A11).
+
+> "There is no
+>   optional or toggleable cache and no way to change it later:"
+>
+> FUCKING STOP SAYING WHAT THERE IS NOT AND WHAT IS FUCKING NOT! Why on fucking earth would you
+> write that it's not optional and that there's no way to change it later???!?!?! ffs sake!!!!
+> FUCK!!
+
+2026-10-18 15:14 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Rejects stating a
+settled design as an absence instead of its positive contract (A11).
+
+> "I'm removing that negative"... I seriously hope you fucking retard don't just remove THAT one
+> negative instead of ensuring that you don't leave that kind of fucking bullshit behind in other
+> places
+
+2026-10-18 15:16 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Clarifies that the fault
+named from one paragraph (above) is a demand to sweep the whole document, not a point patch on the
+one sentence quoted (A11).
+
 ### Unsourced
 
 These rules are written in the agent-maintained standing-rules pad as the user's, but no message
@@ -1765,9 +1803,18 @@ confirms them.
   on the pilot.
 - A10. The pilot's first draft read as a direct, section-by-section reply to the crate-README
   request rather than an ordinary crate README, and the user rejected that. A crate README's
-  headings and structure are the agent's own, not a restatement of the request's wording or order;
-  what the crate does not do is a short bullet list, not narrated exceptions; and its public API is
-  a structured reference (types and signatures), not prose.
+  headings and structure are the agent's own, not a restatement of the request's wording or order,
+  and its public API is a structured reference (types and signatures), not prose. Its guidance that
+  what the crate does not do is a short bullet list is superseded by A11: a crate README does not
+  list another crate's responsibilities at all, as a bullet or otherwise.
+- A11. After the four-crate rollout (`fava-events`, `fava-observations`, `fava-publications`,
+  `fava-subscriptions`) landed, the user rejected it on reading only the first paragraph of one
+  README, and then clarified the same fault was expected throughout the whole document, not just
+  the paragraph read: attributing another crate's owned state or behavior to the crate being
+  documented, and naming the actual producers/consumers that wire a crate up, instead of describing
+  each crate's own contract in crate-agnostic terms. Stating a settled design as what it lacks or
+  cannot become, instead of what it does, is the same fault in another shape. A README names
+  another crate only for a real public dependency type.
 
 ## Design
 
