@@ -19,8 +19,8 @@ and sending itself, or that only needs the durable ledger.
   thread made that change — the caller's own thread for `publish`/`answer`/`stop`, or a background
   delivery task's thread for signing/routing/send progress. No lock is held during the push itself
   (see the store contract below for what *is* locked just before it, during `save`). This push is
-  the one way `Publications` itself surfaces a publication's progress: `publication(id)` is a plain
-  snapshot read, not a subscription.
+  the one way `Publications` itself surfaces a publication's progress; `publication(id)` reads the
+  current snapshot on demand, each time it is called.
 - An optional delivery assembly (`Accounts`, `Routing`, and a `Fn(RelayUrl, Option<PublicKey>) ->
   Relay` factory), set once at construction and fixed, present or absent, for the whole lifetime of
   that `Publications` value.
@@ -34,18 +34,18 @@ and sending itself, or that only needs the durable ledger.
   returns before ever spawning: neither constructing nor publishing through it needs a Tokio
   runtime.
 - One cancellation token per publication currently being delivered, shared across every `Clone` of
-  one `Publications` value. A running delivery task holds its own clone of `Publications`, so
-  dropping every clone the caller holds doesn't stop it by itself — only `stop`, or the task
-  finishing on its own, does.
+  one `Publications` value. A running delivery task holds its own clone of `Publications`, so it
+  keeps running on that clone until `stop` cancels it or the task finishes on its own, regardless
+  of what the caller does with its own clones.
 - `Publications` is a cheap `Clone` handle onto all of the above.
 
 ## Durable intent
 
 `PublicationId` is a stable identity allocated once, at `publish`, from the current wall-clock
-nanoseconds and an in-process counter. It isn't a guaranteed chronological order: if the wall clock
-moves backward — even within one process run, let alone across a restart — a later-created id can
-sort before an earlier one. `BTreeMap<PublicationId, _>` iterates by this ordering, not by a
-separately guaranteed sequence. Its `Display` is 32 lowercase hex characters.
+nanoseconds and an in-process counter. `BTreeMap<PublicationId, _>` iterates in this same
+creation order, so long as the wall clock keeps moving forward; if it moves backward, even within
+one process run, a later-created id can sort before an earlier one. Its `Display` is 32 lowercase
+hex characters.
 
 `PublicationRecord` is every durable fact for one publication: `record` (the `EventRecord` itself,
 with each known relay's intended/observed timestamp — see `fava-event-model`'s README),
@@ -83,9 +83,9 @@ pub trait PublicationStore: Send + Sync + 'static {
 ```
 
 `load` runs exactly once, at `Publications::open`/`open_with_delivery`, to seed the in-memory
-ledger; the order of its result doesn't matter, but a `load` failure aborts construction entirely —
-`open`/`open_with_delivery` propagate it as `Err(StoreFailure)` and produce no `Publications` value
-at all, so there's nothing yet to call `publish`/`answer`/`stop`/`publication` on. `save` receives
+ledger; the order of its result doesn't matter, but a `load` failure aborts construction entirely,
+with `open`/`open_with_delivery` propagating it as `Err(StoreFailure)` instead of a `Publications`
+value. `save` receives
 one publication's complete current record, every time anything about it changes durably — there is
 no partial update and no `delete`. An implementation already keyed by id is expected to replace
 whatever it has stored for that id each call; `fava-publications-store-json`'s
@@ -148,11 +148,11 @@ destination has made twenty live connection attempts with no answer while some o
 has already been accepted, `Publications` releases that send (`fava_relay::Send::release`) instead
 of continuing to hold and retry it: the send stops reconnecting and rewriting the event, but can
 still receive an answer that arrives on the connection that was open at the moment of release. Once
-that connection ends, `fava-relay` drops the released answer along with it — there's no later
-reconnect or rewrite on its behalf, and if no answer arrived first, that relay simply goes
-unanswered for the rest of this delivery run. There's no separate knob for the twenty: it isn't
-exposed, only current delivery behavior; the bound itself, and the resend/connection-keeping rules
-around it, belong to `fava-relay`'s own README.
+that connection ends, `fava-relay` drops the released answer along with it, and if no answer
+arrived first, that relay simply goes unanswered for the rest of this delivery run. The
+twenty-attempt bound is current delivery behavior, fixed rather than configurable; it, and the
+resend/connection-keeping rules around it, are `fava-relay`'s own contract (see that crate's
+README).
 
 ## Signing during delivery
 
@@ -163,8 +163,7 @@ is, no wait involved. For one admitted without a signature, the per-publication 
 the draft's `kind`, `tags`, `content` and `created_at`, with `author` being `scope.account()` if
 set, else the draft's own `pubkey`, and reads its `SigningRequest::live()`. Rebuilding means the
 final signed event's `pubkey` — and so its `id`, since both are hashed into it — can differ from
-the originally admitted draft's, whenever `scope.account()` names a different key; that's current
-implementation behavior, not a documented product contract.
+the originally admitted draft's, whenever `scope.account()` names a different key.
 
 A `SigningRequest` only ends three ways, and `fava-accounts` decides which (see that crate's own
 README for when):
@@ -177,21 +176,19 @@ README for when):
   closes without ever producing a value at all — not an `Err`, just nothing.
 
 A missing or currently-unavailable signer for `author`, an unknown account, or no account selected
-at all are **not** errors on this path: `fava-accounts`'s scheduler simply leaves the request
-waiting and re-checks it on every later account-state change, for as long as it's retained.
-`SignError::NoCurrentAccount`/`UnknownAccount`/`SignerUnavailable` come from `Accounts::sign`, the
-separate, immediate, non-waiting method for interactive signing (see `fava-accounts`'s README) —
-`wait_and_sign` never produces them.
+at all all land here the same way: `fava-accounts`'s scheduler leaves the request waiting and
+re-checks it on every later account-state change, for as long as it's retained.
+`SignError::NoCurrentAccount`/`UnknownAccount`/`SignerUnavailable` come instead from
+`Accounts::sign`, the separate, immediate, non-waiting method for interactive signing (see
+`fava-accounts`'s README).
 
-Either of the last two outcomes above ends the per-publication delivery task the same way: nothing
-is written to `PublicationRecord` about why, no `PublishError`-like type is produced, and the draft
-stays unsigned. This is a runtime delivery failure, separate from durable intent and from relay
-answers: no relay is contacted for it, no `RelayAnswer::Refused` is recorded, and nothing marks the
-publication done or failed. `resume` — the only thing that starts a delivery task for an
-already-admitted publication — is private, so nothing outside this crate restarts it directly.
-`stop(id)` cancels a publication's delivery task outright, including a signing wait still in
-progress, without erasing its durable intent; `answer(id, ...)` keeps working on it regardless —
-delivery state and the durable record are different things.
+Either of the last two outcomes above ends the per-publication delivery task there: the draft stays
+unsigned, exactly as admitted, and delivery simply stops. This is a runtime delivery failure,
+separate from durable intent and from relay answers. Starting a new delivery attempt for an
+already-admitted publication happens only through the private `resume`; from outside this crate,
+`stop(id)` cancels the task outright (including a signing wait still in progress) without erasing
+the publication's durable intent, and `answer(id, ...)` keeps recording relay answers against it
+regardless — delivery state and the durable record are different things.
 
 ## Routing
 
@@ -202,14 +199,15 @@ exclusive set is present. Otherwise `open_with_delivery` opens a fresh `fava_rou
 *this* publication alone (each publication that routes gets its own `Route`, not a shared one) and
 adds every relay it names to `targets` as it reports them — including while the event is still
 unsigned or other relays already have answers — until the route reports `finished()`, at which point
-`routing_finished` becomes `true` and the route is dropped. Publications knows nothing about how a
-router decides; that contract, and what a real one looks like, is `fava-routing`'s own README.
+`routing_finished` becomes `true` and the route is dropped. How a router decides what to report is
+`fava-routing`'s own contract (see that crate's README); `Publications` only consumes whatever it
+reports.
 
 Only delivery ever flips `routing_finished` — that happens inside `apply_route`, which only runs
 during `open_with_delivery`'s delivery work. A publication admitted through storage-only
 `Publications::open` with a non-exclusive scope (`uses_routers()` true) starts with
-`routing_finished: false` at `publish()` time and stays `false` forever on that `Publications`
-value: there's no delivery there to ever finish it.
+`routing_finished: false` at `publish()` time and stays `false` forever on that value: only
+delivery flips it, and `Publications::open` runs none.
 
 ## API
 
@@ -282,12 +280,11 @@ An external crate names these shared values from its own dependencies:
 
 ### Record a publication without built-in delivery
 
-`Publications::open` is the constructor without a delivery assembly: nothing about accounts,
-routing or relays is involved, so the app itself decides how to reach each relay and reports back
-through `answer`. It's also the clearest way to see exactly when `save` and the `EventRecordCallback` fire,
-without delivery's own calls to the same path mixed in. The store below is a minimal in-memory
-stand-in to make that visible — not a real persistence example; see the store contract above for
-a real one.
+`Publications::open` is the constructor without a delivery assembly: the app decides how to reach
+each relay itself and reports back through `answer`. It is also the clearest way to see exactly
+when `save` and the `EventRecordCallback` fire, with only `publish`/`answer`/`stop` driving that
+path. The store below is a minimal in-memory stand-in to make that visible — not a real
+persistence example; see the store contract above for a real one.
 
 ```rust
 use std::collections::{BTreeMap, BTreeSet};

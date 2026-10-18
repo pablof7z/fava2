@@ -3,9 +3,7 @@
 Owns event reads: filters, final selection, limits, live results and the records each observation
 holds. A `Seed` closure supplies candidate records for `observe`, `query` and `count` to select
 over; `Observations` does its own matching, admission, ordering and limiting against whatever that
-closure returns, and reads neither physical storage nor a relay itself. Its own live filters are
-the one surface another crate can drive relay demand from — `fava-observations` itself owns no
-routing and retains no relay REQ.
+closure returns.
 
 ## State and ownership
 
@@ -96,8 +94,8 @@ impl Drop for Observation // calls close()
 
 `receiver()` returns a `fava_event_model::EventChangeCallback`: a plain function any producer of
 `EventChange`s can call directly to drive this registry's views. It closes over a weak reference to
-the shared registry: if every `Observations` clone has been dropped, a change arriving afterward
-silently does nothing instead of erroring or panicking — there is nothing left to update.
+the shared registry: once every `Observations` clone has been dropped, a change arriving afterward
+is silently dropped rather than erroring or panicking.
 
 `query` and `count` are one-shot: they read a seed, select, and return, retaining nothing and
 registering no view. `count` strips every filter's `limit` before selecting (so a `limit`-bounded

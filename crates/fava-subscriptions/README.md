@@ -2,17 +2,15 @@
 
 Owns routing and relay demand for a live filter set. It watches filters and route changes, acquires
 the required relay REQs, replaces them when necessary, and releases them when the last demand
-handle drops. It decides which relay should be asked for a filter and with what; it reads no event
-body and makes no decision about what a filter matched.
+handle drops, deciding which relay gets asked for a filter and with what.
 
 ## State and ownership
 
-- `Subscriptions::new(routing, relay_for)` is a cheap `Clone` handle onto an assembly-provided
-  `fava_routing::Routing` (shared across every subscription, not owned here) and an
-  assembly-supplied relay factory, `Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send +
-  Sync>`, used to get or create the `fava_relay::Relay` for one `(relay, account)` pair — pooling
-  one `Relay` per pair, or creating a fresh one, is entirely that closure's own choice; this crate
-  only calls it.
+- `Subscriptions::new(routing, relay_for)` is a cheap `Clone` handle onto a `fava_routing::Routing`
+  (shared across every subscription, not owned here) and a relay factory, `Arc<dyn
+  Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>`, used to get or create the
+  `fava_relay::Relay` for one `(relay, account)` pair — pooling one `Relay` per pair, or creating a
+  fresh one, is entirely that closure's own choice; this crate only calls it.
 - `subscribe(filters, scope)` returns one `Subscription`, which privately owns: a map from each
   relay it currently asks something of to its currently acquired `fava_relay::Req` and the exact
   filters it was last given, the externally visible `Live<Arc<[Demand]>>` snapshot built from that
@@ -53,9 +51,9 @@ impl Subscriptions { // Clone
 
 `filters` is a `fava_live::Live<Vec<Filter>>` the caller owns and can change later, and `scope` is a
 fixed `fava_scope::ResolvedScope`, not itself live: a scope change means calling `subscribe` again.
-`subscribe` itself never returns an error or a `Result`; a relay-level failure always surfaces
-inside one `Demand`'s own `progress`, as `ReqState::Closed(message)` (see `fava-relay`'s README for
-`ReqState`) — `Subscriptions` reports no error of its own.
+`subscribe` itself returns a plain `Subscription` value; a relay-level failure always surfaces
+instead inside one `Demand`'s own `progress`, as `ReqState::Closed(message)` (see `fava-relay`'s
+README for `ReqState`).
 
 On the calling thread, `subscribe`:
 
