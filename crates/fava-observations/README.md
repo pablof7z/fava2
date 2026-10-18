@@ -8,20 +8,19 @@ observation exposes.
 
 ## State and ownership
 
-- `Observations` is a cheap `Clone` handle onto one shared `Mutex<Registry>`: a monotonic id
-  counter, every still-live view (`BTreeMap<usize, Weak<View>>`, pruned of dead entries on every
-  incoming change), and a reverse index from event id to the ids of every view currently holding
-  that record (`BTreeMap<EventId, BTreeSet<usize>>`), used so an incoming change only has to
-  reselect views it can actually affect rather than every live view. `Observations::new()` (and
-  the equivalent `Default`) creates a fresh, independent, empty registry — cloning an existing
+- `Observations` is a cheap `Clone` handle onto one shared, privately held registry: every
+  still-live view, pruned of dead entries on every incoming change, and a reverse index from event
+  id to every view currently holding that record, used so an incoming change only has to reselect
+  views it can actually affect rather than every live view. `Observations::new()` (and the
+  equivalent `Default`) creates a fresh, independent, empty registry — cloning an existing
   `Observations` is what shares one set of views; constructing a new one never does.
-- Each `observe` call allocates one `View` behind its own `Arc`, registered in the shared registry
-  only as a `Weak` reference. The registry does not keep a view alive; the returned `Observation`
-  is the one strong owner. Dropping it (or letting it `Drop`) is the only way a view ends.
-- A view holds its own `filters` and `records` as `fava_live::Value`s, plus a `Mutex<()>`
-  transition lock serializing its own `refresh` calls (an incoming change and a live-filter change
-  racing on the same view do not interleave) and, only for a live-filter request, the
-  `tokio::task::JoinHandle` driving its refilter loop.
+- Each `observe` call allocates one view the shared registry references only weakly; the registry
+  does not keep it alive on its own. The returned `Observation` is the one strong owner. Dropping
+  it, or calling its `close()` explicitly (see Closing an observation below), ends that view —
+  both run the same closing logic, exactly once.
+- A view tracks its own live `filters` and `records`, a lock serializing its own refresh calls (an
+  incoming change and a live-filter change racing on the same view do not interleave), and, only
+  for a live-filter request, the background task driving its refilter loop.
 
 ## Seeding and the `Seed` closure
 
@@ -94,10 +93,10 @@ impl Observation {
 impl Drop for Observation // calls close()
 ```
 
-`receiver()` returns the `ChangeSink` the host wires into `Events::new` (or forwards from Fava's
-own drain). It closes over a `Weak<Mutex<Registry>>`: if every `Observations` clone has been
-dropped, a change arriving afterward silently does nothing instead of erroring or panicking —
-there is nothing left to update.
+`receiver()` returns the `ChangeSink` the host wires straight into `Events::new`. It closes over a
+weak reference to the shared registry: if every `Observations` clone has been dropped, a change
+arriving afterward silently does nothing instead of erroring or panicking — there is nothing left
+to update.
 
 `query` and `count` are one-shot: they read a seed, select, and return, retaining nothing and
 registering no view. `count` strips every filter's `limit` before selecting (so a `limit`-bounded

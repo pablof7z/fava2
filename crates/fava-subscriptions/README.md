@@ -14,11 +14,10 @@ decides what a filter matched — it only decides which relay should be asked fo
   Sync>`, used to get or create the `fava_relay::Relay` for one `(relay, account)` pair — pooling
   one `Relay` per pair, or creating a fresh one, is entirely that closure's own choice; this crate
   only calls it.
-- `subscribe(filters, scope)` returns one `Subscription`, which owns one `Arc<Owner>` holding:
-  the current `BTreeMap<RelayUrl, HeldDemand>` (each relay's currently acquired `fava_relay::Req`
-  and the exact filters it was last given), the externally visible `Value<Arc<[Demand]>>`
-  snapshot built from that map, and the background refilter task's `JoinHandle`, if one was
-  spawned.
+- `subscribe(filters, scope)` returns one `Subscription`, which privately owns: a map from each
+  relay it currently asks something of to its currently acquired `fava_relay::Req` and the exact
+  filters it was last given, the externally visible `Live<Arc<[Demand]>>` snapshot built from that
+  map, and the background refilter task's handle, if one was spawned.
 - `Subscription` itself is not `Clone`; what can be cloned and shared is the `Live` value
   `demands()` returns, via `fava_live`'s registration retention (see Lifetime below).
 
@@ -36,14 +35,19 @@ pub struct Demand {
 One `Demand` per relay this subscription currently asks something of: the filters actually sent
 there (which can be narrower than the subscription's own filters — see Routing below) and that
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
-what EOSE means there). `Demand` carries no handle of its own beyond `progress`; the REQ it
-describes is kept open by the subscription's own bookkeeping, not by holding a `Demand` value.
+what EOSE means there). `Demand` carries no handle of its own beyond `progress` — but that
+`progress` value is exactly what keeps its REQ open: retaining a `Demand` (or just cloning its
+`progress`) keeps the underlying `Arc<Req>` alive through `fava_live`'s registration retention,
+independently of the subscription's own bookkeeping (see Lifetime below).
 
 ## `subscribe(filters, scope)`
 
 ```text
 impl Subscriptions { // Clone
-    fn new(routing: Routing, relay_for: Arc<RelayFor>) -> Self
+    fn new(
+        routing: Routing,
+        relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
+    ) -> Self
     fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> Subscription
 }
 ```
@@ -89,12 +93,17 @@ route state, not accumulated incrementally:
   other). Routing discoveries that arrive incrementally are reflected on the very next refresh,
   without waiting for the route to report `finished()`.
 
-For each relay that ends up wanted, if it already has a held REQ with the exact same filter list
-(ignoring order), that REQ is left completely alone — no CLOSE, no new REQ, not even written to
-again. A relay whose wanted filters changed gets a brand-new REQ *before* its old one is released:
+For each relay that ends up wanted, its current REQ is left completely alone — no CLOSE, no new
+REQ, not even written to again — only when the new filter list is equal, element for element in
+the same order, to what it was last given (`existing.filters.as_ref() == filters.as_slice()`:
+ordered slice equality, not set equality). Because a relay's router-discovered filters are
+appended after its `work_relays()` filters, the same relay wanting the same *set* of filters in a
+different order — for instance when the order routing contributes destinations shifts between
+refreshes — still counts as changed and acquires a fresh REQ, dropping the old one. A relay whose
+wanted filters changed gets a brand-new REQ *before* its old one is released:
 the replacement is acquired and installed into the subscription's own map first, and only then do
-the locals holding the old, displaced `HeldDemand`s (and so their `Arc<Req>`s) go out of scope —
-which is also the point an unwanted relay's REQ is finally dropped. A dropped `fava_relay::Req`
+the old, displaced entries (and so their REQs) go out of scope — which is also the point an
+unwanted relay's REQ is finally dropped. A dropped `fava_relay::Req`
 sends `CLOSE` if the relay happens to be connected at that moment; it is `fava-relay`'s own
 reconnect/connection-attempt behavior otherwise.
 
@@ -129,13 +138,18 @@ itself has already moved on and no longer tracks it.
 ```rust
 use std::sync::Arc;
 use fava_live::Value;
-use fava_relay::Relay;
 use fava_routing::Routing;
 use fava_scope::{ResolvedScope, Scope, Sources};
 use fava_subscriptions::Subscriptions;
-use nostr::prelude::{Filter, Kind, PublicKey, RelayUrl};
-# fn example(relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>) {
-let subscriptions = Subscriptions::new(Routing::new(), relay_for);
+use nostr::prelude::Filter;
+use nostr::prelude::Kind;
+
+// A scope with relay work disabled never calls the relay factory at all, so
+// this one panics if it's ever actually invoked, to prove that.
+let subscriptions = Subscriptions::new(
+    Routing::new(),
+    Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
+);
 let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
 let local = ResolvedScope::from(Scope {
     sources: Sources { relays: Some(false), ..Default::default() },
@@ -143,7 +157,6 @@ let local = ResolvedScope::from(Scope {
 });
 let demand = subscriptions.subscribe(filters.live(), local);
 assert!(demand.demands().snapshot().is_empty());
-# }
 ```
 
 Local-only demand creates neither a relay nor a background task. Relay-enabled demand uses Tokio.
