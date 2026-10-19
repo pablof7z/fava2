@@ -747,6 +747,12 @@ The complete message, including both arrival-order examples, is in the ledger's 
 first loading the prior body or relay history for that purpose. Relay numbering and table layout
 are illustrative, not chosen mechanisms. [Event store](event-store.md) carries the same direction.
 
+> yeah, no, of course that needs to be heavily optimized, that's what I was saying, that a false negative is preferrable to that performance impact you are describing; so the question is what optimizations do we put in place to make that as fast as possible; some of the things I've described earlier like the deleted keys, the lru of coordinates for best-known replaceable events, all that is stuff I'm proposing to make this optimized, but what I want from you is to riff on them, explore, propose, think, research, etc etc and give me your proposals of how to make this pragmatically optimized
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Clarifies the priority of fast ingestion over occasional deletion-check false
+negatives and asks for proposals. The mechanisms remain exploratory (A39).
+
 ## Assumptions
 
 - A39. **Open ingestion simplification (2026-10-19).** The user challenges `EventFacts` and

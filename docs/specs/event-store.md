@@ -741,6 +741,12 @@ examples are in the ledger's Events entry. The proposed LRU and shortened keys a
 2026-10-19, same session, next message. The cache records bodies and relay sightings without
 requiring Events to load prior relay history. Relay numbering and table layout remain ideas.
 
+> … a false negative is preferrable to that performance impact you are describing; so the question is what optimizations do we put in place to make that as fast as possible; some of the things I've described earlier like the deleted keys, the lru of coordinates for best-known replaceable events, all that is stuff I'm proposing to make this optimized, but what I want from you is to riff on them, explore, propose, think, research, etc etc and give me your proposals of how to make this pragmatically optimized
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. *Adjacent* (Events): clarifies the optimization priority and requests exploration,
+without selecting a cache mechanism (A38). [Events](events.md) quotes the complete message.
+
 ## Assumptions
 
 - A38. **Open ingestion/cache contract simplification (2026-10-19).** The user proposes

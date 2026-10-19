@@ -948,6 +948,14 @@ explanations of the other three proposals:
   Event store: Events interprets deletion, the cache receives the result, and prior relay
   history need not be read before recording another sighting.
 
+- The user clarified the optimization priority and requested exploration and proposals:
+
+  > yeah, no, of course that needs to be heavily optimized, that's what I was saying, that a false negative is preferrable to that performance impact you are describing; so the question is what optimizations do we put in place to make that as fast as possible; some of the things I've described earlier like the deleted keys, the lru of coordinates for best-known replaceable events, all that is stuff I'm proposing to make this optimized, but what I want from you is to riff on them, explore, propose, think, research, etc etc and give me your proposals of how to make this pragmatically optimized
+
+  2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. The deleted keys and coordinate LRU remain proposed mechanisms;
+  the request is to explore pragmatic optimizations, not to implement a selected design.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
