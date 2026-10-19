@@ -747,6 +747,20 @@ requiring Events to load prior relay history. Relay numbering and table layout r
 unavailable. *Adjacent* (Events): clarifies the optimization priority and requests exploration,
 without selecting a cache mechanism (A38). [Events](events.md) quotes the complete message.
 
+> right, where we saw the event is added in a different table, right? good, the event doesn't need to "update its timestamp", not sure why that would be the case we say "event id X arrived" -- the timestamp (created_at) doesn't change; the event id hashes it.
+>
+> about the batches; sure, sqlite recommends grouping writes... that sounds good, but that 100% sounds like something the specific sqlite cache adapter cares about; fava-events shouldn't be designed because ONE specific adapter's database engine prefers batches... not that fava-events shouldn't work in chunks/batches, but the reasoning to make fava-events work that way can't be because sqlite prefers that.
+>
+> about removing the other scans; not sure what those are about: ""- Targeted cache lookups currently walk pending writes"? wdym? "- Affected observations reseed their results" -- why?
+>
+> * also, the sqlite adapter should probably not store the event as a json thing that needs to be decoded after the fact, right? it should be decoded once and stored as such?
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. An agent had described separate body and sighting rows. Relay sightings do not alter
+`created_at`; SQLite write batching is adapter-owned and cannot set Events' processing shape.
+The user asks for explanations of the agent's scan/reseeding claims and proposes avoiding repeated
+JSON decoding. No schema, decoded representation or processing mechanism is selected here.
+
 ## Assumptions
 
 - A38. **Open ingestion/cache contract simplification (2026-10-19).** The user proposes

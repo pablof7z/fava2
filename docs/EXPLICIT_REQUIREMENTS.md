@@ -956,6 +956,24 @@ explanations of the other three proposals:
   message time unavailable. The deleted keys and coordinate LRU remain proposed mechanisms;
   the request is to explore pragmatic optimizations, not to implement a selected design.
 
+- The user corrected the timestamp and batching rationale, and asked about scans and SQLite
+  representation:
+
+  > right, where we saw the event is added in a different table, right? good, the event doesn't need to "update its timestamp", not sure why that would be the case we say "event id X arrived" -- the timestamp (created_at) doesn't change; the event id hashes it.
+  >
+  > about the batches; sure, sqlite recommends grouping writes... that sounds good, but that 100% sounds like something the specific sqlite cache adapter cares about; fava-events shouldn't be designed because ONE specific adapter's database engine prefers batches... not that fava-events shouldn't work in chunks/batches, but the reasoning to make fava-events work that way can't be because sqlite prefers that.
+  >
+  > about removing the other scans; not sure what those are about: ""- Targeted cache lookups currently walk pending writes"? wdym? "- Affected observations reseed their results" -- why?
+  >
+  > * also, the sqlite adapter should probably not store the event as a json thing that needs to be decoded after the fact, right? it should be decoded once and stored as such?
+
+  2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. An agent had described separate event-body and relay-sighting rows.
+  The user distinguishes relay sightings from immutable `created_at` and rejects SQLite's write
+  preference as a reason to batch Events processing; batching itself is not rejected. The scan
+  and reseeding statements are agent claims the user asks to have explained. The decoded-storage
+  question proposes a direction, not a selected schema or implementation.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

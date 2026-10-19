@@ -33,6 +33,12 @@ disk-flush timing; small seeding races do not justify coordination outside the c
 2026-10-17 19:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Authorizes the agreed event-flow implementation; exact Rust
 interfaces and internal indexes remain agent design decisions.
 
+> about removing the other scans; not sure what those are about: ""- Targeted cache lookups currently walk pending writes"? wdym? "- Affected observations reseed their results" -- why?
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Asks an agent to explain its scan and reseeding claims; this is not approval of a
+replacement observation mechanism. [Event store](event-store.md) quotes the complete message.
+
 ## Assumptions
 
 - A1. Observations owns filters, held membership, final relay admission, ordering, limits and

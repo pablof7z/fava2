@@ -753,6 +753,15 @@ are illustrative, not chosen mechanisms. [Event store](event-store.md) carries t
 unavailable. Clarifies the priority of fast ingestion over occasional deletion-check false
 negatives and asks for proposals. The mechanisms remain exploratory (A39).
 
+> right, where we saw the event is added in a different table, right? good, the event doesn't need to "update its timestamp", not sure why that would be the case we say "event id X arrived" -- the timestamp (created_at) doesn't change; the event id hashes it.
+>
+> about the batches; sure, sqlite recommends grouping writes... that sounds good, but that 100% sounds like something the specific sqlite cache adapter cares about; fava-events shouldn't be designed because ONE specific adapter's database engine prefers batches... not that fava-events shouldn't work in chunks/batches, but the reasoning to make fava-events work that way can't be because sqlite prefers that.
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Corrects an agent's timestamp wording: another arrival adds a sighting, not a new
+`created_at`. SQLite write batching belongs to its adapter and cannot justify Events' processing
+shape. Events batching remains possible; no processing mechanism is selected by this correction.
+
 ## Assumptions
 
 - A39. **Open ingestion simplification (2026-10-19).** The user challenges `EventFacts` and
