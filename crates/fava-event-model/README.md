@@ -67,28 +67,6 @@ record means, independent of where the record came from:
   event needs an actual matching tag value, so a filter with `{'t': []}` in `generic_tags`
   matches nothing, not everything (see Using it).
 
-## Clock
-
-```text
-pub trait Clock: Clone + Send + Sync + 'static {
-    fn now(&self) -> Timestamp;
-    fn wait_until(&self, deadline: Timestamp) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
-}
-```
-
-`Clock` is a plain time abstraction: `now()` reads the current time, `wait_until(deadline)`
-returns a future that resolves once `now()` would be at or past `deadline`. `SystemClock` backs
-it with the real wall clock and `tokio::time::sleep`. `ManualClock::new(initial)` backs it with a
-`tokio::sync::watch` channel a test (or any other caller) drives explicitly with `set(now)`;
-`wait_until` resolves as soon as a `set` reaches or passes the deadline, with no real delay.
-
-No crate in this workspace takes `Clock` as a generic parameter today. In particular, record
-expiry is `fava-events`' own responsibility (it tracks one shared expiry deadline and runs its
-own watch thread, as that crate's README describes) and does not go through this trait or through
-`fava-event-store`. `Clock`/`SystemClock`/`ManualClock` are a correct, self-contained time
-abstraction usable on their own for deterministic waits; this crate takes no position on whether,
-or where, anything should plug them in.
-
 ## API
 
 ```text
@@ -127,17 +105,6 @@ fn deletes(deletion: &Event, target: &Event) -> bool
 fn supersedes(candidate: &Event, held: &Event) -> bool
 fn expired(event: &Event, now: Timestamp) -> bool
 fn matches_filter(event: &Event, filter: &Filter) -> bool
-
-pub trait Clock: Clone + Send + Sync + 'static {
-    fn now(&self) -> Timestamp;
-    fn wait_until(&self, deadline: Timestamp) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
-}
-pub struct SystemClock;
-pub struct ManualClock { .. }
-impl ManualClock {
-    fn new(initial: Timestamp) -> Self
-    fn set(&self, now: Timestamp)
-}
 ```
 
 `fava-event-model` re-exports nothing of `nostr`'s own types; a caller names `Coordinate`,
@@ -293,26 +260,4 @@ assert!(matches_filter(&event, &unconstrained));
 // A generic-tag entry with an empty value list is different: it can never be satisfied.
 let impossible = Filter::new().custom_tags(SingleLetterTag::LOWERCASE_T, Vec::<String>::new());
 assert!(!matches_filter(&event, &impossible));
-```
-
-### Drive time deterministically with ManualClock
-
-```rust
-# #[tokio::main]
-# async fn main() {
-use fava_event_model::{Clock, ManualClock};
-use nostr::prelude::Timestamp;
-
-let clock = ManualClock::new(Timestamp::from_secs(0));
-let waiting = {
-    let clock = clock.clone();
-    tokio::spawn(async move { clock.wait_until(Timestamp::from_secs(10)).await })
-};
-
-clock.set(Timestamp::from_secs(5)); // not yet at the deadline
-clock.set(Timestamp::from_secs(10)); // reaches it; the waiter resolves
-
-waiting.await.unwrap();
-assert_eq!(clock.now(), Timestamp::from_secs(10));
-# }
 ```

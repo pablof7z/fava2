@@ -12,15 +12,21 @@ The required logical event cache and its physical backend contract.
 overlays unflushed input on backend reads; one writer applies the submitted records/facts and
 then removals. No flush receipt, retry protocol or Events-side mirror exists. Reads are synchronous.
 Physical errors increment `EventStoreStatus` counters; reads return empty cache data on errors.
+`EventStore`'s own `write` drops any record whose kind is ephemeral from the batch first; this is
+that implementation's choice, not a promise the `EventCache` trait itself makes. If nothing is
+left afterward — no record, no fact, no removal — the call is a complete no-op: nothing is queued
+and no backend is called. A batch that still carries facts or removals proceeds normally, so a
+backend never sees, stores, or needs its own code for an ephemeral record.
 
 `StoreBackend` supplies `write(records, facts)`, `read(filters)`, `read_facts(lookup)`,
 `count`, `contains` and `remove`. Reads ignore filter limits. Backends store supplied
 relationship facts instead of choosing coordinate winners from body-write order. A backend owns
 its retention and storage behavior. `EventStore` does not proxy physical count.
 
-`fava-event-store-sqlite` supplies SQLite storage and session-only ephemeral records.
-`fava-event-store-memory` supplies one configurable LRU, including records and their facts.
-Every kind uses the same logical read path. Disk persistence is not required for logical visibility.
+`fava-event-store-sqlite` supplies SQLite storage. `fava-event-store-memory` supplies one
+configurable LRU, including records and their facts. Every stored kind uses the same logical
+read path; an ephemeral record is never stored, so it never reaches either backend. Disk
+persistence is not required for logical visibility.
 
 Dropping the final sender lets the detached writer drain accepted input and exit. No API promises
 that an unflushed write survives process exit. The cache's failure counters are its error surface.

@@ -2,8 +2,6 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use nostr::prelude::{
@@ -11,7 +9,6 @@ use nostr::prelude::{
     Timestamp,
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
 
 /// A Nostr event. A locally created event may not have its signature yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,81 +241,6 @@ fn tags_match(event: &Event, filter: &Filter) -> bool {
         tags.get(letter)
             .is_some_and(|contents| values.iter().any(|value| contents.contains(value.as_str())))
     })
-}
-
-/// Absolute wall clock and wait boundary shared by cache adapters.
-pub trait Clock: Clone + Send + Sync + 'static {
-    /// The current time, as a Unix timestamp in seconds. `wait_until` compares this
-    /// against its `deadline` to decide whether to resolve immediately or keep waiting.
-    fn now(&self) -> Timestamp;
-    /// A future that resolves once `now()` would be at or past `deadline`.
-    fn wait_until(&self, deadline: Timestamp)
-    -> Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
-}
-
-/// Clock backed by the system wall clock and Tokio sleep.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now(&self) -> Timestamp {
-        Timestamp::now()
-    }
-
-    fn wait_until(
-        &self,
-        deadline: Timestamp,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        Box::pin(async move {
-            let now = Timestamp::now();
-            if deadline > now {
-                tokio::time::sleep(std::time::Duration::from_secs(
-                    deadline.as_secs() - now.as_secs(),
-                ))
-                .await;
-            }
-        })
-    }
-}
-
-/// A deterministic clock for tests and executable lifecycle proofs.
-#[derive(Debug, Clone)]
-pub struct ManualClock {
-    sender: watch::Sender<Timestamp>,
-}
-
-impl ManualClock {
-    /// Creates a clock that reads `initial` until a caller calls `set`.
-    pub fn new(initial: Timestamp) -> Self {
-        let (sender, _) = watch::channel(initial);
-        Self { sender }
-    }
-
-    /// Moves this clock's current time to `now`, waking any pending `wait_until`
-    /// whose deadline it reaches or passes.
-    pub fn set(&self, now: Timestamp) {
-        self.sender.send_replace(now);
-    }
-}
-
-impl Clock for ManualClock {
-    fn now(&self) -> Timestamp {
-        *self.sender.borrow()
-    }
-
-    fn wait_until(
-        &self,
-        deadline: Timestamp,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
-        let mut receiver = self.sender.subscribe();
-        Box::pin(async move {
-            while *receiver.borrow_and_update() < deadline {
-                if receiver.changed().await.is_err() {
-                    return;
-                }
-            }
-        })
-    }
 }
 
 #[cfg(test)]

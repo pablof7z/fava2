@@ -756,6 +756,15 @@ explanations of the other three proposals:
   codebase to be free of "any type of code that allows for ANY type of compatibility with prior
   versions". That goal does not name the check, and a check that refuses an old store allows no
   compatibility, so whether it withdraws the 17:58 answer is not settled.
+- On 2026-10-19 the user said:
+
+  > the event cache should never ever ever store ANY ephemeral events, there's no need at all to
+  > have any code other nooping when it receives a "save this event to the cache" (i.e. check if
+  > it's ephemeral, if it is, skip it)
+  >
+  > remove the unused time machinery
+
+  2026-10-19, current conversation.
 
 ## Events
 

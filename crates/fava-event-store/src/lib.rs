@@ -223,7 +223,13 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         }
         facts
     }
-    fn write(&self, update: CacheWrite) {
+    fn write(&self, mut update: CacheWrite) {
+        update
+            .records
+            .retain(|record| !record.event().kind.is_ephemeral());
+        if update == CacheWrite::default() {
+            return;
+        }
         let update = Arc::new(update);
         let mut pending = self.pending.lock().expect("cache pending lock poisoned");
         pending.push_back(Arc::clone(&update));

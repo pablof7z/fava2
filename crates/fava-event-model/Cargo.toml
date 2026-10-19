@@ -4,9 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Shared event-cache values, NIP-09 applicability, and clocks"
+description = "Shared event-cache values and NIP-09 applicability"
 
 [dependencies]
 nostr.workspace = true
 serde.workspace = true
-tokio.workspace = true

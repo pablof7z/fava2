@@ -709,6 +709,19 @@ the proposed event-change destination.
 Events' earlier ownership of observations and combined final selection. The complete matching
 and exact-ID direction is quoted in [Observations](observations.md).
 
+> the event cache should never ever ever store ANY ephemeral events, there's no need at all to
+> have any code other nooping when it receives a "save this event to the cache" (i.e. check if
+> it's ephemeral, if it is, skip it)
+>
+> remove the unused time machinery
+
+2026-10-19, current conversation ([Event store](event-store.md) carries the same message).
+*Adjacent* (event store): ephemeral records keep using the ordinary admission, selection and
+snapshot path (A36) and keep being delivered live through the ordinary output callback; only the
+cache write is excluded, and it is excluded before any backend sees the record, not after. The
+second line removes `Clock`/`SystemClock`/`ManualClock` from `fava-event-model`; `fava-events`
+never took one (A23).
+
 ## Assumptions
 
 - A38. **Event-flow owner split (2026-10-17).** Events owns same-ID merging and
@@ -719,7 +732,8 @@ and exact-ID direction is quoted in [Observations](observations.md).
   when cold process-local state cannot decide an incoming event's relationship. Cache visibility
   is independent of disk flush. This supersedes the direct-body seed matcher, optional-cache,
   cache-bypass and observation mechanics in A28-A37. Ephemeral records still use ordinary
-  query/count/snapshot behavior through the logical cache and Observations.
+  query/count/snapshot behavior through Events' own direct state and Observations; the cache
+  never holds one, so none is ever seeded or read back from it.
 
 - A37. **Runtime-source removal (2026-10-17).** Events receives ordinary full records through
   `update` and an optional `EventCache` at construction. There is no runtime source registration
@@ -728,11 +742,13 @@ and exact-ID direction is quoted in [Observations](observations.md).
   remain per query or observation and never occur in `update`. Candidate/support selection,
   cache-off behavior, relay admission, merging, expiry and persistence retain their current shape.
 
-- A36. **Ordinary ephemeral records (2026-10-17).** With today's requirements, Events has one
-  admission, selection and snapshot path for every kind. Direct and cached ephemeral
-  records participate in queries, counts, same-id merging, relay admission, deletion and expiry.
-  Notifications may coalesce; no arrival queue or occurrence handle remains. Events submits useful
-  full records and all retirements to the cache; `EventStore::write` owns ephemeral write
+- A36. **Ordinary ephemeral records (2026-10-17, implemented 2026-10-19).** With today's
+  requirements, Events has one admission, selection and snapshot path for every kind. A direct
+  ephemeral record participates in queries, counts, same-id merging, relay admission, deletion
+  and expiry the same way any other kind does; none is ever sourced from the cache, since the
+  cache excludes every ephemeral write before enqueueing and so never holds one to read back.
+  Notifications may coalesce; no arrival queue or occurrence handle remains. Events submits
+  useful full records and all retirements to the cache; `EventStore::write` owns ephemeral write
   exclusion before enqueueing. Reads and physical adapters are unchanged. This replaces A29/A34's
   occurrence-only behavior and A31's ephemeral exclusion at Events.
 
@@ -876,8 +892,10 @@ and exact-ID direction is quoted in [Observations](observations.md).
 - A21. A local producer may pass its own constructed event into the normal event flow without a
   redundant check. The facade/handle placement of that producer call is an API choice, not a second
   admission path.
-- A23. `Clock`, `SystemClock` and `ManualClock` live in `fava-event-model` because stores share them;
-  `fava-events` itself reads no clock.
+- A23. **Removed (2026-10-19).** `Clock`, `SystemClock` and `ManualClock` are deleted from
+  `fava-event-model`; no store or `fava-events` component ever took one as a parameter. This
+  entry's second half, "`fava-events` itself reads no clock", was already superseded (A29): its
+  own expiry worker reads wall time directly via `Timestamp::now()`.
 - A24. Stored events are handed to watches without any trust or validation judgment. A consumer may
   enforce the semantics it owns, but no downstream path repeats an input-edge check.
 - A25. `Watch::refilter(filters)` changes a watch's filters in place: records the new filters no

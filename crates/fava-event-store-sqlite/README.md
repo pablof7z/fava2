@@ -9,13 +9,11 @@ winner. `read` matches records without applying per-filter limits. `read_facts` 
 bodies and relay facts, deletion facts and requested coordinate winners.
 
 Record removal preserves supplied causal facts. Physical retention belongs to this backend;
-supersession does not itself erase a named historical body or promise permanent history.
+supersession does not itself erase a named historical body or promise permanent history. This
+backend carries no ephemeral-specific code: `fava_event_store::EventStore::write` drops an
+ephemeral record before it ever reaches a backend.
 
-Ephemeral records use session memory inside this cache rather than SQLite rows. They participate
-in the same reads, named lookup, count and removal as other records, and disappear when this
-backend session ends. No separate occurrence API exists.
-
-Clones share the connection and session state. Backend operations return `SqliteStoreError`;
+Clones share the connection. Backend operations return `SqliteStoreError`;
 the surrounding EventStore runtime exposes failures through its counters.
 
 ```rust

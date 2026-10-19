@@ -305,15 +305,16 @@ contradict. The combination only adds information.
 ### Ephemeral events
 
 Ephemeral events (NIP-01's 20000–29999 range) use the ordinary retained level, queries, counts and
-record snapshots. Same-id records merge and wakes may coalesce, so a reader catches up by reading
-the latest snapshot. Relay admission, deletion and expiry apply to them in the same way.
+record snapshots, the same way any other kind does, as direct input. Same-id records merge and
+wakes may coalesce, so a reader catches up by reading the latest snapshot. Relay admission,
+deletion and expiry apply to them in the same way. None is ever sourced from the cache: the cache
+excludes every ephemeral write before it is enqueued, so it never holds one to read back.
 
-The shared cache runtime enqueues them for persistence like any other record; nothing excludes
-them before that point. What a backend does with them differs: SQLite keeps an ephemeral record
-only in an in-process transient map, so it answers reads for the life of the process but never
-reaches disk, while the bounded in-memory LRU makes no such distinction and retains them the same
-as any other record, subject to its own eviction. Every submitted retirement still runs, including
-when the batch contains only ephemeral records.
+The shared cache runtime excludes them before enqueueing: `EventStore::write` drops any record
+whose kind is ephemeral before it reaches the pending queue or a backend. Neither backend — SQLite
+or the bounded in-memory LRU — ever sees an ephemeral record or carries its own exclusion logic.
+Every submitted retirement still runs unchanged, including when the batch contains only ephemeral
+records.
 
 ### The cache as a required contributor
 

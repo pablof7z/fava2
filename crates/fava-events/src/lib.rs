@@ -415,6 +415,26 @@ mod tests {
     }
 
     #[test]
+    fn ephemeral_event_is_delivered_live_but_never_reaches_the_cache() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let ephemeral: Event = EventBuilder::new(Kind::Custom(20001), "ephemeral")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let record = EventRecord::new(Arc::new(ephemeral), Default::default());
+        events.accept(record.clone());
+        assert_eq!(changes.recv().unwrap().record, Some(record.clone()));
+        // Reads through the cache's own synchronous path (which overlays anything still
+        // unflushed), not the backend directly, so this does not race the writer thread.
+        assert!(
+            events
+                .seed(&[Filter::new().id(record.id())], &|_| vec![])
+                .records
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn superseded_seed_keeps_its_expiry_deadline_after_backend_eviction() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();

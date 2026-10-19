@@ -1,7 +1,7 @@
 //! SQLite physical storage for event records and their facts.
 #![doc = include_str!("../README.md")]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -58,7 +58,6 @@ impl From<serde_json::Error> for SqliteStoreError {
 #[derive(Clone)]
 pub struct SqliteStoreBackend {
     connection: Arc<Mutex<Connection>>,
-    transient: Arc<Mutex<BTreeMap<EventId, EventRecord>>>,
 }
 
 impl SqliteStoreBackend {
@@ -67,7 +66,6 @@ impl SqliteStoreBackend {
         connection.execute_batch(SCHEMA)?;
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
-            transient: Arc::default(),
         })
     }
 
@@ -85,17 +83,6 @@ impl StoreBackend for SqliteStoreBackend {
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         for record in records {
-            if record.event().kind.is_ephemeral() {
-                let mut transient = self
-                    .transient
-                    .lock()
-                    .expect("SQLite transient lock poisoned");
-                transient
-                    .entry(record.id())
-                    .and_modify(|held| merge_record(held, record))
-                    .or_insert_with(|| record.clone());
-                continue;
-            }
             let existing = transaction
                 .query_row(
                     "SELECT record FROM records WHERE id = ?1",
@@ -158,18 +145,6 @@ impl StoreBackend for SqliteStoreBackend {
                 records.push(record);
             }
         }
-        records.extend(
-            self.transient
-                .lock()
-                .expect("SQLite transient lock poisoned")
-                .values()
-                .filter(|record| {
-                    filters
-                        .iter()
-                        .any(|filter| matches_filter(record.event(), filter))
-                })
-                .cloned(),
-        );
         records.sort_by(|left, right| {
             right
                 .event()
@@ -184,16 +159,6 @@ impl StoreBackend for SqliteStoreBackend {
         let connection = self.connection();
         let mut facts = EventFacts::default();
         for id in &lookup.ids {
-            if let Some(record) = self
-                .transient
-                .lock()
-                .expect("SQLite transient lock poisoned")
-                .get(id)
-            {
-                facts.events.insert(*id, Arc::clone(record.event()));
-                facts.relays.insert(*id, record.relays().clone());
-                continue;
-            }
             let record = connection
                 .query_row(
                     "SELECT record FROM records WHERE id = ?1",
@@ -237,23 +202,10 @@ impl StoreBackend for SqliteStoreBackend {
         let connection = self.connection();
         let count: i64 =
             connection.query_row("SELECT COUNT(*) FROM records", [], |row| row.get(0))?;
-        Ok(count as u64
-            + self
-                .transient
-                .lock()
-                .expect("SQLite transient lock poisoned")
-                .len() as u64)
+        Ok(count as u64)
     }
 
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-        if self
-            .transient
-            .lock()
-            .expect("SQLite transient lock poisoned")
-            .contains_key(id)
-        {
-            return Ok(true);
-        }
         let connection = self.connection();
         Ok(connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM records WHERE id = ?1)",
@@ -263,10 +215,6 @@ impl StoreBackend for SqliteStoreBackend {
     }
 
     fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
-        self.transient
-            .lock()
-            .expect("SQLite transient lock poisoned")
-            .retain(|id, _| !ids.contains(id));
         let mut connection = self.connection();
         let transaction = connection.transaction()?;
         for id in ids {
@@ -285,6 +233,7 @@ mod tests {
     use super::*;
     use fava_event_model::Event;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+    use std::collections::BTreeMap;
 
     fn record(keys: &Keys, kind: Kind, at: u64) -> EventRecord {
         let event: Event = EventBuilder::new(kind, "test")
@@ -330,34 +279,6 @@ mod tests {
                 .id,
             new.id()
         );
-    }
-
-    #[test]
-    fn ephemeral_is_queryable_in_session_but_never_written_to_sqlite() {
-        let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let record = record(&Keys::generate(), Kind::Custom(20001), 1);
-        backend
-            .write(std::slice::from_ref(&record), &EventFacts::default())
-            .unwrap();
-        assert_eq!(
-            backend.read(&[Filter::new().id(record.id())]).unwrap(),
-            vec![record.clone()]
-        );
-        assert!(backend.contains(&record.id()).unwrap());
-        let disk_count: i64 = backend
-            .connection()
-            .query_row("SELECT COUNT(*) FROM records", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(disk_count, 0);
-        let facts = backend
-            .read_facts(&EventLookup {
-                ids: BTreeSet::from([record.id()]),
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(facts.events[&record.id()].id, record.id());
-        backend.remove(&BTreeSet::from([record.id()])).unwrap();
-        assert_eq!(backend.count().unwrap(), 0);
     }
 
     #[test]

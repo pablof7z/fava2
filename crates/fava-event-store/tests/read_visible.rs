@@ -81,3 +81,55 @@ fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
     done.recv().unwrap();
     assert_eq!(backend.count().unwrap(), 1);
 }
+
+#[test]
+fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
+    let backend = SqliteStoreBackend::open(":memory:").unwrap();
+    let (entered, started) = mpsc::sync_channel(1);
+    let (permit, release) = mpsc::sync_channel(1);
+    let (applied, done) = mpsc::sync_channel(1);
+    let store = EventStore::new(Gated {
+        backend: backend.clone(),
+        entered,
+        release: Arc::new(Mutex::new(release)),
+        applied,
+    });
+
+    let ephemeral_event: Event = EventBuilder::new(Kind::Custom(20001), "ephemeral")
+        .finalize(&Keys::generate())
+        .unwrap()
+        .into();
+    let ephemeral = EventRecord::new(Arc::new(ephemeral_event), Default::default());
+    store.write(CacheWrite {
+        records: vec![ephemeral.clone()],
+        ..Default::default()
+    });
+    assert!(
+        store
+            .read(&[Filter::new().id(ephemeral.id())])
+            .records
+            .is_empty()
+    );
+
+    let ordinary_event: Event = EventBuilder::new(Kind::TextNote, "gm")
+        .finalize(&Keys::generate())
+        .unwrap()
+        .into();
+    let ordinary = EventRecord::new(Arc::new(ordinary_event), Default::default());
+    store.write(CacheWrite {
+        records: vec![ordinary.clone()],
+        ..Default::default()
+    });
+
+    // The gate only fires for a write that actually reaches the backend, so this is the
+    // ordinary write. The single writer thread drains its channel in order, so by the time
+    // this later write has been applied, an earlier ephemeral write (if it had reached the
+    // channel at all) would already have been handled too.
+    started.recv().unwrap();
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+
+    assert!(!backend.contains(&ephemeral.id()).unwrap());
+    assert!(backend.contains(&ordinary.id()).unwrap());
+    assert_eq!(backend.count().unwrap(), 1);
+}

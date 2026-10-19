@@ -1189,7 +1189,7 @@ entries used only in tests.
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([Live values](live-values.md)) | none | any Nostr type |
-| `fava-event-model` | `EventRecord`, `Clock`, the NIP-09 `deletes` rule | none | storage, relays |
+| `fava-event-model` | `EventRecord`, the NIP-09 `deletes` rule | none | storage, relays |
 | `fava-event-store` | logical cache visibility and the physical storage contract | event-model | relays, observations |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | event-store, event-model | events, relays |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | event-model, event-store | relays, observations |
@@ -1274,8 +1274,8 @@ ruling is open.
 Checked and found clean, each search paired with one that hits: no relay URL or pubkey is
 hardcoded in `crates/*/src` outside tests (`wss?://` matches only the scheme rewrite in
 `fava-transport-websocket/src/lib.rs:202-203`); nothing polls (`sleep` and `interval` match only
-the reconnect backoff at `fava-relay/src/relay/connection.rs:341`, the reply and flush deadlines
-at `:415` and `:418`, and the clock's expiry wake at `fava-event-model/src/lib.rs:157`; the other
+the reconnect backoff at `fava-relay/src/relay/connection.rs:341`, and the reply and flush
+deadlines at `:415` and `:418`; the other
 `sleep` hits are inside test modules); the only bech32
 use is the encode and decode of the shareable group address
 (`fava-simple-groups/src/lib.rs:140,168`); no crate names another protocol's kind except items 1

@@ -709,14 +709,29 @@ implementation require an event-cache backend and include the configurable in-me
 we discussed?" Chooses the required backend and one configurable memory LRU adapter; it does not
 select an eviction algorithm, constructor spelling or additional retention policy.
 
+> the event cache should never ever ever store ANY ephemeral events, there's no need at all to
+> have any code other nooping when it receives a "save this event to the cache" (i.e. check if
+> it's ephemeral, if it is, skip it)
+>
+> remove the unused time machinery
+
+2026-10-19, current conversation. Sharpens the 2026-10-17 "Remove separate ephemeral-event
+handling" plan above: master had instead given `SqliteStoreBackend` its own in-memory map that
+kept an ephemeral record queryable for the life of the process, which the plan's own words
+("excludes … writes … before enqueueing") never called for. No backend may retain or answer a
+read for an ephemeral record; the one check lives in `EventStore::write`, where records are
+handed to the cache, and no backend needs ephemeral-specific code of its own (A35). The second
+line removes `Clock`/`SystemClock`/`ManualClock` from `fava-event-model`: no store or
+`fava-events` ever took one as a parameter (A10, A25; [Events](events.md) A23, A29, A30).
+
 ## Assumptions
 
 - A36. **Read-visible cache and required backend (2026-10-17).** The logical cache owns matching
   reads over received records and their supporting facts independently of physical write timing.
   Events always receives this cache; there is no absent-cache or scope read-bypass branch. Named
-  support supplies the facts needed for cold-cache incoming relationship decisions. Transient
-  ephemeral records participate in ordinary queries and counts but are excluded from disk
-  persistence. Final combined ordering, limits and reader membership belong to Observations.
+  support supplies the facts needed for cold-cache incoming relationship decisions. An ephemeral
+  record is excluded before it reaches the cache (A35) and never participates in a query or count.
+  Final combined ordering, limits and reader membership belong to Observations.
   This supersedes A24's cache flag, A30-A31's physical-only visibility and A34's proposal status.
 - A37. **Single memory LRU implementation (2026-10-17).** The memory adapter uses one
   configurable-capacity LRU for retained records and their associated support. Eviction follows
@@ -729,10 +744,13 @@ select an eviction algorithm, constructor spelling or additional retention polic
   of it are removed. `CacheRead`, every `EventLookup`/`EventFacts` field and backend `read`/`read_facts`
   remain unchanged; this removes an attachment mechanism without changing physical cache reads.
 
-- A35. **Ephemeral write eligibility (2026-10-17).** `EventStore::write` removes signed and
-  unsigned records whose kind `is_ephemeral()` before enqueueing. It preserves the retired-id set
-  unchanged, even when no records remain. Reads, adapters, worker ordering and error handling stay
-  unchanged. No signature check, read filter, cleanup or migration is added.
+- A35. **Ephemeral write eligibility (2026-10-17, implemented 2026-10-19).** `EventStore::write`
+  removes signed and unsigned records whose kind `is_ephemeral()` before enqueueing. It preserves
+  the retired-id set unchanged, even when no records remain. Reads, adapters, worker ordering and
+  error handling stay unchanged. No signature check, read filter, cleanup or migration is added.
+  `SqliteStoreBackend`'s former in-memory map, which had instead kept an ephemeral record
+  queryable for the life of the process while never writing it to disk, is deleted along with it:
+  no backend holds or answers for an ephemeral record, and no backend needs ephemeral-aware code.
 
 - A1. SQLite is the only engine, pinned as `rusqlite` 0.40.2 with its bundled SQLite 3.53.2. The
   user asked for "the latest"; the exact pin is the agent's.
@@ -763,9 +781,10 @@ select an eviction algorithm, constructor spelling or additional retention polic
   relay, is dropped. Deletion records are never pruned.
 - A9. A NIP-09 deletion of an address hides that coordinate's versions whose `created_at` is at
   or before the deletion's; a later version is stored.
-- A10. NIP-40 expiry follows nostr's `Event::is_expired_at`, by the store's own `Clock`. Expired
-  events are skipped by every read and deleted at the start of each save. An event already
-  expired on arrival is not stored, but its replacement and deletion effects still apply.
+- A10. **Removed (2026-10-19).** Described the superseded `Clock`-driven `save` design below
+  (`SqliteEventStore<C: Clock>`). The current `StoreBackend` makes no expiry decision of its own;
+  NIP-40 expiry is `fava-events`' own responsibility, read from wall time directly with no shared
+  `Clock` abstraction ([Events](events.md) A23, A29, A30).
 - A11. An ephemeral event (kinds 20000–29999) is reported `Dropped`.
 - A12. Each held event records every source that supplied it: `Source::Local` or
   `Source::Relay(url)`. Saving an event already held adds the batch's source. A query or count
@@ -810,8 +829,9 @@ select an eviction algorithm, constructor spelling or additional retention polic
   publication used cache off; the cache and its observers therefore receive the same current
   version. The store has no scope flag. Any input check remains the receiver's concern, not the
   store's or Events'.
-- A25. The store is given the `Clock` it reads at construction: `SystemClock` in apps,
-  `ManualClock` in tests.
+- A25. **Removed (2026-10-19).** Described the superseded `Clock`-parameterized
+  `SqliteEventStore::create` below. The current `SqliteStoreBackend::open` takes a path only;
+  `Clock`, `SystemClock` and `ManualClock` are deleted from `fava-event-model`.
 - A26. A store's correctness is fixed by one shared suite: `fava-event-store/tests/conformance.rs`
   defines `conformance!(name, FixtureType)` and invokes it for SQLite
   (`conformance!(sqlite, SqliteFixture)`), with `fava-event-store-sqlite` as a dev-dependency.
@@ -877,11 +897,14 @@ visibility; Events has no second searchable collection to cover flush delays. St
 physical errors and status remain inside this boundary. Small races do not require an external
 coordination or replay protocol. Final selection belongs to Observations.
 
-The logical cache retains transient ephemeral records for ordinary queries and counts. Disk
-persistence excludes ephemeral bodies, whether signed or unsigned, while retaining submitted
-retirements. There is no separate ephemeral app surface. The cache also answers named support
-lookups so Events can establish replacement and deletion facts after a cold start without
-reimplementing adapter queries.
+The logical cache excludes ephemeral records entirely: `EventStore::write` drops any record whose
+kind is ephemeral before it reaches the pending queue or a backend, while still applying every
+submitted retirement unchanged, including when a batch holds only ephemeral records. No backend
+ever stores, answers a read for, or counts an ephemeral record, signed or unsigned, and no backend
+carries ephemeral-specific code of its own; the one check lives where records are handed to the
+cache. There is no separate ephemeral app surface. The cache also answers named support lookups so
+Events can establish replacement and deletion facts after a cold start without reimplementing
+adapter queries.
 
 The configurable memory adapter supplies one LRU. Its entries own their retained record and
 associated facts; eviction does not create a second historical store. No adapter is required to

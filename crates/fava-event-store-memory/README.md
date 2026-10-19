@@ -6,7 +6,8 @@ there is no unbounded fact store. A retired body may leave its supplied fact in 
 counting against the same capacity.
 
 Construct `MemoryStoreBackend::new(NonZeroUsize)` and wrap it in `fava_event_store::EventStore`.
-Every kind, including ephemeral records, uses the same LRU.
+Every kind uses the same LRU; `fava_event_store::EventStore::write` drops an ephemeral record
+before it ever reaches this backend.
 
 ```rust
 use std::num::NonZeroUsize;

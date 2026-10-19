@@ -43,9 +43,9 @@ separate things, and each gets its own short passage.
 Teaches Events as owner of merging, provenance and the supersession/deletion/expiry facts, with
 Observations as the sole owner of matching, admission and limits built on those facts; the
 relay-fact map as the one provenance vocabulary, with an observed timestamp coming from an
-arriving event or from that relay's `OK` true; ephemeral events as ordinary retained records the
-shared cache runtime enqueues like any other, with disk-versus-memory retention left to the
-backend; the cache as a required contributor to a read.
+arriving event or from that relay's `OK` true; ephemeral events as ordinary retained records
+whose cache write the shared runtime excludes before enqueueing, with no backend-specific
+exclusion left to any adapter; the cache as a required contributor to a read.
 
 - Cross-crate trace: `subscribe` → observation + route → REQ → verification at the receiving
   connection → the shared synchronous callback → `Events::accept` → Observations'
