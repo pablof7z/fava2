@@ -738,7 +738,7 @@ examples are in the ledger's Events entry. The proposed LRU and shortened keys a
 
 > the other thing I was thinking is that we shouldn't check "does the event cache have this event"; we should just tell the event cache "this event exists" and when it comes from different relays it doesn't matter, and maybe the event cache can keep like some kind of high performance thing where it keeps track of all relays it's ever seen and gives them some sequential number or something and we just add on the event cache "event id x has been seen on relay x" or something like that, but fava-events shouldn't need to know apriori "in which elays has this event been seen?" before sending it to the event cache, it just always sends it to the cache and the cache might track it in some table or something
 
-2026-10-19, same session, next message. The cache records bodies and relay sightings without
+2026-10-19, same session, next message. The cache records bodies and event–relay associations without
 requiring Events to load prior relay history. Relay numbering and table layout remain ideas.
 
 > … a false negative is preferrable to that performance impact you are describing; so the question is what optimizations do we put in place to make that as fast as possible; some of the things I've described earlier like the deleted keys, the lru of coordinates for best-known replaceable events, all that is stuff I'm proposing to make this optimized, but what I want from you is to riff on them, explore, propose, think, research, etc etc and give me your proposals of how to make this pragmatically optimized
@@ -756,19 +756,33 @@ without selecting a cache mechanism (A38). [Events](events.md) quotes the comple
 > * also, the sqlite adapter should probably not store the event as a json thing that needs to be decoded after the fact, right? it should be decoded once and stored as such?
 
 2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
-unavailable. An agent had described separate body and sighting rows. Relay sightings do not alter
+unavailable. An agent had described separate body and event–relay rows. Event–relay associations do not alter
 `created_at`; SQLite write batching is adapter-owned and cannot set Events' processing shape.
 The user asks for explanations of the agent's scan/reseeding claims and proposes avoiding repeated
 JSON decoding. No schema, decoded representation or processing mechanism is selected here.
+
+> "the time it was observed on a relay" would not go on the events table; it would go on the table that keeps events<>relays, right?
+>
+> … "Seeing unsaved updates is necessary. Searching the queue isn’t. The cache should index pending state by event ID and coordinate" => Agreed
+>
+> … "and sightings separately" -> yes, different table, but for the love of god don't call it "sightings" -- sounds like its from X-Files.
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. The user agrees to pending indexes by event ID and coordinate. Relay observation
+time belongs only to the event–relay association table, separate from the event's immutable
+`created_at`. The association is not a new domain concept; table names and representation are
+not settled here. [Events](events.md) quotes the adjacent processing-owner correction.
 
 ## Assumptions
 
 - A38. **Open ingestion/cache contract simplification (2026-10-19).** The user proposes
   replacing the broad `EventFacts` exchange with targeted replacement/deletion support and
-  unconditional body/relay-sighting writes. Events interprets the event; the cache stores the
-  result and owns any adapter-local acceleration. The exact methods, processing mechanism,
-  retention behavior and representation remain undecided. Existing Design below describes
-  the implementation while this direction is discussed; no extra LRU, shortened key or relay
+  unconditional writes of bodies and event–relay associations. Events interprets the event;
+  the cache stores the result and owns any adapter-local acceleration. The exact methods, processing mechanism,
+  retention behavior and representation remain undecided except for the settled constraints:
+  pending state is indexed by ID and coordinate, and relay observation time belongs only to
+  the event–relay association table. SQLite write batching remains adapter-owned. Design below
+  records these requirements alongside the current implementation; no extra LRU, shortened key or relay
   numbering is adopted here. See [Events](events.md) A39.
 
 - A36. **Read-visible cache and required backend (2026-10-17).** The logical cache owns matching
@@ -941,6 +955,12 @@ facts, including received records whose physical writes have not completed. The 
 visibility; Events has no second searchable collection to cover flush delays. Storage scheduling,
 physical errors and status remain inside this boundary. Small races do not require an external
 coordination or replay protocol. Final selection belongs to Observations.
+
+The cache must index pending updates by event ID and coordinate so targeted lookups need not scan the
+write queue. SQLite owns its write grouping. Relay observation time belongs only to the
+event–relay association table, separate from immutable event fields such as `created_at`.
+These constraints settle part of the ingestion discussion (A38); table names, representation
+and the overall processing mechanism remain open, and this reconciliation adds no implementation.
 
 The logical cache excludes ephemeral records entirely: `EventStore::write` drops any record whose
 kind is ephemeral before it reaches the pending queue or a backend, while still applying every

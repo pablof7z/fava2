@@ -743,7 +743,7 @@ The complete message, including both arrival-order examples, is in the ledger's 
 
 > the other thing I was thinking is that we shouldn't check "does the event cache have this event"; we should just tell the event cache "this event exists" and when it comes from different relays it doesn't matter, and maybe the event cache can keep like some kind of high performance thing where it keeps track of all relays it's ever seen and gives them some sequential number or something and we just add on the event cache "event id x has been seen on relay x" or something like that, but fava-events shouldn't need to know apriori "in which elays has this event been seen?" before sending it to the event cache, it just always sends it to the cache and the cache might track it in some table or something
 
-2026-10-19, same session, next message. Events should submit bodies and relay sightings without
+2026-10-19, same session, next message. Events should submit bodies and event–relay associations without
 first loading the prior body or relay history for that purpose. Relay numbering and table layout
 are illustrative, not chosen mechanisms. [Event store](event-store.md) carries the same direction.
 
@@ -758,17 +758,33 @@ negatives and asks for proposals. The mechanisms remain exploratory (A39).
 > about the batches; sure, sqlite recommends grouping writes... that sounds good, but that 100% sounds like something the specific sqlite cache adapter cares about; fava-events shouldn't be designed because ONE specific adapter's database engine prefers batches... not that fava-events shouldn't work in chunks/batches, but the reasoning to make fava-events work that way can't be because sqlite prefers that.
 
 2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
-unavailable. Corrects an agent's timestamp wording: another arrival adds a sighting, not a new
+unavailable. Corrects an agent's timestamp wording: another arrival adds an event–relay association, not a new
 `created_at`. SQLite write batching belongs to its adapter and cannot justify Events' processing
 shape. Events batching remains possible; no processing mechanism is selected by this correction.
+
+> "the time it was observed on a relay" would not go on the events table; it would go on the table that keeps events<>relays, right?
+>
+> "Events has a separate possible reason to process chunks: several arrivals may affect the same observation" => sounds like that 's a reason for fava-observations to work in chunks
+>
+> "Seeing unsaved updates is necessary. Searching the queue isn’t. The cache should index pending state by event ID and coordinate" => Agreed
+>
+> … "and sightings separately" -> yes, different table, but for the love of god don't call it "sightings" -- sounds like its from X-Files.
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Observation-oriented chunking belongs to Observations; it cannot justify Events
+batching. The cache indexes its pending state and keeps relay observation time on the event–relay
+association. These owner constraints are settled; the overall ingestion mechanism remains open.
 
 ## Assumptions
 
 - A39. **Open ingestion simplification (2026-10-19).** The user challenges `EventFacts` and
   the broad per-event read path, proposes keeping producers running while Events interprets
   incoming records, and prioritizes low latency over occasionally showing a deleted record
-  momentarily. Events retains interpretation; the cache receives bodies, relay sightings and
-  resolved changes without Events first reading history solely to merge those sightings.
+  momentarily. Events retains interpretation; the cache receives bodies, event–relay associations
+  and resolved changes without Events first reading history solely to merge those associations.
+  SQLite write batching belongs to the adapter; coalescing work for an observation belongs to
+  Observations. Neither is a justification for Events batching. The cache's pending state is
+  indexed by event ID and coordinate, as explicitly agreed by the user.
   The processing mechanism and targeted cache contract remain under discussion. A38 and Design
   below describe the current implementation, not approval of retaining its synchronous path or
   `EventFacts`; no queue, new LRU, shortened key or relay numbering is adopted here.
@@ -972,6 +988,11 @@ merges a signed body into its same-ID unsigned record and combines relay facts: 
 is unknown, `None` is intended, and `Some(timestamp)` is observed. An intention never erases an
 observation. Events decides supersession by coordinate and timestamp, with event ID breaking
 ties, and obtains named cache support when its current facts are insufficient.
+
+The synchronous input above describes the implementation while ingestion simplification remains
+under discussion (A39). Events' processing shape does not follow a particular cache engine's
+write preference or Observations' opportunity to coalesce changes. Relay observation times belong
+to event–relay associations; another arrival does not alter the event's `created_at`.
 
 Events forwards useful records and causal changes to the cache and Observations. The cache owns
 read visibility and physical writes; its received records remain available independently of

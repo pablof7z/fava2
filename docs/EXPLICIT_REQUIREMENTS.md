@@ -946,7 +946,7 @@ explanations of the other three proposals:
   message times unavailable. This reopens the 2026-10-17 synchronous-input choice above;
   no replacement processing mechanism has been chosen. The same direction constrains the
   Event store: Events interprets deletion, the cache receives the result, and prior relay
-  history need not be read before recording another sighting.
+  history need not be read before recording another event–relay association.
 
 - The user clarified the optimization priority and requested exploration and proposals:
 
@@ -968,11 +968,32 @@ explanations of the other three proposals:
   > * also, the sqlite adapter should probably not store the event as a json thing that needs to be decoded after the fact, right? it should be decoded once and stored as such?
 
   2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
-  message time unavailable. An agent had described separate event-body and relay-sighting rows.
-  The user distinguishes relay sightings from immutable `created_at` and rejects SQLite's write
+  message time unavailable. An agent had described separate event-body and event–relay rows.
+  The user distinguishes event–relay associations from immutable `created_at` and rejects SQLite's write
   preference as a reason to batch Events processing; batching itself is not rejected. The scan
   and reseeding statements are agent claims the user asks to have explained. The decoded-storage
   question proposes a direction, not a selected schema or implementation.
+
+- The user then settled the association, processing-owner and deletion-refill constraints:
+
+  > "the time it was observed on a relay" would not go on the events table; it would go on the table that keeps events<>relays, right?
+  >
+  > "Events has a separate possible reason to process chunks: several arrivals may affect the same observation" => sounds like that 's a reason for fava-observations to work in chunks
+  >
+  > "Seeing unsaved updates is necessary. Searching the queue isn’t. The cache should index pending state by event ID and coordinate" => Agreed
+  >
+  > "an observation shows the newest 20 events; one is deleted; it needs to fetch number 21" => No, just leave it at 19. Just because we had 20 and then one of them is deleted shouldn't trigger adding more to reach the arbitrary 20. YAGNI.
+  >
+  > "and sightings separately" -> yes, different table, but for the love of god don't call it "sightings" -- sounds like its from X-Files.
+
+  2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. An agent had suggested Events batching for observation work,
+  indexing pending cache state, and fetching another result after deletion. The user assigns
+  observation-oriented chunking to Observations, agrees to pending indexes by ID and coordinate,
+  and rejects deletion-triggered refill. The relay observation time belongs to the event–relay
+  association, separate from the immutable event timestamp. The rejected agent term appears
+  only in historical quotations. These constraints do not authorize implementation of the
+  overall ingestion redesign or choose table names or a processing mechanism.
 
 ## Subscriptions
 

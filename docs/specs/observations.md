@@ -39,19 +39,31 @@ interfaces and internal indexes remain agent design decisions.
 unavailable. Asks an agent to explain its scan and reseeding claims; this is not approval of a
 replacement observation mechanism. [Event store](event-store.md) quotes the complete message.
 
+> … "Events has a separate possible reason to process chunks: several arrivals may affect the same observation" => sounds like that 's a reason for fava-observations to work in chunks
+>
+> … "an observation shows the newest 20 events; one is deleted; it needs to fetch number 21" => No, just leave it at 19. Just because we had 20 and then one of them is deleted shouldn't trigger adding more to reach the arbitrary 20. YAGNI.
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. An agent suggested Events chunking for shared observation work and fetching the
+next candidate after deletion. The user assigns observation-oriented chunking to Observations
+and rejects deletion-triggered refill. This supersedes A2's earlier permission to reseed a
+limited result after deletion; it does not prevent later matching arrivals from joining the view.
+
 ## Assumptions
 
 - A1. Observations owns filters, held membership, final relay admission, ordering, limits and
   notification. Queries and counts use that same final selector; count ignores filter limits.
 - A2. Incoming records are matched against registered predicates with the existing model matcher;
   no new filter-index framework is introduced. Supersession, deletion and expiry also find actual
-  holders by event ID. Only affected views are reselected or notified; a removed limited result may
-  reseed that affected view for a replacement candidate.
+  holders by event ID. Only affected views are reselected or notified. Deletion removes the held
+  result without fetching another event to refill a limit. The prior permission to reseed a
+  limited result after deletion is superseded by the user's 2026-10-19 ruling.
 - A3. Exact-ID selection exempts the named body from supersession only. It does not exempt it
   from deletion or expiry, guarantee an archive, or change the cache adapter's retention policy.
 - A4. Live records remain snapshots with change wakes; several updates can coalesce. Every kind,
   including ephemeral events, uses this surface. No arrival queue or separate occurrence API is
-  introduced.
+  introduced. Coalescing work for the same observation belongs here and does not justify Events
+  batching; no new chunking mechanism is selected by that owner ruling.
 - A5. An observation asks Events for seeds, with its filters passed to the cache and unfinished
   Publications. It applies final selection to their combined ordinary records and event facts.
   Registration and seeding add no cross-owner barrier or replay protocol.
@@ -86,6 +98,8 @@ replacement observation mechanism. [Event store](event-store.md) quotes the comp
   [Verification](verification.md) A24 for the scope this satisfies, A25 for the rollout order
   (subscriptions → observations → fava → rest) and A26
   for the `fava` README gap this pilot does not repeat.
+  The cited refill test names record the pilot's original example provenance, not a continuing
+  refill requirement; deletion-triggered refill was rejected on 2026-10-19 (A2).
 
 ## Design
 
@@ -101,6 +115,11 @@ when its replacement no longer matches. A view explicitly selecting that older I
 when superseded. Same-ID signing and relay facts update the held record rather than adding a
 second event. Limits apply after candidates are combined.
 
+Deleting a held result does not trigger a cache read to fill the vacated place. If a view holds
+20 events and one is deleted, it holds 19 after that deletion; the limit does not request a
+replacement. Later matching arrivals still update the view normally. Initial seeding and live
+filter changes retain their own seed path. This deletion ruling adds no policy for expiry.
+
 When relay work is enabled, the facade asks Subscriptions to retain the view's live filters and
 resolved scope as network demand. Cached matches do not suppress that explicitly requested work. Changing live
 filters updates both selection and network demand. The selected records and demand progress
@@ -109,3 +128,9 @@ remain independently observable; a sample creates no cross-owner transaction.
 The view owns its held records. The facade's subscription holds that view and its separate
 network demand handle; releasing the final retaining subscription handle releases both.
 Exact-ID retention requires no global archive or storage pin API.
+
+### Requested, not met by master
+
+The implementation still reseeds affected views through `View::refresh`, including after a
+deletion, and can refill a limited result. The no-refill ruling above is recorded here without
+changing Rust code; the overall ingestion redesign has not been authorized for implementation.
