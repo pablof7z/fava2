@@ -724,7 +724,32 @@ handed to the cache, and no backend needs ephemeral-specific code of its own (A3
 line removes `Clock`/`SystemClock`/`ManualClock` from `fava-event-model`: no store or
 `fava-events` ever took one as a parameter (A10, A25; [Events](events.md) A23, A29, A30).
 
+> … the cache should remain mostly responsible for read/write/load/save.
+>
+> … for replaceable events -> what's the best known version of this coordinate (the event cache adapter might keep an LRU to make these checks fast and synchronous)
+> * for delete events -> retrieve the tagged events from the cache, if found, determine and apply deletions, the event cache is told "mark event id x" deleted (i.e. the event cache doesn't re-apply deletion logic based on an incoming deletion event; it's told "event x is now deleted"), …
+>
+> … this lru thing is just one idea, maybe not a good one, but we need to do this kind of check of "has this event been deleted?" in a careful way since we need to apply this to every incoming event, 99.9999999% of events are not deleted, and we need to be pragmatic in this check; it would be totally acceptable for example, for a deleted event that we've seen its deletion befoe we've seen what was deleted, to even show up in an observation momentarily, it wouldn't be ideal, but what I'm saying is that optimizing for not adding crazy performance implications or lag to apps is more critical than a false negative every once in a while.
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. *Adjacent* (Events): explores targeted cache lookups and resolved deletion writes
+instead of the broad per-event `EventFacts` exchange. The complete message and arrival-order
+examples are in the ledger's Events entry. The proposed LRU and shortened keys are not decisions.
+
+> the other thing I was thinking is that we shouldn't check "does the event cache have this event"; we should just tell the event cache "this event exists" and when it comes from different relays it doesn't matter, and maybe the event cache can keep like some kind of high performance thing where it keeps track of all relays it's ever seen and gives them some sequential number or something and we just add on the event cache "event id x has been seen on relay x" or something like that, but fava-events shouldn't need to know apriori "in which elays has this event been seen?" before sending it to the event cache, it just always sends it to the cache and the cache might track it in some table or something
+
+2026-10-19, same session, next message. The cache records bodies and relay sightings without
+requiring Events to load prior relay history. Relay numbering and table layout remain ideas.
+
 ## Assumptions
+
+- A38. **Open ingestion/cache contract simplification (2026-10-19).** The user proposes
+  replacing the broad `EventFacts` exchange with targeted replacement/deletion support and
+  unconditional body/relay-sighting writes. Events interprets the event; the cache stores the
+  result and owns any adapter-local acceleration. The exact methods, processing mechanism,
+  retention behavior and representation remain undecided. Existing Design below describes
+  the implementation while this direction is discussed; no extra LRU, shortened key or relay
+  numbering is adopted here. See [Events](events.md) A39.
 
 - A36. **Read-visible cache and required backend (2026-10-17).** The logical cache owns matching
   reads over received records and their supporting facts independently of physical write timing.

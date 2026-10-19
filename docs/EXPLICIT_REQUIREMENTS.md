@@ -913,6 +913,41 @@ explanations of the other three proposals:
   adding here as a random guess." Field names, the timestamp/null shape and any Rust representation
   are the user's own illustrative example, not chosen syntax.
 
+- On 2026-10-19 the user reopened ingestion design after discussing the per-event
+  `read_facts` call and its `EventFacts` result. The following is a proposed direction,
+  not approval of an implementation; the queue/async choice, LRUs, shortened keys and relay
+  numbering are ideas, not settled mechanisms:
+
+  > ok, this is fairly absurd. This EventFacts should probbly not exist. This can be simplified AND optimized.
+  >
+  > the question is, an event arrives to fava-events: what does it mean for event state? we don't know until we know how this affects the cache, but moving the logic to the cache is too heavy; the cache should remain mostly responsible for read/write/load/save.
+  >
+  > how about:
+  >
+  > 1. fava-events receives an event, it starts processing it but doesn't block its caller (i.e. fava-relays or fava-publications continue executing)
+  > 2. in some way (async, or a queue or whateve is simplest/good-performance) processes those events, meaning that it checks from the cache:
+  >
+  > * for replaceable events -> what's the best known version of this coordinate (the event cache adapter might keep an LRU to make these checks fast and synchronous)
+  > * for delete events -> retrieve the tagged events from the cache, if found, determine and apply deletions, the event cache is told "mark event id x" deleted (i.e. the event cache doesn't re-apply deletion logic based on an incoming deletion event; it's told "event x is now deleted"), perhaps the event cache adapter keeps an LRU hash of marked-deleted-ids+pubkey<>deletion event id -- the hash could be done with some prefixes or other binary optimizations like instead of the whole event id that was deleted and the whole pubkey of the deletion event id we keep like 8 bytes of the deleted event id and 8 bytes of the deleter pubkey (i.e. the pubkey in the deletion event id that said "event id is deleted". The idea here is:
+  >
+  > if alice publishes event 1, bob publishes event 2, then alice publishes deletion event (3) of event 1 and 2.
+  >
+  > if we see 1 and 2 before 3; fava-events retrieves event 1, 2 -> both are in the cache, event 1 is marked as deleted, event cache deletion lru hash gets added "event1:alice" = event3
+  >
+  > if we see 3 before 1 and 2; fava-events retrieves event 1, 2 -> none are in the cache, event cache deletion lru hash gets added "event1:alice" = event3, "event2:alice" = event3, when event 1 and 2 arrive the hash is checked for each tagged event and the deletion event's pubkey: "does event1:alice" exist? yes -> marked as deleted, "does event2:alice" exist? no -> store event 2's in the cache without marking as deleted.
+  >
+  > this lru thing is just one idea, maybe not a good one, but we need to do this kind of check of "has this event been deleted?" in a careful way since we need to apply this to every incoming event, 99.9999999% of events are not deleted, and we need to be pragmatic in this check; it would be totally acceptable for example, for a deleted event that we've seen its deletion befoe we've seen what was deleted, to even show up in an observation momentarily, it wouldn't be ideal, but what I'm saying is that optimizing for not adding crazy performance implications or lag to apps is more critical than a false negative every once in a while.
+
+  The next message continues the same exploration:
+
+  > the other thing I was thinking is that we shouldn't check "does the event cache have this event"; we should just tell the event cache "this event exists" and when it comes from different relays it doesn't matter, and maybe the event cache can keep like some kind of high performance thing where it keeps track of all relays it's ever seen and gives them some sequential number or something and we just add on the event cache "event id x has been seen on relay x" or something like that, but fava-events shouldn't need to know apriori "in which elays has this event been seen?" before sending it to the event cache, it just always sends it to the cache and the cache might track it in some table or something
+
+  2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message times unavailable. This reopens the 2026-10-17 synchronous-input choice above;
+  no replacement processing mechanism has been chosen. The same direction constrains the
+  Event store: Events interprets deletion, the cache receives the result, and prior relay
+  history need not be read before recording another sighting.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

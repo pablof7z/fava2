@@ -722,7 +722,41 @@ cache write is excluded, and it is excluded before any backend sees the record, 
 second line removes `Clock`/`SystemClock`/`ManualClock` from `fava-event-model`; `fava-events`
 never took one (A23).
 
+> ok, this is fairly absurd. This EventFacts should probbly not exist. This can be simplified AND optimized.
+>
+> the question is, an event arrives to fava-events: what does it mean for event state? we don't know until we know how this affects the cache, but moving the logic to the cache is too heavy; the cache should remain mostly responsible for read/write/load/save.
+>
+> how about:
+>
+> 1. fava-events receives an event, it starts processing it but doesn't block its caller (i.e. fava-relays or fava-publications continue executing)
+> 2. in some way (async, or a queue or whateve is simplest/good-performance) processes those events, meaning that it checks from the cache:
+>
+> * for replaceable events -> what's the best known version of this coordinate (the event cache adapter might keep an LRU to make these checks fast and synchronous)
+> * for delete events -> retrieve the tagged events from the cache, if found, determine and apply deletions, the event cache is told "mark event id x" deleted (i.e. the event cache doesn't re-apply deletion logic based on an incoming deletion event; it's told "event x is now deleted"), …
+>
+> … this lru thing is just one idea, maybe not a good one, but we need to do this kind of check of "has this event been deleted?" in a careful way since we need to apply this to every incoming event, 99.9999999% of events are not deleted, and we need to be pragmatic in this check; it would be totally acceptable for example, for a deleted event that we've seen its deletion befoe we've seen what was deleted, to even show up in an observation momentarily, it wouldn't be ideal, but what I'm saying is that optimizing for not adding crazy performance implications or lag to apps is more critical than a false negative every once in a while.
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Reopens the 2026-10-17 synchronous-input choice. This is an exploration of a
+simpler ingestion path, not approval of a queue, async interface, LRU or shortened key.
+The complete message, including both arrival-order examples, is in the ledger's Events entry.
+
+> the other thing I was thinking is that we shouldn't check "does the event cache have this event"; we should just tell the event cache "this event exists" and when it comes from different relays it doesn't matter, and maybe the event cache can keep like some kind of high performance thing where it keeps track of all relays it's ever seen and gives them some sequential number or something and we just add on the event cache "event id x has been seen on relay x" or something like that, but fava-events shouldn't need to know apriori "in which elays has this event been seen?" before sending it to the event cache, it just always sends it to the cache and the cache might track it in some table or something
+
+2026-10-19, same session, next message. Events should submit bodies and relay sightings without
+first loading the prior body or relay history for that purpose. Relay numbering and table layout
+are illustrative, not chosen mechanisms. [Event store](event-store.md) carries the same direction.
+
 ## Assumptions
+
+- A39. **Open ingestion simplification (2026-10-19).** The user challenges `EventFacts` and
+  the broad per-event read path, proposes keeping producers running while Events interprets
+  incoming records, and prioritizes low latency over occasionally showing a deleted record
+  momentarily. Events retains interpretation; the cache receives bodies, relay sightings and
+  resolved changes without Events first reading history solely to merge those sightings.
+  The processing mechanism and targeted cache contract remain under discussion. A38 and Design
+  below describe the current implementation, not approval of retaining its synchronous path or
+  `EventFacts`; no queue, new LRU, shortened key or relay numbering is adopted here.
 
 - A38. **Event-flow owner split (2026-10-17).** Events owns same-ID merging and
   supersession/deletion/expiry facts. It receives a required cache, passes seed filters to that
