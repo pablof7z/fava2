@@ -842,6 +842,13 @@ unavailable. The opening uses the requested concise responsibility list. Its dup
 wording means same-ID contributions and associations supplied with arrivals; additive storage
 merging remains cache-owned (A41), rather than introducing an internal body store or history read.
 
+> also, did you apply the fixes that you were supposed to apply to the fava-eevents readme we agreed on later??? I still see some descriptions of what other crates do within the fava-events crate that don't belong there at all -- did you apply $write-readme or what?
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Applies the owning-contract correction to every README section. A directly known
+interface can be described through what `fava-events` supplies and receives; this does not make
+the dependency's internal operations part of the crate's README subject.
+
 ## Assumptions
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**

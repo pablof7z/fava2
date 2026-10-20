@@ -1083,6 +1083,14 @@ explanations of the other three proposals:
   message time unavailable. Requests that opening style after checking its ownership claims.
   The conditional wording does not itself move additive storage merging from the supplied cache.
 
+- The user required completing the agreed owning-contract corrections throughout the README:
+
+  > also, did you apply the fixes that you were supposed to apply to the fava-eevents readme we agreed on later??? I still see some descriptions of what other crates do within the fava-events crate that don't belong there at all -- did you apply $write-readme or what?
+
+  2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. The correction covers the whole artifact, including descriptions of
+  direct dependencies' operations that are not `fava-events`' own interface contract.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
