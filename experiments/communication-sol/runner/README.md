@@ -10,7 +10,7 @@ construction, update and read costs were also omitted: current/pending state use
 This standalone Rust package runs one broadcast receiver through the unchanged indexed matcher
 in `crates/fava-events/src/matcher.rs`, merges neutral source and intended-target facts, updates
 shared per-read current/pending state, and wakes/drains relevant readers. An optional cache receives
-the same broadcast directly and applies its own neutral fact map. Events never awaits the cache.
+the same broadcast directly and applies its own neutral fact map. fava-events never awaits the cache.
 
 The measured layout has 1,000 reads, seven filter mixes and 49 canonical filters. Scope is 50%
 unrestricted, 40% relay-A-restricted and 10% local-source-only. There is one ordered writer, four
@@ -27,7 +27,7 @@ differ across fresh processes. The numeric seed labels the fixed fixture, not a 
 
 The representative profile sends 500 inputs at 50/s, 10,000 at 5,000/s over two seconds, and 500
 at 50/s. The producer offers every intended input even if late; JSON records achieved rates and
-deadline lateness. Sweep profiles offer the requested rate for two seconds. Both Events and cache
+deadline lateness. Sweep profiles offer the requested rate for two seconds. Both fava-events and cache
 get five seconds after end of input to drain. The slow cache delays ten milliseconds after receipt
 before applying its item. It saves partial results on its deadline.
 
@@ -87,7 +87,7 @@ Unmeasured: replacement, deletion support, expiry, per-filter limits/refill, his
 its reconciliation, refilter/close churn, unsigned-to-signed changes, cache policy/LRU, real storage
 durability, four concurrent writers, application-captured load, allocator live bytes, component
 memory, phase current RSS and candidate-entry counts. The manifest's full matrix is not executed.
-The result describes this representative path; it does not establish complete Events throughput,
+The result describes this representative path; it does not establish complete fava-events throughput,
 normal application load, a public completion contract or a production communication choice.
 The expected-answer log avoids indexed matching and receiver delivery, but repeats the same
 source/scope rules in a separate implementation; it does not independently establish those rules.
@@ -114,7 +114,7 @@ pending content bytes count shared references, not physical body copies.
 
 Each completion probe owns its separate answer handle and exposes it immediately after enqueue.
 Its observed visibility gap is possible under that scheduling; its frequency in normal use is
-unmeasured. The probe does not run real Outbox or publication work or prove that work survives
+unmeasured. The probe does not run real fava-router-outbox or publication work or prove that work survives
 premature completion. Fixture/admission time combines body construction, signing and verification;
 it does not supply an isolated signature cost or total sustainable ingress rate.
 

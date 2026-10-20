@@ -4,9 +4,9 @@ The runnable apps under `examples/` that use fava2 the way an app does: to prove
 against real relays, to show where fava2's developer experience is poor, and to give a person or
 an agent a real program to try fava2 with. How the build and test gates run them is in
 [Verification](verification.md); the rules every area shares are in [Product](product.md). What
-each app exercises is specified in its own area: [Accounts](accounts.md),
-[Publications](publications.md), [Subscriptions](subscriptions.md),
-[Authentication](authentication.md), [Routing](routing.md), [Protocols](protocols.md).
+each app exercises is specified in its own area: [fava-accounts](accounts.md),
+[fava-publications](publications.md), [fava-subscriptions](subscriptions.md),
+[Authentication](authentication.md), [fava-routing](routing.md), [Protocols](protocols.md).
 
 ## Requested
 
@@ -34,7 +34,7 @@ an e2e app is a program the agent itself runs to validate things.
 > relays where the routing has decided to send and the relays where it has published to with their
 > status / ok message verbatim
 
-2026-08-17 16:44, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Adjacent* ([Publications](publications.md)): what an app shows for each publish.
+2026-08-17 16:44, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Adjacent* ([fava-publications](publications.md)): what an app shows for each publish.
 
 > let's think really hard about build a full on e2e test, exactly like the canary one, but in rust;
 > the goal is to make that API surface consumer really sleek, and put a bunch of very corner case
@@ -340,7 +340,7 @@ diagnostics and replay. This changes "one for everything account related" (07:37
 
 2026-08-31 14:37, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had asked the user to confirm that the canary keeps talking to the relay
 socket directly. The rest of the message, on who picks subscription ids, is in
-[Relays](relays.md).
+[fava-relay and fava-relay-pools](relays.md).
 
 > … e2e_rules_add({ title: "Never bend the E2E app to accommodate bad Fava DX", summary: "The whole
 > point of E2E apps is to prove Fava can do things in a satisfying DX and that things just work. If
@@ -464,7 +464,7 @@ exist yet.
 > include it in the right e2e app, not to delete it …
 
 2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent had proposed dropping `count()` because no app used it. *Adjacent*
-([Product](product.md), [Fava](fava.md)): no caller is no reason to delete a public API.
+([Product](product.md), [fava](fava.md)): no caller is no reason to delete a public API.
 
 - An agent recommended, among other cleanups, rewording the `e2e-account-repl` plan to use
   `FavaHandle` in place of a retired type; the user answered "ok" (2026-09-24 17:44, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`).
@@ -473,7 +473,7 @@ exist yet.
 > not just part 1
 
 2026-09-24 19:55, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. The agent had asked whether to start building part 1 of `e2e-account-repl`. The
-"second door" is in [Fava](fava.md).
+"second door" is in [fava](fava.md).
 
 > "legacy"? what the fuck is legacy; never any backwards compatib ility!
 >
@@ -565,7 +565,7 @@ The user decided these; master does not do them.
   by a cache match.
 - A16. Every command fails after 30 seconds.
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
-  is derived from Accounts' live state, rather than maintained as an app copy of account selection.
+  is derived from fava-accounts' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its
   own `/status`, `/sign`, `/publish`, `/count`, `/read`, `/follow` and `/changed`. Signing takes an
   explicit kind and may name another account for that operation. Publishing takes an event
@@ -631,7 +631,7 @@ The user decided these; master does not do them.
   absent. The desired delayed decision, decline, rejection and stale-attempt scenarios remain
   authentication work; a runnable shell using removed names is not their implementation.
 - A34. The query/routing explorer reads NIP-11, retains live author/follow queries, and exercises
-  Outbox then Fallback against ordinary local relays. Its separate seeder keeps routing-discovery
+  fava-router-outbox then fava-router-fallback against ordinary local relays. Its separate seeder keeps routing-discovery
   input out of the session cache until relay demand brings it in. It uses the required SQLite
   cache. Requested relay work is explicit and continues even when cached records match;
   actual relay facts are checked in records. EOSE remains a relay fact; selected records and
@@ -659,7 +659,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 | `account` | Key generation, signer attachment, current/named-account signing, signing without publishing, publication of the retained signed event, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Fixed or routed publication input and explicit inspection of the event id, signature presence, targets, exact relay answers, routing state and stopped fact. Its script checks intent snapshots; it does not await asynchronous relay answers. |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
-| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, and incremental Outbox/Fallback routing. |
+| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, and incremental fava-router-outbox/fava-router-fallback routing. |
 
 Each is package `fava2-<app>`, belongs to the Cargo workspace and has Bazel targets (A1).
 Its README describes the actual commands and checked scenario.
@@ -682,7 +682,7 @@ $known = /account add-signer $bob.secret_key
 
 The engine owns parsing, prompting, JSON output and bounded signal-driven waits. Each app mounts
 the shared key/account commands beside its own clap command enum and calls `e2e_repl::run`.
-Session construction creates Fava within Tokio, using a required event cache and the normal
+Session construction creates fava within Tokio, using a required event cache and the normal
 assembled owners. Reads and publishing go through `Fava::default()` or `Fava::scoped(scope)`;
 examples supply no alternate event pipeline.
 

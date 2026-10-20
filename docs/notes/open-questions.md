@@ -31,11 +31,11 @@ flag controls reading only".
 Searched every message of his after 2026-09-17 10:22 for `cache`: no hits.
 
 Verdict: SETTLED. The events are not written. He answered "no" twice and rebutted the reason the agent gave for writing
-them. The 09-14 choice changed the order of save and delivery, not this. The scope review's cost estimate is wrong.
+them. The 09-14 choice changed the order of save and delivery, not this. The fava-scope review's cost estimate is wrong.
 It said this needs REQ provenance in `fava-relay` (L). But every watch already carries `include_history` inside
 `fava-events` (`crates/fava-events/src/lib.rs:69,107,738`), and `fava-events` matches each arriving event against the
-watches. So the decision fits inside `fava-events`, as the events review says: save the event unless every watch it
-matches opened with the cache off. Do it after event-store A4 (`save` returns nothing, SETTLED), because today delivery
+watches. So the decision fits inside `fava-events`, as the fava-events review says: save the event unless every watch it
+matches opened with the cache off. Do it after fava-event-store A4 (`save` returns nothing, SETTLED), because today delivery
 waits on the store's `Retention::Held` (`crates/fava-events/src/lib.rs:649-686`).
 
 Tell him when it lands; he does not need to decide. His rule is "if I say "we need X" and it makes the design for "Y"
@@ -61,7 +61,7 @@ Verdict: RULE-DECIDED: keep it. The rules are "an unused public API gets an e2e 
 second door. Publishing with nothing to send to fails on master
 (`crates/fava-publications/src/lib.rs:1320-1321`, `NoDeliveryPath`), so `accept` is the only way to put a signed
 event from outside the relays into the event level. Work: reword its doc (`crates/fava/src/lib.rs:247`); add
-`/event accept` to the account REPL (already in the e2e-apps plan). The events review's point that `Source::Local`
+`/event accept` to the account REPL (already in the e2e-apps plan). The fava-events review's point that `Source::Local`
 labels a stranger's event as the app's own is a naming detail for that change, not a question for him.
 
 ### 3. The live wait helper (e2e-apps) vs "keep the combinators out" (subscriptions)
@@ -103,7 +103,7 @@ the kind-agnostic `/event publish|read --kind`.
 
 ### 5. Tests that an old stored layout is refused
 
-The reviews disagree on one point. Publications keeps one test with a synthetic layout. Product and verification
+The reviews disagree on one point. fava-publications keeps one test with a synthetic layout. Product and verification
 delete all six tests.
 
 > ok, the only thing I'd push back is those malformed shape tests -- they a pretty pointless -- there's literally nothing to be migrated so what's the point of testing how they perform under seeing a schema that will never be seen? those tests and, if there is any, the code that ensures that seeing a wrong schema fails, is completely pointless code
@@ -123,7 +123,7 @@ delivery path" branch. The synthetic-layout test publications keeps is "testing 
 that will never be seen", so it goes too. The spec's older "not settled" line (verification A16) is wrong.
 
 One residue, for the agent to decide: `#[serde(deny_unknown_fields)]` (`crates/fava-publications/src/lib.rs:2488,2494,2513`)
-is itself "code that ensures that seeing a wrong schema fails". The JSON file store (publications A18) reused the wire structs, so it is still there.
+is itself "code that ensures that seeing a wrong schema fails". The JSON file store (fava-publications A18) reused the wire structs, so it is still there.
 
 ### 6. Other contradictions between reviews
 
@@ -132,8 +132,8 @@ is itself "code that ensures that seeing a wrong schema fails". The JSON file st
   (`crates/fava-relay/src/relay.rs:238-243,399-402`), and the pool's `relay(url)` just returns that stable identity
   (`crates/fava-relay-pools/src/lib.rs:39`). RULE-DECIDED ("nothing should poll"): the two apps hold `connected()` and
   await `changed()` (`examples/e2e/simple-groups/main.rs:314`, `reactive-feed/main.rs:415`). Size S, app code only.
-- **Nested scope reach.** Scope and protocols say SETTLED, with the agent picking the mechanism. Subscriptions says
-  the mechanism is OPEN. Subscriptions is right. His words:
+- **Nested scope reach.** fava-scope and protocols say SETTLED, with the agent picking the mechanism. fava-subscriptions says
+  the mechanism is OPEN. fava-subscriptions is right. His words:
 
 > (this scope applies to the two fava.queries inside the subscribe
 
@@ -145,7 +145,7 @@ is itself "code that ensures that seeing a wrong schema fails". The JSON file st
 
   The small mechanism (A: the app passes the scoped handle to the helper) does not do what his sketch literally does.
   The literal one (B) is L. That trade-off is his to weigh: Q3 below.
-- **Unsigned note through `fava-events`.** Events says OPEN (recommends yes); publications says SETTLED as master
+- **Unsigned note through `fava-events`.** fava-events says OPEN (recommends yes); publications says SETTLED as master
   (no). His words settle it for events:
 
 > when a new fava-publication happens fava-publications sends it to fava-events accept() thing, yes, even before its fucking signature arrives.
@@ -156,14 +156,14 @@ is itself "code that ensures that seeing a wrong schema fails". The JSON file st
 
 2026-09-19 07:26, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
 
-  SETTLED. He described the new dependency himself (`fava-events` asks Publications for matching events), so he has
+  SETTLED. He described the new dependency himself (`fava-events` asks fava-publications for matching events), so he has
   seen the cost. His 09-07 point that the unsent note is not in the event cache still holds: it is delivered, never
-  stored. Master does the opposite. Subscriptions blends publications in (`crates/fava-subscriptions/src/lib.rs:421`
+  stored. Master does the opposite. fava-subscriptions blends publications in (`crates/fava-subscriptions/src/lib.rs:421`
   `PublicationEvents`, `:495` `support_filters`, `:508` `merge_sources`, `:519` `EventRank`), and `fava-events` has no
   publications dependency (`git grep publications master -- crates/fava-events/Cargo.toml crates/fava-events/src` exits 1;
   the control `crates/fava-subscriptions/Cargo.toml` hits). Work is L, after the held-copy change. Drop it from the
   questions.
-- **Forged event from a relay.** Events says OPEN.
+- **Forged event from a relay.** fava-events says OPEN.
 
 > if the relay provides us with an invalid signature that relay is evil and we'll flag this to the app in some way, perhaps disconnect from the relay or something
 
@@ -172,21 +172,21 @@ is itself "code that ensures that seeing a wrong schema fails". The JSON file st
   RULE-DECIDED. "Let the app know" is his every time; banning is "perhaps … or something". The smallest thing that
   meets it is a per-relay count of bad ids and signatures on the relay's state, with no automatic ban ("build the
   smallest coherent product"). Drop it from the questions.
-- **Where the cache-off decision is made.** Scope says `fava-relay` REQ provenance (L); events says inside
-  `fava-events` (M). Events is right; see conflict 1.
+- **Where the cache-off decision is made.** fava-scope says `fava-relay` REQ provenance (L); events says inside
+  `fava-events` (M). fava-events is right; see conflict 1.
 - **nextest.** Product pad-18a keeps nextest and drops `result = "fail"` (one line). Verification makes Bazel the only
   test runner and deletes nextest. Both are agent decisions. Land the one line now; verification's change replaces it
   later.
 - **Misquote.** `scope.md:127` puts "no local-only publication" in quote marks. His text reads "there is "local-only"
   publication" (2026-09-18 14:10, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`), almost certainly a typo for
   "no". Fix the quote before it reaches a spec.
-- **Account vs session.** Accounts says OPEN. Scope says `Scope::account` is a key (SETTLED, the type). These don't
+- **Account vs session.** fava-accounts says OPEN. fava-scope says `Scope::account` is a key (SETTLED, the type). These don't
   conflict: one is about the name, the other about the type. His words on the name do conflict with each other: Q6.
 - **Items reviews left OPEN that his words or the rules decide:**
-  - event-store A3 (store gets the scope or only the source set): RULE-DECIDED, keep the source set. His "I think the
+  - fava-event-store A3 (store gets the scope or only the source set): RULE-DECIDED, keep the source set. His "I think the
     store should use this same scope" (2026-09-11 14:10) was about one vocabulary for the app. It is met, because the
     source set is taken from `Scope`. His 09-14 pick ("dumb store (query + save)") and his crate rule back it.
-  - scope A17 (subscribe with relays on and nothing to ask): SETTLED by his own "empty relay set and a use_relays:
+  - fava-scope A17 (subscribe with relays on and nothing to ask): SETTLED by his own "empty relay set and a use_relays:
     true or .publish() is a failure, right?" (2026-09-07 10:09). Nothing contradicts it. Fail on `subscribe` only.
   - routing R7 ("why this relay" text): it is on his own requirements list ("this stuff is very cherry-on-top and
     shouldn't add much complexity or code at all", 2026-09-10 10:31), so build it. When is order of work, which the

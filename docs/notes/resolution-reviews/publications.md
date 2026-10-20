@@ -3,7 +3,7 @@
 Master `40187b4`. Code facts from `git show master:<path>` / `git grep ... master` run this turn; `lib.rs` below
 means `crates/fava-publications/src/lib.rs` unless named otherwise.
 
-### publications N1 (A13) Routed publication is not done until its routers have finished
+### fava-publications N1 (A13) Routed publication is not done until its routers have finished
 
 Today: `PublicationState::is_terminal()` returns false for any routed, unstopped publication (`lib.rs:681-697`,
 first branch `if self.routing && !self.stopped { return false; }`). Routers report no "finished": `RouterWork` has
@@ -23,19 +23,19 @@ automatically discovered single relay must not finish a publication early.
 2026-09-10 09:20, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
 Verdict: SETTLED. The what is his; the mechanism is implementation, which AGENTS.md rule 9 leaves to us. His
-09-10 words fix where the fact lives: Routing aggregates it, Publications reads one bool and never a router name.
+09-10 words fix where the fact lives: fava-routing aggregates it, fava-publications reads one bool and never a router name.
 
 Work: code, M. `RouterWork::finished(&self) -> bool` (default `true`, so fixed routers like app/fallback need no
-change); Outbox answers `false` while a lookup for any of this request's pubkeys has had EOSE from no indexer
+change); fava-router-outbox answers `false` while a lookup for any of this request's pubkeys has had EOSE from no indexer
 (the moment `outbox-lookup-memory` records its no-list result); `RouteState::finished()` = every work finished.
-Publications, on the first route revision with `finished()`, takes the last destinations and closes its
+fava-publications, on the first route revision with `finished()`, takes the last destinations and closes its
 destination set (`routing` becomes false and the route is dropped), so `is_terminal()` then works unchanged for
 routed publications. Files: `crates/fava-routing/src/lib.rs`, `crates/fava-router-outbox/src/lib.rs`, `lib.rs`.
-Same fact serves the read side ("finding relays", routing A22, pad pending 5). Risk: an indexer that never answers
+Same fact serves the read side ("finding relays", fava-routing A22, pad pending 5). Risk: an indexer that never answers
 keeps a publication open; that is honest (still looking) and is bounded by N3's give-up once decided. Depends on:
 nothing. Plain change is enough.
 
-### publications N2 (A13) What "published" means: default rule plus `done_when`
+### fava-publications N2 (A13) What "published" means: default rule plus `done_when`
 
 Today: master has only `is_terminal()` and `all_destinations_accepted()` (`lib.rs:681`, `:701`); the latter is
 false for every routed publication (`:702-704`). Absence: `git grep -n -E "done_when|publish_settings|fn is_published|fn published" master -- crates` → no hit; `git grep -n "fn all_destinations_accepted" master -- crates` hits `lib.rs:701`.
@@ -55,7 +55,7 @@ His words:
 > 1. yes
 
 2026-09-07 10:32, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Answering the agent's item 1: "one app-wide
-function supplied when constructing Fava, applying to recovered queue entries too. per-publication closures would
+function supplied when constructing fava, applying to recovered queue entries too. per-publication closures would
 need a separate restoration mechanism." This settles the shape the 10:09 message left hedged.
 
 Verdict: SETTLED (default rule and shape: one app-wide function given when building `Fava`).
@@ -67,7 +67,7 @@ constructor argument there, not a per-publish option. Files: `lib.rs`, `crates/f
 `publication-progress` asserts it. Edge his 10:32 "yes" accepted: routers that find only one relay leave the
 publication not published. Depends on N1. Feeds N4 (retention keys on `published()`). Plain change.
 
-### publications N3 (A12) A relay that never answers is given up on
+### fava-publications N3 (A12) A relay that never answers is given up on
 
 Today: each unanswered destination holds one `Relay::send` future until the answer or `stop()` (spec A12; `lib.rs`
 `ensure_deliveries`); no attempt count, deadline or give-up. Absence: `git grep -n -i -E "give_up|gave_up|GaveUp|deadline|max_attempts" master -- crates/fava-publications crates/fava-relay/src` → no hit; `git grep -n "fn stop(" master -- crates/fava-publications/src/lib.rs` hits `:1227`, `:2358`.
@@ -97,7 +97,7 @@ ended; says nothing against an eventual give-up.
 
 Verdict: OPEN. That it gives up is his and firm; "after a while" has no number, and what the app then sees is a
 product call (the 09-04 "Cancelled + reason" idea vs "unsent, pending" of 09-10). Relays A30 is the same item: do
-it once, in Publications (the relay stays unaware, per his 09-04 11:32 rule that publish() knows nothing of why a
+it once, in fava-publications (the relay stays unaware, per his 09-04 11:32 rule that publish() knows nothing of why a
 relay failed).
 
 Question: A relay you publish to never answers (offline for weeks). How long should fava keep trying before it
@@ -115,7 +115,7 @@ event's `created_at`), no attempt counting; record `Sent::GaveUp`, which settles
 
 Work (after the answer): code, S-M, `lib.rs` (+ wire format), README. Depends on nothing; interacts with N4.
 
-### publications N4 (A19) Keep only unpublished items durably; published ones in memory only
+### fava-publications N4 (A19) Keep only unpublished items durably; published ones in memory only
 
 Today: every publication is committed and kept whatever its state; no removal call (`lib.rs:2153-2175` commits the
 full state; `Publications::new` reads it all back, `:976`). Absence: `git grep -n -E "pub fn (remove|forget|discard|prune|clear)" master -- crates/fava-publications/src/lib.rs` → no hit; `git grep -n "pub fn stop" master -- crates/fava-publications/src/lib.rs` hits `:2358`.
@@ -141,7 +141,7 @@ stays in the in-memory snapshot (and keeps sending in this session if not stoppe
 failed one (signing error) stays durable until stopped, so the app can show it. Tests in `lib.rs` and the redb
 crate that assert a stopped/finished publication survives a reopen (`stop_retains_event_destinations_and_answers_and_survives_restart`, `lib.rs:4416`; `stopped_publication_reopens_terminal_with_its_event_and_destinations`, `fava-publications-redb/src/lib.rs:577`) flip. Depends on N2 (`published()`), and on N3 for relays that never answer. Plain change.
 
-### publications N5 Protocol crates name their relays; the app does not name them when publishing
+### fava-publications N5 Protocol crates name their relays; the app does not name them when publishing
 
 Today: a group post is `fava.scoped(group_scope([group]))?.publish(apply(group, builder))?`
 (`examples/e2e/simple-groups/main.rs:371-373`); `fava_simple_groups::apply` adds the `h` tag
@@ -179,7 +179,7 @@ publishes as Bob). `apply` and `scope` stay public (the "non-batteries-included"
 2026-08-17 21:34). Update `examples/e2e/simple-groups`. Protocols A13 is the same item; the agent-written openspec
 SHALL it names is archived text, no action. Plain change.
 
-### publications A4 Pending signature is all zeros
+### fava-publications A4 Pending signature is all zeros
 
 Today: `placeholder_event` sets `Signature::from_byte_array([0; 64])` (`lib.rs:100-108`); `has_zero_signature`
 (`:96-97`). `nostr` `=0.45.3` (workspace `Cargo.toml:46`) has `Event.sig: Signature`, a fixed 64-byte value
@@ -202,17 +202,17 @@ the only `Event` with "an empty sig field" is the 64 zero bytes. A null/"" signa
 
 Work: spec/doc only, S: drop "Open" from A4; say "all-zero = the empty signature". No code.
 
-### publications A12 Unanswered destination is never given up
+### fava-publications A12 Unanswered destination is never given up
 
 Same item as N3. Verdict: OPEN (see N3).
 
-### publications A13 `is_settled` vs `is_terminal` (this week's design result)
+### fava-publications A13 `is_settled` vs `is_terminal` (this week's design result)
 
 Today: `is_terminal()` `lib.rs:681`; `git grep -c "is_terminal()" master -- crates examples` counts uses in
 `examples/e2e/publication-progress/src/main.rs` (11), `publish-as-account/main.rs` (2),
 `replaceable-update/src/main.rs` (1), `examples/crates/e2e-repl/src/{args,run}.rs` (1 each), and tests in
 `fava-publications`, `fava-publications-redb`, `fava-follows`, `fava`. The Sep 24 design + critic (pad `default.md` pending 1) rejected a new `is_settled` that
-would replace `is_terminal`, because a router that answers nothing yet (Outbox before its 10002 lookup,
+would replace `is_terminal`, because a router that answers nothing yet (fava-router-outbox before its 10002 lookup,
 `fava-router-outbox/src/lib.rs:388-392`) makes an empty set look settled.
 
 His words: none on `is_settled`. Rule:
@@ -227,7 +227,7 @@ second terminal.
 
 Work: none beyond N1/N2. Drop `is_settled` / `publication-settled` from the pad and `dx.md` queue.
 
-### publications A17 A store failure fails the whole owner
+### fava-publications A17 A store failure fails the whole owner
 
 Today: private `enum Condition { Running, Failed(StoreFailure), Closed }` (`lib.rs:719-721`); any non-`Committed`
 commit after admission calls `fail_locked` (`:2166-2178`, `:2192-2200`), after which `publish` returns
@@ -271,7 +271,7 @@ Delete the store-failure tests in `lib.rs` and
 (`examples/crates/e2e-support/live/run-supervised.py:496-513`, `:681-699`) go too. Risk: low;
 removes code. Plain change; do before N4 (N4 rewrites the commit path).
 
-### publications A18a Tests that an old stored layout is refused
+### fava-publications A18a Tests that an old stored layout is refused
 
 Today: `fava-publications-redb/src/lib.rs` has six `*_refused_without_modification` tests (`:476`, `:509`, `:554`,
 `:626`, `:660`, `:699`), the fixture `tests/fixtures/pre_one_event_level_state.hex` (`:140-141`), and
@@ -307,7 +307,7 @@ unchanged (use a synthetic layout, not a former one). Delete the other five `*_r
 the `"reasons"` assertion, and the "no delivery path" decode check with its test. Fold into A18b (the tests move
 with the store anyway). Plain change.
 
-### publications A18b Does redb stay for the publication store?
+### fava-publications A18b Does redb stay for the publication store?
 
 Today: `RedbPublicationStore` keeps one JSON value (`encode_store_state`) under one key of one redb table
 (`fava-publications-redb/src/lib.rs:19-110`). `redb` is used by no other crate (`git grep -n -E "redb *=|redb.workspace" master -- '*Cargo.toml'` → workspace `Cargo.toml:52` and `crates/fava-publications-redb/Cargo.toml:11` only).
@@ -342,7 +342,7 @@ Work: code + delete, S-M. Replace `crates/fava-publications-redb` with a file ad
 `encode/decode_store_state`); drop `redb` from the workspace. Five files use `RedbPublicationStore` (`git grep -l`).
 Naming per A18c. Do after A17 (commit signature changes) and together with A18a.
 
-### publications A18c Name of the store
+### fava-publications A18c Name of the store
 
 Today: `pub trait PublicationStore` (`lib.rs:827`), `MemoryPublicationStore` (`:857`), `RedbPublicationStore`
 (`fava-publications-redb/src/lib.rs:19`).
@@ -366,14 +366,14 @@ exactly the unpublished queue.
 Work: code rename, S: `UnpublishedQueueStore` (trait), `MemoryUnpublishedQueue`, `FileUnpublishedQueue`; builder
 key `unpublished_queue` when `fava-assembly` lands. Do with A18b.
 
-### publications A19 Every publication kept forever
+### fava-publications A19 Every publication kept forever
 
 Same item as N4. Verdict: SETTLED (see N4).
 
-### publications A21 Does the unsigned event go through `fava-events`?
+### fava-publications A21 Does the unsigned event go through `fava-events`?
 
-Today: Subscriptions reads Publications as a store of its own (`crates/fava-subscriptions/src/lib.rs:416-445`,
-`PublicationOwner::current` turns each retained publication's event into a `Source::Local` record); Events stores
+Today: fava-subscriptions reads fava-publications as a store of its own (`crates/fava-subscriptions/src/lib.rs:416-445`,
+`PublicationOwner::current` turns each retained publication's event into a `Source::Local` record); fava-events stores
 only the signed, verified copy (`lib.rs:2104` refuses a bad signature).
 
 His words:
@@ -393,12 +393,12 @@ first half says the same ("asks fava-publications ... like whatever event cache 
 rest, and the 09-19 agreement (one level all reads see) is what master does. Sending it to `accept()` would push an
 unsigned event into the verifying path he placed the cache behind.
 
-Work: spec, S: close events A19 / publications A21 "Open". No code.
+Work: spec, S: close fava-events A19 / fava-publications A21 "Open". No code.
 
-### publications offline note across restart (pad pending 1a, "unsent events after restart")
+### fava-publications offline note across restart (pad pending 1a, "unsent events after restart")
 
-Today: solved by the one event level: `Publications::new` reads the store (`lib.rs:976`) and Subscriptions reads
-Publications (`crates/fava-subscriptions/src/lib.rs:416-445`).
+Today: solved by the one event level: `Publications::new` reads the store (`lib.rs:976`) and fava-subscriptions reads
+fava-publications (`crates/fava-subscriptions/src/lib.rs:416-445`).
 
 His words:
 
@@ -415,7 +415,7 @@ rebuild with the same publication store and a fresh `MemoryEventStore`, subscrib
 the signer, see it signed. After N4, add: a published one is gone after restart. Check at the same time what
 `wait_and_sign` does when the account is not yet attached after restart (resume path `lib.rs:1935-1989`).
 
-### publications `publications_of` (pad pending 1b)
+### fava-publications `publications_of` (pad pending 1b)
 
 Today: absent (`git grep -n -E "publications_of|publication_for_event" master -- crates` → no hit;
 `git grep -n "pub fn publications" master -- crates` hits `lib.rs:746`, `crates/fava/src/lib.rs:238`). An app
@@ -426,7 +426,7 @@ His words: the one-way rule quoted under A13 above.
 Verdict: RULE-DECIDED (one door per thing): do not add it. Work: none; remove from the pad and the `dx.md` queue
 (`publication-for-event`).
 
-### publications same-second edit tie (pad pending 15)
+### fava-publications same-second edit tie (pad pending 15)
 
 Today: `fava_follows::follow`/`unfollow` return a builder "with no timestamp; publishing sets it"
 (`crates/fava-follows/src/lib.rs:47-83`); admission stamps now (A3). Two edits in one second, or an edit of a base
@@ -445,10 +445,10 @@ His words:
 Verdict: RULE-DECIDED. A bug fix inside his "best-known version" rule, using his own "+ 1"; no product call.
 
 Work: code, S: the edit helpers (`fava-follows`, and any other builder made from a base record) set
-`created_at = max(now, base.created_at + 1)`. Not in `fava-publications` (Publications must not read the cache).
+`created_at = max(now, base.created_at + 1)`. Not in `fava-publications` (fava-publications must not read the cache).
 Queued as `replacement-timestamps`; belongs to protocols. Plain change.
 
-### publications publishing without a Tokio runtime (pad pending 20)
+### fava-publications publishing without a Tokio runtime (pad pending 20)
 
 Today: four `let Ok(runtime) = tokio::runtime::Handle::try_current() else { return; }` (`lib.rs:1640`, `:1795`,
 `:1900`, `:1937`): a `Publications` used outside a runtime accepts publishes that never sign, route or send.
@@ -461,7 +461,7 @@ Verdict: RULE-DECIDED.
 Work: code, S: capture a `tokio::runtime::Handle` in `Publications::new` (error if none) and spawn on it; delete the
 four silent returns. Removes the reason tests call `advance_*` by hand (see Simplify).
 
-### publications A11 / Unsourced "first answer settles; never sent again"
+### fava-publications A11 / Unsourced "first answer settles; never sent again"
 
 Today: first answer recorded, later ones ignored (spec A11; `answers` map, `lib.rs:660-666`).
 
@@ -507,6 +507,6 @@ Order (dependencies, smallest first):
 3. No-runtime fix, then make `advance_*` private (S).
 4. A17: delete owner-failure machinery, drop `id` from refusals (M).
 5. A18a+b+c together: file adapter named `UnpublishedQueueStore`, redb crate and legacy-layout tests deleted (S-M).
-6. N1: routers report finished; Publications closes the routed set (M).
+6. N1: routers report finished; fava-publications closes the routed set (M).
 7. N2: `published()` with the default rule and an app-wide `done_when` (M), then the fresh-memory restart test.
 8. N4: persist only unpublished, `stop()` removes (M). Then N3 once he answers.

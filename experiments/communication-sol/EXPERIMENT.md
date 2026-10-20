@@ -16,10 +16,10 @@ inventory.
 
 ## Question and outcome
 
-Can one bounded broadcast input feed one indexed Events worker and an independent cache while
-Events delivers shared selected results promptly and without missed input at the stated workloads?
+Can one bounded broadcast input feed one indexed fava-events worker and an independent cache while
+fava-events delivers shared selected results promptly and without missed input at the stated workloads?
 Separately: what can a consumer conclude when Relay reports EOSE or a successful send before
-Events has processed the corresponding ordinary facts?
+fava-events has processed the corresponding ordinary facts?
 
 A useful result identifies actual receiver loss, actual selected-result consequences and the
 workload at which they happened. The documented possibility of broadcast overwrite is not a
@@ -64,11 +64,11 @@ Experiment sequence numbers and completion gates below are measurement tools onl
 4. Synthetic payloads and operation proportions in the manifest are chosen fixtures. They are
    not a measured distribution of Nostr events or a bound on supported body size.
 5. Four ordinary writers represent relay input, local retained input, signing and relay-known
-   facts. Their names do not become input types; the Events worker sees neutral event facts.
+   facts. Their names do not become input types; the fava-events worker sees neutral event facts.
 6. A synchronous in-memory cache that applies facts is the minimal runnable cache backend.
    Awaited delay before applying a received item makes its receiver independently slow. This
    measures isolation and receiver omission, not SQLite throughput or disk durability.
-7. A 1-second reader pause is a selected-delivery probe. A deliberately paused Events worker
+7. A 1-second reader pause is a selected-delivery probe. A deliberately paused fava-events worker
    and controlled competing CPU workers are stress controls, not normal-use measurements.
 8. A five-second drain deadline and a bounded rate sweep are experiment resource limits. A
    deadline records unfinished work; it must never be reported as lost or successful work.
@@ -88,7 +88,7 @@ Events: filter + scope + result selection -> shared bodies in per-read current/p
 ```
 
 There are one or two raw broadcast receivers regardless of read count. No app receives all input.
-The cache owns its current cached facts. Events never awaits cache work or queries the cache while
+The cache owns its current cached facts. fava-events never awaits cache work or queries the cache while
 matching live input. Cache-off has no cache receiver, history query or write.
 
 All event-bearing inputs carry an owning shared body reference. Positive input must not depend on
@@ -106,7 +106,7 @@ the same relay-known fact; refusal does not add or remove it.
 Selection must include duplicates, replacement, deletion, expiry and a per-filter limit. A removed
 winner or limited item must allow the next eligible supporting item to appear. A source withdrawal
 must leave another source's contribution intact. Supporting facts must affect selection even when
-they fail the output filter. Selection belongs in this one Events worker, not in read tasks or the
+they fail the output filter. Selection belongs in this one fava-events worker, not in read tasks or the
 cache. Pure current rules may be reused without importing the current publication adapter.
 
 Readers drain relevant pending changes on a wake. Persistent changes may collapse to the latest
@@ -116,14 +116,14 @@ memory cost. Do not require every intermediate persistent snapshot to survive.
 
 Prebuild the synthetic fixture and an independent expected-answer log before timed sending. Admit
 each distinct supplied body once outside this communication measurement. Report fixture/admission
-cost separately; do not repeat signature checks in Events, cache or readers. The expected log is
+cost separately; do not repeat signature checks in fava-events, cache or readers. The expected log is
 an experiment oracle, never a production input/recovery source.
 
 Opening a read queries the same synchronous source shape for each configured local source. Only
 that read receives its history. During the churn probe, inputs continue while readers open,
 refilter and close; compare the resulting view with the oracle. No history is rebroadcast globally.
 If the runner omits any selection, opening or mutation cost, name it in `coverage.missing` and
-restrict conclusions to the implemented path. It cannot claim complete Events throughput.
+restrict conclusions to the implemented path. It cannot claim complete fava-events throughput.
 
 ## Execution order
 
@@ -137,11 +137,11 @@ restrict conclusions to the implemented path. It cannot claim complete Events th
    phase duration, rate and lateness rather than presenting the target rate as achieved.
 3. Run read churn and the independent slow-reader case. Compare the cache-off and slow-cache
    cases with the same seed, bodies, reads and scheduler settings. A slower cache may omit work;
-   assess Events separately.
+   assess fava-events separately.
 4. Sweep rates on the fixed 1,000-read mixed case with cache off, in fresh processes. Stop after
-   the first measured Events loss, unfinished drain or the manifest's last rate. Rerun the
+   the first measured fava-events loss, unfinished drain or the manifest's last rate. Rerun the
    nearest passing/failing points three times. This bounds observed headroom on this host.
-5. Repeat one mixed case under controlled CPU contention and one deliberate Events stall.
+5. Repeat one mixed case under controlled CPU contention and one deliberate fava-events stall.
    Keep these results distinct. The stall demonstrates detection and event consequences, not
    a prediction of application pauses. Do not increase capacity to conceal the first result.
 
@@ -161,7 +161,7 @@ are host contention and must not be folded into a claimed quiet-host result.
 | Measurement | Required observation |
 | --- | --- |
 | Offered input | Intended, successfully sent, send errors, first/last time, actual rates in 100 ms bins, producer deadline lateness |
-| Events receiver | Successful receives, `Lagged` incidents and exact skipped count, final unread/unfinished count, maximum cursor distance, receive-to-processed delay |
+| fava-events receiver | Successful receives, `Lagged` incidents and exact skipped count, final unread/unfinished count, maximum cursor distance, receive-to-processed delay |
 | Cache receiver | Same receiver counters, applied count, policy omissions, write failures, received-but-unapplied items, saved-state differences |
 | Selected delivery | Qualifying offers, scopes rejected, canonical checks, current/pending entries, wakes, drains, collapsed persistent changes, exact transient occurrences |
 | Latency | Send-to-receive, send-to-processed, send-to-selected-offer, send-to-reader-drain, cache receive-to-apply: p50/p95/p99/max and sample counts |
@@ -181,12 +181,12 @@ separate counts. No receiver result may be inferred from cache coverage alone.
 Measure receiver distance inside that receiver task before/after receives; report the sampling
 points. It can miss peaks while a task is suspended. An additional producer/processed counter is
 outstanding work, not exact ring occupancy. Report both rather than calling either exact backlog.
-Resource samples must distinguish prebuilt corpus, ring retention, Events/read state and cache state
+Resource samples must distinguish prebuilt corpus, ring retention, fava-events/read state and cache state
 where measured; total RSS alone cannot assign memory to one component.
 
 ## Completion and event consequences
 
-Run each probe both without a forced delay and with Events gated before processing the decisive
+Run each probe both without a forced delay and with fava-events gated before processing the decisive
 item. The gate is a deterministic experiment control. First confirm zero overwrite for that probe.
 
 * Relay-list EVENT: enqueue a matching relay-list event, then expose EOSE on a separate current
@@ -204,7 +204,7 @@ item. The gate is a deterministic experiment control. First confirm zero overwri
   input loss even when final selected state happens to recover. Do not add a repair path.
 
 The final report states the measured envelope and coverage: which actual rates/read counts/overlap
-ran, whether Events missed input, how cache slowness changed Events latency/resources, and what
+ran, whether fava-events missed input, how cache slowness changed fava-events latency/resources, and what
 completion consumers saw. A finite clean run cannot prove impossibility of future overwrite.
 Forced loss cannot establish a practical normal-use problem. Completion before visibility is a
 separate issue even when no message was lost. Decisions about public completion semantics and any

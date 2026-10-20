@@ -91,16 +91,16 @@ state.answers;                                   // relay -> Accepted{..} | Refu
 ```
 
 `publication(id)` is a fresh read each time, not a handle that pushes updates — call it again to
-see what changed. Signing proceeds independently of the call that admitted the record: Accounts
+see what changed. Signing proceeds independently of the call that admitted the record: fava-accounts
 is asked for a signature and keeps waiting while no signer answers, with the event visible,
 unsigned, in every matching read meanwhile. The same holds for destinations: they start from the
 scope and grow as routing resolves, as many as there are and whenever each lookup finds one
 (architecture overview §6). A destination is sent to as soon as it's committed and the event has
 a signature, whether or not routing elsewhere has finished.
 
-The committed record reaches Events through the same one shared sink a relay connection uses for
-its own inbound events — Fava's one ordered full-record drain (architecture overview §5, "One
-sink, two producers"). A read becomes able to see it once that drain applies it through Events'
+The committed record reaches fava-events through the same one shared sink a relay connection uses for
+its own inbound events — fava's one ordered full-record drain (architecture overview §5, "One
+sink, two producers"). A read becomes able to see it once that drain applies it through fava-events'
 ordinary selection and admission; that hop is asynchronous, with no scheduling or latency
 guarantee either way. Matching a read's filter is necessary but not sufficient — the same
 replacement, deletion, expiry and admission rules that apply to any other record still decide
@@ -141,7 +141,7 @@ Authentication belongs to the connection that was challenged, not to whatever is
 only a REQ, a COUNT or a send the relay actually refuses with an `auth-required:` message waits on
 that challenge, with no deadline; anything else already open on the connection keeps running
 unaffected. The design the architecture overview lays out (§6) has the connection build its AUTH
-event, ask the app's policy which account (if any) should answer, sign through Accounts, and let
+event, ask the app's policy which account (if any) should answer, sign through fava-accounts, and let
 the relay's own answer settle it — on success, every open REQ and every waiting send on that
 connection is written again; on failure, only what was waiting on that one challenge ends, with
 the relay's message. A reconnect starts this over from the top: the connection has no memory of a
@@ -152,7 +152,7 @@ handling, no policy, nothing for it in the wire protocol (architecture overview 
 today is the reconnect-and-rewrite mechanism above, which runs the same regardless: a REQ or send
 that was never refused for authentication has nothing to wait on either way.
 
-Routing is unaffected by any of this. A route keeps growing as its routers learn more, independent
+fava-routing is unaffected by any of this. A route keeps growing as its routers learn more, independent
 of which relay in its destination set happens to be mid-reconnect at any moment (architecture
 overview §6).
 
@@ -192,7 +192,7 @@ and resumed work producing its own further updates all proceed independently.
 process restarts, two publications still outstanding
         │
         ▼
-Publications loads both saved records
+fava-publications loads both saved records
         │   one had reached Accepted on relay1 — but the process crashed before that
         │   answer was written, so the saved record still shows relay1 unanswered
         ▼
@@ -202,7 +202,7 @@ both records enqueued on the shared sink, in order, before either one's resumed 
         ▼                   ▼                        ▼
   the drain applies    Fava::new returns;      outstanding work resumes: the missing
   each record through  the app recreates its    signature is asked for again, unfinished
-  Events' ordinary      subscriptions            routes keep discovering, relay1 is sent
+  fava-events' ordinary      subscriptions            routes keep discovering, relay1 is sent
   selection, as in §2   whenever it does         to again
         │                   │                        │
         └───────────────────┴────────────────────────┘
@@ -213,7 +213,7 @@ both records enqueued on the shared sink, in order, before either one's resumed 
      read gets
 ```
 
-Events' own submission to the cache is what's guaranteed ordered and never dropped: every write
+fava-events' own submission to the cache is what's guaranteed ordered and never dropped: every write
 it decides to make is handed to the adapter, in the order decided, without waiting on it. Whether
 the write itself succeeds is a different question — a physical write can still fail for the
 backend's own reasons, and that failure is recorded locally while the worker continues with
@@ -229,7 +229,7 @@ repeated here, split out, because they bear directly on offline-first:
 **Settled design, not built yet:**
 
 - **One asynchronous, scope-respecting signing door.** `Accounts::wait_and_sign` already exists
-  and is what Publications uses for its own delivery; it isn't reachable through a scoped handle,
+  and is what fava-publications uses for its own delivery; it isn't reachable through a scoped handle,
   and it takes an explicit author instead of resolving the scope's account. A scoped `sign` call
   exists today, but it's the immediate-fail one.
 - **The AUTH challenge/policy/sign/answer chain (§3 above).** Settled as a design; nothing of it

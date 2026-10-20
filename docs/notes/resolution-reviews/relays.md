@@ -46,7 +46,7 @@ projection" becomes the real flag and the `Eosed` status value goes, removing th
 `examples/crates/event-samples/src/lib.rs:498-500`,
 `examples/e2e/relay-query-routing-explorer/src/main.rs:263`. Size M; risk low (state derivation is
 unchanged, only its shape). Depends on nothing; do together with the naming item below; overlaps
-the subscriptions reviewer's `RelayReply::eose` item (same change should resolve both). Plain
+the fava-subscriptions reviewer's `RelayReply::eose` item (same change should resolve both). Plain
 change, no OpenSpec needed.
 
 ### relays A11: the `WaitingRelay` name
@@ -157,18 +157,18 @@ His words:
 2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. For reads, "still trying to connect" is the reported fact he expects.
 
 Verdict: RULE-DECIDED for the relay; the give-up itself belongs to the holder and is OPEN in
-Publications. His fava2 rules put the decision with the demand: a relay connects while something
+fava-publications. His fava2 rules put the decision with the demand: a relay connects while something
 holds it (09-09 12:30), and an unanswered send is not ended by fava (09-10 17:53). So "given up"
 cannot be the relay closing on its holders; it is a holder dropping its demand. For reads the
 holder is the app's subscription, whose "still trying to connect to relay x" is what he asked to
 see (09-07 08:34). For sends the holder is a publication destination: when it gives up and what the
-publication then shows is Publications A12's open question, not the relay's. What the relay alone
+publication then shows is fava-publications A12's open question, not the relay's. What the relay alone
 owes his words is not hammering: a 5 s cap redials a dead relay about 17,000 times a day.
 
 Work: code, S. Raise the reconnect backoff cap in `run_conn` (`relay.rs:1977-1979`) from 5 s to
 minutes (agent picks the number; he said "whatever is easiest"). Spec A4/A30: say the relay never
-gives up while held and point "given up after a while" at Publications A12. Hand-off to the
-publications reviewer: their question should be "after how long does a destination that never
+gives up while held and point "given up after a while" at fava-publications A12. Hand-off to the
+fava-publications reviewer: their question should be "after how long does a destination that never
 answered count as not delivered, and what does the publication show?" Risk low (only a slower
 redial of a relay that came back). Plain change.
 
@@ -321,7 +321,7 @@ Verdict: RULE-DECIDED: do not build. He never asked for it (corpus search `since
 reconnect` finds no request for it); it is a bandwidth optimization with no correctness gap
 (rewriting the full filter re-covers any gap and the store drops duplicates); it rewrites a sent
 REQ's filters and breaks A8's equal-`since` coverage rule; AGENTS.md: "Build the smallest coherent
-product ... Do not expand scope speculatively."
+product ... Do not expand fava-scope speculatively."
 
 Work: none in code; delete the pad item.
 
@@ -542,7 +542,7 @@ Each item was checked on master this review; the rule named is his (quoted above
    e2e-apps reviewer.
 10. **Duplicate EOSE fact in subscriptions.** `RelayReply` has `status` with an `Eosed` value and
     `eose: bool` "Compatibility projection" (`fava-subscriptions/src/lib.rs:360-369`). Resolved by
-    the A29 flag change (one fact, one field); subscriptions reviewer owns the field.
+    the A29 flag change (one fact, one field); fava-subscriptions reviewer owns the field.
 11. **WebSocket channels of 32** (`fava-transport-websocket/src/lib.rs:99-100`) are bounded but
     drop nothing (back-pressure). Under "why can't we get rid of boundedness itself?" they could be
     unbounded; the relay's own queues already are (A22). Low value; list, do not prioritize.
@@ -560,7 +560,7 @@ Order (dependencies, smallest first):
 
 1. Pad and spec edits, no code: delete `req-resume-since`, `http-requests` "Decided",
    poisoned-lock, `relay-state-without-demand`, `relay-refusal-reasons`; settle A35, A7; A4/A30 text
-   and the hand-off to Publications A12.
+   and the hand-off to fava-publications A12.
 2. S code, independent: `fava-events` to dev-deps (6); NIP-11 1 MiB cap (7); stale module doc (5);
    backoff cap raise (A4).
 3. S: `DocumentResult` → `Option<JsonValue>` (A17).

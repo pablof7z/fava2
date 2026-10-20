@@ -13,7 +13,7 @@ framing), API spellings for unsettled interfaces, status beyond §9.
 **Opening.** What the app supplies, split between runtime pieces (accounts and signers, a
 transport) and the stores that carry data across a restart — a publication store and a required
 event cache. Then the four mechanisms the design rests on: one scope per operation, one event
-level split across Events and Observations, one synchronous callback, one way to observe a value.
+level split across fava-events and fava-observations, one synchronous callback, one way to observe a value.
 
 ---
 
@@ -22,7 +22,7 @@ level split across Events and Observations, one synchronous callback, one way to
 Teaches the crate map, and the two distinctions the table alone does not carry: the registry
 creates relays and bounds their lifetime while connection demand lives on each relay, and `fava`
 holds assembly and lifecycle state but no domain state. Also where protocol and router crates
-attach — Outbox on the full `fava` surface, Fallback on the routing engine alone.
+attach — fava-router-outbox on the full `fava` surface, fava-router-fallback on the routing engine alone.
 
 - Owner table — owns / built on, one row per crate.
 - Dependency figure — everything pointing down into the four leaf crates.
@@ -40,15 +40,15 @@ separate things, and each gets its own short passage.
 
 ## 3. Reading events
 
-Teaches Events as owner of merging, provenance and the supersession/deletion/expiry facts, with
-Observations as the sole owner of matching, admission and limits built on those facts; the
+Teaches fava-events as owner of merging, provenance and the supersession/deletion/expiry facts, with
+fava-observations as the sole owner of matching, admission and limits built on those facts; the
 relay-fact map as the one provenance vocabulary, with an observed timestamp coming from an
 arriving event or from that relay's `OK` true; ephemeral events as ordinary retained records
 whose cache write the shared runtime excludes before enqueueing, with no backend-specific
 exclusion left to any adapter; the cache as a required contributor to a read.
 
 - Cross-crate trace: `subscribe` → observation + route → REQ → verification at the receiving
-  connection → the shared callback → quick Events handoff → Events-owned processing → Observations'
+  connection → the shared callback → quick fava-events handoff → fava-events-owned processing → fava-observations'
   `change_callback` → wake → the app's bound records view.
 - Selection figure — one-shot and live reads meeting at one combined selection.
 - Relay-fact table (absent / intended / observed), ordinary versus exclusive read.
@@ -77,14 +77,14 @@ producers.
 
 ## 6. Reaching relays
 
-Teaches Routing answering from memory and growing, connection identity as `(URL, required
+Teaches fava-routing answering from memory and growing, connection identity as `(URL, required
 account)` with the required account constraining which account may authenticate rather than whether
 one does, passive observation, request sharing and the never-rewritten rule, and AUTH as an ordered
 async policy chain that blocks nothing — falling through on no decision, ending on a decision either
 way.
 
 - `Outbox::new` + `install` sample.
-- Routing-pass trace: one route growing across two passes.
+- fava-routing-pass trace: one route growing across two passes.
 - Connection-identity table: one URL, three connections.
 - AUTH timeline: challenge → chain → sign → the relay's answer, with open REQs and waiting sends
   written again on success.
@@ -102,7 +102,7 @@ contract.
 
 ## 8. Starting and restoring
 
-Teaches that fava2 persists nothing of its own, that Publications calls the shared synchronous
+Teaches that fava2 persists nothing of its own, that fava-publications calls the shared synchronous
 callback with every retained record during `Fava::new`, in order, before construction returns, and
 that only outstanding work resumes.
 

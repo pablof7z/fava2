@@ -3,7 +3,7 @@
 Reviewer's own reading of `master` 40187b4 (`docs/specs/subscriptions.md`, code, both pads, the whole
 corpus). Every master claim below was checked this turn with `git show master:` or `git grep … master`.
 
-### subscriptions A7 / not-met: `RelayReply::eose` compatibility projection
+### fava-subscriptions A7 / not-met: `RelayReply::eose` compatibility projection
 
 Today: `crates/fava-subscriptions/src/lib.rs:363-371` defines `RelayReply { filters, status, eose,
 closed }`; line 367 documents `eose` as "Compatibility projection of `status == RelayStatus::Eosed`",
@@ -40,7 +40,7 @@ Work: code, S. Delete `RelayReply::eose` and its assignment; `lib.rs:2206` reads
 (the e2e-repl check becomes `matches!(reply.status, RelayStatus::Eosed | RelayStatus::Closed(_))`).
 Low risk, compile-driven. Nothing depends on it. Plain change, no OpenSpec needed.
 
-### subscriptions A6: is EOSE a state or a flag (subscription view)
+### fava-subscriptions A6: is EOSE a state or a flag (subscription view)
 
 Today: `RelayStatus` is `WaitingRelay | Asked | Eosed | Closed(String)`
 (`crates/fava-subscriptions/src/lib.rs:344-353`), plus the aggregate `Results::eose` (`:379`,
@@ -60,7 +60,7 @@ Verdict: SETTLED for this area: the per-relay status carries EOSE. Whether the r
 Work: spec, S: close A6's pointer to Relays A29 for the subscription view. Code: covered by the item
 above.
 
-### subscriptions A25 / not-met: one scope reaches the queries nested inside a read
+### fava-subscriptions A25 / not-met: one scope reaches the queries nested inside a read
 
 Today: protocol helpers take `&Fava` and open their reads under the shared defaults:
 `fava_follows::follow_lists` and `follows` (`crates/fava-follows/src/lib.rs:12-29`, calling
@@ -113,10 +113,10 @@ B needs inner reads to be unopened descriptions that the outer read opens and ma
 
 Recommendation: A. Protocol helpers take a `&FavaHandle<P>`; plain `Fava` calls give them its default
 handle. Work: code, M (fava-follows, fava-simple-groups, their callers in e2e apps and tests; spec
-Scope A13 and Protocols A3 updated with it). Depends on nothing. Plain change is enough. B only if he
+fava-scope A13 and Protocols A3 updated with it). Depends on nothing. Plain change is enough. B only if he
 wants zero handle-passing.
 
-### subscriptions not-met: an exclusive scope also shows the app's own events ("3 y")
+### fava-subscriptions not-met: an exclusive scope also shows the app's own events ("3 y")
 
 Today: `FavaHandle::subscription_options` passes `sources: relay_sources(exclusive_relays)`
 (`crates/fava/src/lib.rs:360-370`), and `relay_sources` builds only `Source::Relay(url)`
@@ -142,14 +142,14 @@ Verdict: SETTLED.
 
 Work: code, S. `relay_sources` adds `Source::Local` to the admitted set (it also reaches the store
 query through the same `sources`, so both paths agree). One test: an exclusive `watch` shows a queued
-note before any relay has it. Update Scope A6 and this spec's Design paragraph. Plain change. Risk:
+note before any relay has it. Update fava-scope A6 and this spec's Design paragraph. Plain change. Risk:
 events the app accepted with `Fava::accept` (also `Source::Local`) now show too, which is what "your
 own events" means.
 
-### subscriptions A19 / not-met: remove NIP-50 search
+### fava-subscriptions A19 / not-met: remove NIP-50 search
 
 Today: the 2026-09-23 change `remove-nip50-search` deleted relay search, search provenance and the
-SQLite table, and chose to set `filter.search = None` wherever Fava takes a filter:
+SQLite table, and chose to set `filter.search = None` wherever fava takes a filter:
 `crates/fava-subscriptions/src/lib.rs:1180`, `crates/fava-events/src/lib.rs:292, 712, 780, 796`,
 `crates/fava-relay/src/wire.rs:84`. Left over: the event-store conformance suite still asserts that a
 store matches `search` (`crates/fava-event-store/tests/conformance.rs:641, 650, 763, 833, 1178-1179`,
@@ -171,11 +171,11 @@ and the search entry and word-picking from `bench.rs`. Keep the stripping: `nost
 field and cannot lose it. Plain change. Event-store owns the files; Event store A21 is the same item,
 so do it once.
 
-### subscriptions A17 (Open): the placeholder signature
+### fava-subscriptions A17 (Open): the placeholder signature
 
 Today: an unsigned publication is a `nostr::Event` with `Signature::from_byte_array([0; 64])`
 (`crates/fava-publications/src/lib.rs:96-109`, `placeholder_event`), and `has_zero_signature` tells
-the two apart inside Publications (`:96-98, 1344, 1355, 1963`). `nostr::Event::sig` is a fixed 64-byte
+the two apart inside fava-publications (`:96-98, 1344, 1355, 1963`). `nostr::Event::sig` is a fixed 64-byte
 `Signature`; it has no empty or null value.
 
 His words:
@@ -194,11 +194,11 @@ Verdict: RULE-DECIDED. The later and firmer rule is "it's an `Event`, invent not
 "signature-pending" signature needs a second event type or an `Option<Signature>` wrapper, which is
 exactly what he forbade. The 2026-08-12 wish was for a JSON surface fava2 does not have.
 
-Work: spec, S: drop "Open" from A17 (and Publications A4, Accounts A20): the empty signature is 64
+Work: spec, S: drop "Open" from A17 (and fava-publications A4, fava-accounts A20): the empty signature is 64
 zero bytes. No code.
 
-The rest of A17 (retained publications reach the level by Subscriptions reading Publications, where
-his 2026-09-15 11:27 words had Publications call `Events::accept`) is Events A19; see Simplify below.
+The rest of A17 (retained publications reach the level by fava-subscriptions reading fava-publications, where
+his 2026-09-15 11:27 words had fava-publications call `Events::accept`) is fava-events A19; see Simplify below.
 
 ### pad: load-older (pending 8)
 
@@ -247,10 +247,10 @@ that reads true before anything was asked is wrong output, not a design choice; 
 whether "done" may be reported while routers are still looking. No new app-facing field: the
 aggregate `eose` stays false while a router still owes an answer.
 
-Work: code, M. Routing exposes, per route, that a router's answer is still pending (the outbox sets
+Work: code, M. fava-routing exposes, per route, that a router's answer is still pending (the outbox sets
 it while a lookup it started for that route is open); `fava-subscriptions` folds it into
-`routing_pending`. The same fact is what Publications' routed "done for now" (pad pending 1c, Routing
-A22) needs, so build it once in `fava-routing` and hand it to the routing reviewer. Plain change
+`routing_pending`. The same fact is what fava-publications' routed "done for now" (pad pending 1c, fava-routing
+A22) needs, so build it once in `fava-routing` and hand it to the fava-routing reviewer. Plain change
 unless the router trait change is large.
 
 ### pad: `Match::sources()` (pending 6)
@@ -307,7 +307,7 @@ Verdict: NOT-A-THING (stale line).
 
 Work: doc, S: drop that clause from pad pending 16.
 
-### subscriptions A29: authentication as a relay status
+### fava-subscriptions A29: authentication as a relay status
 
 Owned by Authentication A18. Not reviewed here.
 
@@ -327,7 +327,7 @@ Owned by Authentication A18. Not reviewed here.
   `include_history`, `sources`, `account`; `lib.rs:142-149`) though `fava-scope` already has
   `ResolvedScope` (`crates/fava-scope/src/lib.rs:128`); `FavaHandle::subscription_options` copies one
   into the other (`crates/fava/src/lib.rs:360-370`), and `include_history` is the scope's `cache`
-  under a second name. Publications does the same with `PublishOptions`
+  under a second name. fava-publications does the same with `PublishOptions`
   (`crates/fava-publications/src/lib.rs:560`). His words:
 
 > fava-subscribe should literally just receive the damn favahandler, I dont know why you want to remove it.
@@ -335,7 +335,7 @@ Owned by Authentication A18. Not reviewed here.
 2026-09-15 11:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
 
   Work: `Subscriptions` takes `&ResolvedScope`; `exclusive_relays` to sources (with `Local`, above)
-  is computed in one place. M; shared with the Scope and Publications reviewers.
+  is computed in one place. M; shared with the fava-scope and fava-publications reviewers.
 - Two error types for one level: `subscribe`/`watch` return `SubscribeError::Store(String)`, a
   stringified `EventStoreError`, while `query`/`count` return `EventStoreError`
   (`lib.rs:396-408, 1118-1147`). One error type (keep `EventStoreError`, or one enum) is simpler. S.
@@ -349,10 +349,10 @@ Owned by Authentication A18. Not reviewed here.
   `query` and `count` have no non-test caller (`crates/fava/src/lib.rs:1275` is in its test module;
   the rest are `fava-events` tests and README). Keep one strip per public entry that apps reach
   (`Subscriptions::open`, the relay wire at `crates/fava-relay/src/wire.rs:84`); the rest go with the
-  Events reviewer's test-only doors. S, after that item.
+  fava-events reviewer's test-only doors. S, after that item.
 - Retained publications reach the level through a second input (`PublicationEvents`,
-  `lib.rs:421-441`) beside the Events watch, while his 2026-09-15 11:27 words had Publications hand
-  each new publication to `Events::accept`. Owned by Events A19; noted here because removing it would
+  `lib.rs:421-441`) beside the fava-events watch, while his 2026-09-15 11:27 words had fava-publications hand
+  each new publication to `Events::accept`. Owned by fava-events A19; noted here because removing it would
   make the level one input.
 
 ## Summary
@@ -360,7 +360,7 @@ Owned by Authentication A18. Not reviewed here.
 SETTLED 6 (RelayReply::eose; EOSE as a per-relay status; exclusive shows own events; NIP-50
 leftovers; load-older; live-wait-for). RULE-DECIDED 2 (placeholder signature; finding-relays).
 OPEN 1 (how the scope reaches nested reads: mechanism only). NOT-A-THING 2 (Match sources; `count`
-not reachable). Deferred to other areas: A29 (Authentication), the publication input path (Events).
+not reachable). Deferred to other areas: A29 (Authentication), the publication input path (fava-events).
 
 Order, smallest first, dependencies noted:
 1. Doc-only: delete pad items 6, 8, 14 and the pad-16 clause; reword item 5 as the routing hand-off
@@ -369,8 +369,8 @@ Order, smallest first, dependencies noted:
 3. Exclusive scope admits `Source::Local` (S).
 4. NIP-50 conformance/bench leftovers (S, with Event store A21).
 5. Test-only `Subscriptions::subscribe`/`watch`, sync-hold probe, one error type (S each).
-6. `Subscriptions` takes the resolved scope (M; with Scope/Publications).
+6. `Subscriptions` takes the resolved scope (M; with fava-scope/fava-publications).
 7. Protocol helpers take the handle, if he picks A (M; after 6 so the handle's scope flows through
    one type).
-8. Router-pending fact in routing, folded into `Results::eose` (M; shared with Publications' routed
+8. Router-pending fact in routing, folded into `Results::eose` (M; shared with fava-publications' routed
    "done for now").

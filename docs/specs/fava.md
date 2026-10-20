@@ -1,9 +1,9 @@
-# Fava
+# fava
 
 The `fava` crate: how an app builds fava2 and the one entry point it then calls. What the shared
-defaults and `FavaHandle` carry is in [Scope](scope.md); each owner behind the entry point has its
-own spec: [Accounts](accounts.md), [Events](events.md), [Publications](publications.md),
-[Subscriptions](subscriptions.md), [Routing](routing.md), [Relays](relays.md) and
+defaults and `FavaHandle` carry is in [fava-scope](scope.md); each owner behind the entry point has its
+own spec: [fava-accounts](accounts.md), [fava-events](events.md), [fava-publications](publications.md),
+[fava-subscriptions](subscriptions.md), [fava-routing](routing.md), [fava-relay and fava-relay-pools](relays.md) and
 [Authentication](authentication.md). Rules that span every crate are in [Product](product.md).
 
 ## Requested
@@ -19,7 +19,7 @@ their protocol crate and out of the entry point.
 > … 4. I wish we wouldn't leak terms line nip65 into app-facing code, can't we call it like NMPConfig(routing = outbox(indexerRelays)) or something like that? …
 
 2026-08-12 11:08, Codex session `019ff067-4650-7720-9526-4a9bb2c3e9b7`, one of several questions on
-an agent's app-integration guides. Routing is configured when the engine is built, in words an app
+an agent's app-integration guides. fava-routing is configured when the engine is built, in words an app
 understands.
 
 > oh, no, you'r saying that nmp would need to depend on ALL crates that provide this replaceable event functionality??? nah, that's not gonna fly -- obviosuly! that's the opposite of the design we want!
@@ -139,7 +139,7 @@ as not built; `Fava` takes one policy (A4).
 had said "yes to `.routers(...)` and `.stores(...)`. nested directories are fine", with Rust
 modules instead of `Fava::Routers::…` and factory functions so different routers fit in one list;
 it also proposed "outbox" as the store's name. The user settled items 2 and 3 (A2, A13) and rejected
-that name. The name of the publication store is [Publications](publications.md)' concern.
+that name. The name of the publication store is [fava-publications](publications.md)' concern.
 
 > tell me more about all this, including all the outcome states "fava-relays" can report", what "the fava wiring translates that into Stopped"... whast does that mean? fava? which crate is that? fava itself? what other "translations" does it do? why is that crarte in the way at all? …
 
@@ -247,7 +247,7 @@ which of the two carries it.
 carries the logic and `Fava`'s method uses it (A8). The one-path rule holds. The agent then
 proposed that `Fava` hold a default-valued handle privately with no `default_handle()` API; the
 user asked "what's default_handle() here? is it necessary?" (08:02) and went on to what the
-default scope carries ([Scope](scope.md)).
+default scope carries ([fava-scope](scope.md)).
 
 > instead of calling fava.publish() or fava.query(), etc etc apps will always call
 > fava.scoped(....).publish(). And we can have a fava.default() which returns the currently
@@ -264,7 +264,7 @@ signatures beyond that direction and later conveniences remain open.
 > ok, how do you propose this works then now? did ypu update the pad?
 
 2026-10-10, current conversation; exact UTC time and session attribution unavailable.
-Adjacent (Events, Event store): the first question rejects treating a Feed built only for cache
+Adjacent (fava-events, fava-event-store): the first question rejects treating a Feed built only for cache
 writes as settled. The second asks for a replacement proposal and whether the Pad was updated;
 neither approves a channel, API signature or replacement mechanism (A15).
 
@@ -314,7 +314,7 @@ The user decided these; master does not do them.
 > this should be up to the adapter that's used to persist this kind of stuff. fava-publications shouldn't know/care about what's the algorithm/storage that keeps this information. We should, initially, have a simple fava-publications-store-json that saves a $app-provided-path/<publication-id>.json with the status -- when something is terminated we can either delete or do some type of period GC on those files or something -- KISS, we dont need something super complex, we just need to ensure that a storage concern/details doesn't muddy the waters of the fava-publications crate (or whatever that existing crate is called)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-Adjacent (Publications): Fava injects the domain store contract; the separate adapter owns
+Adjacent (fava-publications): fava injects the domain store contract; the separate adapter owns
 encoding, the app-provided path and file retention. `publication_store` names that boundary
 without imposing an unfinished-queue retention policy.
 
@@ -323,21 +323,21 @@ without imposing an unfinished-queue retention policy.
 > Exclusive relays win; remove the rejection (Recommended)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
-exclusive work consults no routers. Scope owns selection and read admission projections.
+Adjacent ([fava-scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
+exclusive work consults no routers. fava-scope owns selection and read admission projections.
 
 ### Event-flow decisions
 
 > … Let's just keep it to sync version for now, if we want to explore mspc will do it later. …
 
 2026-10-17 10:45 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Replaces
-the assembly-owned forwarding queue with synchronous input, connected by Fava.
+the assembly-owned forwarding queue with synchronous input, connected by fava.
 
 > … fava -> assemble these crates …
 
 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. The proposed
-split makes Fava assembly, Observations the view owner, Subscriptions the relay-demand owner
-and Events the event-fact owner.
+split makes fava assembly, fava-observations the view owner, fava-subscriptions the relay-demand owner
+and fava-events the event-fact owner.
 
 > Require backend + LRU (Recommended)
 
@@ -349,17 +349,17 @@ and retaining optional storage.
 
 2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
 unavailable. Authorizes documenting the target assembly; the worker mechanism is the agent
-choice in [Events](events.md) A40, not a new Fava-owned queue or public lifecycle API.
+choice in [fava-events](events.md) A40, not a new fava-owned queue or public lifecycle API.
 
 ## Assumptions
 
-- A18. **Event-flow assembly (2026-10-17).** Fava requires the supplied event cache, assembles
-  Events, Observations, Subscriptions, Publications, Accounts and Routing, and injects their
-  callbacks without a forwarding queue. Scoped reads delegate to Observations, publishing to
-  Publications and signing to Accounts. Reverse callbacks do not create owning cycles. This
-  replaces A10/A16's drain, optional cache and read delegation to Events. A1/A2 remain historical
+- A18. **Event-flow assembly (2026-10-17).** fava requires the supplied event cache, assembles
+  fava-events, fava-observations, fava-subscriptions, fava-publications, fava-accounts and fava-routing, and injects their
+  callbacks without a forwarding queue. Scoped reads delegate to fava-observations, publishing to
+  fava-publications and signing to fava-accounts. Reverse callbacks do not create owning cycles. This
+  replaces A10/A16's drain, optional cache and read delegation to fava-events. A1/A2 remain historical
   descriptions of superseded constructor proposals; the current constructor keeps direct inputs.
-  The target updates the injected input to Events' quick handoff (Events A40); Fava still owns
+  The target updates the injected input to fava-events' quick handoff (fava-events A40); fava still owns
   no forwarding queue and no Nostr interpretation. Candidate-specific seed data replaces the
   broad-facts envelope in the existing owner composition.
 
@@ -368,21 +368,21 @@ choice in [Events](events.md) A40, not a new Fava-owned queue or public lifecycl
   remains in Requested with its explicit "just wild ideas" qualification; `Stores { .. }` was an
   agent spelling, not a settled public type. Current assembly is
   `Fava::new(publication_store, event_cache, transport)`, where `event_cache` is
-  `Option<Arc<dyn EventCache>>` (A16). Fava builds Accounts, Events, Routing, Publications,
-  relay runtimes and Subscriptions from those direct inputs.
+  `Option<Arc<dyn EventCache>>` (A16). fava builds fava-accounts, fava-events, fava-routing, fava-publications,
+  relay runtimes and fava-subscriptions from those direct inputs.
 - A2. **Superseded assembly assumption (2026-10-14).** This previously prescribed
   `Fava::builder(stores)` and follow-up configuration methods. The direct constructor in A1 and
   A16 replaces that builder; there is no `Stores` wrapper or compatibility constructor. The
   user's policy-chain sketch remains historical Requested context, not a current builder API.
 - A3. After `Fava::new(..)`, an app installs routers once through
   `fava.routing().install(Routers::new().with(..))`. A router is built with the same ordinary
-  `Fava` an app uses. `Routing::install` panics on a second call. No Fava wrapper or special
+  `Fava` an app uses. `Routing::install` panics on a second call. No fava wrapper or special
   router construction boundary exists.
 - A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
   challenge; `transport` and `auth_policy` replace them. `fava-relay` builds the AUTH event; an adapter inside
-  `fava` signs that builder as the required account through Accounts and waits for the
+  `fava` signs that builder as the required account through fava-accounts and waits for the
   account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` passes its
-  fixed `ResolvedScope` directly to Publications and Subscriptions, without relay-selection logic.
+  fixed `ResolvedScope` directly to fava-publications and fava-subscriptions, without relay-selection logic.
 - A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `Fava` has no
   drop behaviour of its own.
 - A6. `Fava` exposes `accounts()` as the one door to account operations. It has no account
@@ -393,7 +393,7 @@ choice in [Events](events.md) A40, not a new Fava-owned queue or public lifecycl
   `clear_current_account`, `can_sign_as`) were second doors by the same rule (one way of doing a
   thing), so all twelve were deleted, and `Accounts::replace_signer` and `Accounts::can_sign_as`
   went with them (`add_signer` reattaches; a snapshot's `Account::can_sign()` answers availability). Callers use `fava.accounts()`; what `log_in` did is
-  `add_signer` then `select_account` ([Accounts](accounts.md) A18).
+  `add_signer` then `select_account` ([fava-accounts](accounts.md) A18).
 - A8. `Fava` exposes no direct `sign`, `publish`, `query`, `count`, `watch` or `subscribe` methods.
   An app performs those operations through a handle made from an explicit scope or
   `fava.default()`, which returns the currently configured scope's handle. Exact signatures beyond
@@ -401,16 +401,16 @@ choice in [Events](events.md) A40, not a new Fava-owned queue or public lifecycl
 - A9. `publications()` returns the current `PublicationsSnapshot`; `publication(id)` returns one
   publication's handle, if it is retained. `Fava::relay(url, required_account)` returns the
   managed `Relay` for that exact pair; there is no `relays()` pool accessor. A locally constructed
-  event reaches the normal event flow through its producing handle, not a direct Fava admission
+  event reaches the normal event flow through its producing handle, not a direct fava admission
   method.
-- A10. `Fava::new` builds Publications and Subscriptions with Routing and closures that retrieve
+- A10. `Fava::new` builds fava-publications and fava-subscriptions with fava-routing and closures that retrieve
   the existing managed `Relay` for an exact `(URL, required account)` pair. There is no relay pool
-  or `build()`/install step. `fava` assembles the ordinary full-record drain into Events without
+  or `build()`/install step. `fava` assembles the ordinary full-record drain into fava-events without
   domain interpretation.
 - A11. `fava` re-exports the owner types an app names in ordinary calls, so an app can import
   them from `fava`. Apps publish through `scoped`; the owner takes the canonical `ResolvedScope`.
-- A12. `Fava` and `FavaHandle` are not generic. Publications holds its store as a trait object,
-  as Events does.
+- A12. `Fava` and `FavaHandle` are not generic. fava-publications holds its store as a trait object,
+  as fava-events does.
 - A13. Router and store crates sit flat under `crates/` (`crates/fava-router-outbox`,
   `crates/fava-event-store-sqlite`), not grouped by purpose (`crates/routers/outbox/`,
   `crates/stores/event-cache-sqlite`) as settled on 2026-09-07 08:58
@@ -419,7 +419,7 @@ choice in [Events](events.md) A40, not a new Fava-owned queue or public lifecycl
   primitives ([Product](product.md) A12). The current two-store constructor and client-owner
   assembly below describe what exists; the 2026-10-07 request selects no replacement constructor,
   dependency arrangement or serving API.
-- A15. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** Events may
+- A15. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** fava-events may
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful without making source handling product-visible. This does not approve r33's two
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
@@ -431,27 +431,27 @@ choice in [Events](events.md) A40, not a new Fava-owned queue or public lifecycl
   `Scoped` handle. A scope with cache off excludes only cache reads; it does not suppress the
   cache's automatic writes. The cache boundary is the existing `fava_event_store::EventCache`,
   which `EventStore<B>` implements; no wrapper or parallel store trait exists.
-  `Fava` explicitly starts Accounts, Events, Routing, Publications and the internal full-record
-  drain. It gives Publications the existing Accounts, Routing, relay constructor and that drain's
+  `Fava` explicitly starts fava-accounts, fava-events, fava-routing, fava-publications and the internal full-record
+  drain. It gives fava-publications the existing fava-accounts, fava-routing, relay constructor and that drain's
   ordinary `EventRecord` sender. Apps take operation handles only through `fava.scoped(scope)` or
-  `fava.default()`; each handle carries a resolved scope to its owner: signing to Accounts,
-  publishing to Publications, and reads/subscriptions to Events. The read handles pass that
-  scope's cache choice and admitted-relay projection directly to Events; Fava adds no selection or
-  admission rule. Scoped subscription demand and Publications delivery acquire a relay with the
-  retained scope account. `Fava::relay(url, required_account)` is the app's same lookup: Fava keys
+  `fava.default()`; each handle carries a resolved scope to its owner: signing to fava-accounts,
+  publishing to fava-publications, and reads/subscriptions to fava-events. The read handles pass that
+  scope's cache choice and admitted-relay projection directly to fava-events; fava adds no selection or
+  admission rule. Scoped subscription demand and fava-publications delivery acquire a relay with the
+  retained scope account. `Fava::relay(url, required_account)` is the app's same lookup: fava keys
   a runtime by relay URL and that account, so work as Alice never reuses a URL runtime acquired as
   Bob.
 - A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
-  Publications-owned record. The facade does not retain or reconstruct a second publication view.
+  fava-publications-owned record. The facade does not retain or reconstruct a second publication view.
 
 ## Design
 
 `fava` gives the app one entry point to every owner. It builds the owners it needs, connects
 them once, and then passes each call to the owner that answers it. It holds no domain state: its
-only field of its own is the shared defaults, which [Scope](scope.md) specifies. It depends on no
+only field of its own is the shared defaults, which [fava-scope](scope.md) specifies. It depends on no
 router crate and no protocol crate; `fava-router-outbox`, `fava-follows` and `fava-simple-groups`
-depend on `fava` and use it as an app does. Hints receives the existing event cache provider for
-its fixed provenance lookup ([Routing](routing.md) A12).
+depend on `fava` and use it as an app does. fava-router-hints receives the existing event cache provider for
+its fixed provenance lookup ([fava-routing](routing.md) A12).
 
 ### Building
 
@@ -478,37 +478,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 The app supplies its required cache and publication store at assembly (A18). `Fava::new`
-builds Accounts, Events, Observations, Routing, Publications and Subscriptions. It connects Relay
-and Publications to Events' nonblocking handoff; its callback invocation is synchronous, but
-Events processes the record on its own worker before sending resolved changes to Observations.
+builds fava-accounts, fava-events, fava-observations, fava-routing, fava-publications and fava-subscriptions. It connects fava-relay
+and fava-publications to fava-events' nonblocking handoff; its callback invocation is synchronous, but
+fava-events processes the record on its own worker before sending resolved changes to fava-observations.
 The producer's return does not signal observation consumption. Observation
-seeds pass through Events to the cache and unfinished Publications, with no matching in Fava.
+seeds pass through fava-events to the cache and unfinished fava-publications, with no matching in fava.
 Its relay registry creates one
 `Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
 its own connection work. What a policy decides is in [Authentication](authentication.md).
 
-This is the target ingestion assembly. Current Rust still processes Events inline and passes
+This is the target ingestion assembly. Current Rust still processes fava-events inline and passes
 `EventFacts` through seed/cache contracts. No Rust implementation or new facade API is added by
-the documentation update. Unfinished Publications remains a direct seed source while handed-over
-events are being processed; ordinary live observation delivery follows Events processing.
+the documentation update. Unfinished fava-publications remains a direct seed source while handed-over
+events are being processed; ordinary live observation delivery follows fava-events processing.
 
 The app installs its routers on `fava.routing()` after construction. A router that reads, such as
 `Outbox`, receives `&Fava` and uses the same scoped subscriptions as an app
-([Routing](routing.md)); there is no assembly wrapper around that consumer path.
+([fava-routing](routing.md)); there is no assembly wrapper around that consumer path.
 
 ### Using
 
 `Fava` is cloneable; clones share everything (A5).
 
 - Operations: `sign`, `publish`, `query`, `count` and `subscribe` are handle operations
-  ([Scope](scope.md)); Fava itself has no second direct door (A8).
+  ([fava-scope](scope.md)); fava itself has no second direct door (A8).
 - Publishing state: `publications` (the current snapshot) and `publication`
-  ([Publications](publications.md)).
-- Context: Fava holds the configured defaults. An app selects a handle with an explicit scope or
+  ([fava-publications](publications.md)).
+- Context: fava holds the configured defaults. An app selects a handle with an explicit scope or
   `fava.default()` before operating. Later convenience methods remain out for now.
 - Relays: `relay(url, required_account)` returns that exact managed `Relay`; its own operations
-  (REQ, COUNT, NIP-11) stay on that `Relay` ([Relays](relays.md)).
-- Accounts: `accounts()` only (A6, A7; [Accounts](accounts.md)).
+  (REQ, COUNT, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
+- fava-accounts: `accounts()` only (A6, A7; [fava-accounts](accounts.md)).
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`) and the
 subscription types (`Subscription`, `FilterInput`, `RelayRequest`) used by normal scoped operations (A11).

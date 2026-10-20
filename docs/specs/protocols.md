@@ -3,9 +3,9 @@
 The protocol boundaries for Nostr values, decoders and event builders an app uses.
 `fava-follows` (NIP-02) is implemented; the NIP-29 design below remains unimplemented.
 Protocol crates use `fava` the way an app does.
-Live values are in [Live values](live-values.md), subscriptions in
-[Subscriptions](subscriptions.md), publishing in [Publications](publications.md), operation
-contexts in [Scope](scope.md), and the rules every crate follows in [Product](product.md).
+fava-live are in [fava-live](live-values.md), subscriptions in
+[fava-subscriptions](subscriptions.md), publishing in [fava-publications](publications.md), operation
+contexts in [fava-scope](scope.md), and the rules every crate follows in [Product](product.md).
 
 ## Requested
 
@@ -69,7 +69,7 @@ a protocol crate supplies where its events go.
 
 2026-07-28 20:46, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent* (routing): an idea
 that a drafts crate, like the NIP-17 and NIP-29 crates, supplies its own routing. The rest of the
-message is about the publishing queue ([Publications](publications.md)).
+message is about the publishing queue ([fava-publications](publications.md)).
 
 > … 1. no table; if the crate isn't linked the app isn't sending DMs …
 
@@ -363,7 +363,7 @@ should not each need the engine passed in ([Requested, not met by master](#reque
 scope reaches the query a protocol crate builds inside a subscription; scoping, relays included,
 is one verb shared by publishing and subscribing (A13). The parenthesis changes the user's
 2026-09-07 09:53 agreement that nested queries keep their own scopes (quoted in
-[Scope](scope.md)); the later statement holds and master does not meet it ([Requested, not met by master](#requested-not-met-by-master)).
+[fava-scope](scope.md)); the later statement holds and master does not meet it ([Requested, not met by master](#requested-not-met-by-master)).
 
 > … does that mean that in something like
 >
@@ -734,7 +734,7 @@ relays named for a publication travel with the builder. See A13.
 > can't the scope have a live list of relays instead?
 
 2026-09-17 11:21, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. A reviewer had found that a
-planned change of Scope would drop the live relay sets simple groups used, so a group list's
+planned change of fava-scope would drop the live relay sets simple groups used, so a group list's
 relay demand would no longer follow the list. Changed by the entries below.
 
 > Simple groups crate would have to listen for changes on the list, on the on the handler or whatever. Couldn't just fava handle do that, and that's it?
@@ -823,8 +823,8 @@ The user decided these; master does not do them.
 > Exclusive relays win; remove the rejection (Recommended)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
-exclusive work consults no routers. Scope owns selection and read admission projections.
+Adjacent ([fava-scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
+exclusive work consults no routers. fava-scope owns selection and read admission projections.
 
 ## Assumptions
 
@@ -846,7 +846,7 @@ exclusive work consults no routers. Scope owns selection and read admission proj
 - A5. `follow` and `unfollow` take the list the app passes, as an ordinary fava-event-model
   `Event` (`follow` takes `Option<&Event>`, with `None` starting a fresh list), and return a plain
   `nostr::EventBuilder` with `created_at` left unset in every case; the caller or the
-  creating/signing edge that finalizes the event sets it (Publications A3). The earlier
+  creating/signing edge that finalizes the event sets it (fava-publications A3). The earlier
   `max(now, base.created_at + 1)` stamp was an agent mechanism carried from an earlier question,
   not a settled human requirement, and is withdrawn (2026-10 review): leaving `created_at` unset
   is an ordinary implementation decision, not a human demand needing its own gate. `follow`
@@ -855,7 +855,7 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   their order are kept, including when `unfollow` removes the last key. Nothing rebases the edit
   onto a newer list later.
 - A6. A follow list published but not yet signed counts at once, because it enters the event level
-  with an all-zero signature and `Source::Local` ([Subscriptions](subscriptions.md)).
+  with an all-zero signature and `Source::Local` ([fava-subscriptions](subscriptions.md)).
 - A7. `saved_by` reads the `group` rows `["group", id, relay]` of kind 10009 and skips rows with an
   empty id or an unparsable relay. It ignores every other row and the list's content.
 - A9. A group context selects one group ID across a fixed relay array. Each host has its own
@@ -890,7 +890,7 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   door. The 2026-08-28 goal holds: the app does not name the relays, the crate supplies them.
 - A14. `scope(groups)` sets `exclusive_relays` to the union of the groups' hosts, so network
   work and publication destinations use only those hosts and consult no routers. Inherited
-  `on_relays` still qualifies for read admission under Scope's shared union rule. With no groups
+  `on_relays` still qualifies for read admission under fava-scope's shared union rule. With no groups
   the exclusive set is empty, and publishing under it is refused with
   `PublishError::NoDeliveryPath`.
 - A15. `tag_value(group)` works on any kind and adds one `h` tag per call. Adding the same group
@@ -913,8 +913,8 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   `update_pin_list` replaces the whole list, and `edit_metadata` writes a complete metadata edit.
   None refuses empty input.
 - A20. `SimpleGroup` implements `TagValue` as its `h` tag, so it goes through the builder's one
-  tagging door ([Publications](publications.md)).
-- A21. Open: which further protocol crates to build. Follows is implemented and the group crate is pending; the user has
+  tagging door ([fava-publications](publications.md)).
+- A21. Open: which further protocol crates to build. fava-follows is implemented and fava-simple-groups is pending; the user has
   named bookmarks, follow sets, mutes, profiles, reactions, articles and long-form, relay lists,
   media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items also waits on signer encryption, which is parked.
 - A22. A protocol crate needs no registration or startup configuration: using it is calling its
@@ -932,7 +932,7 @@ exclusive work consults no routers. Scope owns selection and read admission proj
   selected records to readable `p` keys. An empty author set becomes the existing zero-filter
   request, so it selects no records and holds no route or relay demand; it never builds an
   `authors: []` filter. Its returned `Live` retains that subscription. Event admission, matching,
-  replacement, reduction and request lifetime remain with Events and Subscriptions; the helper
+  replacement, reduction and request lifetime remain with fava-events and fava-subscriptions; the helper
   keeps no event domain or subscription state.
 
 ## Design
@@ -947,7 +947,7 @@ error or publish error reaches the app unchanged, as the user said of query erro
 
 A protocol crate uses `fava` the way an app does. `fava` does not depend on it, and knows no
 protocol. It keeps no state: its live values are subscriptions it opened through `fava`, mapped to
-protocol values ([Live values](live-values.md)). An app can always build any protocol's events
+protocol values ([fava-live](live-values.md)). An app can always build any protocol's events
 itself.
 
 A crate is drawn around one concept, not around the NIP document that defines its kinds: kind
@@ -963,7 +963,7 @@ it is a product question ([Product](product.md)).
 NIP-02 follow sets. The supported vertical is
 `follows(&scoped, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists under
 the caller's scope, ignores malformed and non-`p` rows, and can feed a live `Request` field. Its
-request is ordinary Fava work, so a replacement contact list updates the set and reconfigures the
+request is ordinary fava work, so a replacement contact list updates the set and reconfigures the
 consumer's existing request. It does not select events, hold an independent subscription lifecycle,
 or add a follow-specific query path (A25).
 
@@ -1009,7 +1009,7 @@ the app starts new work from a later snapshot.
 **Publishing to groups.** `builder.tag_value(group)` adds the group's `h` tag to an event of any kind
 the app chose (A15, A20, A23). An event can be in several groups: tag each group, then publish once under
 `scope(groups)`, which gives every distinct host as a destination (A13, A14). The same signed event
-goes to each host, and each host's answer is recorded ([Publications](publications.md)).
+goes to each host, and each host's answer is recorded ([fava-publications](publications.md)).
 
 ```rust,ignore
 // Illustrative.
@@ -1020,7 +1020,7 @@ fava.scoped(scope([&a, &b]))?.publish(event)?;
 **Management.** `put_users`, `remove_users`, `edit_metadata` (with `MetadataEdit`), `delete_event`,
 `create_group`, `delete_group`, `create_invite`, `update_pin_list`, `join_request` and
 `leave_request` build the NIP-29 moderation and membership events (A19). None of them takes an
-author: the account that signs is chosen when publishing ([Accounts](accounts.md)).
+author: the account that signs is chosen when publishing ([fava-accounts](accounts.md)).
 
 **Not built.** Changing a saved-group list, NIP-29 `previous` tags, and LiveKit work.
 

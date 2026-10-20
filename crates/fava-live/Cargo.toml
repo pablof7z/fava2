@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Shared immutable live-value observation for Fava"
+description = "Shared immutable live-value observation for fava2"
 
 [dependencies]
 tokio.workspace = true

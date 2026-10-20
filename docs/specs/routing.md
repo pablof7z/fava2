@@ -1,11 +1,11 @@
-# Routing
+# fava-routing
 
 Which relays a read or a publication goes to when the app does not name them: the app's ordered
 routers and the route they build. How a subscription turns its route into relay work is in
-[Subscriptions](subscriptions.md); how a publication sends to its route is in
-[Publications](publications.md); `on_relays`, `exclusive_relays` and relay-work selection are in
-[Scope](scope.md); REQ sharing and connections are in [Relays](relays.md); building `Fava` is in
-[Fava](fava.md).
+[fava-subscriptions](subscriptions.md); how a publication sends to its route is in
+[fava-publications](publications.md); `on_relays`, `exclusive_relays` and relay-work selection are in
+[fava-scope](scope.md); REQ sharing and connections are in [fava-relay and fava-relay-pools](relays.md); building `Fava` is in
+[fava](fava.md).
 
 ## Requested
 
@@ -307,7 +307,7 @@ is valid only if the three routers named at 20:47 were not an exhaustive list. T
 > the one thing I didn't see spelled out is that any subscribers, and routers benefit from it, need to know when a relay sent EOSE so can know "there's no 10002 for pubkey 1" …
 
 2026-09-04 12:25, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`. A reviewer had worried that
-routers receiving a complete subscription state get access to every field Subscriptions adds.
+routers receiving a complete subscription state get access to every field fava-subscriptions adds.
 
 > … * routing is always automatic *unless* the app specifies relays explicitly: fava.publish(builder.with_relays([relay1, relay2])) or fava.subscribe(Query(\<filter>....).with_relays([relay1, relay2]))
 > * separating "ReadRelay" and "WriteRelay" as a type is kinda strange; doesn't the context tell us if we're reading or writing already? why separate it? …
@@ -367,7 +367,7 @@ single discovered relay not finish a routed publication early; the user agreed. 
 > I'm speaking in very course, directionally correct ways, what I'm saying is not to be taken literally, it's just how very very high level it should work. …
 
 2026-09-09 12:30, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent*
-([Relays](relays.md), [Subscriptions](subscriptions.md)).
+([fava-relay and fava-relay-pools](relays.md), [fava-subscriptions](subscriptions.md)).
 
 > … routes are streamed in.
 >
@@ -390,7 +390,7 @@ fallback is the last router.
 > the way I imagine this would be some crate says "the app needs to execute the query kind 0 for alice,bob", then the routiung happens, as results from the router stream in with "for bob use relays ...." for "alice use relays .." some relays are choosen (i.e. we dont just send the REQ to ALL alice's relays and to ALL bob's relays, we choose a few of them), that causes a specific demand for kinds:[0],authors:[alice] on the choosen relays and a specific demand for kinds:[0],authors:[bob] on the choosen relays. (i.e. one demand on r1, another demand on r2, etc, etc) …
 
 2026-09-09 20:33, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. The rest of the message
-(grouping compatible filters per relay) is quoted in [Relays](relays.md).
+(grouping compatible filters per relay) is quoted in [fava-relay and fava-relay-pools](relays.md).
 
 > … why can't fava.publish() simply call onto fava-publications crate
 >
@@ -401,7 +401,7 @@ fallback is the last router.
 > This is just a gross/coarse example, not to be taken literally. …
 
 2026-09-10 08:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent*
-([Publications](publications.md)).
+([fava-publications](publications.md)).
 
 > … 2. I don't fully understand the routing note you made. With your proposal, how is fava-routing not "pure calculations only" anyway? it sounds to me like it would still receive something like "send me routes to publish this event" or "send me routes to satisfy this filter" (which would include fragmenting the filter [alice,bob]'s kind:0 to "REQ bob's kind:0 in relay1 and alice's on relay2" …
 
@@ -428,7 +428,7 @@ what letting routers run their own subscriptions would cost.
 > name of the router), reason: "pubkey x tagged"
 
 2026-09-10 09:29, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`. An agent had found that
-Publications stored why each relay was chosen as a fixed list of router kinds. Narrowed by the two
+fava-publications stored why each relay was chosen as a fixed list of router kinds. Narrowed by the two
 entries below.
 
 > 1. does this need a `Reason` type? can't it just be a string?
@@ -508,7 +508,7 @@ direction; relay scoring is an idea, deferred at 11:26.
 
 > can't the routers just call fava.subscribe.... as normal? like I don't get why they can't access everything an app would be able to access
 
-2026-09-10 11:22, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. An agent had proposed that Fava
+2026-09-10 11:22, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. An agent had proposed that fava
 supply routers' dependencies at construction through a routing-specific arrangement.
 
 > route only grows, yes, that's fine.
@@ -536,7 +536,7 @@ holds 1,000 entries (A14). The warm-start timing was left to the agent.
 > … I want to understand the first cost more, because I absolutely dont want that bullshit lookup thing. but why is it needed? I still dont understand, why can't any router just do fava.subscribe() or call whatever fucking bullshit it wants
 
 2026-09-10 11:57, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. After pasting an agent's cost
-table whose first row added a `Lookups` trait so routers could query without Subscriptions.
+table whose first row added a `Lookups` trait so routers could query without fava-subscriptions.
 
 > "Cost of the watch. When a new relay list arrives, Outbox re-parses only lists newer than the entry it holds. No extra indexing; revisit only if profiling says so."
 >
@@ -553,7 +553,7 @@ agent's text the user quoted. At 12:11 (below) the user set it aside for the rou
 2026-09-10 12:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent had offered a
 channel-shaped change feed on subscriptions for the outbox router. An interim for the routing work
 then being written: the outbox router does its own recomputation. The user took up how subscriptions
-work that evening ([Subscriptions](subscriptions.md)); the 11:59 demand stands.
+work that evening ([fava-subscriptions](subscriptions.md)); the 11:59 demand stands.
 
 > 1. `people` is retarded. this are not poeple, these are pubkeys, you fucking moron. routing entries could have like a "covers" that can be set to a bunch of pubkeys or to empty (which means it doesn't cover anyone specific), for example app relay routers could say "this query you asked for, this relay x doesnt cover anyone specific but its to be included anyway".
 
@@ -564,7 +564,7 @@ a `people` field on each routing entry so the fallback router could see who is c
 
 2026-09-10 21:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent asked the user
 to confirm three things, among them that a changed request gets a fresh route and REQs it no longer
-needs are closed; the user agreed. *Adjacent* ([Subscriptions](subscriptions.md)).
+needs are closed; the user agreed. *Adjacent* ([fava-subscriptions](subscriptions.md)).
 
 > … Reusing recent relay checks:
 >
@@ -596,12 +596,12 @@ routers calling `fava.events()`.
 > and the answer should STREAM such that the subscription thing should discover relays with the appropriate filter such that the subscription starts sending the relay.req(\<rewritten-filter-for-this-relay>) …
 
 2026-09-14 19:09, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`. *Adjacent*
-([Subscriptions](subscriptions.md)).
+([fava-subscriptions](subscriptions.md)).
 
 > fava-subscriptions should also not have any network machinery; it only places a demand to receive routing, as routes come in with the per-route filter, they are placed as demands on each relay. …
 
 2026-09-15 10:54, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent*
-([Subscriptions](subscriptions.md)).
+([fava-subscriptions](subscriptions.md)).
 
 > … sources.relays = from what relays to add a demand/publish to
 > sources.cache = query the cache?
@@ -616,17 +616,17 @@ routers calling `fava.events()`.
 2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. This changes 2026-09-03
 20:47 ("routing is always skipped" with explicit relays) and 2026-09-06 21:17: explicit relays turn
 routing off by default, and an app can turn it on beside them. The full scope design is in
-[Scope](scope.md).
+[fava-scope](scope.md).
 
 > for item 02, any mix of exclusive relays and demand for routing should simply faily at the scoped() call level -- any invalid combination should immediately fail: …
 
 2026-09-17 15:25, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. *Adjacent*
-([Scope](scope.md)).
+([fava-scope](scope.md)).
 
 > publish with relays=false or empty on_relays and routing false should immediately error out for publication -- i.e. there's no point in saying .publish() when we have guarantee that the publication will never be sent anywhere -- there is "local-only" publication
 
 2026-09-18 14:10, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. *Adjacent*
-([Publications](publications.md)): a publication needs explicit relays or routing.
+([fava-publications](publications.md)): a publication needs explicit relays or routing.
 
 > … why? why would individual events have any type of routing exception? that should be completely irrelevant -- dig deep on this
 
@@ -662,7 +662,7 @@ Authorization to implement and land the publication-to-router simplification abo
 > yes, outbox router shouldn't be doing that check; wherever that check belongs, it definitely doesn't belong in a consumer, and outbox router is just consuming that data
 
 2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
-The user rejected Outbox's extra winner selection. The owner of generic event-replacement rules
+The user rejected fava-router-outbox's extra winner selection. The owner of generic event-replacement rules
 remains open in [Boundaries](boundaries.md) A9.
 
 > routers might sometimes be able to tell immediately the routing, sometimes with a lot of latency; results need to be able to be provided as they arrive without waiting for one set completion -- both for read/writes
@@ -680,7 +680,7 @@ mechanisms or a change to relay-selection policy (A4, A7, A27).
 
 2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
 Authorization to return destinations and discovery completion from one router observation,
-removing the separate completion read and Outbox's stored completion flag. The incremental
+removing the separate completion read and fava-router-outbox's stored completion flag. The incremental
 read/write requirement above remains; the answer does not authorize a wider routing framework
 (A4, A27).
 
@@ -689,8 +689,8 @@ read/write requirement above remains; the answer does not authorize a wider rout
 > Exclusive relays win; remove the rejection (Recommended)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-Adjacent ([Scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
-exclusive work consults no routers. Scope owns selection and read admission projections.
+Adjacent ([fava-scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
+exclusive work consults no routers. fava-scope owns selection and read admission projections.
 
 > I think my idea was to have it publish/req to relays following relay hints of an event we are tagging or loading stuff from. for example REQ "#e":[<some-id>] would mean: 1. load event some-id from the event-store; if not found: no route added by hints router 2. if some-id event is found in the event-store: return route hints of the relays where we've seen that event coming from. if we receive on the router a "publish event x" and the event payload has a [ "e", <event-id>, <marker>, <route-hint> ] the router returns <route-hint> as a target of where we should publish the event.
 
@@ -704,7 +704,7 @@ hint at index 2 and marker at index 3. The lookup result is retained for that ro
 
 2026-10-14, current Codex conversation; exact UTC time and session attribution unavailable. The
 default and optional author write-relay maximum are settled. The connected-candidate preference is
-deferred: no existing passive connected-relay view is available to Outbox (A13, A24).
+deferred: no existing passive connected-relay view is available to fava-router-outbox (A13, A24).
 
 ## Assumptions
 
@@ -715,7 +715,7 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
 - A2. An app installs its routers once, after `Fava::new(..)`, through
   `fava.routing().install(Routers::new().with(..))`. A router that needs fava is built from that
   same ordinary `Fava` handle. `Routing::install` panics when routers are already installed.
-  The direct call is the current public boundary; no Fava router-installation
+  The direct call is the current public boundary; no fava router-installation
   wrapper exists.
 - A3. A `Fava` built without routers routes nothing. A route opened before the routers are
   installed, such as one for a publication recovered from its store while `Fava` is being built,
@@ -796,7 +796,7 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
   pubkeys unresolved for a later route to retry.
 - A16. `Outbox`'s cache-only and fixed-indexer scoped consumers clear the account and enable the cache whatever the app's defaults, so
   app defaults cannot hide stored or queued relay lists or attach an account to a lookup.
-- A17. A router's own lookups are never routed: they name their relays (Outbox's indexers) or ask no
+- A17. A router's own lookups are never routed: they name their relays (fava-router-outbox's indexers) or ask no
   relay. The built-in routers follow this rule; the engine does not enforce it.
 - A18. `Fallback` covers, on its relays, every pubkey no earlier destination covers: read authors
   (the filter narrowed to them unless it has a `limit`) and a publication's author and recipients.
@@ -810,7 +810,7 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
 - A23. There is no route preview. Open: whether fava2 wants the "what will this compute to" preview
   the user asked of a NIP-17 crate (2026-07-28, NMP).
 - A24. Ranking relays by live relay state is not built. The user would ideally prefer already
-  connected author write candidates, but only when Outbox can consume an existing passive view;
+  connected author write candidates, but only when fava-router-outbox can consume an existing passive view;
   there is no such view here. No API, callback, or consumer wiring is added solely for that
   refinement. Routers can already read any public fava state, so adding it later needs no new
   router contract.
@@ -831,7 +831,7 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
   indexer that never sends EOSE keeps the route
   unfinished. `RelayHints` completes its cache lookup in `open`, so its first pass contains the
   entire fixed snapshot and reports finished at once.
-- A28. **Fallback restoration decision (2026-10-14).** `fava-router-fallback` owns the specified
+- A28. **fava-router-fallback restoration decision (2026-10-14).** `fava-router-fallback` owns the specified
   last-plugin behavior in A18. It is an ordinary `Router` and `RouterWork`: it receives earlier
   destinations only through `routes(earlier)`, owns no engine state, and adds no fallback branch,
   completion barrier, or privileged engine role.
@@ -839,11 +839,11 @@ deferred: no existing passive connected-relay view is available to Outbox (A13, 
 ## Design
 
 A read or publication is routed when relay work is enabled and no exclusive set is supplied
-([Scope](scope.md)). Explicit `on_relays` supplement incremental router destinations.
-An exclusive set is the entire work set and consults no routers. Subscriptions ask `Routing`
+([fava-scope](scope.md)). Explicit `on_relays` supplement incremental router destinations.
+An exclusive set is the entire work set and consults no routers. fava-subscriptions ask `Routing`
 for a route per request and send each routed relay its
-filters ([Subscriptions](subscriptions.md)); Publications ask for a route per implicit publication
-and send to each relay it holds ([Publications](publications.md)). Neither knows which routers
+filters ([fava-subscriptions](subscriptions.md)); fava-publications ask for a route per implicit publication
+and send to each relay it holds ([fava-publications](publications.md)). Neither knows which routers
 exist. Local and private relay URLs are routed like any other (A25).
 
 ### Routers
@@ -860,10 +860,10 @@ routing.install(
 );
 ```
 
-A router uses existing public owners, with no router-only lookup interface. Outbox uses `&Fava`
-like an app does (`fava.scoped(..)`, `watch`, `subscribe`); Hints receives the existing `EventStore`
-provider for literal cache provenance (A12). `fava-router-outbox` depends on `fava`; Hints depends
-on event-store and event-model. `fava` and `fava-routing` depend on
+A router uses existing public owners, with no router-only lookup interface. fava-router-outbox uses `&Fava`
+like an app does (`fava.scoped(..)`, `watch`, `subscribe`); fava-router-hints receives the existing `EventStore`
+provider for literal cache provenance (A12). `fava-router-outbox` depends on `fava`; fava-router-hints depends
+on fava-event-store and fava-event-model. `fava` and `fava-routing` depend on
 no router crate outside their tests. A `Fava` without routers routes nothing (A3).
 
 A router implements `Router::open(&RouteRequest) -> Box<dyn RouterWork>` (A4). The request is the
@@ -924,8 +924,8 @@ through `Publication::route()` when it is routed.
 | `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
 
 `Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and
-`RelayHints` cover no pubkeys, so they do not stop Fallback's uncovered-pubkey choices. Separately,
-any earlier destination carrying an authorless filter exactly suppresses Fallback for that filter;
+`RelayHints` cover no pubkeys, so they do not stop fava-router-fallback's uncovered-pubkey choices. Separately,
+any earlier destination carrying an authorless filter exactly suppresses fava-router-fallback for that filter;
 `AppRelays` carries every read filter.
 
 `Outbox` holds one bounded map from pubkey to its selected relay list or to "looked up, none found"
@@ -946,9 +946,9 @@ Example: Alice replies to Bob, with `Outbox` then `Fallback([F])`, Bob's list ca
 `B1`) and Alice's not.
 
 ```text
-pass 1:  Outbox -> B1 covers {bob}      Fallback -> F covers {alice}     route {B1, F}
-Alice's 10002 arrives (write relay A1): Outbox.changes fires
-pass 2:  Outbox -> A1 {alice}, B1 {bob}  Fallback -> nothing             route {A1, B1, F}
+pass 1:  fava-router-outbox -> B1 covers {bob}; fava-router-fallback -> F covers {alice}; route {B1, F}
+Alice's 10002 arrives (write relay A1): fava-router-outbox reports a change
+pass 2:  fava-router-outbox -> A1 {alice}, B1 {bob}; fava-router-fallback -> nothing; route {A1, B1, F}
 ```
 
 Pass 1 needs no network, so offline the publication is queued for `B1` and `F` at once; `A1` is added
@@ -956,7 +956,7 @@ when Alice's list arrives, and `F` stays.
 
 A router reports "finished" in its `RouterObservation` (A27). Once every router has, the route's
 `RouteState::finished()` is true and its destinations are complete; a routed publication then closes
-its destination set and can become terminal ([Publications](publications.md)). This completion
+its destination set and can become terminal ([fava-publications](publications.md)). This completion
 closes discovery; the destinations of preceding unfinished updates were already usable.
 
 ### Requested, not met by master

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "WebSocket transport for Fava relays"
+description = "WebSocket transport for fava-relay"
 
 [dependencies]
 fava-relay.workspace = true

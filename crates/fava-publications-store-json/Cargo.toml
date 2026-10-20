@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "JSON persistence for Fava publication intents"
+description = "JSON persistence for fava-publications intents"
 
 [dependencies]
 fava-publications.workspace = true

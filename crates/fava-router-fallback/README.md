@@ -141,5 +141,5 @@ impl Router for Fallback { .. } // see fava-routing's README for the trait itsel
 
 `fava-router-fallback` re-exports nothing; an external crate names `Routers`/`Router`/`RouteRequest`
 from `fava-routing` on its own to install and route against it. See
-[routing](../../docs/specs/routing.md) for the built-in router table `Fallback`'s row belongs to,
+[fava-routing](../../docs/specs/routing.md) for the built-in router table `Fallback`'s row belongs to,
 including the worked example of it running alongside `Outbox`.

@@ -38,7 +38,7 @@ pub trait Commands: Subcommand + Send + 'static {
         Ok(fava)
     }
 
-    /// The event cache supplied while assembling the session's Fava.
+    /// The event cache supplied while assembling the session's `Fava`.
     fn event_cache() -> Result<std::sync::Arc<dyn EventCache>, Box<dyn Error>> {
         Ok(memory_cache())
     }

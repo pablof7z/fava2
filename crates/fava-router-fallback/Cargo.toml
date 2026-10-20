@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Last-router relay policy for Fava"
+description = "Last-router relay policy for fava2"
 
 [dependencies]
 fava-routing.workspace = true

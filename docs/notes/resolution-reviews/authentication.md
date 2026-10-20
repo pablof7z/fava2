@@ -36,7 +36,7 @@ it (a reconnect already drops the in-flight policy future, because `authenticati
 `fava-relay/src/tests.rs`, `examples/e2e/relay-auth/src/main.rs` + README (drop the attempt and
 stale-ack scenarios). Size S. Risk low. Depends on nothing; do together with the next item. Plain
 change, no OpenSpec. Hand-off: `fava-accounts/src/lib.rs:374-385,759-774` has a `wake_generation`
-counter under the same word (accounts area).
+counter under the same word (fava-accounts area).
 
 ### authentication no protection around AUTH / under-validate (A9 guard, A10 checks)
 
@@ -83,7 +83,7 @@ change.
 
 Today: `Relay::send` (relay.rs:446) writes on the no-account relay's `Conn::Main` whoever it is
 authenticated as; only an `OK` false `auth-required:` moves it (relay.rs:1836-1868) to a
-`Conn::Author(author)` connection (relay.rs:71-78, 1925-1934). Publications always call
+`Conn::Author(author)` connection (relay.rs:71-78, 1925-1934). fava-publications always call
 `relays.relay(relay)` = `relay_for(url, None)` (`fava-publications/src/lib.rs:1646-1647`,
 `fava-relay-pools/src/lib.rs:39-47`), so a send never uses the `(URL, Bob)` read relay even when it
 is authenticated as Bob.
@@ -191,8 +191,8 @@ Work: (1) the policy answer gains "no decision" (e.g. `decide` returns a future 
 `Option<AuthenticationDecision>`, or a third variant); (2) a chain type that is itself an
 `AuthenticationPolicy`, so `Fava` keeps taking one policy (one door); `Decline` is the explicit
 fallback at its end; (3) a shipped policy that authenticates as the challenge's account when the
-relay is in that account's kind 10002 (read and write entries), reading it from Events; it lives in
-`fava` (which owns Events, Accounts and the AUTH signer) unless a crate of its own is warranted by
+relay is in that account's kind 10002 (read and write entries), reading it from fava-events; it lives in
+`fava` (which owns fava-events, fava-accounts and the AUTH signer) unless a crate of its own is warranted by
 product rule A5. Type: code. Files: `fava-relay/src/context.rs`, `fava/src/lib.rs` (or a new
 module), tests, one e2e app (relay-auth) using the chain. Size M. Risk low. Depends on nothing;
 the constructor item below decides only how an app passes it. Plain change.
@@ -438,7 +438,7 @@ every test/README constructor call. Size S-M (many call sites, mechanical). Risk
   is otherwise used only by tests/READMEs. One constructor each.
 - `RelayPool::{relay, relay_for, try_relay, try_relay_for}` (fava-relay-pools/src/lib.rs:39-57):
   `relay(url)` is `relay_for(url, None)`; two doors for one lookup. Relays area; hand off.
-- `fava-accounts` `wake_generation` (lib.rs:374-385, 759-774): the banned word. Accounts area; hand
+- `fava-accounts` `wake_generation` (lib.rs:374-385, 759-774): the banned word. fava-accounts area; hand
   off.
 - Spec drift to fix with the work: spec A10 says a policy naming another account "counts as a
   decline", A12 describes Author connections, A18 says private; `docs/specs/relays.md:848,971`

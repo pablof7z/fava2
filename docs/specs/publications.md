@@ -1,12 +1,12 @@
-# Publications
+# fava-publications
 
 How an app publishes an event: admission of one exact event, signing that may wait, destinations
 from explicit relays or routers, each relay's answer, stopping, and restart. `fava-publications`
 owns this and hands its state to an app-provided publication store. Encoding, files and retention
 belong to that adapter. Which account, relays and routing one operation
-uses is in [Scope](scope.md); signers and signing are in [Accounts](accounts.md); how a retained
-publication shows in reads is in [Subscriptions](subscriptions.md); how routers choose relays is in
-[Routing](routing.md); how a relay sends, resends and answers `OK` is in [Relays](relays.md), and
+uses is in [fava-scope](scope.md); signers and signing are in [fava-accounts](accounts.md); how a retained
+publication shows in reads is in [fava-subscriptions](subscriptions.md); how routers choose relays is in
+[fava-routing](routing.md); how a relay sends, resends and answers `OK` is in [fava-relay and fava-relay-pools](relays.md), and
 its AUTH in [Authentication](authentication.md). How protocol crates build their events is in
 [Protocols](protocols.md).
 
@@ -203,7 +203,7 @@ three uses an app has for a publication.
 > the app also needs to fucking know if the event is failing to be signed (i.e. a remote signer is not reachable) so that's also something we need to know -- this is what you should be doing, help me go through the corner cases to idnetify what's not captured from my requirements you piece of shit
 
 2026-08-17 15:38, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* On
-master the app reads the signer's availability from [Accounts](accounts.md) (A6).
+master the app reads the signer's availability from [fava-accounts](accounts.md) (A6).
 
 > 1. apps need to be able to show exactly what the relay responded both with ok=true and ok=false
 > 2. no need for ack time on when the relay answered …
@@ -243,7 +243,7 @@ Publishing is its own owner, not part of an engine.
 2026-08-17 20:02, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor*,
 answering whether a group's destination is automatic or explicit. *Adjacent* (protocols): a
 protocol crate names the relays its events go to; how it does so on master is in
-[Scope](scope.md) (A15 there).
+[fava-scope](scope.md) (A15 there).
 
 > yeah, WriteIntent should be able to take the relay list to publish to like nmp.publish(eventBuilderOutput, ['relay1', 'relay2']) -- right?
 
@@ -253,7 +253,7 @@ protocol crate names the relays its events go to; how it does so on master is in
 
 2026-08-17 21:16, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
 Relays and signer given with the publish call; changed for fava2 to one scoped call
-(2026-09-10 and 2026-09-17, below, and [Scope](scope.md)).
+(2026-09-10 and 2026-09-17, below, and [fava-scope](scope.md)).
 
 > … apps DO need to say "sign with this fucking signer"!!!! jesus christ!
 >
@@ -267,7 +267,7 @@ Relays and signer given with the publish call; changed for fava2 to one scoped c
 
 2026-08-17 21:28, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`. *Predecessor.*
 *Adjacent* (routing): which relays a routed publication reaches is the routers' job
-([Routing](routing.md)).
+([fava-routing](routing.md)).
 
 > "Reacting inside a NIP-29 group breaks." => THAT'S TRUE -> WE NEED THESE EVENTS TO ALSO PROVIDE A NON-BATTERIES-INCLUDED-WE-WILL-PUBLISH-FOR-YOU. The publish function should be just a nice wrapper on the primitive that only constructs the event and returns it.
 
@@ -520,7 +520,7 @@ a relay's `restricted:` refusal after AUTH.
 
 2026-09-01 22:07, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. *Predecessor*,
 agreeing that the AUTH owner exposes no state for publishing to consult. On master the relay's
-send carries this wait and ends in its `OK` answer ([Relays](relays.md)).
+send carries this wait and ends in its `OK` answer ([fava-relay and fava-relay-pools](relays.md)).
 
 > This shit is unnecessarily complicated. Eliminate ALL other ways of specifying an account other than fava.with_account(bob). Not specifying it means it uses the current logged in account.
 >
@@ -535,12 +535,12 @@ send carries this wait and ends in its `OK` answer ([Relays](relays.md)).
 
 2026-09-03 06:11, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Predecessor.* One way
 to name the account; no account means the current one. `with_account` was later replaced by
-`scoped` ([Scope](scope.md)).
+`scoped` ([fava-scope](scope.md)).
 
 > I truly don't understand what the complication is. If I say publish an event using Bob's account, how is it so fucking difficult? The moment it gets to publish, whatever fucking crate says, here are the relays. Here is the relay pool. Oh, I see that you wanna publish as Bob in relay one dot com. Okay. I'm gonna fucking give you the relay one dot com that is authenticated as fucking Bob. Oh, I don't have one. Oh, but I have a relay one dot com that is un authenticated. Okay. I will fucking use that. Oh, the recent one. Okay. The recent connection to really one dot com. Okay. I'm gonna start a demand for connecting with the really one dot com. And the moment the fucking thing changes state from disconnected to connecting, and it reaches connected, then publication can carry on. …
 
 2026-09-03 06:23, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. *Predecessor*,
-dictated. *Adjacent* ([Relays](relays.md), [Authentication](authentication.md)): which connection
+dictated. *Adjacent* ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)): which connection
 carries a send is the relay's. A minute later (06:24) the user said this was a rough high-level
 description to be checked against the code base, not followed literally.
 
@@ -549,7 +549,7 @@ description to be checked against the code base, not followed literally.
 > there can be different types of signers, each in their own crate, signers can take time to answer or they might be temporarily unavailable
 
 2026-09-03 07:45, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor.*
-*Adjacent* ([Accounts](accounts.md)): publishing waits for a slow or unavailable signer (A6).
+*Adjacent* ([fava-accounts](accounts.md)): publishing waits for a slow or unavailable signer (A6).
 
 > mention in spec the idea of higher level order builders like
 >
@@ -600,7 +600,7 @@ time, and each is sent to as it arrives (A10).
 
 > would it be better to have like a "Cancelled" state instead of GaveUp? it could be Cancelled + reason like "user cancelled" or "attempts exhausted" or "authentication user rejected" or "relay restricted" or something like that?
 
-2026-09-04 07:10, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An idea. Publications has a
+2026-09-04 07:10, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An idea. fava-publications has a
 reasonless stop (A14) and the destination-local threshold in A12.
 
 > the main thing I want to ensure with the overall architecture is that no single part of Fava can grow out of scope and derail things
@@ -653,7 +653,7 @@ beyond the event itself (A20).
 > * separating "ReadRelay" and "WriteRelay" as a type is kinda strange; doesn't the context tell us if we're reading or writing already? why separate it? …
 
 2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The code is pseudocode.
-Routed unless relays are given; how relays are given is [Scope](scope.md).
+Routed unless relays are given; how relays are given is [fava-scope](scope.md).
 
 > 1. let's allow publishing to define what "published" means in some explicit way, and we default to "published to 2 relays or 100% of relays (in case only one relay was provided) and we publish to at least one relay" but maybe an app can say that published=done means "must be published to relay1, relay2 and some other relay".
 >
@@ -671,7 +671,7 @@ Routed unless relays are given; how relays are given is [Scope](scope.md).
 2026-09-07 10:09, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent's list of
 open points. Item 1 is not met by master
 ([Requested, not met by master](#requested-not-met-by-master)). Item 2 is (A17). Item 4 is floated "if it's easy";
-it is open in [Scope](scope.md) (A8 there); the user's later "that's always a YES!" (2026-09-19 07:25,
+it is open in [fava-scope](scope.md) (A8 there); the user's later "that's always a YES!" (2026-09-19 07:25,
 under [signing before publishing](#signing-before-publishing)) bears on it.
 
 > 1. lossless list-edit conflicts => out of scope
@@ -690,7 +690,7 @@ publishing as an account that cannot sign fails at once; the user agreed (A6).
 
 2026-09-07 10:32, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, confirming an agent's contract
 point. A routed publication is not done while routers are still looking. Not met by master
-([Requested, not met by master](#requested-not-met-by-master); [Routing](routing.md)).
+([Requested, not met by master](#requested-not-met-by-master); [fava-routing](routing.md)).
 
 > shouldn't modules or crates or whatever just say "I want to publish to relay A" that means there's a demand for a connection to relay A, whenever it's satisfied the publishing happens as a side effect of that relay being connected. When the publishing is done or abandoned for some reason (e.g. the user cancels the publishing) the demand for that connection is removed.
 >
@@ -699,7 +699,7 @@ point. A routed publication is not done while routers are still looking. Not met
 > I'm speaking in very course, directionally correct ways, what I'm saying is not to be taken literally, it's just how very very high level it should work. …
 
 2026-09-09 12:30, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent*
-([Relays](relays.md)): a pending send is a demand on its relay, released when answered or stopped
+([fava-relay and fava-relay-pools](relays.md)): a pending send is a demand on its relay, released when answered or stopped
 (A12, A14).
 
 > … why can't fava.publish() simply call onto fava-publications crate
@@ -725,7 +725,7 @@ point. A routed publication is not done while routers are still looking. Not met
 > A crate says "I need this" (e.g. a route to publish, a route to REQ) and things react and propagate!!!! …
 
 2026-09-10 08:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`, about an agent's account
-of how the `fava` crate then translated relay outcomes into publication states. Publications calls
+of how the `fava` crate then translated relay outcomes into publication states. fava-publications calls
 routing and relays itself; `fava` translates nothing (A10, A12).
 
 > Yes!
@@ -743,7 +743,7 @@ redesign of a publication as one complete operation (A25). The user's note 1 is 
 > fava.scoped({ with_account: 'bobsPubkey' }).publish() …
 
 2026-09-10 08:57, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent*
-([Scope](scope.md)).
+([fava-scope](scope.md)).
 
 > … fava.publish(....) -> fava_publications -> asks to receive routes on where to publish the event -> the router engine crate starts executing, ONE of the routers *MIGHT* (up to the app developer to choose which routers are used) use fava-router-outbox. This is a normal crate that DOES have access to ANYTHING an app uses, the event cache, ability to create subscriptions and execute them, receive info back, etc, etc. fava-router-outbox signals "I found a new route", the routing engine or whatever is called (if necessary, myabe fava-router-outbox just does something like routerInstance.new_route(\<route details>) and fava_publications adds that route to the list of relays where things are demanded to be published. …
 
@@ -757,7 +757,7 @@ routing-engine proposal (A23).
 > … I want you to pay particular attention to the "one leak breaks your rule" part.
 
 2026-09-10 09:25, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`, typed after pasting
-an agent's report as a `/prime-context` argument. The part the user pointed to: Publications stored why
+an agent's report as a `/prime-context` argument. The part the user pointed to: fava-publications stored why
 each relay was chosen from a fixed list of router kinds. Removed (below, 2026-09-14).
 
 > send a opus subagent to fix that hardcoded router types; the router should just declare the reason, which we should be
@@ -781,7 +781,7 @@ proposal of a reason type, a legacy decoder for stored reasons, and router ids.
 > * ideally we would be able to have a very /simplify way of building in a way that allows us to see "this query had this part of its filter executed in this relay because router X said the following", or "we published this event because router X said that ....." -- no need to persist that information beyond runtime. ------ this stuff is very cherry-on-top and shouldn't add much complexity or code at all …
 
 2026-09-10 10:31, Claude Code session `13618b62-0315-46a3-8a57-7f49f568dedd`. A publication keeps
-no router names or reasons (A23); a runtime "why this relay" view is [Routing](routing.md)'s.
+no router names or reasons (A23); a runtime "why this relay" view is [fava-routing](routing.md)'s.
 
 > "chose to keep them for now."? why?
 >
@@ -802,11 +802,11 @@ the relay's words; a lost write is sent again on reconnect (A9, A12).
 > MaterializationState => WHAT??!?!?!?! FFS! this is completely irrespective of fucking publication! and oh my god what an insane bad name!!!!!! "materialization state", what does it mean? wow, that must be some quantum physics shit, right? no, it means an event is signed... aah, ok... great …
 
 2026-09-10 18:52, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The rest of the
-message is about relay read states ([Relays](relays.md)).
+message is about relay read states ([fava-relay and fava-relay-pools](relays.md)).
 
 - An agent then proposed a publication with its event, an error if signing failed, and one
   delivery per relay (`Waiting`, `Accepted`, `Refused` with its reason), with signer waiting in
-  Accounts and local storage in Events, and no stopped delivery or owner-condition state; the user
+  fava-accounts and local storage in fava-events, and no stopped delivery or owner-condition state; the user
   answered with `/opsx:propose` (2026-09-10 18:55, Claude Code session
   `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`). On master waiting is the absence of an answer (A9); a
   failed store write no longer stops the owner (A17).
@@ -831,7 +831,7 @@ message is about relay read states ([Relays](relays.md)).
 > I think the store should use this same scope, as well as fava-events, fava-publish
 
 2026-09-11 14:10, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent*
-([Scope](scope.md)): publishing reads the same scope.
+([fava-scope](scope.md)): publishing reads the same scope.
 
 > … Also, cancelling a publish should be kiss. Stop sending to new relays (ie remove whatever demands etc that are not fulfilled yet) no need to do anything fancy or special
 
@@ -858,21 +858,21 @@ and 11:43, under [signing before publishing](#signing-before-publishing).
 > Like the way I imagine this is that if I do fava.publish() (i.e. no .scoped()) then publish literally takes a FavaHandle with the default values, but .pbulish, sign, query, subscribe, etc, etc don't need to think about whether .scoped() or non-scoped() was used -- it's the same thing.
 
 2026-09-17 07:59, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent*
-([Scope](scope.md)). Changes the 2026-08-30 16:11 `.with_account()` answer and the 2026-09-03 06:11 message.
+([fava-scope](scope.md)). Changes the 2026-08-30 16:11 `.with_account()` answer and the 2026-09-03 06:11 message.
 
 > … fava.scoped({ account: bob, sources: { relays: [relay1] } }.publish(...) -> publish as bob in relay1
 > fava.scoped({ account: bob, sources: { relays: [relay1], routing: true } }.publish(...) -> publish as bob in relay1 and in whatever else the routers say to publish to
 > fava.scoped({ account: bob }.publish(...) -> publish as bob in whatever the router say to publish to …
 
 2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent*
-([Scope](scope.md)): the publishing examples of the user's scope sketch.
+([fava-scope](scope.md)): the publishing examples of the user's scope sketch.
 
 > … NO!
 >
 > No exceptions; this is simpler, stop trying to be so fucking clever! if a thing is still running, it reacts to changes in the live relays, if its not live, it doesnt; stop trying to be so clever and adding exceptions to things
 
 2026-09-17 14:44, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`, rejecting an agent's rule that
-a publish samples a live relay set once. *Adjacent* ([Scope](scope.md)): on master relay sets are
+a publish samples a live relay set once. *Adjacent* ([fava-scope](scope.md)): on master relay sets are
 fixed values (A16 there), so a publication has no live relay input.
 
 > … btw, I see your code sample has an WriteRelays -- if that symbol actually exists then we need to add another tracking item like the others and ensure that shit gets removed; there's no fucking reason for a fuckign symbol for "WriteRelays" vs "Readrelays" or something like that...
@@ -890,7 +890,7 @@ finding. `PublishError::NoDeliveryPath` (A17).
 > …
 
 2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. *Adjacent*
-([Accounts](accounts.md)): no remote signer yet; publishing still treats signing as something that
+([fava-accounts](accounts.md)): no remote signer yet; publishing still treats signing as something that
 may wait.
 
 ### Signing before publishing
@@ -909,7 +909,7 @@ architecture. Unsure; changed by the messages below.
 2026-09-10 08:35, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`.
 
 - An agent then proposed revisions including that waiting for a signer and signing belong to
-  Accounts rather than a new crate; the user answered "update the spec" (2026-09-10 09:21, Codex
+  fava-accounts rather than a new crate; the user answered "update the spec" (2026-09-10 09:21, Codex
   session `01a084f9-a50f-7081-bf8f-e82609065468`). This changes the `fava-sign` crate idea: master
   has `Accounts::wait_and_sign` (A6).
 
@@ -927,8 +927,8 @@ architecture. Unsure; changed by the messages below.
 > … fava-events doesn't have "pending rows" -- it just has no rows. the pre-signature value MUST be called Event -- it's fucking literally a fucking event, it just has an empty sig field you fucking motherfcuker, stop inventing bullshit that's not needed! its a fucking event!!!!! When a signature fucking arrives and the signed event is .accept(signedEvent) again, it would just be fucking delivered to the fucking observers that are interesetd in something that matches its fucking filter!!! in the exact same fucking way that a repleaceable event arrives and observers receive "this is a better version", when a signature arrives its just sent again with the fucking signature. …
 
 2026-09-15 11:43, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. The unsigned event is an
-ordinary `Event`. On master Events stores only the verified signed copy; the unsigned event reaches
-reads through [Subscriptions](subscriptions.md) (A21).
+ordinary `Event`. On master fava-events stores only the verified signed copy; the unsigned event reaches
+reads through [fava-subscriptions](subscriptions.md) (A21).
 
 > why is there such a thing? "should this publication be shown locally as a not-yet-accepted Event"? that should NEVER be a question; why is that even a thing? unsigned_of? UnsignedEvent? Match:Unsigned? what is all this crap? why is any of this shit needed?
 
@@ -1033,7 +1033,7 @@ answering an agent's plan to bump the stored receipt format with a read path for
 > no adapter needed for publishing queue storage; the lack of providing a storage adapter for events means no events can be stored
 
 2026-09-04 09:26, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, answering an agent's question
-whether events persist in the first version; the agent then wrote that Publications owns redb
+whether events persist in the first version; the agent then wrote that fava-publications owns redb
 directly.
 
 > "Publications owns redb directly—no publication storage adapter" ?
@@ -1062,7 +1062,7 @@ deleting the account persistence crate at the user's request. It was kept.
 2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, reviewing an agent's API
 exploration. At 08:58 (below) the user proposed "PublishQueue" instead. Master still says
 `PublicationStore`; that remains the domain contract's name (A18). How stores are passed to `Fava` is
-[Fava](fava.md)'s.
+[fava](fava.md)'s.
 
 > 1. `outbox` doesn't work because it conflicts with the outbox router. Outbox is a well-known term in nostr. How about "PublishQueue"?
 > …
@@ -1143,7 +1143,7 @@ found for them: a search of every fava2 and predecessor message for `first answe
 unrelated "sent again" (2026-09-15 11:43, about a signature arriving). They stand as agent decisions (A11, A21) until the user confirms them.
 
 - A relay's first answer settles a delivery; it is never sent again.
-- Publications never depend on the cache keeping an event.
+- fava-publications never depend on the cache keeping an event.
 
 > local events should only qualify if they want to publish in that relay when exclusive_relays is set -- send a subagent to $openspec-propose it
 
@@ -1194,7 +1194,7 @@ selection requirements (A10, A13).
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
 Storage representation and terminal file retention belong to the adapter. Deletion and periodic
 GC are alternatives the user offered. The initial adapter is `fava-publications-store-json`, with
-an app-provided directory and one `<publication-id>.json` per publication. The publication Scope
+an app-provided directory and one `<publication-id>.json` per publication. The publication `Scope`
 correction replaces the prior intersection design: an exclusive set is the complete destination
 set and disables router requests; otherwise explicit relays supplement incremental routing.
 
@@ -1203,10 +1203,10 @@ set and disables router requests; otherwise explicit relays supplement increment
 > Exclusive relays win; remove the rejection (Recommended)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-Publication work uses Scope's resolved destination policy. Discovery still has its own pending
+Publication work uses fava-scope's resolved destination policy. Discovery still has its own pending
 state for incremental delivery and restart; that fact is not a routing configuration flag.
-Scope derives relay selection for Publications directly; its routing configuration parameter
-and the copied owner options are removed ([Scope](scope.md) A18, A19).
+fava-scope derives relay selection for fava-publications directly; its routing configuration parameter
+and the copied owner options are removed ([fava-scope](scope.md) A18, A19).
 
 > The Restoration and the "three cases"... all that stuff is so unnecessarily complex imo; "body was admitted before it was written", "body is signed but its first admission never completed", "body has no signature yet" ---> this is so clearly overly complex design, why is there even a `Body` type or a `Body::Unsigned` type at all???! It's idiotic; this is just a fucking event with or without signature. That's it! All this "protected against a crash between persisting the intent and admitting! Jesus christ, so unnecessarily complex! Why can't it just be:
 >
@@ -1219,7 +1219,7 @@ type and a three-way restoration split are an unapproved draft's own proposal, n
 On restart, load the saved event and progress and resume missing work: signing, routing or
 unsettled sends. The example adds no separate admission-proof phase or crash-position taxonomy.
 Offering a restored event for observation does not authorize rechecking the builder's id or our
-own signer's signature ([Events](events.md), [Accounts](accounts.md)). A20's historical admission
+own signer's signature ([fava-events](events.md), [fava-accounts](accounts.md)). A20's historical admission
 wording must not be used to reintroduce that machinery; the replacement interface remains unapproved.
 
 > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
@@ -1241,7 +1241,7 @@ publication's cache-read setting grants no write exclusion.
 > 3. I really dont care about what happens when saving publication progress... whatever is simpler/requires less code... it's such a stupid mundane detail I dont care one way or the other
 > 4. per destination give-up. we give up on a destination when it has explicitly rejected the publishing (i.e. we were able to talk to the relay and the relay rejected the event), for relays we can't connect to we give up on that relay after a) the same publication worked on other relays (i.e. we were able to connect to other relays and publish to them) and we have attempted 20 times to publish to that relay. -- this should be a local concern anyway so we can refine the "give up on unreachable relays" later.
 
-2026-10-14, current conversation. Give-up is a Publications decision about one destination, not a
+2026-10-14, current conversation. Give-up is a fava-publications decision about one destination, not a
 relay refusal or an intent-wide failure. The local live send work counts real relay connection
 attempts, rather than route wakes or polling; the count is not persisted. Admission still reports a
 failed first save; later saves are best effort so the in-memory intent keeps advancing.
@@ -1261,7 +1261,7 @@ the arbitrary attached-index example.
 > A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
 
 2026-10-17, current conversation. The user adopted the supplied "Remove runtime event-source
-registration" plan. Publications continues emitting full records through the ordinary input,
+registration" plan. fava-publications continues emitting full records through the ordinary input,
 without a read-only source requirement.
 
 ### Event-flow decisions
@@ -1269,9 +1269,9 @@ without a read-only source requirement.
 > … when seeding, fava-observations asks fava-events for events matching the requested filter, fava-events retrieves from the event cache and the publications. … fava-publications would have to have something like it, but since it would have a lot less events (i.e. those whose publishing hasn't completed yet) …
 
 2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Unfinished
-Publications supplies matching ordinary records for seeding; the cache supplies stored records.
+fava-publications supplies matching ordinary records for seeding; the cache supplies stored records.
 The synchronous input choice describes the earlier implementation. The later nonblocking
-producer outcome and target Events worker are recorded in [Events](events.md) A40.
+producer outcome and target fava-events worker are recorded in [fava-events](events.md) A40.
 
 > update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
 
@@ -1280,13 +1280,13 @@ unavailable. Target documentation only; durable publication ledger behavior rema
 
 ## Assumptions
 
-- A34. **Event-flow producer and read boundary (2026-10-17).** Publications emits its ordinary
-  full record through the injected Events input on admission and later changes. The callback
-  invocation remains synchronous; the target hands off processing to Events' own worker (Events
+- A34. **Event-flow producer and read boundary (2026-10-17).** fava-publications emits its ordinary
+  full record through the injected fava-events input on admission and later changes. The callback
+  invocation remains synchronous; the target hands off processing to fava-events' own worker (fava-events
   A40) and does not wait for its cache reads or observation delivery.
   It also answers seed filters over unfinished publications, without owning final combined
-  selection or a general event-history index. Events interprets changes; Observations owns
-  the resulting view. This replaces A8/A21's Fava drain and source-only mechanisms. Durable
+  selection or a general event-history index. fava-events interprets changes; fava-observations owns
+  the resulting view. This replaces A8/A21's fava drain and source-only mechanisms. Durable
   publication intent and its relay answers remain separate from cache retention.
 
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
@@ -1295,7 +1295,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
 - A2. An unsigned event signs as the account `scope.account()` resolves to, else the event's own
   `pubkey`. A signed input `Event` keeps its own author unchanged.
 - A3. Admission selects the author and asks the event builder to finalize the unsigned payload
-  once, including its time and id. Publications does not independently calculate or check the id,
+  once, including its time and id. fava-publications does not independently calculate or check the id,
   normalize tags, or reconstruct the payload. Signing attaches the signature to that payload,
   so an event written offline keeps its authoring time and id. The exact builder/signing types
   are implementation choices, not new consumer requirements.
@@ -1304,39 +1304,39 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   user's predecessor wish for a null, empty or "signature-pending" pending value (2026-08-12) and
   for "an empty sig field" (2026-09-15) describes, now realized directly in the retained type.
 - A5. An input `Event` whose signature is absent (`sig: None`) is signed like a builder. Any other
-  input `Event` goes straight to Events acceptance and is never signed again; its signature is not
+  input `Event` goes straight to fava-events acceptance and is never signed again; its signature is not
   checked at admission; the source trust boundary is open in A8.
 - A6. A builder or unsigned `Event` admits whether or not its author has any signer attached yet;
   `fava-publications` asks `Accounts::wait_and_sign`, which waits — signer available or not — until
   one answers. A publication exposes no signing state of its own: waiting shows as an absent
-  signature (`sig: None`), and whether the signer is available is read from [Accounts](accounts.md).
+  signature (`sig: None`), and whether the signer is available is read from [fava-accounts](accounts.md).
   An older ledger quote agrees that publishing through a read-only session fails immediately (an
   agent asked; the user agreed, 2026-09-07) — later, by date, than the offline-first material
   current code actually follows (the event "becomes immediately visible (as unsigned if the signer
   is not yet available ...)", 2026-09-03). Later still, the no-recheck ruling (2026-10-01, see A7)
   and the broader instruction to default to fewer checks ("err on the side of NOT checking things
   rather than on pre-emptive checking/validating things", 2026-10-10, named as applying to
-  Publications) push the other way. That three-dated tension is open, not decided here; nothing new
+  fava-publications) push the other way. That three-dated tension is open, not decided here; nothing new
   is invented to close it, and "read-only session" is not redefined beyond the ledger's own words.
-- A7. Publications asks Accounts for the fixed payload's signature and continues when it arrives;
+- A7. fava-publications asks fava-accounts for the fixed payload's signature and continues when it arrives;
   it does not compare returned payload fields or verify the signature again. A signing error must
   be visible to the app somehow; no interface for that is settled, and none is invented here to
   fill the gap. The old returned-event comparison is superseded by the 2026-10-01 ruling. A signer
-  returns only its signature string; Accounts attaches it to the fixed payload
-  ([Accounts](accounts.md) A8).
-- A8. **Producer integration (2026-10-14).** Publications emits its ordinary full `EventRecord`
-  to the assembly-provided sender on admission and each record change. Fava's existing full-record
-  drain forwards that record to Events; Publications neither calls Events nor becomes an Events
+  returns only its signature string; fava-accounts attaches it to the fixed payload
+  ([fava-accounts](accounts.md) A8).
+- A8. **Producer integration (2026-10-14).** fava-publications emits its ordinary full `EventRecord`
+  to the assembly-provided sender on admission and each record change. fava's existing full-record
+  drain forwards that record to fava-events; fava-publications neither calls fava-events nor becomes a fava-events
   source in that assembly. Each initial edge still decides any checks before it supplies a record;
   no validation classification is needed.
 - A8a. **Agent assumption (2026-10-14).** Opening retained publications emits each stored full
-  record through that same sender before delivery resumes. This restores Events' direct selection
-  after Fava reopens without making Publications an Events source.
+  record through that same sender before delivery resumes. This restores fava-events' direct selection
+  after fava reopens without making fava-publications a fava-events source.
 - A9. A publication owns its destinations and each destination's factual relay result: `Accepted`
   or `Refused` with the relay's exact message. A destination with no relay result remains
   unanswered, including when its current owner has given up retrying it locally. These factual
   per-intent results remain separate from the full-event relay observations it
-  emits (A29). For each send, Publications supplies the retained scope account to the assembly's
+  emits (A29). For each send, fava-publications supplies the retained scope account to the assembly's
   relay factory, so delivery uses the same account-specific relay runtime as other scoped work.
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
   exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it
@@ -1348,7 +1348,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   answer, so it cannot occupy this fact.
 - A12. Each destination without a factual answer starts one `Relay::send` while the accepted,
   unstopped owner is live, keeping that relay wanted and connected. An explicit `OK false` records
-  `Refused` and settles that destination. Relay exposes the count of actual connection attempts
+  `Refused` and settles that destination. fava-relay exposes the count of actual connection attempts
   made while that send is retained; another intent's send of the same event has its own count.
   After another destination of the same intent has `Accepted`, a send that has made at least 20
   attempts is given up locally: the owner releases it and does not retry that destination in that
@@ -1361,7 +1361,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
 - A13. A stopped or failed publication is terminal immediately and releases signing, routing and
   unsettled sends. Normal completion is terminal when the event is accepted, every destination
   has settled and the destination set is closed. A routed
-  publication's set closes when its route reports `finished()` ([Routing](routing.md), A27): the
+  publication's set closes when its route reports `finished()` ([fava-routing](routing.md), A27): the
   owner then adds the route's last destinations and clears `routing` in one commit, and drops the
   route, so `Publication::route()` returns `None` and a
   restart does not route it again. The route stays open, and the publication non-terminal, until
@@ -1370,7 +1370,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   done ("at least one relay"); its result stays in memory but is not in the durable queue (A19). There is no
   `all_destinations_accepted()`: it was a second "is it done" predicate and false for every routed
   publication. An app that means "every relay accepted" reads `answers()`.
-  A stop or failure is terminal immediately, independent of discovery completion. Publications
+  A stop or failure is terminal immediately, independent of discovery completion. fava-publications
   releases its owned route, signing and send handles; an app-retained route clone has its own lifetime.
 - A13a. `PublicationState::published()` is the app's "done". The app supplies one function,
   `Fn(&PublicationState) -> bool`, when it constructs `Fava` (`FavaBuilder::done_when`, passed to
@@ -1395,7 +1395,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   `PublicationsSnapshot` (the owner's `current()`), and wakes on one publication's `changed()`;
   `Publications::subscribe_changes()` wakes on any change but `Fava` does not hand out the owner.
   There is no separate pending list. The event input (`EventInput`) carries only the event; relays and account come from
-  the scope ([Scope](scope.md)).
+  the scope ([fava-scope](scope.md)).
 - A17. A publish needs relay work enabled and either a non-empty exclusive set or no exclusive
   set (so routers may discover destinations). Otherwise it returns `PublishError::NoDeliveryPath`
   before anything is retained. Admission
@@ -1406,10 +1406,10 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   owner-failure state. The user said a persistence
   error may simply lose the data and that the failure-state machinery needs "Complete deletion"
   (predecessor, 2026-08-18 20:29).
-- A18. Publications owns the publication facts and transitions; the app-provided store owns
+- A18. fava-publications owns the publication facts and transitions; the app-provided store owns
   encoding, storage and terminal-record retention. The initial adapter is
   `fava-publications-store-json`, storing each publication at an app-provided directory's
-  `<publication-id>.json`, as requested on 2026-10-07. Core Publications contains no filesystem
+  `<publication-id>.json`, as requested on 2026-10-07. Core fava-publications contains no filesystem
   implementation or JSON codec. No old layout is migrated or tested for refusal
   ([Verification](verification.md) A16, [Product](product.md) A9).
   The synchronous `PublicationStore` boundary loads records with `load()` and saves the one
@@ -1420,7 +1420,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   owner-map envelope, public core codec and embedded file store are removed.
   Runtime snapshots and revision signals still serve observation. The current caller contracts
   are synchronous; an asynchronous coordinator is not proposed.
-- A19. Publications reports terminal transitions to the adapter; it does not choose an on-disk
+- A19. fava-publications reports terminal transitions to the adapter; it does not choose an on-disk
   retention algorithm or filter a durable queue itself. Only unfinished work resumes. Terminal
   results remain in memory for the running process (A14, A21), and `published()` is not the
   persistence cutoff. Terminal uses A13 and destination give-up uses A12. The user offered
@@ -1429,19 +1429,19 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   implementation decision within the alternatives the user authorized.
   If an adapter retains terminal records, they must not resurrect unfinished work on restart.
 - A20. On restart, `Publications::new` loads the saved event and publication progress and resumes
-  missing work. A missing signature is requested from Accounts; unfinished routing is requested
+  missing work. A missing signature is requested from fava-accounts; unfinished routing is requested
   again while keeping recorded destinations; events are sent again to unsettled destinations.
   A saved settled result prevents another send to that destination; an unsaved result leaves it
   unsettled.
   The 2026-10-10 ruling removes a separate admission-proof/restoration classification: neither the
   builder's id nor our own signer's signature is rechecked to restore observation. The replacement
   observation interface remains unapproved; no signing request itself is persisted.
-- A21. **Superseded source mechanism.** The earlier mechanism made Publications an event source
+- A21. **Superseded source mechanism.** The earlier mechanism made fava-publications an event source
   for reads. Under A8 and A8a, admission, every record change, and restoration instead hand the
-  full retained record to Events through Fava's one drain. Events retains all of those bodies and
+  full retained record to fava-events through fava's one drain. fava-events retains all of those bodies and
   their causal facts, and is the sole owner of usefulness selection. An exclusive read admits a
   record only with matching retained destination intent or actual relay provenance
-  ([Scope](scope.md) A6, the 2026-09-30 correction). Publications does not depend on the event
+  ([fava-scope](scope.md) A6, the 2026-09-30 correction). fava-publications does not depend on the event
   cache keeping an event (see Unsourced).
 - A22. Tagging and derived builders live in `fava-publications` and return ordinary
   `nostr::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
@@ -1455,8 +1455,8 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   event; it does not verify the signature again, since events are verified once, at ingest
   (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
   methods of a fava builder type. No mention substitution in content exists.
-- A23. For a routed publication, Publications passes its existing event information through
-  [Routing](routing.md)'s publication request as a fixed snapshot when the route opens, before
+- A23. For a routed publication, fava-publications passes its existing event information through
+  [fava-routing](routing.md)'s publication request as a fixed snapshot when the route opens, before
   signing if needed, and reads back relay URLs only. Signing does not update that snapshot or
   reopen the route. There is no second
   publication-specific description copying that event, and no stored publication author distinct
@@ -1482,15 +1482,15 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   time. No time means the relay is an intended destination; an accepted answer updates the same
   facts with the observation time. There is no redundant intended bool and no id-only
   `Intended`/`Observed` update: the cache needs the event when that relay fact first arrives.
-- A30. **Producer implementation decision (2026-10-14).** Publications retains ordinary full
+- A30. **Producer implementation decision (2026-10-14).** fava-publications retains ordinary full
   `EventRecord`s with the resolved scope that directed each intent. It emits those full records through the ordinary record input;
-  signing and relay delivery remain independent producers and do not call a concrete Events instance.
-- A31. **Producer execution decision (2026-10-14).** Opening Publications with its assembled
+  signing and relay delivery remain independent producers and do not call a concrete fava-events instance.
+- A31. **Producer execution decision (2026-10-14).** Opening fava-publications with its assembled
   signing, routing and relay producers resumes saved intents immediately. The saved scope supplies
   explicit targets and routing adds targets as it resolves; observed relay facts are never made
   into targets. A completed signature replaces the retained body, and an accepted relay answer
   records its observation time in that full record.
-- A32. **Producer runtime decision (2026-10-14).** Routing opens from the retained ordinary body
+- A32. **Producer runtime decision (2026-10-14).** fava-routing opens from the retained ordinary body
   before signing completes and saves each target as it is found. Each target sends independently,
   so one offline relay cannot hold a later route. A finished route is saved and not reopened after
   restart. Stopping an intent cancels its unfinished signing, route and send work without clearing
@@ -1503,7 +1503,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
 
 An app publishes through a scoped/default `FavaHandle`, giving an `EventInput`: an
 `EventBuilder` (the usual case) or a complete `Event`. The handle's resolved scope becomes
-the canonical `ResolvedScope` ([Scope](scope.md)), and the call goes
+the canonical `ResolvedScope` ([fava-scope](scope.md)), and the call goes
 to `Publications::publish` in `fava-publications`. Publishing checks the delivery path (A17) and
 the author's signer (A2, A6), fixes the event (A3, A4, A5), commits it (A17), and returns a
 `Publication` handle at once. Nothing on the network is needed for that: publishing works offline.
@@ -1532,42 +1532,42 @@ the runtime observation exposes the deliberate getters above rather than mutable
 
 ### Signing and acceptance
 
-For a builder or unsigned event, Publications asks `Accounts::wait_and_sign` and keeps waiting
+For a builder or unsigned event, fava-publications asks `Accounts::wait_and_sign` and keeps waiting
 while the signer is unavailable (A6). Its signature completes the fixed payload (A7). The
-retained full record is updated in Publications; relay delivery and any Events composition consume
+retained full record is updated in fava-publications; relay delivery and any fava-events composition consume
 that producer independently. An event already signed at admission skips signing (A5). Each
 completion advances its own publication (A26).
 
 ### Visibility
 
-A publication's event enters the ordinary flow through Events' quick handoff, unsigned or
-signed; its callback return does not promise that a live view consumed it. Unfinished Publications
-also supplies seeds while that processing proceeds (A34). Current Rust processes Events inline;
+A publication's event enters the ordinary flow through fava-events' quick handoff, unsigned or
+signed; its callback return does not promise that a live view consumed it. Unfinished fava-publications
+also supplies seeds while that processing proceeds (A34). Current Rust processes fava-events inline;
 this target documentation changes neither the durable publication store nor delivery. An exclusive read
 requires a matching intended destination or actual relay source. A routed publication with no
 destination yet does not qualify on local provenance alone. Signing replaces it in place:
 same id, new signature. The event level and how reads combine it with stored events are
-[Observations](observations.md)'.
+[fava-observations](observations.md)'.
 
 ### Destinations and answers
 
-With exclusivity, destinations are exactly the exclusive set. Otherwise Publications asks the
+With exclusivity, destinations are exactly the exclusive set. Otherwise fava-publications asks the
 shared `Routing` for a `Route` and adds each relay the route names, keeping any relay it has taken
 (A10, A23). It passes its retained event as the fixed route-opening snapshot, including while
 unsigned; `author()` reads `event.pubkey`. The acting account does not replace a supplied event's
-author. Publications knows neither how many routers there are nor which chose a relay. When
+author. fava-publications knows neither how many routers there are nor which chose a relay. When
 the route reports `finished()`, the set closes and the route is dropped (A13).
 
-Routing completion closes the destination set; it does not start delivery. Each destination is
+fava-routing completion closes the destination set; it does not start delivery. Each destination is
 sent to as soon as it is committed and the event is accepted, including while routing remains
 unfinished. Own write relays found immediately and Alice's selected read relays found next are
 used without waiting for Bob's slower relay-list lookup. His selected relays are added when
 found. Signing and acceptance still precede every send.
 
-For each destination without a settled result, Publications holds `relays.relay(url).send(event)`, which
+For each destination without a settled result, fava-publications holds `relays.relay(url).send(event)`, which
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
 the app's policy, and completes with the relay's `OK` as `SendOutcome::Accepted { message }` or
-`SendOutcome::Refused { message }` ([Relays](relays.md), [Authentication](authentication.md)). An intended
+`SendOutcome::Refused { message }` ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)). An intended
 destination is updated with the full event, relay and no observation time; acceptance updates the
 same full-event relay fact with its observation time. Successful acceptance also puts that full
 event in the event cache, regardless of the publication scope's cache flag (A29). The first relay
@@ -1589,7 +1589,7 @@ kept as results in memory; only unfinished publications survive restart (A19).
 
 ### Storage and restart
 
-Publications owns the current state and tells the app-provided adapter when it changes (A18,
+fava-publications owns the current state and tells the app-provided adapter when it changes (A18,
 A19). The adapter owns its encoding, files and retention. The initial JSON adapter uses one file
 per publication in the directory the app supplies; it is separate from `fava-publications`.
 `PublicationStore::save` receives one canonical record, including terminal transitions; the JSON
@@ -1604,10 +1604,10 @@ content and `created_at`. `fava-publications` adds `EventBuilderExt::tag_value` 
 `EventReference` and `ThreadMarker` for correct tagging, and `reply` and `repost` from an
 `EventTarget` or `RepostTarget` (A22). A replaceable-event edit is an ordinary builder from the
 best version known (A24). Protocol crates return builders and a `Scope`, and the app publishes
-them ([Protocols](protocols.md), [Scope](scope.md)).
+them ([Protocols](protocols.md), [fava-scope](scope.md)).
 
 ### Crates
 
 Among fava crates, `fava-publications` owns durable intents over `fava-event-model` and
-`fava-scope`. Relay delivery, accounts, routing and Events consume the owner without becoming a
+`fava-scope`. Relay delivery, accounts, routing and fava-events consume the owner without becoming a
 concrete dependency of it.

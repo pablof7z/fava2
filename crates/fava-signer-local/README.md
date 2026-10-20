@@ -22,7 +22,7 @@ clones); every clone signs with the same key.
 
 ## Using it
 
-### Attach to Accounts and sign through the common interface
+### Attach to fava-accounts and sign through the common interface
 
 ```rust
 use std::sync::Arc;

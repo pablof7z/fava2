@@ -1,10 +1,10 @@
-# Accounts
+# fava-accounts
 
 Who fava2 can act as: the known accounts, the current account, the signer attached to each, and
 signing. How a relay's authentication challenge picks an account is in
 [Authentication](authentication.md); how a publication waits for its signature is in
-[Publications](publications.md); how an operation names an account is in [Scope](scope.md); how
-the `Fava` entry point exposes all of this is in [Fava](fava.md).
+[fava-publications](publications.md); how an operation names an account is in [fava-scope](scope.md); how
+the `Fava` entry point exposes all of this is in [fava](fava.md).
 
 ## Requested
 
@@ -301,13 +301,13 @@ publishing proceeds when the signer comes back without knowing why it waited.
 > this sounds like it's coupling a specific reactive value (account) inside a subscription -- how is that not just another reactive value like the result of a subscription? i.e. how is current_account() being reactive not exactly the same "I can change" value as \<kinds:[3], authors:[1]> --> both can change, both need its consumer to be able to react to it? …
 
 2026-09-04 12:25, Codex session `01a06c15-d2ba-7101-8760-294407e415b6`, answering an agent's review
-that a subscription using the current account must observe Accounts.
+that a subscription using the current account must observe fava-accounts.
 *Adjacent* (live-values, subscriptions).
 
 > no, that's stupid, a signing request is ephemeral,. it either succeeds almost immediately or it doesnt mean anything
 
 2026-09-04 21:30, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`, answering an agent's design in
-which Publications persisted a signing request id for a new signing owner to reattach after
+which fava-publications persisted a signing request id for a new signing owner to reattach after
 restart.
 
 > storing account/session stuff in redb is retarded -- let's remove that -- how complex is the interface to save/load accounts? shouldn't fava-accounts-* just not exist and apps provide whatever save/load interface they want? should be really really simple, no?
@@ -382,9 +382,9 @@ redesign of publishing. Changed below, the same morning.
 
 2026-09-10 08:57, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. *Adjacent* (scope).
 
-- A critique the user relayed held that `fava-sign` need not be a new crate because Accounts
-  already signs; the agent then proposed putting waiting for a signature in Accounts, as one
-  wait-and-sign operation returning an observable handle used by Publications and relay
+- A critique the user relayed held that `fava-sign` need not be a new crate because fava-accounts
+  already signs; the agent then proposed putting waiting for a signature in fava-accounts, as one
+  wait-and-sign operation returning an observable handle used by fava-publications and relay
   authentication, with no `fava-sign` crate, and asked to update the design; the user answered
   "update the spec" (2026-09-10 09:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`).
   This changes the 08:35 `fava-sign` crate.
@@ -436,7 +436,7 @@ shorthand would only be sugar for `scoped`.
 2026-09-17 08:36, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`, answering an agent that
 recommended letting a `Session` govern both signing and NIP-42 authentication. This changes the
 08:07 "it should be a signer or a session": the scope's account stays an account key, as in
-[Scope](scope.md) A1.
+[fava-scope](scope.md) A1.
 
 > … fava.scoped({ account: bob, sources: { relays: [relay1] } }.publish(...) -> publish as bob in relay1
 > …
@@ -454,7 +454,7 @@ recommended letting a `Session` govern both signing and NIP-42 authentication. T
 the account app's `log-in` command because it would call `Fava::log_in`, "a second door" beside
 `Accounts`, and recommended keeping it dropped. The only thing the agent called a second door is
 `Fava::log_in`; the message does not say whether the other account passthroughs on `Fava` go.
-See A18 and [Fava](fava.md).
+See A18 and [fava](fava.md).
 
 ### Requested, not met by master
 
@@ -477,7 +477,7 @@ The user decided these; master does not do them.
 > … fava-publisher or whatever is called should just say "I need a signature from signer bob for this payload" and whenever the signature comes back it carries on with whatever is next
 
 2026-10-01 08:47, Codex session `01a0f28b-b64c-79b0-99bd-da5d5317a8bd`.
-The builder constructs the payload; Accounts selects and waits for its signer. Publications
+The builder constructs the payload; fava-accounts selects and waits for its signer. fava-publications
 continues from the signature without re-checking other owners' work. This does not select a new
 signer return type or settle verification of external input.
 
@@ -485,7 +485,7 @@ signer return type or settle verification of external input.
 
 2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. Sharpens the 2026-10-01
 entry above specifically against our own signer's own produced signature: it is not to be checked
-by anything downstream of the signer (see [Events](events.md) and [Publications](publications.md)
+by anything downstream of the signer (see [fava-events](events.md) and [fava-publications](publications.md)
 for where such a check would otherwise sit).
 
 > 1. keep "account"
@@ -495,7 +495,7 @@ for where such a check would otherwise sit).
 
 > it doesn't need to compare anything! that's not the role of accounts! doesnt need to verify the returned body, verify id nor signature! simply get the fucking signature and put it in the fucking event.
 
-2026-10-14T09:29:59.200Z, Pad `c-720f36`. This corrects the return-body checks in Accounts.
+2026-10-14T09:29:59.200Z, Pad `c-720f36`. This corrects the return-body checks in fava-accounts.
 
 ## Assumptions
 
@@ -503,25 +503,25 @@ for where such a check would otherwise sit).
   the app does not name the key separately.
 - A2. An account can be known with no signer. It is how a read-only account exists: there is no
   separate read-only type.
-- A3. Accounts keeps nothing across restarts. The app stores what it wants (public keys, which is
+- A3. fava-accounts keeps nothing across restarts. The app stores what it wants (public keys, which is
   current, how to rebuild each signer) and on start adds each key, selects the current one, and
   attaches the signers again. The app learns of changes through the live accounts level; there is
   no save callback and no payload.
 - A4. A signer reports one availability, `Available` or `Unavailable`, when asked. It cannot push a
-  change: the app tells Accounts to reread it with `refresh_signer_availability`.
-- A5. `Signer::sign` is a plain blocking call. Accounts runs each waited-for signing on its own
+  change: the app tells fava-accounts to reread it with `refresh_signer_availability`.
+- A5. `Signer::sign` is a plain blocking call. fava-accounts runs each waited-for signing on its own
   thread so a slow signer blocks no caller. An asynchronous signer trait belongs to the parked
   signer work.
 - A6. There are two signing calls today: `sign` signs now and fails at once if the signer is
   unavailable; `wait_and_sign` returns a request that waits for the signer with no timeout. The
-  waiting request is what Publications and relay authentication use; `sign` is for an app that
+  waiting request is what fava-publications and relay authentication use; `sign` is for an app that
   wants a signed event without publishing it. Required, not open: the user asked for "one way of
   signing" and for "signing to go through one door" (2026-08-19), and the user's own examples show
   only one app-facing sign (`fava.with_account(bob).sign(builder)`, 2026-09-03) — a single, async,
   waiting app-facing signing operation is settled; today's separate, immediate-fail `sign` is not
   it. What stays open is only the reuse/exposure mechanism: no statement of the user's settles
   whether that operation reuses `wait_and_sign`'s own request, redefines `sign` itself, or exposes
-  something else. The 2026-09-10 "update the spec" approved a wait-and-sign operation in Accounts
+  something else. The 2026-09-10 "update the spec" approved a wait-and-sign operation in fava-accounts
   after the user relayed a critique (agent text, not the user's words) that said "Accounts already
   has sign, can_sign_as and live() … The only missing piece is "wait until the signer is available,
   then sign" … That is one method on Accounts"; that proposal assumed `sign` stays as today's
@@ -531,10 +531,10 @@ for where such a check would otherwise sit).
   separate question, parked on its own (A5).
 - A7. A signing request lives only in memory. Releasing it ends it with
   no result; a publication after a restart asks again.
-- A8. Accounts selects the requested signer, waits for availability and passes the fixed payload to
-  it. `Signer::sign` returns only a signature `String`; Accounts parses that string only to fill the
+- A8. fava-accounts selects the requested signer, waits for availability and passes the fixed payload to
+  it. `Signer::sign` returns only a signature `String`; fava-accounts parses that string only to fill the
   existing typed Nostr signature field and attaches it to the same payload. The event builder owns
-  payload construction; Accounts fixes its id once before passing it to the signer. Accounts does
+  payload construction; fava-accounts fixes its id once before passing it to the signer. fava-accounts does
   not compare a returned body, verify the id, or verify the signature; neither does the next owner.
   Do not preserve checks just because master had them, or add a second consumer signing path to
   bypass them.
@@ -548,19 +548,19 @@ for where such a check would otherwise sit).
 - A12. Error kinds: `AccountError::{UnknownAccount}`, which implements `Display` and
   `std::error::Error` like `SignError`; `SignError::{NoCurrentAccount, UnknownAccount,
   SignerUnavailable, Signer}`. `SignerError` carries the signer's message, including an unparseable
-  signature string when Accounts cannot represent it in the existing typed event field.
+  signature string when fava-accounts cannot represent it in the existing typed event field.
 - A13. `Accounts::sign` with no explicit account falls back to the current one; with neither, it
   fails with `NoCurrentAccount`. `wait_and_sign` takes an explicit author and has no such
   fallback. Publishing's own author fallback is narrower still and applies only to unsigned
   input: an unsigned event signs as the scope's account, else the event's own `pubkey`
-  ([Publications](publications.md) A2); a signed input keeps its own author and is not signed
+  ([fava-publications](publications.md) A2); a signed input keeps its own author and is not signed
   again. Publishing's only two admission failures are `PublishError::NoDeliveryPath` and
-  `PublishError::Store`, neither about an account ([Publications](publications.md) A17).
+  `PublishError::Store`, neither about an account ([fava-publications](publications.md) A17).
 - A14. An operation names its account by public key, in `Scope::account` (the user's 2026-07-28
   "internally it should be a pubkey" backs the key over any bech32 form). On 2026-09-17 08:07 the
   user said the scope's account "should be a signer or a session"; at 08:36 the user asked for minimal
   changes and not to change anything because the user used a wrong name like "Signer" or "Account", which
-  keeps the key ([Scope](scope.md) A1).
+  keeps the key ([fava-scope](scope.md) A1).
 - A15. Names say "account" (`Accounts`, `Account`, current account). The 2026-10-14 choice to keep
   "account" settles the earlier account/session question: there is no session rename.
 - A16. There is no signer capability beyond signing. Open, and waiting on the parked signer work:
@@ -570,17 +570,17 @@ for where such a check would otherwise sit).
 - A17. `LocalSigner`, a key held in memory, is the only signer fava2 ships; it is always available.
   Remote (NIP-46) and encrypting signers are parked (2026-09-24).
 - A18. `Fava` has no account passthroughs. `Fava::accounts()` is the one account door; signing is
-  on a scoped/default operation handle ([Fava](fava.md) A6, A7). The user's "remove the seocnd door, fine" (2026-09-24) named
+  on a scoped/default operation handle ([fava](fava.md) A6, A7). The user's "remove the seocnd door, fine" (2026-09-24) named
   `Fava::log_in`; the other eleven forwards went by the one-way rule. Logging in is `add_signer`
   then `select_account`.
 - A20. An event still waiting for its signer carries an absent signature:
   `fava_event_model::Event.sig: Option<Signature>` holds `None` before signing
-  ([Publications](publications.md) A4). The user wished for something other than an all-zero
+  ([fava-publications](publications.md) A4). The user wished for something other than an all-zero
   value — `null`, `""` or `"signature-pending"` (2026-08-12) — and later called the
   pre-signature value an event with "an empty sig field" (2026-09-15); neither quote specifies
-  this exact representation. Publications holds the absent value and emits it on the shared sink
-  the same as any other record, which Fava's drain forwards into Events
-  ([Publications](publications.md) A8); [Subscriptions](subscriptions.md) shows it too. Accounts
+  this exact representation. fava-publications holds the absent value and emits it on the shared sink
+  the same as any other record, which fava's drain forwards into fava-events
+  ([fava-publications](publications.md) A8); [fava-subscriptions](subscriptions.md) shows it too. fava-accounts
   only produces the real signature.
 
 ## Design
@@ -592,10 +592,10 @@ signer attached to each (A1). An `Account` is a public key with its signer's las
 availability, `None` when no signer is attached (A2). Several accounts are known at once, and at
 most one is current.
 
-Accounts is live process state only (A3). `Accounts::snapshot()` returns the complete
+fava-accounts is live process state only (A3). `Accounts::snapshot()` returns the complete
 `Arc<AccountsSnapshot>`: its `revision()`, `current()` and `accounts()`, plus `account(key)` to
 find one (A11). `Accounts::live()` returns a `Live<AccountsSnapshot>` whose change signal means
-"reread" ([Live values](live-values.md)). `current_account()` reads the same snapshot, and
+"reread" ([fava-live](live-values.md)). `current_account()` reads the same snapshot, and
 `Account::can_sign()` on a snapshot's account answers whether its signer is available now.
 
 The transitions are:
@@ -615,7 +615,7 @@ same calls; fava2 stores nothing and chooses no storage (A3).
 
 A signer implements `Signer`: `public_key()`, `availability()` returning
 `SignerAvailability::{Available, Unavailable}`, and `sign(UnsignedEvent)` returning only a
-signature `String` or a `SignerError` (A5, A8). The signer is the app's; Accounts attaches it and
+signature `String` or a `SignerError` (A5, A8). The signer is the app's; fava-accounts attaches it and
 never exposes it. An account whose signer is unavailable stays known; it cannot sign until the
 signer is back.
 
@@ -625,7 +625,7 @@ A17).
 
 ### Signing
 
-Signing goes through Accounts only (A6):
+Signing goes through fava-accounts only (A6):
 
 - `sign(builder, account)` signs now, as `account` or else the current account, and fails with
   `SignError` if there is no such account or its signer is unavailable.
@@ -638,28 +638,28 @@ The existing builder-taking signature is implementation evidence, not a requirem
 the publication's payload twice. The settled signer contract passes the once-fixed payload through
 signing and returns only its signature string (A8).
 
-The payload is fixed once by its builder. Accounts requests its signature, attaches that string to
-the fixed payload, and returns the result through the same signing path; Publications does not
+The payload is fixed once by its builder. fava-accounts requests its signature, attaches that string to
+the fixed payload, and returns the result through the same signing path; fava-publications does not
 compare or verify it again (A8).
-[Publications](publications.md) waits on a `SigningRequest` for each publication built from an
+[fava-publications](publications.md) waits on a `SigningRequest` for each publication built from an
 `EventBuilder`, and shows the event with its signature absent meanwhile (A20); relay authentication
 signs its AUTH event the same way ([Authentication](authentication.md)).
 
 ### Which account acts
 
 An operation names its account only through `Fava::scoped` with `Scope::account`
-([Scope](scope.md), A14); naming none leaves it empty, and what follows is each operation's own
-rule — `Accounts::sign`'s is A13 above, publishing's is [Publications](publications.md) A2, and a
+([fava-scope](scope.md), A14); naming none leaves it empty, and what follows is each operation's own
+rule — `Accounts::sign`'s is A13 above, publishing's is [fava-publications](publications.md) A2, and a
 read's or an AUTH challenge's are [Authentication](authentication.md)'s. A scoped account never
 changes which account is current. The account signs and answers relay authentication; a read has no
 account of its own. Publishing does not gate on whether a signer is attached or available: a
 builder or unsigned event admits either way, and `fava-publications` asks `Accounts::wait_and_sign`
-for the resolved author and keeps waiting until one answers ([Publications](publications.md) A6).
+for the resolved author and keeps waiting until one answers ([fava-publications](publications.md) A6).
 
 Values that depend on the current account follow it by mapping `Accounts::live()` into a live
 input, for example the current account as a live author set for
 [`fava-follows`](protocols.md). When no account is current the set is empty, and a filter whose
-live author set is empty matches nothing ([Subscriptions](subscriptions.md)).
+live author set is empty matches nothing ([fava-subscriptions](subscriptions.md)).
 
 ### From `Fava`
 

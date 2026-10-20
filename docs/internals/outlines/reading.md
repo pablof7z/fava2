@@ -62,10 +62,10 @@ opening's local-only case), `on_relays` (adds demand), `exclusive_relays` (the w
 demand, and together with `on_relays` the only provenance a read admits), `cache` (this read's own
 cache contribution only — offline-first's table covers the rest, referenced not repeated).
 
-A retained publication's record uses the target Events handoff; Events owns processing, not
-Fava. Unfinished Publications also supplies ordinary seed candidates. The producer callback return
+A retained publication's record uses the target fava-events handoff; fava-events owns processing, not
+fava. Unfinished fava-publications also supplies ordinary seed candidates. The producer callback return
 does not mean a view has consumed the record. Initial seeding and refiltering use the cache and
-unfinished Publications, without a global Events mutation lock or an observation barrier. Live
+unfinished fava-publications, without a global fava-events mutation lock or an observation barrier. Live
 changes update held records directly; deletion does not refill a limit. These are target owner
 contracts, not evidence that current Rust already implements them; see the owning specs.
 

@@ -1,16 +1,17 @@
 # fava
 
-Assembles accounts, Events, Observations, routing, publications and relay demand behind the app's
-scoped operations. Relay and Publications use the same Events handoff. Events processes records
-on its own worker, makes resolved cache inputs readable and notifies Observations; Fava owns no
+Assembles fava-accounts, fava-events, fava-observations, fava-routing, fava-publications and
+fava-subscriptions behind the app's scoped operations. fava-relay and fava-publications use the
+same fava-events handoff. fava-events processes records
+on its own worker, makes resolved cache inputs readable and notifies fava-observations; fava owns no
 per-record queue or worker.
 
-This is the target ingestion design. Current Rust still runs Events processing inline and uses
+This is the target ingestion design. Current Rust still runs fava-events processing inline and uses
 the broad `EventFacts` cache contract. The implementation change will adapt this assembly and
 its seed integration; this documentation does not add a new public API.
 
 `Fava::new(publication_store, event_cache, transport)` requires an event cache. Choose a physical
-backend such as SQLite or the bounded memory LRU. Publication intent storage is separate: it owns
+backend such as fava-event-store-sqlite or fava-event-store-memory. Publication intent storage is separate: it owns
 the body, resolved scope, destinations and answers needed to resume unfinished publishing.
 
 ```rust
@@ -86,20 +87,20 @@ assert_eq!(records.snapshot().len(), 1);
 # }
 ```
 
-`Scoped::query`, `count` and `subscribe` use Observations' one selection implementation. Seeding
-asks Events to combine the cache with unfinished publications. Count ignores filter limits. A
+`Scoped::query`, `count` and `subscribe` use fava-observations' one selection implementation. Seeding
+asks fava-events to combine the cache with unfinished publications. Count ignores filter limits. A
 subscription combines an Observation handle with a relay-demand handle; its `records()` and
-`requests()` retain that composition independently of the original Fava handle.
+`requests()` retain that composition independently of the original `Fava` handle.
 
 `Subscription::sample()` samples results, demands and each relay's progress from independent
 owners. It is not an atomic snapshot across them. Live values carry wake signals: arm a changes
 cursor, read the current snapshot, await a wake and read again.
 
-Unfinished publications remain a source for reads while the Events handoff is being processed.
+Unfinished publications remain a source for reads while the fava-events handoff is being processed.
 Live observation delivery follows that processing; returning from the producer callback does
 not mean an observation already consumed the record. Relay attribution initially expresses
 intent. Signing and relay answers merge later by event ID. Physical cache writes remain
-asynchronous. Restored publication records are handed to Events at construction, then resume
+asynchronous. Restored publication records are handed to fava-events at construction, then resume
 delivery; construction does not wait for live views to consume them. Restore account/signers and operation defaults separately
 on each app launch; restored publications retain their own saved scopes. Publishing, restoring
 delivery work and relay-enabled subscriptions require Tokio.

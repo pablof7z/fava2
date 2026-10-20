@@ -60,6 +60,10 @@ not preserve a now-wrong abstraction to keep the diff small, and delete supersed
   slugs, no apologies, only what changes the user's action or waits on the user. Use code samples and
   examples. Do not talk about tests when the subject is design. Never write "load bearing" or
   "invariant".
+- Refer to each crate by its actual name everywhere: `fava-events`, `fava-observations`,
+  `fava-publications`, and so on. This applies to prose, headings, links, diagrams, reports and
+  agent briefs. Preserve literal Rust identifiers such as `Events::new` when discussing that API,
+  and preserve verbatim user quotations; neither is a shorthand name for the crate.
 - Read the code and the documents, not only grep hits, before claiming anything, and check whether
   it was already decided or built. Search before saying something is missing.
 - The session the user talks to orchestrates, tracks, and merges; it does not research or code.

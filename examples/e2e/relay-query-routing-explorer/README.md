@@ -39,7 +39,7 @@ its authors change:
 > /query wait $q.query --event $a_note.event_id --event $b_note.event_id --event $c_note.event_id
 ```
 
-A routed read names no relay. Outbox looks the author's NIP-65 list up on the indexer and Fallback
+A routed read names no relay. fava-router-outbox looks the author's NIP-65 list up on the indexer and fava-router-fallback
 covers the author meanwhile, so the route opens on the fallback alone and then grows to the
 author's write relay; routes only grow:
 
@@ -50,7 +50,7 @@ author's write relay; routes only grow:
 ```
 
 `/seed` puts an event on a relay through a second `Fava` that shares no cache with the session.
-The session's `Fava` saves what it publishes, and Outbox reads relay lists from that cache, so a
+The session's `Fava` saves what it publishes, and fava-router-outbox reads relay lists from that cache, so a
 routing case starts from data the session never saw.
 
 ## The Rust behind it
@@ -81,7 +81,7 @@ let records = wait_for_records(&subscription, &mut records, |records, _demands| 
 
 `Subscription` owns the records and the current relay demands. The REPL reports an event only when
 its `EventRecord` records an observed relay timestamp; EOSE is relay progress, not a record
-completion boundary. Routing is installed once when the session's `Fava` is built
+completion boundary. fava-routing is installed once when the session's `Fava` is built
 (`Commands::configure`):
 
 ```rust

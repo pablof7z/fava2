@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "SQLite physical event-record storage for Fava"
+description = "SQLite physical event-record storage for fava2"
 
 [dependencies]
 fava-event-model.workspace = true

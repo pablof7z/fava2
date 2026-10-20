@@ -152,7 +152,7 @@ His words:
 
 Verdict: SETTLED. The five tests are exactly "a test to explicit ensure we are not able to read an old journal row". The `"reasons"` absence check is the "negative awareness" he named. The spec's "pulls both ways" rests on the 17:58 answer, which concerned a version check fava2 does not have.
 
-Work: delete. Delete the five tests, the `.hex` fixture and its `BUILD.bazel` references, the `"reasons"` assertion at `:451`, and, per 08-30 17:54, the sixth test plus the `no delivery path` branch in `decode_store_state` (`fava-publications/src/lib.rs:2597-2601`). Size S, risk low. Publications owns the code: if its A18 deletes `fava-publications-redb` entirely (his 09-23 words point that way), the first five go with the crate, and only the `decode_store_state` branch and the sixth test remain for this change. Do this after or together with the Publications decision on the crate. Update verification A16 and product A9. A plain change is enough.
+Work: delete. Delete the five tests, the `.hex` fixture and its `BUILD.bazel` references, the `"reasons"` assertion at `:451`, and, per 08-30 17:54, the sixth test plus the `no delivery path` branch in `decode_store_state` (`fava-publications/src/lib.rs:2597-2601`). Size S, risk low. fava-publications owns the code: if its A18 deletes `fava-publications-redb` entirely (his 09-23 words point that way), the first five go with the crate, and only the `decode_store_state` branch and the sixth test remain for this change. Do this after or together with the fava-publications decision on the crate. Update verification A16 and product A9. A plain change is enough.
 
 ### verification A18: executable scenario (BDD) files
 
@@ -317,7 +317,7 @@ Order (smallest and unblocking first):
 1. Delete dead things: the explorer shims, root `after-numbers.md`, `autonomous_relay.rs` with its target and `docs/testing.md` line, and `experiments/` + `spikes/` (S).
 2. Fix the Symbol Gate roots and run it once (S).
 3. Rewrite the `multiplexing.rs` header and drop `allow(dead_code)` (S).
-4. Delete the old-layout refusal tests, fixture, `"reasons"` assertion and the `decode_store_state` no-path branch, together with Publications' decision on the redb crate (S).
+4. Delete the old-layout refusal tests, fixture, `"reasons"` assertion and the `decode_store_state` no-path branch, together with fava-publications' decision on the redb crate (S).
 5. Replace `//:all` with `//crates/... //examples/...`, and delete or derive `check-build-parity.sh` (S; after 1).
 6. Stop `tools/bazelw` overriding the shared disk cache, and add his two-worktree proof as a manual test (M).
 7. Make README samples doctests via `include_str!` (M; after the API renames in flight).

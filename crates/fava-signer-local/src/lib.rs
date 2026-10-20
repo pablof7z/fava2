@@ -1,4 +1,4 @@
-//! Local-key signer implementation, isolated from Accounts ownership.
+//! Local-key signer implementation, isolated from fava-accounts ownership.
 #![doc = include_str!("../README.md")]
 
 use std::sync::Arc;
@@ -17,7 +17,7 @@ pub struct LocalSigner {
 }
 
 impl LocalSigner {
-    /// Wraps application-owned Nostr keys as an Accounts signer.
+    /// Wraps application-owned Nostr keys as a fava-accounts signer.
     ///
     /// # Arguments
     ///

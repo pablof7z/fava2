@@ -1,9 +1,9 @@
-# Event-samples consolidated onto the Fava facade
+# Event-samples consolidated onto the fava facade
 
 2026-10-15. Settles structural-questions item 7 of the naming audit.
 
 At the audit's `0ab7cce` baseline, `event-samples` built `Events`, a hand-rolled `RelayPool` and
-`Relay` directly and depended on seven Fava crates (`fava-accounts`, `fava-events`,
+`Relay` directly and depended on seven fava crates (`fava-accounts`, `fava-events`,
 `fava-event-store-sqlite`, `fava-relay`, `fava-relay-pools`, `fava-signer-local`,
 `fava-transport-websocket`). By the time this change started, `fava-relay-pools` had already been
 removed from the workspace and `fava-events`, `fava-relay` and `fava-accounts` had moved past the

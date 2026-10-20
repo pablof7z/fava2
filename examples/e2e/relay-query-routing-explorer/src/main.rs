@@ -133,7 +133,8 @@ impl Commands for ExplorerApp {
         }
     }
 
-    /// Routes reads through Outbox, whose lists come from the indexer, then Fallback.
+    /// Routes reads through fava-router-outbox, whose lists come from the indexer,
+    /// then fava-router-fallback.
     fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
         let outbox = Outbox::new(
             &fava,
@@ -166,7 +167,7 @@ fn fail(error: &impl std::fmt::Debug) -> CommandError {
     CommandError::from_error(error)
 }
 
-/// A relay read is proof only when Fava recorded that relay's accepted occurrence.
+/// A relay read is proof only when fava2 recorded that relay's accepted occurrence.
 fn observed_on(record: &EventRecord, relay: &RelayUrl) -> bool {
     matches!(record.relays().get(relay), Some(Some(_)))
 }

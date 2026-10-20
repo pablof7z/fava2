@@ -1,4 +1,4 @@
-//! JSON persistence for durable Fava publication intents.
+//! JSON persistence for durable fava-publications intents.
 #![doc = include_str!("../README.md")]
 
 use std::fs;

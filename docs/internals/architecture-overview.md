@@ -2,10 +2,10 @@
 
 **Implementation snapshot, superseded ingestion description (2026-10-20).** The inline producer
 and observation-visibility timing described below reflects current Rust. The target moves
-processing into Events' own worker, removes the broad facts/global mutation-lock path, and applies
+processing into fava-events' own worker, removes the broad facts/global mutation-lock path, and applies
 live changes directly to held observations without deletion-triggered refill. The authoritative
-target is [Events](../specs/events.md), [Event store](../specs/event-store.md) and
-[Observations](../specs/observations.md), with target crate READMEs. This walkthrough is not a
+target is [fava-events](../specs/events.md), [fava-event-store](../specs/event-store.md) and
+[fava-observations](../specs/observations.md), with target crate READMEs. This walkthrough is not a
 promise that returning from `publish` means a view has consumed its record. Physical implementation
 has not changed with the documentation.
 
@@ -45,16 +45,16 @@ parts of this design that master does not build yet.
 | `fava-live` | one current value per producer; views and derived values over it | — |
 | `fava-event-model` | the `Event` and `EventRecord` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
 | `fava-scope` | `Scope`/`Sources`, and the resolved context derived from them | — |
-| `fava-events` | shared event facts: merging by id, provenance, and the supersession/deletion/expiry decisions. Makes each accepted record readable to its required cache. Its only notion of a relay is a URL in a record's relay map | event-model, the cache boundary |
-| `fava-observations` | live filtered views: final selection, relay admission, ordering, limits, and the records each observation holds. Seeds from Events; does not route or retain REQs | event-model, event-store, live |
-| `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | event-model |
-| `fava-accounts` | known accounts, the current account, attached signers, and signing — the one signing door, for publications and relay AUTH events alike | live |
-| `fava-routing` | which relays answer a read or a publish | event-model, live |
-| `fava-subscriptions` | routing and relay demand for an observation's live filters: the REQs it acquires, their progress, and the read's lifetime. Event matching and result membership belong to Observations | live, relay, routing, scope |
-| `fava-publications` | durable publish intent, its destinations, and each destination's answer | accounts, event-model, relay, routing, scope |
-| `fava-relay` | one connection: its wire traffic, its REQs and their progress, its sends, its AUTH, its NIP-11 document, its connected state | event-model, live |
+| `fava-events` | shared event facts: merging by id, provenance, and the supersession/deletion/expiry decisions. Makes each accepted record readable to its required cache. Its only notion of a relay is a URL in a record's relay map | fava-event-model, the cache boundary |
+| `fava-observations` | live filtered views: final selection, relay admission, ordering, limits, and the records each observation holds. Seeds from fava-events; does not route or retain REQs | fava-event-model, fava-event-store, fava-live |
+| `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | fava-event-model |
+| `fava-accounts` | known accounts, the current account, attached signers, and signing — the one signing door, for publications and relay AUTH events alike | fava-live |
+| `fava-routing` | which relays answer a read or a publish | fava-event-model, fava-live |
+| `fava-subscriptions` | routing and relay demand for an observation's live filters: the REQs it acquires, their progress, and the read's lifetime. Event matching and result membership belong to fava-observations | fava-live, fava-relay, fava-routing, fava-scope |
+| `fava-publications` | durable publish intent, its destinations, and each destination's answer | fava-accounts, fava-event-model, fava-relay, fava-routing, fava-scope |
+| `fava-relay` | one connection: its wire traffic, its REQs and their progress, its sends, its AUTH, its NIP-11 document, its connected state | fava-event-model, fava-live |
 | the relay registry | creation and lifetime of the set of relays an app holds | — |
-| `fava` | assembly and its lifecycle: it builds each owner once — Events, Observations, Subscriptions, Publications and the rest — holds the one synchronous record callback, the relay map and the configured defaults, and forwards every call. No domain state | all of the above |
+| `fava` | assembly and its lifecycle: it builds each owner once — fava-events, fava-observations, fava-subscriptions, fava-publications and the rest — holds the one synchronous record callback, the relay map and the configured defaults, and forwards every call. No domain state | all of the above |
 | `fava-router-outbox` | outbox relay selection, built from ordinary scoped subscriptions | `fava` |
 | `fava-router-fallback` | fallback relay selection | `fava-routing` |
 | `fava-follows` | follow-set resolution | `fava` |
@@ -75,39 +75,38 @@ only the routing engine.
 fava-follows, fava-router-outbox  ──►  fava
 fava-router-fallback              ──►  fava-routing
 
-                  fava
-    ┌────┬────┬────┼────┬──────┬────────┬───────────┐
-    ▼    ▼    ▼    ▼    ▼      ▼        ▼           ▼
-accounts events observations routing subscriptions publications relay (+ relay registry)
-    │    │    │    │    │      │        │           │
-    └────┴────┴────┴────┴──────┴────────┴───────────┘
-                      │
-                      ▼
+                            fava
+                              │
+                              ▼
+   fava-accounts · fava-events · fava-observations · fava-routing
+   fava-subscriptions · fava-publications · fava-relay (+ relay registry)
+                              │
+                              ▼
    fava-event-model · fava-live · fava-scope · fava-event-store     (leaves — anything above may
                                                                       know these)
 ```
 
-Dependencies point down. `fava-events`' own dependencies are event-model and the cache boundary
-(`fava-event-store`); `fava-observations` depends on event-model, the cache boundary and live, but
-not on `fava-events` itself. `fava` is the only crate that connects the two: it builds Events with
-Observations' callback as its output, and hands Observations a seed function that closes over
-Events — no owner imports the other. Relay, routing, subscriptions and publications all sit beside
+Dependencies point down. `fava-events`' own dependencies are fava-event-model and the cache boundary
+(`fava-event-store`); `fava-observations` depends on fava-event-model, the cache boundary and fava-live, but
+not on `fava-events` itself. `fava` is the only crate that connects the two: it builds fava-events with
+fava-observations' callback as its output, and hands fava-observations a seed function that closes over
+fava-events — no owner imports the other. fava-relay, fava-routing, fava-subscriptions and fava-publications all sit beside
 this pair rather than beneath it.
 
 ### What `Fava::new` does, in order
 
 1. Build `Observations`, empty.
 2. Build `Events` over the app's required event cache, with its change output wired straight to
-   Observations' change callback.
+   fava-observations' change callback.
 3. Wrap `Events::accept` in one synchronous callback — the single call any producer uses to hand a
-   full event record to Events. The call runs inline, on the producer's own call stack; there is no
+   full event record to fava-events. The call runs inline, on the producer's own call stack; there is no
    channel and no background thread.
 4. Build `Accounts` and `Routing`, both empty: accounts and routers are added afterwards.
 5. Build the relay registry — a map keyed by `(relay URL, required account)` — and a closure that
    creates a `Relay` on first use and hands it that same callback.
-6. Build `Subscriptions` with Routing and that relay-creating closure. Subscriptions never touches
-   Events or a record; it only ever sees filters and routes.
-7. Build `Publications` with Accounts, Routing, the same relay-creating closure, and the same
+6. Build `Subscriptions` with fava-routing and that relay-creating closure. fava-subscriptions never touches
+   fava-events or a record; it only ever sees filters and routes.
+7. Build `Publications` with fava-accounts, fava-routing, the same relay-creating closure, and the same
    callback.
 
 The app then installs its routers on `fava.routing()` and starts operating.
@@ -183,7 +182,7 @@ app: scoped.subscribe(request)
   │
   ├─ fava-observations → Observations::observe(request, seed, admitted relays)
   │      seed asks fava-events for matching records — the required cache plus unfinished
-  │      publications; Observations applies final selection, admission and limits and
+  │      publications; fava-observations applies final selection, admission and limits and
   │      keeps that view live
   │
   └─ fava-subscriptions → Subscriptions::subscribe(the observation's own filters, scope)
@@ -211,7 +210,7 @@ app: scoped.subscribe(request)
          a physical cache write queued (asynchronous, on the cache's own worker)
                 │
                 ▼
-    Events' output calls Observations' change callback, in that same call
+    fava-events' output calls fava-observations' change callback, in that same call
                 │
                 ▼
          every observation matching the record, or already holding an affected id,
@@ -230,7 +229,7 @@ anything else, and nothing downstream checks it again.
 
 A one-shot `query` or `count` and a live `subscribe` both go through `fava-observations`, which
 owns the complete admission model: NIP-01 matching, final relay admission, ordering and limits.
-`fava-events` sits beneath it and owns the facts Observations selects over: merging by id,
+`fava-events` sits beneath it and owns the facts fava-observations selects over: merging by id,
 provenance, and which version is current under replaceable/addressable replacement, NIP-09
 deletion and NIP-40 expiry. A live `subscribe` additionally asks `fava-subscriptions` for the
 read's relay demand, its progress and its lifetime — a parallel concern, not a step this selection
@@ -241,13 +240,13 @@ one-shot (query / count)          live (subscribe)
         │                                │
         └──────────────┬─────────────────┘
                        ▼
-     Observations asks Events for a seed:
+     fava-observations asks fava-events for a seed:
        · the required cache's matching records
        · unfinished publications' matching records
-       (both already carry Events' supersession/deletion/expiry facts)
+       (both already carry fava-events' supersession/deletion/expiry facts)
                        │
                        ▼
-       Observations: NIP-01 match each candidate
+       fava-observations: NIP-01 match each candidate
                        │
                        ▼
        admit by the record's relay-fact map, against the resolved scope
@@ -262,28 +261,28 @@ one-shot (query / count)          live (subscribe)
 
 | Rule | Owner |
 |---|---|
-| merging by id, provenance | Events |
-| replaceable/addressable replacement, NIP-09 deletion, NIP-40 expiry (which version is current) | Events |
-| NIP-01 matching | Observations |
-| relay admission, driven by the resolved scope | Observations |
-| counts | Observations — the same selection, limits removed |
-| a live read's demand, progress and lifetime | Subscriptions |
+| merging by id, provenance | fava-events |
+| replaceable/addressable replacement, NIP-09 deletion, NIP-40 expiry (which version is current) | fava-events |
+| NIP-01 matching | fava-observations |
+| relay admission, driven by the resolved scope | fava-observations |
+| counts | fava-observations — the same selection, limits removed |
+| a live read's demand, progress and lifetime | fava-subscriptions |
 
 An observation whose filter names an id directly keeps that exact version once a newer one
 supersedes it elsewhere — supersession only ever removes a prior version from a filter that is
 tracking the current one. Deletion and expiry are not exempted this way: an explicitly named id
 still leaves such a view once it is deleted or expires.
 
-NIP-40 expiry does not wait for new input. Events runs its own background worker that evicts an
+NIP-40 expiry does not wait for new input. fava-events runs its own background worker that evicts an
 expired record and notifies holders on its own deadline, so an open view can lose a record with no
-new incoming event. Accounts runs a comparable scheduler for signing waits that have not resolved.
+new incoming event. fava-accounts runs a comparable scheduler for signing waits that have not resolved.
 The synchronous callback (§5) has no thread of its own — that is specific to handing one record to
-Events, not a claim that nothing in Fava runs in the background.
+fava-events, not a claim that nothing in fava runs in the background.
 
 ### Where a record came from
 
 An event record is a body plus one map of relay facts, and that map is the whole provenance
-vocabulary. Admission — Observations' decision, against the resolved scope — is an intersection
+vocabulary. Admission — fava-observations' decision, against the resolved scope — is an intersection
 against it.
 
 | Relay fact | Meaning | Ordinary read | Exclusive read naming that relay |
@@ -327,10 +326,10 @@ records.
 
 ### The cache as a required contributor
 
-Events combines exactly two inputs for a seed read: the app's one required event cache, and
+fava-events combines exactly two inputs for a seed read: the app's one required event cache, and
 unfinished publications. There is no absent-cache path and no open-ended set of attached sources —
 a runtime source-registration mechanism existed earlier in the design and was removed as
-unnecessary flexibility; Events knows its two sources by name.
+unnecessary flexibility; fava-events knows its two sources by name.
 
 One cache read contributes candidate records and supporting facts about the records in hand —
 stored deletions, and the newest stored version of a replaceable event. If any part of that read
@@ -422,15 +421,15 @@ From acceptance, three things proceed independently and in whatever order the wo
 ```
 accept                   durable record; the scope's relays stamped as intentions; no network yet
   │
-  ├─ calls the shared synchronous callback  ──►  reaches Events on that same call  ──►  visible to
+  ├─ calls the shared synchronous callback  ──►  reaches fava-events on that same call  ──►  visible to
   │                                              every matching read, unsigned if that is what it is
   │
-  ├─ ask Accounts for a signature, and wait if no signer is available
+  ├─ ask fava-accounts for a signature, and wait if no signer is available
   │        │
   │        ▼
   │   signature arrives  ──►  body replaced in place, same id  ──►  re-emitted, re-visible
   │
-  └─ ask Routing; destinations grow as routers learn more
+  └─ ask fava-routing; destinations grow as routers learn more
            │
            ▼
      a destination is written to once it is committed and the event is signed
@@ -445,11 +444,11 @@ ordinary state, not a failure.
 ### Signing
 
 A signer is asked for a signature over an already-fixed payload and returns a signature string,
-which Accounts attaches to the event as it stands. A locally produced signature is not verified;
+which fava-accounts attaches to the event as it stands. A locally produced signature is not verified;
 verification happens on a relay connection, over events arriving from that relay (§3).
 
 `Accounts::wait_and_sign` exposes the attempt's outcome as `Live<Option<Result<Event, SignError>>>`
-— a live value any caller could watch. Publications is today's one consumer, for its own delivery,
+— a live value any caller could watch. fava-publications is today's one consumer, for its own delivery,
 and it does not keep an `Err`: its signing step discards it and that delivery run ends, leaving the
 publication waiting exactly as if no attempt had happened. There is no retry policy, and, today, no
 signing-failure fact at all. The required outcome is a runtime fact — visible apart from the
@@ -489,24 +488,24 @@ of this app's ever targeted.
 
 ### One callback, two producers
 
-Relay connections and Publications both reach Events only through the one shared callback, by
-calling it with a full record. A connection calls it with a verified inbound event; Publications
+Relay connections and fava-publications both reach fava-events only through the one shared callback, by
+calling it with a full record. A connection calls it with a verified inbound event; fava-publications
 calls it on acceptance and again on every later change — a signature arriving, a destination's
 answer landing. Each call runs `Events::accept` inline, on the producer's own call stack; there is
 no queue and nothing drains it.
 
 That hand-off is synchronous: by the time `publish` returns, or a relay connection's `EVENT`
-handling moves on, Events — and every observation already matching — has seen the record. What
-stays asynchronous is physical persistence: the cache backend's own write queue (§7), which Events
+handling moves on, fava-events — and every observation already matching — has seen the record. What
+stays asynchronous is physical persistence: the cache backend's own write queue (§7), which fava-events
 hands work to without waiting on or calling back into.
 
 ## 6. Reaching relays
 
 Three owners stand between an operation and a socket.
 
-### Routing answers from memory
+### fava-routing answers from memory
 
-Routing runs the app's installed routers, in install order, in one pass, entirely from memory. It
+fava-routing runs the app's installed routers, in install order, in one pass, entirely from memory. It
 waits on neither the network nor the disk. The answer grows: a router adds a destination later as it
 learns more — a relay list arrives, a referenced event turns up — and anything holding that route
 sees the addition without asking again. A read or a send uses an unfinished route the moment it has
@@ -526,15 +525,15 @@ One route, two passes, with a slow lookup in between:
 
 ```
 pass 1 (from memory, when the route opens):
-    Outbox   → B1  (bob's relay list is already cached)
-    Fallback → F   (alice is uncovered so far)
+    fava-router-outbox   → B1  (bob's relay list is already cached)
+    fava-router-fallback → F   (alice is uncovered so far)
     route: {B1, F}                    — usable now; a read places its demands
 
 ... alice's relay list arrives ...
 
 pass 2 (the route wakes):
-    Outbox   → A1 {alice}, B1 {bob}
-    Fallback → nothing left uncovered
+    fava-router-outbox   → A1 {alice}, B1 {bob}
+    fava-router-fallback → nothing left uncovered
     route: {A1, B1, F}                — A1 added; B1 and F stay
 ```
 
@@ -554,7 +553,7 @@ things are the whole key; an event's author plays no part in which connection ca
 
 Those are three connections to one URL, each with its own demand. Demand reaching zero closes that
 connection's transport session, not the `Relay` object itself: today's registry map holds every
-`Relay` it has created for Fava's own lifetime, ready to reconnect on the next demand. The object
+`Relay` it has created for fava's own lifetime, ready to reconnect on the next demand. The object
 with that identity owns everything about that one connection: wire traffic, REQs and their
 progress, sends, its NIP-11 document, its connected state.
 
@@ -614,7 +613,7 @@ policy 1 asked (async) ─ no decision ─► policy 2 asked ─ decides ─► 
    meanwhile: reads and writes on this connection are unaffected
         │
         ▼
-on a decision to authenticate: the connection builds its AUTH event, Accounts signs it for the
+on a decision to authenticate: the connection builds its AUTH event, fava-accounts signs it for the
 account the policy named — on a connection that requires an account, only that account — and the
 connection writes it
         │
@@ -627,7 +626,7 @@ the connection is untouched.
 
 | Question | Owner |
 |---|---|
-| which relays? | Routing |
+| which relays? | fava-routing |
 | one connection's wire traffic and demands | that `Relay` |
 | the set of relays an app holds | the relay registry |
 | whether to authenticate, and as whom | the app's policy, run inside the connection |
@@ -663,9 +662,9 @@ supporting read then failed, the whole contribution is dropped rather than passe
 caller sees no error, and the cache owner counts the failure. A failed write is counted the same
 way, and each later read still succeeds or fails on its own terms.
 
-What a queued cache write does guarantee, within a running process: Events hands the adapter exactly
+What a queued cache write does guarantee, within a running process: fava-events hands the adapter exactly
 the records and retirements it decided to keep, in the order it decided them, and that handoff
-neither blocks Events nor calls back into it. The write happens later, on its own worker, strictly
+neither blocks fava-events nor calls back into it. The write happens later, on its own worker, strictly
 in submission order, and a failed write is recorded locally while the worker continues with later
 submissions. That is a guarantee about ordering and loss inside a live process — not about the
 adapter's write atomicity, and not about surviving a crash. The durable publication store is a
@@ -678,7 +677,7 @@ A full offline-to-delivered walkthrough:
 airplane mode, signer attached but unavailable
   → publish("gm")                     accepted; enters the read level, unsigned
   → app process restarts              (still no network)
-  → Publications reloads its store; re-emits the record; reads see it again, unchanged
+  → fava-publications reloads its store; re-emits the record; reads see it again, unchanged
   → signer becomes available          signature arrives; same id, now signed; re-emitted
   → network returns                   connections come up
   → routing finishes discovering      destinations committed
@@ -701,12 +700,12 @@ and signers, its required event-cache backend (SQLite for durable history, or th
 LRU for none beyond the running process), a publication store, and its routers. Building `Fava`
 again assembles fresh owners exactly as in §1 — restart is the start path.
 
-**Accounts come from the app.** Accounts remembers nothing between runs; an app that wants the same
+**Accounts come from the app.** fava-accounts remembers nothing between runs; an app that wants the same
 accounts back adds each key and attaches each signer again, with the calls it used the first time.
 
-**Publications come from its store.** Publications is built during `Fava::new`, and it loads every
+**Publication state comes from its store.** fava-publications is built during `Fava::new`, and it loads every
 record its adapter kept and calls the shared synchronous callback with each one, in order, right
-there during construction. Each call reaches Events inline, the same as any other record, so a
+there during construction. Each call reaches fava-events inline, the same as any other record, so a
 restored publication is visible through the ordinary read path before `Fava::new` returns. The
 facts those records carry — destinations already committed, answers already received — are real
 facts and are not redone. What resumes is the work still outstanding: a signature not yet obtained
@@ -721,7 +720,7 @@ app supplies: accounts/signers, a required event-cache backend, publication stor
         ▼
 Fava::new                                                                    (§1)
    │  owners and the one synchronous callback are built
-   │  Publications loads every retained record and calls the callback with each one, in order
+   │  fava-publications loads every retained record and calls the callback with each one, in order
    ▼
 reads already see restored publications the ordinary way, before Fava::new returns
    │
@@ -729,7 +728,7 @@ reads already see restored publications the ordinary way, before Fava::new retur
 only the work still outstanding resumes: signing / routing / sending
 ```
 
-Accounts and signers, subscriptions, routes and relay connections do not exist once a process ends,
+fava-accounts and signers, subscriptions, routes and relay connections do not exist once a process ends,
 and are asked for again on the next one. Whether the cache's contents survive a crash is the
 backend's question: the SQLite adapter's do, the bounded in-memory LRU's never do. Durable
 publication intent is the one thing restart is built around.
@@ -744,7 +743,7 @@ publication intent is the one thing restart is built around.
 - **One asynchronous, scope-respecting signing door for app operations.** A signer can take real
   time or be temporarily unavailable, and an app operation should be able to wait for one. Today
   `Scoped::sign` fails immediately when no signer is available. The waiting mechanism itself already
-  exists and is public — `Accounts::wait_and_sign` — with Publications as its one current consumer,
+  exists and is public — `Accounts::wait_and_sign` — with fava-publications as its one current consumer,
   for its own delivery; what is missing is a scope-respecting operation on `Scoped` built on it.
 - **The ordered, asynchronous AUTH policy chain (§6).** Master has no authentication handling at
   all: no challenge handling, no policy, nothing for it in the wire protocol.
@@ -765,5 +764,5 @@ publication intent is the one thing restart is built around.
 - `Fava::relay(url, required_account)` is today's getter for a single `Relay` (§6). Whether that
   call, or a different one, survives once the registry moves to its own crate is unsettled; the
   ownership split itself is settled.
-- The shape of a batch of events arriving together at Events' admission boundary (§3, §5), and how a
+- The shape of a batch of events arriving together at fava-events' admission boundary (§3, §5), and how a
   non-validation error in such a batch is reported.

@@ -1564,7 +1564,7 @@ the user's words. The user selected it.
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
 The user authorized delegated transport work and asked for explanations of the other three
-proposals, rather than authorizing their implementation. [Relays](relays.md) records the whole
+proposals, rather than authorizing their implementation. [fava-relay and fava-relay-pools](relays.md) records the whole
 message and its NOTICE requirement.
 
 > I want fava2 to be possible to be used to also CREATE relays, similar to how khatru and other libraries -- perform some research and jot down notes into a $pad to we can $hash-out
@@ -1763,6 +1763,15 @@ confirms them.
   (2026-08-28, 2026-08-30 20:07, above), asked "is the subagent actually working or is it stuck?"
   (2026-09-15), and had idle agents closed (2026-08-25 19:52, above). Searched in the predecessors
   too: "idle" there means agents left unused.
+
+### Actual crate names
+
+> well fucking fix the naming FUCKING EVERYWHERE YOU FUCKING PIECE OF SHIT -- things should be referred to by their actual fucking name consistently!!!!
+
+2026-10-20, Codex session `01a158ac-9f41-7da3-9148-3f5aa89e5406`; exact UTC message time
+unavailable. Crates use their actual names in prose, headings, links, diagrams and agent work.
+This applies throughout the repository and explanations, extending the earlier README-only
+interpretation. Actual Rust identifiers and verbatim user quotations retain their spelling.
 
 ## Assumptions
 

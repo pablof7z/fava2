@@ -1,7 +1,7 @@
-# Observations
+# fava-observations
 
-`fava-observations` maintains live filtered event views. [Events](events.md) owns event knowledge;
-[Subscriptions](subscriptions.md) owns relay demand; [Event store](event-store.md) owns stored
+`fava-observations` maintains live filtered event views. [fava-events](events.md) owns event knowledge;
+[fava-subscriptions](subscriptions.md) owns relay demand; [fava-event-store](event-store.md) owns stored
 matching reads and their visibility.
 
 ## Requested
@@ -20,8 +20,8 @@ delivery below.
 
 > 1. yes, I mispoke there; changes go to fava-observations …
 
-2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Corrects the proposed Events output destination from
-Subscriptions to Observations.
+2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Corrects the proposed fava-events output destination from
+fava-subscriptions to fava-observations.
 
 > … when seeding, fava-observations asks fava-events for events matching the requested filter, fava-events retrieves from the event cache and the publications. … Yes, fava-observations can own the last matching and final selection. KISS; none of this needs to be 100% perfect: simplicity is preferrable.
 
@@ -37,15 +37,15 @@ interfaces and internal indexes remain agent design decisions.
 
 2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
 unavailable. Asks an agent to explain its scan and reseeding claims; this is not approval of a
-replacement observation mechanism. [Event store](event-store.md) quotes the complete message.
+replacement observation mechanism. [fava-event-store](event-store.md) quotes the complete message.
 
 > … "Events has a separate possible reason to process chunks: several arrivals may affect the same observation" => sounds like that 's a reason for fava-observations to work in chunks
 >
 > … "an observation shows the newest 20 events; one is deleted; it needs to fetch number 21" => No, just leave it at 19. Just because we had 20 and then one of them is deleted shouldn't trigger adding more to reach the arbitrary 20. YAGNI.
 
 2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
-unavailable. An agent suggested Events chunking for shared observation work and fetching the
-next candidate after deletion. The user assigns observation-oriented chunking to Observations
+unavailable. An agent suggested fava-events chunking for shared observation work and fetching the
+next candidate after deletion. The user assigns observation-oriented chunking to fava-observations
 and rejects deletion-triggered refill. This supersedes A2's earlier permission to reseed a
 limited result after deletion; it does not prevent later matching arrivals from joining the view.
 
@@ -60,14 +60,14 @@ direct-update mechanism from the user's deletion-only no-refill ruling.
 - A9. **Target live updates, agent design choice (2026-10-20), not implemented.** Apply
   incoming resolved changes directly to held bodies instead of taking a full seed for each
   change. Initial seeds, one-shot reads and filter changes remain candidate-read paths;
-  candidate-specific decisions replace broad `EventFacts`. Events-resolved author/target/
-  coordinate effects must reach bodies retained after cache eviction. Observations applies
+  candidate-specific decisions replace broad `EventFacts`. fava-events-resolved author/target/
+  coordinate effects must reach bodies retained after cache eviction. fava-observations applies
   those effects without interpreting NIP-09 input again. View-local additive merging and
   coalescing remain here. Explicit expiry removals use the same direct held-update mechanism;
   this is an agent mechanism choice, not an extension of the user's deletion-only ruling or
   a new product guarantee about expiry refill.
 
-- A1. Observations owns filters, held membership, final relay admission, ordering, limits and
+- A1. fava-observations owns filters, held membership, final relay admission, ordering, limits and
   notification. Queries and counts use that same final selector; count ignores filter limits.
 - A2. Incoming records are matched against registered predicates with the existing model matcher;
   no new filter-index framework is introduced. Supersession, deletion and expiry also find actual
@@ -78,18 +78,18 @@ direct-update mechanism from the user's deletion-only no-refill ruling.
   from deletion or expiry, guarantee an archive, or change the cache adapter's retention policy.
 - A4. Live records remain snapshots with change wakes; several updates can coalesce. Every kind,
   including ephemeral events, uses this surface. No arrival queue or separate occurrence API is
-  introduced. Coalescing work for the same observation belongs here and does not justify Events
+  introduced. Coalescing work for the same observation belongs here and does not justify fava-events
   batching; no new chunking mechanism is selected by that owner ruling.
-- A5. An observation asks Events for seeds, with its filters passed to the cache and unfinished
-  Publications. It applies final selection to combined records and candidate-specific resolved
+- A5. An observation asks fava-events for seeds, with its filters passed to the cache and unfinished
+  fava-publications. It applies final selection to combined records and candidate-specific resolved
   metadata; the broad-facts envelope is superseded by A9.
   Registration and seeding add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
-  Subscriptions-owned network demand handle when enabled; passive observations create no route
+  fava-subscriptions-owned network demand handle when enabled; passive observations create no route
   or REQ. EOSE is relay
   progress, never a signal that matching or app consumption has finished.
-- A7. The facade assembles callbacks between owners. Events has no dependency on the concrete
-  Observations or Publications crates. The facade composes an observation with Subscriptions'
+- A7. The facade assembles callbacks between owners. fava-events has no dependency on the concrete
+  fava-observations or fava-publications crates. The facade composes an observation with fava-subscriptions'
   network demand; neither lower owner imports the other.
 - A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18).** Every public item this crate
   exports — `Request` and its two variants, `Request::live`, `Seed`, `Observations` and its `new`,
@@ -106,7 +106,7 @@ direct-update mechanism from the user's deletion-only no-refill ruling.
   `removal_refills_limit_and_unrelated_input_does_not_reseed`, rewritten because both call sites
   thread a private `Source` test helper a doctest cannot import. Every item with no example of its
   own points to whichever of these four already exercises it — a given mock setup is built once,
-  at its real entry point, not once per getter (see [Subscriptions](subscriptions.md) A34). Every
+  at its real entry point, not once per getter (see [fava-subscriptions](subscriptions.md) A34). Every
   example uses only this
   crate's own public API (`fava_observations::{Observations, Observation, Request, Seed}`) plus
   the test doubles its own signatures take; none adapts anything from `fava`'s assembly
@@ -121,20 +121,20 @@ direct-update mechanism from the user's deletion-only no-refill ruling.
 ## Design
 
 This is the target; current Rust still reseeds affected views and consumes `EventFacts`.
-The app opens an observation through its scoped operation handle. Observations records its
-filters, asks Events for matching seeds, performs final selection, and keeps that view live.
-The required cache and unfinished Publications each match their own records. Events combines
+The app opens an observation through its scoped operation handle. fava-observations records its
+filters, asks fava-events for matching seeds, performs final selection, and keeps that view live.
+The required cache and unfinished fava-publications each match their own records. fava-events combines
 event knowledge; it does not maintain another large filter matcher.
 
-Events sends ordinary record changes and resolved supersession, deletion and expiry effects.
-Observations finds views matching the incoming body and views already holding affected IDs,
+fava-events sends ordinary record changes and resolved supersession, deletion and expiry effects.
+fava-observations finds views matching the incoming body and views already holding affected IDs,
 then updates that set once. A view which follows current versions removes an older body even
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
 when superseded. Same-ID signing and relay facts update the held record rather than adding a
 second event. Limits apply after candidates are combined.
 
-Live changes apply directly to held records without a full seed read per arrival. Observations
-may coalesce its own work. It matches Events-resolved deletion effects against held bodies even
+Live changes apply directly to held records without a full seed read per arrival. fava-observations
+may coalesce its own work. It matches fava-events-resolved deletion effects against held bodies even
 after cache eviction; it does not load and reinterpret every deletion event. Explicit expiry
 removals follow that same held-update mechanism (A9).
 
@@ -143,7 +143,7 @@ Deleting a held result does not trigger a cache read to fill the vacated place. 
 replacement. Later matching arrivals still update the view normally. Initial seeding and live
 filter changes retain their own seed path. This deletion ruling adds no policy for expiry.
 
-When relay work is enabled, the facade asks Subscriptions to retain the view's live filters and
+When relay work is enabled, the facade asks fava-subscriptions to retain the view's live filters and
 resolved scope as network demand. Cached matches do not suppress that explicitly requested work. Changing live
 filters updates both selection and network demand. The selected records and demand progress
 remain independently observable; a sample creates no cross-owner transaction.

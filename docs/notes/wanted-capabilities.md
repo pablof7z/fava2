@@ -385,7 +385,7 @@ newer list remain separate from the chosen-record edit demonstrated by `replacea
 
 **Applies to fava2:** adapt. The composition and the perspective idea hold; the shape is open (his words: "not sure").
 
-**Current availability (2026-10-18):** no dedicated feed crate. Observations supplies filtered live
+**Current availability (2026-10-18):** no dedicated feed crate. fava-observations supplies filtered live
 records; the query/routing explorer demonstrates live author and follow inputs. The obsolete
 group-dependent `reactive-feed` executable is removed; the desired composed feed remains unimplemented.
 
@@ -839,7 +839,7 @@ not deliver them.
 
 2026-07-11 07:27, Claude Code session `fc712473-8d8b-4d5f-86cd-61b78dbc8b41`.
 
-**Wants:** relay roles the app supplies, never hardcoded: `indexerRelay` (kinds 0, 3, 1xxxx only, read and write), `appRelay` (always read and written when the app is explicit), `fallbackRelay` (only when nothing else covers an author; a configured app relay suppresses it), plus the user's NIP-65. Outbox covers each author with about two of the relays their 10002 names, never all of them; a read for a pubkey with no known relay list fetches its 10002 by itself. One connection per relay, reused across roles. A publish also goes to the read relays of `p`-tagged users (not for kind 3 and 1xxxx, and not for an event with more than ten `p` tags) and to the relay where a tagged event was found; a crate such as NIP-17 or NIP-29 may override the route. Localhost and private-range relay hints need handling.
+**Wants:** relay roles the app supplies, never hardcoded: `indexerRelay` (kinds 0, 3, 1xxxx only, read and write), `appRelay` (always read and written when the app is explicit), `fallbackRelay` (only when nothing else covers an author; a configured app relay suppresses it), plus the user's NIP-65. fava-router-outbox covers each author with about two of the relays their 10002 names, never all of them; a read for a pubkey with no known relay list fetches its 10002 by itself. One connection per relay, reused across roles. A publish also goes to the read relays of `p`-tagged users (not for kind 3 and 1xxxx, and not for an event with more than ten `p` tags) and to the relay where a tagged event was found; a crate such as NIP-17 or NIP-29 may override the route. Localhost and private-range relay hints need handling.
 
 **Applies to fava2:** yes.
 
@@ -1184,8 +1184,8 @@ in `docs/specs/authentication.md`. Current account and publishing examples do no
 
 **Applies to fava2:** yes. It is the base of the product.
 
-**Current availability (2026-10-18):** `fava-live` provides changing values; Observations owns final
-event selection, and Subscriptions owns relay demand. The query/routing explorer demonstrates live
+**Current availability (2026-10-18):** `fava-live` provides changing values; fava-observations owns final
+event selection, and fava-subscriptions owns relay demand. The query/routing explorer demonstrates live
 author and follow inputs. The removed group-dependent feed is not proof of the desired full chain.
 
 ## Platform bindings
@@ -1483,7 +1483,7 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 | Signing | yes; NIP-46 and encryption parked | `fava-signer-local` | parked on 2026-09-24 |
 | Accounts | yes | `fava-accounts` | create-account that publishes kind 0 and 10002: not met |
 | Offline-first and sync | yes; negentropy parked | `fava-publications`, JSON file store; negentropy: none | negentropy never automatic |
-| Storage and cache | yes | `fava-event-store`, SQLite backend, `fava-events` | verify once at ingest |
+| Storage and cache | yes | `fava-event-store`, `fava-event-store-sqlite`, `fava-events` | verify once at ingest |
 | Publishing | yes | `fava-publications`, `fava-scope`, `fava::publish` | rebase onto a newer replaceable event: not met |
 | Reactive queries | yes | `fava-live`, `fava-subscriptions` | base of the product |
 | Platform bindings | no | none | Rust only; logic-in-Rust rule holds |

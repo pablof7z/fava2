@@ -1,6 +1,6 @@
 # fava-event-store-sqlite
 
-SQLite storage for event bodies, event–relay associations and Events-resolved metadata.
+SQLite storage for event bodies, event–relay associations and fava-events-resolved metadata.
 Construct `SqliteStoreBackend::open(path)` and wrap it in `fava_event_store::EventStore`.
 
 This README describes the target. The current Rust adapter serializes complete records and
@@ -18,13 +18,13 @@ the old event or rewrite its full relay collection. Preserve signed bodies over 
 allow same-ID signing upgrades, and never replace an observed relay time with an intention.
 
 Maintain targeted access to the coordinate rank, author-scoped deletion targets and coordinate
-deletion cutoffs supplied by Events. The adapter stores the chosen rank and resolved deletion
+deletion cutoffs supplied by fava-events. The adapter stores the chosen rank and resolved deletion
 instructions; it does not choose a Nostr winner or interpret an incoming deletion event. Indexed
 metadata and adapter-local acceleration avoid full deletion scans. An accelerator miss can fall
-back on storage without blocking Relay or Publications on the Events decision.
+back on storage without blocking fava-relay or fava-publications on the fava-events decision.
 
-SQLite owns its transactions, prepared writes and grouping of queued physical work. These choices
-do not impose chunks, timers or batch configuration on Events. Logical pending visibility belongs
+fava-event-store-sqlite owns its transactions, prepared writes and grouping of queued physical work. These choices
+do not impose chunks, timers or batch configuration on fava-events. Logical pending visibility belongs
 to the surrounding cache and does not wait for a SQLite commit.
 
 Eviction/removal of a body does not by itself erase retained coordinate/deletion metadata.

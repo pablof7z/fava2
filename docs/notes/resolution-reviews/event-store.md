@@ -7,7 +7,7 @@ calls in `crates/fava-events/src/lib.rs`). Line numbers are master's (`git show 
 Corpus searches ran over `fava2-person.jsonl` and `predecessors-person.jsonl` with the concept and
 the user's own words (terms listed per item).
 
-### event-store A5 (a held copy is verified again)
+### fava-event-store A5 (a held copy is verified again)
 
 Today: `Events::accept` asks `store.has_event_id`; on `Ok(true)` it still calls `verify(event)`
 (id hash plus Schnorr) before `save` records the relay (`crates/fava-events/src/lib.rs:553-566`).
@@ -44,9 +44,9 @@ input type; nothing else in the store needs it (only `fava-events` calls `save`)
 trait, `fava-event-store-sqlite` `save_event` (`:394-409` already handles the held-id branch),
 `fava-events` `accept`, conformance cases. Risk: low; a copy whose signature differs is simply not
 credited to that relay. Do after A4 (same function). Plain change, no OpenSpec needed. Shared with
-the events reviewer (Events A3).
+the fava-events reviewer (fava-events A3).
 
-### event-store A4 (`save` returns one `Retention` per event)
+### fava-event-store A4 (`save` returns one `Retention` per event)
 
 Today: `save` returns `Vec<Retention>` (`Held`/`Dropped`) per input
 (`crates/fava-event-store/src/lib.rs:48-52`; built at
@@ -78,7 +78,7 @@ Verdict: SETTLED.
 
 Work: delete, M. `save` returns `Result<(), EventStoreError>`. Delete `Retention`
 (`fava-event-model/src/lib.rs:67-72`), `RetentionCountMismatch`, the per-event bookkeeping in the
-SQLite `save` (`:641-662`), and the conformance case `batch_replacement_reports_final_ordered_retention`.
+fava-event-store-sqlite `save` (`:641-662`), and the conformance case `batch_replacement_reports_final_ordered_retention`.
 `fava-events` streams what it decided at arrival, as his model has it: the replaceable LRU and
 deletion targets it already computes (`crates/fava-events/src/lib.rs:571-638`). Two things change
 visibly, both accepted by him: a re-sent note whose deletion is already stored can be streamed
@@ -88,7 +88,7 @@ arrival (the store still refuses to keep it). Test stores that forward `save` in
 `fava-publications/src/lib.rs:2764`, `fava-relay/src/tests.rs:146` follow the signature. Plain
 change. Do before A5.
 
-### event-store A21 (NIP-50 search still in the store's tests and benchmark)
+### fava-event-store A21 (NIP-50 search still in the store's tests and benchmark)
 
 Today: `fava-events` clears `search` before every store call (`crates/fava-events/src/lib.rs:292,
 712, 780, 796`). The store itself matches with nostr's `Filter::match_event`
@@ -110,7 +110,7 @@ Work: delete, S. Remove the two `search` cases from the conformance suite and re
 `filters_time_limits_distinct_and_ties`; remove the "search limit 20" shape and its `first_word`
 input from the benchmark. No store code changes: no caller hands the store a `search`. Plain change.
 
-### event-store A24 (a scope with the cache off still writes to the cache)
+### fava-event-store A24 (a scope with the cache off still writes to the cache)
 
 Today: every event a relay sends goes `fava-relay` → `Events::accept` → `store.save`
 (`crates/fava-relay/src/relay.rs:792`; `crates/fava-events/src/lib.rs:649`), whatever the scope of
@@ -175,7 +175,7 @@ saved. If he agrees, the work is spec only (drop the "not met" line in event-sto
 he keeps "don't write", the work is L in `fava-events`/`fava-subscriptions` (per-event
 cache-interest tracking) and the verify-once rule needs its own id set.
 
-### event-store A3 (the store takes a set of sources, not the scope)
+### fava-event-store A3 (the store takes a set of sources, not the scope)
 
 Today: `query`/`count` take `(filters, Option<&BTreeSet<Source>>)`
 (`crates/fava-event-store/src/lib.rs:58-69`); `fava` turns the scope's exclusive relays into that
@@ -218,7 +218,7 @@ fn query(&self, filters: &[Filter], scope: &ResolvedScope) -> Result<Vec<EventRe
 Recommendation: keep the source set. The app still speaks one scope; the store only sees the part
 it acts on. Work either way: spec S (record the choice); code M only if he wants the scope.
 
-### event-store A15 (events stored as JSON, parsed on every read)
+### fava-event-store A15 (events stored as JSON, parsed on every read)
 
 Today: `events.json TEXT` (`crates/fava-event-store-sqlite/src/lib.rs:32-33`), written with
 `serde_json::to_string` (`:529`), read and parsed per candidate (`:1182-1198`); ids and authors are
@@ -237,7 +237,7 @@ His words:
 > json parsing, signature verification, id verification, all that stuff is costly -- I want to understand when and how we are gating these expensive operations.
 
 2026-09-15 09:30, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. The agent reported that
-SQLite stores JSON and reparses it, and proposed items including "stored events avoid JSON
+fava-event-store-sqlite stores JSON and reparses it, and proposed items including "stored events avoid JSON
 reconstruction: benchmark JSON versus binary records; choose the durable representation" and
 "queries materialize only delivered results". He answered:
 
@@ -254,9 +254,9 @@ signature, created_at, kind, then tags and content, kept exactly as they arrived
 survive) and decode that on read; measure against JSON on the 1M-event benchmark first, as he
 asked in NMP ("measure things"). No compatibility: an old dev file is deleted, not read. The
 `Json` error variant goes. Do after the materialization work below, so the benchmark isolates the
-format. Plain change; the representation is private to the SQLite crate.
+format. Plain change; the representation is private to fava-event-store-sqlite.
 
-### event-store pad 17 (query materialization: per-candidate `SELECT json`, `count` builds full records)
+### fava-event-store pad 17 (query materialization: per-candidate `SELECT json`, `count` builds full records)
 
 Today: for each index candidate the store runs a second `SELECT json` by rowid (with a `kind IN`
 re-check) (`crates/fava-event-store-sqlite/src/lib.rs:1182-1196`), parses JSON (`:1198`), runs
@@ -286,7 +286,7 @@ filter, and otherwise check candidates without building `EventRecord`s. Conforma
 `count_equals_query_without_limit` and `indexed_queries_equal_match_event_scan` already guard it;
 the benchmark measures it. Plain change. Before A15.
 
-### event-store count path (`Fava::count` never reaches the store's `count`)
+### fava-event-store count path (`Fava::count` never reaches the store's `count`)
 
 Today: `Fava::count` → `Subscriptions::count`, which opens a subscription, materializes every
 record and returns `.len()` (`crates/fava-subscriptions/src/lib.rs:1138-1145`). `EventStore::count`
@@ -306,11 +306,11 @@ Verdict: RULE-DECIDED.
 
 Work: code, M. `Subscriptions::count` asks the store's `count` (through `fava-events`) and adds the
 queued, not-yet-stored publications that match; it stops materializing. Depends on pad 17 (a real
-count) and on the events reviewer's decision about `Events::query`/`count` (his "remove",
+count) and on the fava-events reviewer's decision about `Events::query`/`count` (his "remove",
 2026-09-14 16:24): if `Events::count` goes, this becomes its one production caller or the store's
 `count` has none. Plain change.
 
-### event-store A18 (`SqliteEventStore::open` and its schema check)
+### fava-event-store A18 (`SqliteEventStore::open` and its schema check)
 
 Today: two constructors. `create` makes or opens any file with `CREATE TABLE IF NOT EXISTS`
 (`crates/fava-event-store-sqlite/src/lib.rs:188-195`, `:31-54`). `open` refuses a file that is not
@@ -341,10 +341,10 @@ Work: delete, S. Remove `open`, `REQUIRED_OBJECTS`, the four refusal tests and t
 `InvalidDatabase` uses tied to them; the conformance fixture reopens with the one constructor.
 Name: the one constructor keeps the name `create` unless the name review prefers `open` (rusqlite's
 `Connection::open` also creates a missing file); no new name is introduced. README of the crate
-updated. Leaves the redb publication-store tests to the verification/publications reviewers. Plain
+updated. Leaves the redb publication-store tests to the verification/fava-publications reviewers. Plain
 change.
 
-### event-store construction (stores passed when Fava is built; crates grouped in folders)
+### fava-event-store construction (stores passed when fava is built; crates grouped in folders)
 
 Today: the app builds the store, wraps it (`Events::new(store)`), builds `Accounts` and
 `Publications`, then calls `Fava::new(accounts, events, publications)`
@@ -371,14 +371,14 @@ keeping master's `Fava` shape covers cloning, not construction. Searched
 
 Verdict: SETTLED (shape; the syntax was marked illustrative).
 
-Work: code, L, owned by the Fava reviewer. For this area: the app hands Fava a store
+Work: code, L, owned by the fava reviewer. For this area: the app hands fava a store
 (`.stores(..)` or the idiomatic equivalent) and never calls `Events::new`; `fava-event-store` and
 `fava-event-store-sqlite` move under `crates/stores/` (Cargo members, Bazel labels, every
 `BUILD.bazel` dep). Do last; it touches every example.
 
 ## Simplify / cohesion
 
-- Two hand-written LRUs with linear upkeep on the hot path: `RecentIds` in the SQLite store
+- Two hand-written LRUs with linear upkeep on the hot path: `RecentIds` in fava-event-store-sqlite
   (`crates/fava-event-store-sqlite/src/lib.rs:136-179`; `touch` does `VecDeque::retain` over up to
   4,096 ids, `remove_bytes` scans every key) and `LruMap` in `fava-events` (`:425-460`, same
   `retain`). `has_event_id` also takes the writer connection's mutex before looking at the LRU
@@ -390,11 +390,11 @@ Work: code, L, owned by the Fava reviewer. For this area: the app hands Fava a s
   goes with A4 (no protection machinery).
 - One rule, six doors: `search` is cleared in `fava-events` four times (`:292, 712, 780, 796`), in
   `fava-subscriptions` (`src/lib.rs:1180`) and in `fava-relay` (`src/wire.rs:84`). Clear it once
-  where filters enter; owners: events and subscriptions reviewers.
+  where filters enter; owners: events and fava-subscriptions reviewers.
 - `RepostTarget::try_from` re-verifies an event's id and signature
   (`crates/fava-publications/src/lib.rs:213-221`), typically one read out of the cache; he said
   "sig verification MUST ONLY HAPPNE ONCE! ONLY AT EVENT INGEST" (2026-08-17 15:15, Claude Code
-  session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`). Owner: publications reviewer.
+  session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`). Owner: fava-publications reviewer.
 - `MAX_RANGES = 4_096` (`crates/fava-event-store-sqlite/src/lib.rs:22`, used `:1006-1079`) is an
   invented planner threshold (a fall-through, not a refusal). His 2026-08-26 13:30 "if we can get
   rid of them that would be a lot better" (Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`)
@@ -417,5 +417,5 @@ Order: (1) A21 test/benchmark cleanup, S. (2) A18 delete `open`, S, with the sta
 fixes. (3) A4 `save` returns nothing, M. (4) A5 copies unverified, M (same function as 3; the
 signature comparison is cheapest after 6). (5) Pad 17 materialization and real `count`, M, with the
 LRU/writer-lock fix. (6) A15 binary form, measured against JSON, M. (7) Count path through the
-store, M (after 5 and the events decision on `Events::count`). (8) Construction and `crates/stores/`,
-L, with the Fava owner. A24 and A3 wait on him; neither blocks 1-7.
+store, M (after 5 and the fava-events decision on `Events::count`). (8) Construction and `crates/stores/`,
+L, with the fava owner. A24 and A3 wait on him; neither blocks 1-7.

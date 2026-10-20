@@ -3,7 +3,7 @@
 A synthetic fixture for the communication baseline proposed for fava2:
 
 ```
-writers  ->  one bounded Tokio broadcast  ->  one Events input worker  ->  many readers
+writers  ->  one bounded Tokio broadcast  ->  one fava-events input worker  ->  many readers
 (relay EVENT/OK,    (4,096 ordinary changes)   (indexed matcher, scope       (shared selected
  local input,                                   check, per-read selected      current/pending,
  publication facts)         |                   current + pending)            collapsing wakes)
@@ -15,7 +15,7 @@ writers  ->  one bounded Tokio broadcast  ->  one Events input worker  ->  many 
 
 It takes measurements on four questions:
 
-1. Does the Events worker miss ordinary input at a given offered rate?
+1. Does the fava-events worker miss ordinary input at a given offered rate?
 2. How long after a writer enqueues a change does a reader hold it?
 3. What do the matcher and the per-read selected state cost in processor
    time and memory as reads and fan-out grow?
@@ -106,7 +106,7 @@ reference and the fact that changed, never serialized bytes per receiver:
   one of eight relays),
 - 20% a relay-known addition for an event already delivered (a duplicate
   EVENT or a successful OK),
-- 5% intended destinations for an event Publications holds,
+- 5% intended destinations for an event fava-publications holds,
 - 1% a local withdrawal of one source's contribution.
 
 Half the reads are restricted to two of the eight relays. A restricted
@@ -179,7 +179,7 @@ Times are microseconds, in a log histogram accurate to 6% below the true
 value. Counts that look similar are deliberately separate units.
 
 - `offered_total`, `worker.processed`, `worker.lost_messages` — ordinary
-  messages offered, read by the Events worker, and overwritten before it
+  messages offered, read by the fava-events worker, and overwritten before it
   read them. These three balance. Loss on this receiver is the baseline
   failing its own requirement.
 - `worker.backlog_after_recv` — unread ring depth seen after each

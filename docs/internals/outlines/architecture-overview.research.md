@@ -102,7 +102,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
 - [target] `fava.md:393-400` (A16, 2026-10-14): cache is `Option`; `cache: false` never suppresses
   automatic writes (`events.md:699-700`, A31); it removes only that caller's cache snapshot
   (`events.md:717-722`, A33).
-- [target] `subscriptions.md:1039-1058` + `relays.md:883-888`: Subscriptions owns demand, progress,
+- [target] `subscriptions.md:1039-1058` + `relays.md:883-888`: fava-subscriptions owns demand, progress,
   lifetime, not matching; EOSE is one REQ's progress, never global completion or publication proof.
 
 ## 4. State observation
@@ -123,14 +123,14 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
 - [target behavior, name unproven] the reactive-input capability is firm (`subscriptions.md:1005-
   1021`); the `LiveFilter` type name in that spec sample is implementation text, not a proven final
   spelling.
-- [current] ephemeral records use ordinary selection and snapshots: Events spec A36;
+- [current] ephemeral records use ordinary selection and snapshots: fava-events spec A36;
   `EventStore::write` excludes ephemeral writes before enqueueing (Event store spec A35).
 
 ## 5. Publishing
 
 - [target] `publications.md:927` (2026-09-15 11:43): "the pre-signature value MUST be called
   Event… stop inventing bullshit that's not needed"; signed delivery arrives "in the exact same
-  fucking way that a replaceable event arrives." `publications.md:923`: Publications sends the new
+  fucking way that a replaceable event arrives." `publications.md:923`: fava-publications sends the new
   publication to the event owner "even before its fucking signature arrives."
   `EXPLICIT_REQUIREMENTS.md:793, 866-869` carry the same ruling. The agent-attribution note at
   `publications.md:929-931` ("Events stores only the verified signed copy; the unsigned event
@@ -156,18 +156,18 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   the event is signed and that destination is committed. A10 phrases readiness as "accepted" — the
   guide instead says plainly that a relay is written to once the event is signed
   (`crates/fava-publications/src/lib.rs:383-470`).
-- [target] `publications.md:1279-1286` (A8, A8a, 2026-10-14): Publications emits on the
+- [target] `publications.md:1279-1286` (A8, A8a, 2026-10-14): fava-publications emits on the
   assembly-provided sender on admission, on each change, and again on reopening; "neither calls
   Events nor becomes an Events source."
 - [current, corrects a prior outline revision] one sink, two producers: `crates/fava/src/lib.rs:
   58-64` builds one `EventRecordCallback`; `:106-123` drains it into `Events::accept`; `:272` hands the same
-  sink to `Relay::new`; `:101-106` hands it to Publications. `relays.md:953-956` (A12) and
+  sink to `Relay::new`; `:101-106` hands it to fava-publications. `relays.md:953-956` (A12) and
   `events.md:804-806` (A18) describe `Events::accept(events, Source::Relay(url))`, which no longer
   exists; `relays.md:883-888` (A37, 2026-10-14) replaces it.
 - [current] `crates/fava-relay/src/relay.rs:865`: admits an inbound event only when
   `event.verify()` succeeds, then emits — the one check, at the one edge.
 - [current] `crates/fava-publications/src/lib.rs:218-255` (accept), `:323-342` (re-save/re-emit on
-  change), `:536-565` (`signed_event`: ask Accounts, wait with no timeout), `:383-470` (`deliver`:
+  change), `:536-565` (`signed_event`: ask fava-accounts, wait with no timeout), `:383-470` (`deliver`:
   routing and signing concurrent).
 - [target] waiting is not failing, failing is still failing: no signer, or signer unavailable, means
   the publication waits with no timeout (`crates/fava-publications/src/lib.rs:536-565`;
@@ -257,7 +257,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
 - [target] `publications.md:1279-1286` (A8a): reopening retained publications emits each stored
   record on the same sender before delivery resumes.
 - [current] `crates/fava-publications/src/lib.rs:196-214` (load/emit/resume), `:536-565`
-  (resumption re-asks Accounts).
+  (resumption re-asks fava-accounts).
 
 ## Handoff notes
 

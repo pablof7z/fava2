@@ -6,7 +6,7 @@ messages he answered (archives 58 and 1456, 1828), and the pad `fava2/loose-ends
 `questions-from-specs.md`). No active OpenSpec change on master touches scope
 (`git ls-tree master openspec/changes/` lists only `archive`).
 
-### scope Nested scope reach (A13; pad scope A13, subscriptions A25, protocols A3)
+### fava-scope Nested scope reach (A13; pad fava-scope A13, fava-subscriptions A25, protocols A3)
 
 Today: a scope covers only the operation its handle performs. The helpers that build a request's
 live inputs take `&Fava` and run under the shared defaults: `fava_follows::follow_lists` and
@@ -48,10 +48,10 @@ so one handle serves both. `state_of` needs `relays()` from the handle or keeps 
 NIP-11 read only (implementation choice). Files: `crates/fava-follows/src/lib.rs`,
 `crates/fava-simple-groups/src/lib.rs`, `crates/fava/src/lib.rs` (if the handle must expose
 `relays()`), the three example apps, READMEs. Size M. Risk: low-medium (signature change across
-protocol crates and examples; no runtime logic changes). Depends on nothing; the scope spec's A13
+protocol crates and examples; no runtime logic changes). Depends on nothing; the fava-scope spec's A13
 and Design "Reads" paragraph change with it. Plain change is enough (no OpenSpec).
 
-### scope Exclusive scopes show the app's own events ("3 y"; A6 first half)
+### fava-scope Exclusive scopes show the app's own events ("3 y"; A6 first half)
 
 Today: `exclusive_relays` becomes `SubscribeOptions::sources` as `Source::Relay` URLs only
 (`crates/fava/src/lib.rs:366`, `372-374`). A record is admitted only if one of its sources is in
@@ -92,7 +92,7 @@ is one line and keeps the check in one place. Update the tests that assert the o
 4026-4110, 4820-4840). Size S. Risk low. Independent. Spec A6 and the Reads paragraph change.
 Plain change.
 
-### scope exclusive_relays and publish destinations (A6 "or to publish to", 2026-09-17 definition)
+### fava-scope exclusive_relays and publish destinations (A6 "or to publish to", 2026-09-17 definition)
 
 Today: `FavaHandle::publish` passes `on_relays`, `routing`, `relay_work`, `account` and never
 `exclusive_relays` (`crates/fava/src/lib.rs:328-338`); `PublishOptions` has no such field
@@ -127,7 +127,7 @@ existing `PublishError::NoDeliveryPath` (`crates/fava-publications/src/lib.rs:13
 matches his 2026-09-18 "no local-only publication". Size S. Risk low. Independent. Spec A6 and the
 Publishing paragraph change. Plain change.
 
-### scope cache: false does not write to the cache ("10 no", "6 no"; A7; pad Unsourced, event-store A24)
+### fava-scope cache: false does not write to the cache ("10 no", "6 no"; A7; pad Unsourced, fava-event-store A24)
 
 Today: `fava-events` `accept` takes no scope; every non-ephemeral verified event goes to
 `store.save` (`crates/fava-events/src/lib.rs:649`), and only records the store reports `Held` are
@@ -193,13 +193,13 @@ Recommendation: save it; `cache: false` means "don't show stored history" only, 
 per-request bookkeeping of which scopes asked, and leaves later readers with stale versions (the
 "6 no" consequence the agent spelled out). If he keeps "no", the work is L (fava-relay REQ
 provenance, fava-events delivery without save, rules outside the store) and belongs to the
-event-store/events areas.
+event-store/fava-events areas.
 
-Work (if recommendation accepted): spec only (scope A7, the Requested-not-met entry, event-store
+Work (if recommendation accepted): spec only (fava-scope A7, the Requested-not-met entry, event-store
 A24, the pad lines). If rejected: code L, OpenSpec-sized, crosses fava-relay, fava-events,
 fava-event-store.
 
-### scope A8 cache-off reads and queued publications
+### fava-scope A8 cache-off reads and queued publications
 
 Today: retained publications are read for every subscription, regardless of `include_history`
 (`crates/fava-subscriptions/src/lib.rs:1204-1205`, `self.publications.current()` read before and
@@ -215,9 +215,9 @@ His words:
 Verdict: SETTLED; master already does it.
 
 Work: spec. Delete the `Open:` in A8 and cite the 09-19 words; drop the pad `questions-from-specs`
-line "scope A8". Size S. No code.
+line "fava-scope A8". Size S. No code.
 
-### scope A17 read with relays on but nothing to ask
+### fava-scope A17 read with relays on but nothing to ask
 
 Today: `subscribe` with `relays` true, empty `on_relays` and routing off opens no REQ and still
 observes; `SubscribeError` has only `Store` (`crates/fava-subscriptions/src/lib.rs:396-398`).
@@ -252,7 +252,7 @@ and the publish rule; `watch`, `query`, `count` unaffected. Work if yes: code S
 (`crates/fava-subscriptions/src/lib.rs` or `FavaHandle::subscribe`), check that
 `fava_simple_groups::events_in` with an empty group set is not relied on to succeed.
 
-### scope Scope::account is a key, not a signer or session (pad accounts A14)
+### fava-scope Scope::account is a key, not a signer or session (pad fava-accounts A14)
 
 Today: `Scope::account: Update<Option<PublicKey>>` (`crates/fava-scope/src/lib.rs:65-67`).
 
@@ -265,9 +265,9 @@ His words:
 
 Verdict: SETTLED; master matches.
 
-Work: none in code; drop the pad line "accounts A14" as a question. S.
+Work: none in code; drop the pad line "fava-accounts A14" as a question. S.
 
-### scope Pad "Unsourced: cache:false neither reads nor writes the cache has no words"
+### fava-scope Pad "Unsourced: cache:false neither reads nor writes the cache has no words"
 
 Today: `docs/specs/scope.md` (master) already sources it to the 2026-09-11 15:42 "10 no" and 18:11
 "6 no" (section "Unsourced": "None").
@@ -306,7 +306,7 @@ Work: pad edit only.
   `fava-events` internal queries at 683, 836, 871 pass `None`; no non-test caller of
   `Events::query`/`count` in `fava`, routers, relay, publications, follows, simple-groups). Only
   tests (`crates/fava-events/tests/watch.rs:206`, store conformance) set it. Rules: one door per
-  thing; no API kept for tests. Hand off to the event-store/events reviewers (stay in change scope).
+  thing; no API kept for tests. Hand off to the event-store/fava-events reviewers (stay in change scope).
 - `Subscriptions::subscribe` and `Subscriptions::watch` (default options,
   `crates/fava-subscriptions/src/lib.rs:1113-1115`, `1147-1149`) have only test callers; `Fava` uses
   `subscribe_with`/`watch_with` (`crates/fava/src/lib.rs:352`, `357`). Rule: no API kept for tests.
@@ -320,7 +320,7 @@ destinations; A8 queued publications under cache off; Scope::account is a key), 
 hand-offs), OPEN 2 (cache-off writes; A17 empty-path subscribe), NOT-A-THING 1 (pad Unsourced line).
 
 Order, smallest first, no dependencies between the first five:
-1. Spec/pad: A8 and `Scope::account` closed; pad Unsourced and accounts A14 lines removed.
+1. Spec/pad: A8 and `Scope::account` closed; pad Unsourced and fava-accounts A14 lines removed.
 2. Delete `Scope::resolve`, `Scope::new`, the fava-live `Live<Scope>` tests and dev-dependency;
    fix the fava-scope README.
 3. `Source::Local` always admitted under `exclusive_relays` (one line in `relay_sources` plus tests).

@@ -42,7 +42,7 @@ impl KeyCommand {
     }
 }
 
-/// `/account`, backed by Fava's assembled Accounts owner.
+/// `/account`, backed by the fava-accounts owner assembled by fava.
 #[derive(Subcommand)]
 pub enum AccountCommand {
     /// Attaches this local secret key as a signer: `{ public_key }`.

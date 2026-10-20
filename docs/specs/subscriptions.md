@@ -1,14 +1,14 @@
-# Subscriptions
+# fava-subscriptions
 
 How live event views request routing and relay work. Filtered records and one-shot reads belong to
-[Observations](observations.md). Earlier Requested entries describe the combined event level that
+[fava-observations](observations.md). Earlier Requested entries describe the combined event level that
 combines accepted events and the app's own publications, what a subscription yields, what it
 reports per relay, how live filter inputs change it, and when its relay work is released. Where
-events enter and are delivered is in [Events](events.md); receiving inputs decide any checks; the store is
-in [Event store](event-store.md); how REQs are combined and shared on a relay is in
-[Relays](relays.md); which relays a request goes to is in [Routing](routing.md); the operation
-context (account and relay choices) is in [Scope](scope.md); publications are in
-[Publications](publications.md); `Live` is in [Live values](live-values.md); protocol crates
+events enter and are delivered is in [fava-events](events.md); receiving inputs decide any checks; the store is
+in [fava-event-store](event-store.md); how REQs are combined and shared on a relay is in
+[fava-relay and fava-relay-pools](relays.md); which relays a request goes to is in [fava-routing](routing.md); the operation
+context (account and relay choices) is in [fava-scope](scope.md); publications are in
+[fava-publications](publications.md); `Live` is in [fava-live](live-values.md); protocol crates
 built on subscriptions are in [Protocols](protocols.md).
 
 ## Requested
@@ -144,9 +144,9 @@ answering an agent's question. Changed by the fava2 statements of 2026-09-07 08:
 > why not just have Demand( \<filter here>, relays: [ relay1, relay2 ]) and that's it? if there's no `relay` attribute then it's Auto... isn't that a lot simpler?
 
 2026-08-17 20:13, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor.* Explicit
-relays, otherwise routed; today that choice is in the [Scope](scope.md), not the request.
+relays, otherwise routed; today that choice is in the [fava-scope](scope.md), not the request.
 
-- Combining REQs, 2026-08-17 and 2026-09-09 (the first *predecessor*): requests are combined at the relay level, a subscription places demand per relay as routes arrive, and the relay level refcounts an open REQ that covers it. Quoted in [Relays](relays.md).
+- Combining REQs, 2026-08-17 and 2026-09-09 (the first *predecessor*): requests are combined at the relay level, a subscription places demand per relay as routes arrive, and the relay level refcounts an open REQ that covers it. Quoted in [fava-relay and fava-relay-pools](relays.md).
 
 > … yes, good! they should! they seem very stupid
 
@@ -185,7 +185,7 @@ querying (see [Product](product.md)).
 2026-08-23 19:07, Codex session `01a02ff6-64ec-7b92-9e1d-d6188d6b440f`. *Predecessor*, rejecting
 router-specific query types. *Adjacent* (routing).
 
-- Reusing recent relay checks, 2026-08-23 to 2026-09-10 (the first three *predecessor*): the user floated letting a read accept results checked within a given time, and reuse by containment rather than exact equality (2026-08-24); decided on 2026-09-12 09:19 (below). Quoted in [Routing](routing.md) (2026-08-23, 2026-08-24) and [Scope](scope.md) (2026-09-03, 2026-09-10).
+- Reusing recent relay checks, 2026-08-23 to 2026-09-10 (the first three *predecessor*): the user floated letting a read accept results checked within a given time, and reuse by containment rather than exact equality (2026-08-24); decided on 2026-09-12 09:19 (below). Quoted in [fava-routing](routing.md) (2026-08-23, 2026-08-24) and [fava-scope](scope.md) (2026-09-03, 2026-09-10).
 
 > ah what we can do is aggregate two queries into a single feed I guess?
 >
@@ -256,7 +256,7 @@ query `limit` was captured, not pagination. Changed on 2026-09-07 10:12 (below).
 
 2026-09-03 20:47, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* (routing, scope).
 Later made a choice in the scope: explicit relays default routing off, and routing can be added
-(2026-09-17 10:09, quoted in [Scope](scope.md)).
+(2026-09-17 10:09, quoted in [fava-scope](scope.md)).
 
 > … it should be perfectly possible to be offline, publish a kind:1 p-tagging someone's pubkey
 >
@@ -322,7 +322,7 @@ an agent proposed for queries, routing, subscriptions and relays (A7).
 > * separating "ReadRelay" and "WriteRelay" as a type is kinda strange; doesn't the context tell us if we're reading or writing already? why separate it? …
 
 2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The request shape is pseudocode;
-relays passed with the request were later moved to the scope (2026-09-17, [Scope](scope.md)).
+relays passed with the request were later moved to the scope (2026-09-17, [fava-scope](scope.md)).
 
 > ok, I guess that's good -- so.... now what?
 
@@ -350,7 +350,7 @@ exploration document the user asked for. Any filter input can change a live feed
 
 2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Per-relay outcomes, not
 aggregate interpreted states. The nested-scope question continues below and in
-[Scope](scope.md).
+[fava-scope](scope.md).
 
 > … 8. that's why I was pointing towards something more explicit or fined-grained like .scope like `fava.scoped({ .... }).query(....)` because all combinations are valid, for eexample I might say "only from relays 1 and 2 but only load from cache, don't actually ask the relays, unless the last time we asked one of the relays was 1 day ago" …
 
@@ -386,7 +386,7 @@ changed on 2026-09-10 08:57 (below).
 > 4. we don't need to overengineer this, but, if it's easy to implement, we could say that if an event will be published to relay 1 and the query could include results from that relay, the unpublished/unsigned event should be shown (i.e. publish to r1, query is NOT explicitly events form r2). If the query is no cached items then the event doesn't match (i.e. the publish queue store is a store after all) -- perhaps the name shouldn't be scoped({ use_cache: bool }), maybe it should be `from_stores: bool` …
 
 2026-09-07 10:09, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. A read that asks no relay still
-receives what other reads bring in. Item 4 is an "if it's easy" idea (see [Scope](scope.md) A8).
+receives what other reads bring in. Item 4 is an "if it's easy" idea (see [fava-scope](scope.md) A8).
 
 > 1. lossless list-edit conflicts => out of scope
 > 2. group timeline refs => tell me more, what do you mean?
@@ -426,7 +426,7 @@ its relays only grow. *Adjacent* (routing).
 
 2026-09-09 20:33, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. Cached matches reach the app
 independently of routing; the message goes on about combining REQs on a relay (quoted in
-[Relays](relays.md)). *Adjacent* (routing).
+[fava-relay and fava-relay-pools](relays.md)). *Adjacent* (routing).
 
 > … fava.scoped({ with_account: bob, use_cache: true, use_relays: true, relays: [relay1, relay2] }).subscribe(fava.query({ kinds:[0], authors: [fava_nip02::follows_for(bob)] }) (this scope applies to the two fava.queries inside the subscribe (i.e. fava.query kinds:0 and fava_nip02::follows_for. …
 
@@ -519,7 +519,7 @@ unsigned event keeps its id. The user agreed.
 > … Events come from relays, they are sent to fava-event which multiplexes the event to interested observers, and sends it to the event cache.
 
 2026-09-11 13:38, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (events);
-the order was later changed to save before delivery ([Events](events.md)).
+the order was later changed to save before delivery ([fava-events](events.md)).
 
 > Request::from shouldn’t be kept because of a fucking test! /cohesive ! /simplify
 >
@@ -544,7 +544,7 @@ numbered questions (A20).
 2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. This settles the
 recent-check idea of 2026-08-23, 2026-08-24, 2026-09-03, 2026-09-07 and 2026-09-10: reads have no
 "already checked recently" option; only the outbox router keeps such memory
-([Routing](routing.md)).
+([fava-routing](routing.md)).
 
 > Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it …
 
@@ -589,8 +589,8 @@ added paths without choosing between the stream and the current value; both rema
 > it MUST be removed openspec-propose -- a store is required
 
 2026-09-14 15:18, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`, on a separate relay-to-reader
-event path for consumers without a store. Events reach subscriptions only through the store and
-[Events](events.md).
+event path for consumers without a store. Incoming events reach fava-subscriptions only through the store and
+[fava-events](events.md).
 
 > what I want to be able to do is for an app to be able to say "let sub = fava.subscribe(\<filter>)" and be able to know when the subscription has EOSEd or been closed, events are received by the sub observer in some way, but certainly fava-relay mustn't re-relay the events from fava-events. What I want to be able to do is to say "this subscription that I wanted to execute, on what relays did it run, on whast status is it on the different relays (i.e. in some relays it might be in EOSE, on some relays it might be waiting for the relay to come online, etc) …
 
@@ -689,9 +689,9 @@ declined them.
 > someone, perhaps fava-events, just asks to fava-publications, in the same way it asks to whatever event cache exists "hey, I have this new observation thingy with this filter, what events do you have stored that match it?" it also asks fava-publications "hey, do you have a filter that matches this thing?" and when a new fava-publication happens fava-publications sends it to fava-events accept() thing, yes, even before its fucking signature arrives. …
 
 2026-09-15 11:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. *Adjacent* (publications,
-events). Master has Publications emit every record it holds, signed or not, on the shared sink
-that Fava's drain forwards into Events — the same path any other accepted event takes
-([Publications](publications.md) A8; A17 here).
+events). Master has fava-publications emit every record it holds, signed or not, on the shared sink
+that fava's drain forwards into fava-events — the same path any other accepted event takes
+([fava-publications](publications.md) A8; A17 here).
 
 > no, nothing special should be in FavaHandle methods! it should all just fucking call fava.subscribe() -- ideally FavaHandle::subscribe doesn't even exist and fava.scoped({ use_relays: false }) produces some thingy that carries that whatever is called next (ie.. fava.scoped.....{subscribe,publish,sign,...} executes with whatever options were choosen in the scoped() call.
 > …
@@ -712,7 +712,7 @@ that Fava's drain forwards into Events — the same path any other accepted even
 > … fava.scoped({ sources: { exclusive_relays: [relay1, relay2], relays: false, cache: false } }.subscribe(....) -> receive events without creating any REQ demands on any relay, without loading anything from the cache, exclusively from events coming from relay1 or relay2 (i.e. since this doesnt use the cache nor generate REQ demands, the only way events would come into this subscription is when another subscription is active and new events we didnt have before in the cache are sent by the relay) …
 
 2026-09-17 10:09, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`, one example from the scope
-design quoted in full in [Scope](scope.md).
+design quoted in full in [fava-scope](scope.md).
 
 ### Live relays, then none
 
@@ -783,7 +783,7 @@ replacement rule's owner remains open in [Boundaries](boundaries.md) A9.
 > Just because receiving the 10002 of bob is slow doesn't mean we need to hold up the publishing to my write relays or the selected alice's read relays
 
 2026-10-06, current Codex conversation; exact UTC time and session attribution unavailable.
-Adjacent to [Routing](routing.md) and [Publications](publications.md): read demands also use
+Adjacent to [fava-routing](routing.md) and [fava-publications](publications.md): read demands also use
 destinations as discovered, without waiting for the route's final set. The cache arrangement is
 an example, not a new subscription cache mechanism (A11).
 
@@ -792,7 +792,7 @@ an example, not a new subscription cache mechanism (A11).
 > yes, $simplify this -- makes sense. Dont' say it as "forged", the term should be invalid_events()
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-Adjacent to [Relays](relays.md): subscriptions observe each Relay's total once and report it as
+Adjacent to [fava-relay and fava-relay-pools](relays.md): subscriptions observe each `Relay`'s total once and report it as
 `RelayReply::invalid_events`, replacing the observation through each held Req.
 
 > Make on_relays additive for reads and writes consistently, no `routing` parameter should exist, instead `exclusive_relays` means "no routing". So on_relays means "do the thing on these relays + whatever the routers say" and exclusive_relays means "do the thing on these relays and don't even query the routers". Mixing both on_relays and exclusive_relays means, for reading "query in the exclusive_relays, but if something comes attributed to one of the relays in on_relays (whether from the cache or from some other subscription), accept it", for publishing on_relays is basically ignored if there's an exclusive_relays set
@@ -800,7 +800,7 @@ Adjacent to [Relays](relays.md): subscriptions observe each Relay's total once a
 > Exclusive relays win; remove the rejection (Recommended)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-Adjacent to [Scope](scope.md): the exclusive set determines read relay demand and suppresses
+Adjacent to [fava-scope](scope.md): the exclusive set determines read relay demand and suppresses
 router requests, while attribution from either set qualifies. No routing parameter remains.
 
 > right, so in that sense "RetainedEvents" is a too narrowly defined concept; fava-subscriptions multiplexer doesn't care what's the source of an event coming in; so in whatever mechanism an event that comes from wire -> fava-relay -> ..... -> fava-subscriptions and then gets multiplexed into the relevant observers, then the event cache should behave in the same way; not a different "Retained" event type... it's just an event being loaded from a place, isnt it?
@@ -815,7 +815,7 @@ for multiplexing to interested observers. This does not select a replacement inp
 "composed read finish" gate for the open source-neutral contract (A31): there is no state that
 waits for matching, cache or app consumption to finish before a relay's EOSE is reported (A8). A
 live observer keeps receiving source observations and ordinary coordinate replacements (A4,
-[Events](events.md) A6) as they stream in, from whichever source (commonly the cache, as the
+[fava-events](events.md) A6) as they stream in, from whichever source (commonly the cache, as the
 faster path, an example, not a measured guarantee) delivers first. This rules out one candidate
 design for A31's reconciliation; it does not by itself choose the source-neutral input contract.
 
@@ -834,8 +834,8 @@ requested relay work.
 
 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. The user
 split relay-demand ownership from observation multiplexing. At 12:43 they confirmed event changes
-go to Observations, not Subscriptions, and Observations owns final matching and selection
-([Observations](observations.md)).
+go to fava-observations, not fava-subscriptions, and fava-observations owns final matching and selection
+([fava-observations](observations.md)).
 
 > I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff
 
@@ -863,25 +863,25 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   (`Transport`, `Routing`, `ResolvedScope`) its own signatures take; none adapts anything from
   `fava`'s assembly. See [Verification](verification.md) A24 for the scope this satisfies, A25 for
   the rollout order (subscriptions → observations → fava → rest) and
-  [Observations](observations.md) A8 for the pilot's second half.
-- A33. **Relay-demand owner split (2026-10-17).** Subscriptions owns routing, retained per-relay
-  REQs and their progress, and accepts the request from Observations. It has no observation,
-  event result map, final matcher or Events dependency. Observations owns the app-facing live
+  [fava-observations](observations.md) A8 for the pilot's second half.
+- A33. **Relay-demand owner split (2026-10-17).** fava-subscriptions owns routing, retained per-relay
+  REQs and their progress, and accepts the request from fava-observations. It has no observation,
+  event result map, final matcher or fava-events dependency. fava-observations owns the app-facing live
   view and its selected records. This supersedes A28's combined owner and earlier assumptions
   assigning query/count selection, record queues, aggregate results or atomic record/demand
-  snapshots to Subscriptions. Existing progress remains a relay fact; it is not an event-delivery
+  snapshots to fava-subscriptions. Existing progress remains a relay fact; it is not an event-delivery
   barrier. Request and result type spellings are agent interface choices.
 
-- A32. **Ordinary ephemeral observations (2026-10-17).** Subscriptions presents every kind through
+- A32. **Ordinary ephemeral observations (2026-10-17).** fava-subscriptions presents every kind through
   `records()` and the record level in `current()`. An extracted record view retains the existing
-  subscription owner, including its Events observation and relay demand. No separate ephemeral
+  subscription owner, including its fava-events observation and relay demand. No separate ephemeral
   lifetime or queue remains. This supersedes A18's never-current ephemeral behavior.
 
-- A28. **Restored thin-subscription decision (2026-10-14).** One subscription owns one Events
+- A28. **Restored thin-subscription decision (2026-10-14).** One subscription owns one fava-events
   observation, its current request inputs, its retained route, and its retained relay request
   handles. Changing inputs refilters that same observation and recomputes only relay demand.
-  Its resolved cache choice and admitted-relay projection pass unchanged to Events' one selection
-  and observation path; Subscriptions performs no second admission or matching step.
+  Its resolved cache choice and admitted-relay projection pass unchanged to fava-events' one selection
+  and observation path; fava-subscriptions performs no second admission or matching step.
   Explicit and routed filters for the same relay are unioned; an unchanged held REQ is not
   reconfigured. A changed held REQ is acquired as a replacement before its prior demand releases.
   `Subscription::sample` captures the selected-record capture, current demands and each demand's
@@ -890,10 +890,10 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   records and demands from different applied transitions or miss progress after the frozen read.
   Derived records and the outer demands observation retain that whole owner until
   the final outer handle releases it. A cloned demand progress observation retains only its
-  individual REQ, not the subscription owner, route or Events observation. A CLOSED REQ remains
+  individual REQ, not the subscription owner, route or fava-events observation. A CLOSED REQ remains
   its own progress result while a still-open route keeps discovering other relay demand. Relay
   EOSE stays a per-relay progress fact and never completes or barriers the observation.
-  A zero-filter request is the owner's no-read representation: it selects no Events records and
+  A zero-filter request is the owner's no-read representation: it selects no fava-events records and
   holds neither a route nor a relay REQ. This does not change the meaning of a `Filter` whose
   `authors` field is explicitly empty.
   This replaces the removed pre-event-core consumer state machine; no matcher or domain forwarding
@@ -903,7 +903,7 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   (both through `Subscriptions`). `query` and `count` take fixed `&[Filter]` and return at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
 - A2. Every result is an `EventRecord`: one `Event` body and a relay map — `None` for an
-  intended relay, `Some(timestamp)` for one that observed it ([Events](events.md)). There is no
+  intended relay, `Some(timestamp)` for one that observed it ([fava-events](events.md)). There is no
   signed/unsigned result variant.
 - A3. `query` returns records in Nostr event order. `count` removes filter limits and counts
   distinct records; the other three apply each filter's `limit` to every reduction.
@@ -919,10 +919,10 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   of the REQs the subscription holds there: Closed when none is open, Pending when every open one
   is unwritten on the current connection, Active otherwise. EOSE is a flag beside it
   (`RelayReply::eosed`, A7), true when every open REQ has eosed; a Closed relay is not eosed. It
-  is a flag, not a status value ([Relays](relays.md) A29).
+  is a flag, not a status value ([fava-relay and fava-relay-pools](relays.md) A29).
 - A7. `RelayReply` carries `filters`, `status`, `eosed`, `closed` and `invalid_events`. `closed` is the last CLOSED message from
   the relay even while another REQ is open there, which `status` does not carry. `invalid_events` is the
-  relay's lifetime count of events that failed id or signature verification ([Relays](relays.md) A36).
+  relay's lifetime count of events that failed id or signature verification ([fava-relay and fava-relay-pools](relays.md) A36).
 - A8. The aggregate `eose` is true when the subscription asks no relay, false while its held
   relay demand has not caught up with the current request, and otherwise true when every routed
   relay has eosed or is Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the
@@ -945,11 +945,11 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   half stays unimplemented, and this requirement's target shape is unchanged by that gap.
 - A11. A subscription's relay work is exactly the demand it holds: one route for its current
   request, and one REQ per (relay, filter) pair that request wants, taken from the scope's
-  Scope's explicit work set and, without exclusivity, the route's destinations with their narrowed filters. Each
+  fava-scope's explicit work set and, without exclusivity, the route's destinations with their narrowed filters. Each
   newly discovered destination starts its REQs without waiting for the route to finish or for
   another pubkey's lookup. Each REQ is taken from the relay pool with the scope's account.
   Combining, covering and sharing REQs
-  on a relay is [Relays](relays.md)' work.
+  on a relay is [fava-relay and fava-relay-pools](relays.md)' work.
 - A12. When a request changes it is routed again. Every REQ the new request wants is held before
   any unwanted one is released, with no timer between; a REQ both want is kept. A relay whose
   REQs changed first acquires the replacement and only then releases the previous REQ. It does not
@@ -957,7 +957,7 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   its route only grows.
 - A13. A REQ the relay closed is not asked again while the request still wants that filter; if
   the request stops wanting it and later wants it again, it is asked again.
-- A14. Observations with equal inputs share one core: equal filters, event references, resolved
+- A14. Read observations with equal inputs share one core: equal filters, event references, resolved
   options and owners; live inputs compare by handle identity (a closed live value by value). Each
   reader keeps its own queue.
 - A15. A reader keeps at most one unread change per event id, a later change replacing it; relay
@@ -966,20 +966,20 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   value while at least one current record gives it. In NMP the user agreed to a non-closure
   mapping (2026-08-12), where an FFI was involved; fava2 has none.
 - A17. A publication's full record — body and relay map — is emitted on the shared sink from
-  admission and on every later change; Fava's drain forwards it into Events, which holds that
-  body and does the one combined selection every read shares ([Publications](publications.md)
+  admission and on every later change; fava's drain forwards it into fava-events, which holds that
+  body and does the one combined selection every read shares ([fava-publications](publications.md)
   A8). An exclusive read requires a relay-map entry, intended (`None`) or observed
-  (`Some(timestamp)`), in the admitted set ([Scope](scope.md) A6); a destination found later
+  (`Some(timestamp)`), in the admitted set ([fava-scope](scope.md) A6); a destination found later
   re-emits the record with a new intended entry, which is what changes membership (agent
   design).
   An unsigned event carries an absent signature: `fava_event_model::Event.sig: Option<Signature>`
-  holds `None` before signing ([Accounts](accounts.md) A20, [Publications](publications.md) A4).
+  holds `None` before signing ([fava-accounts](accounts.md) A20, [fava-publications](publications.md) A4).
   The user asked for an event with an empty signature (2026-09-15) and earlier preferred null, ""
   or "signature-pending" to an all-zero value (2026-08-12); neither quote specifies this exact
   representation. Signing changes that record's signature, not its id. When an accepted copy of the
-  same id exists, the accepted body wins and relay maps combine. Publications' records reach the
-  level through that same drain, not a direct read of Publications; the user's 2026-09-15 11:27
-  words had Publications send each new publication to `Events::accept` before its signature
+  same id exists, the accepted body wins and relay maps combine. fava-publications' records reach the
+  level through that same drain, not a direct read of fava-publications; the user's 2026-09-15 11:27
+  words had fava-publications send each new publication to `Events::accept` before its signature
   arrives, and the 2026-09-19 agreement does not say which path.
 - A18. Replacement, deletion (NIP-09) and expiry (NIP-40) apply to the whole level, queued
   publications included; an expired record leaves every open read. Ephemeral records use this same
@@ -987,7 +987,7 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
 - A19. A filter's NIP-50 `search` field is silently set to `None` when any of the four reads
   opens (`Subscriptions::open`), so no app read searches and none is refused. This is the one
   place it is cleared, because `nostr::Filter` carries the field. The store's suite and benchmark
-  have no `search` case ([Event store](event-store.md) A21).
+  have no `search` case ([fava-event-store](event-store.md) A21).
 - A20. `subscribe` and `watch` return with the current records already readable, for every
   store. The user left this "up to the cache" (2026-09-11).
 - A21. Dropping the last holder of a subscription, and of every value derived from it, releases
@@ -1010,12 +1010,12 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
 - A27. Observing several requests as one feed (2026-08-24) is not built; an app opens one
   subscription per request.
 - A28. Results do not say which router chose a relay; the user's 2026-09-10 "cherry-on-top" wish
-  for a runtime explanation is not built ([Routing](routing.md)).
+  for a runtime explanation is not built ([fava-routing](routing.md)).
 - A29. A subscription has no authentication status of its own. A REQ the relay answers with
   `auth-required:` waits in the relay while authentication can still happen and continues once
   the connection authenticates, with no app action; if authentication is declined or fails, the
   relay reads `Closed` with the relay's message ([Authentication](authentication.md),
-  [Relays](relays.md)). Whether a read should see authentication as a relay status is Open in
+  [fava-relay and fava-relay-pools](relays.md)). Whether a read should see authentication as a relay status is Open in
   [Authentication](authentication.md) A18.
 - A30. Open: the user objected to the internal name `Core`, also called "core" in A14 and
   Sharing and readers. No replacement has been chosen; naming recommendations are in the
@@ -1031,11 +1031,11 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
 
 ### Network demand
 
-Observations owns the app's filtered records. When the operation enables relay work, it asks
-Subscriptions to retain the filters under the resolved Scope. Subscriptions uses Scope's
-explicit relay work set and, without exclusivity, Routing's incremental destinations. A passive
+fava-observations owns the app's filtered records. When the operation enables relay work, it asks
+fava-subscriptions to retain the filters under the resolved `Scope`. fava-subscriptions uses fava-scope's
+explicit relay work set and, without exclusivity, fava-routing's incremental destinations. A passive
 observation opens no route, task or REQ for network work. One-shot query and count select records
-in Observations and do not request relays.
+in fava-observations and do not request relays.
 
 Stored matches do not suppress requested network work. A request for Alice's current kind 0 can
 therefore show its available cached record and still ask relay1. The scoped account selects the
@@ -1043,7 +1043,7 @@ relay runtime required for AUTH; it never acts as an implicit author filter.
 
 ### Requests and progress
 
-Fixed or live filter inputs update the requested relay work. Subscriptions retains a route and
+Fixed or live filter inputs update the requested relay work. fava-subscriptions retains a route and
 the current per-relay REQ handles, acquires additions/replacements before releasing displaced
 requests, and keeps unchanged demand. Route discoveries start work incrementally; another slow
 destination never delays the relays already known.
@@ -1055,9 +1055,9 @@ progress are sampled independently, without a cross-owner transaction.
 
 ### Relay work
 
-Subscriptions obtains managed relays from the assembly using the resolved account. Relay owns
+fava-subscriptions obtains managed relays from the assembly using the resolved account. fava-relay owns
 connection attempts, REQ sharing, wire frames, reconnect and AUTH. Its accepted full records go
-directly to the injected Events input, never back through Subscriptions. Route completion closes
+directly to the injected fava-events input, never back through fava-subscriptions. Route completion closes
 discovery, not permission to begin reading. Demand changes react to signals; nothing polls.
 
 ### Release
@@ -1075,7 +1075,7 @@ The user decided these; master does not do them.
   to the two fava.queries inside the subscribe" (2026-09-10 08:57), changing the 2026-09-07
   agreement that nested follow queries keep their own scopes. Firm; no later message reverses it.
   The same message allowed the scoped form to come "in a followup … whatever is simpler". Master
-  builds a live input with its own call and scope (A25); [Scope](scope.md) A13 states the same requirement.
+  builds a live input with its own call and scope (A25); [fava-scope](scope.md) A13 states the same requirement.
 - Remove everything related to NIP-50 search: "completely remove from everything anything related
   to nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. Master strips
   `search` from every read (A19); `nostr::Filter` still carries the field, so the strip stays as the one point that drops it, and the event store's suite and benchmark no longer test search.

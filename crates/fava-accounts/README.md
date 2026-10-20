@@ -11,7 +11,7 @@ real signature; this crate neither re-derives nor re-checks one once a signer ha
 - At most one current account.
 - One monotonically increasing revision covering the whole level above, exposed as one immutable
   `AccountsSnapshot`.
-- Accounts keeps nothing across restarts and chooses no storage. An application stores whichever
+- fava-accounts keeps nothing across restarts and chooses no storage. An application stores whichever
   public keys, current selection and signer-restoration data it wants, and on startup calls
   `add_account`/`add_signer`/`select_account` again to rebuild this live owner (see
   [Reconstruct accounts on startup](#reconstruct-accounts-on-startup)).
@@ -34,7 +34,7 @@ equivalent to `Accounts::new()`; clones share one owner and one scheduler.
 A signer is application code implementing the `Signer` trait: `public_key(&self)`,
 `availability(&self)` (`SignerAvailability::Available`/`Unavailable`), and a blocking
 `sign(&self, UnsignedEvent) -> Result<String, SignerError>` that returns only a signature.
-`Signer: Send + Sync + 'static`, so it can be shared as `Arc<dyn Signer>` across Accounts' worker
+`Signer: Send + Sync + 'static`, so it can be shared as `Arc<dyn Signer>` across fava-accounts' worker
 threads. `availability()` is asked, never pushed: a signer that starts reporting a different value
 has no way to tell `Accounts` on its own; the caller must call `refresh_signer_availability` to make
 `Accounts` reread it (see
@@ -44,7 +44,7 @@ has no way to tell `Accounts` on its own; the caller must call `refresh_signer_a
 `nostr::Keys`. Remote (NIP-46) and encrypting signers, and an asynchronous `Signer::sign`, do not
 exist yet.
 
-Accounts parses the signer's returned `String` into the typed Nostr signature field and attaches it
+fava-accounts parses the signer's returned `String` into the typed Nostr signature field and attaches it
 to the event whose id the builder already fixed before any signer was called — that parsing is the
 only check it does; it never cryptographically verifies the signature. A string that doesn't parse
 as a signature surfaces as `SignerError` (wrapped in `SignError::Signer`); a well-formed but wrong

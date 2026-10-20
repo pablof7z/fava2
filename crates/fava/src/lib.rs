@@ -41,7 +41,7 @@ struct Inner {
     defaults: Mutex<ResolvedScope>,
 }
 
-/// Assembles existing owners and only forwards full relay records to Events.
+/// Assembles existing owners and only forwards full relay records to fava-events.
 #[derive(Clone)]
 pub struct Fava {
     inner: Arc<Inner>,

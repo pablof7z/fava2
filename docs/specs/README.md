@@ -7,18 +7,18 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 [Documentation](meta/documentation.md) explains how these specs are organized and written.
 
 - [Product](product.md): what fava2 is for and the rules that span every area.
-- [Live values](live-values.md): `Live<T>`, the changed-then-reread signal, and derived values.
-- [Accounts](accounts.md): known accounts, the current account, signers, and signing.
+- [fava-live](live-values.md): `Live<T>`, the changed-then-reread signal, and derived values.
+- [fava-accounts](accounts.md): known accounts, the current account, signers, and signing.
 - [Authentication](authentication.md): NIP-42 AUTH, the app's policy, and connection identity per account.
-- [Relays](relays.md): connections, REQ sharing and coverage, sends, and relay documents.
-- [Event store](event-store.md): read-visible cache state, physical storage, SQLite and the memory LRU.
-- [Events](events.md): shared event knowledge, merging, supersession, deletion and expiry.
-- [Observations](observations.md): filtered views, affected-reader matching and final selection.
-- [Subscriptions](subscriptions.md): routing and per-relay demand and progress.
-- [Publications](publications.md): admission, signing, destinations, stop, and restart.
-- [Routing](routing.md): routers, the outbox and hints routers, and how routes grow.
-- [Scope](scope.md): the scope an operation runs under, and `FavaHandle`.
-- [Fava](fava.md): assembly and the single entry point.
+- [fava-relay and fava-relay-pools](relays.md): connections, REQ sharing and coverage, sends, and relay documents.
+- [fava-event-store](event-store.md): read-visible cache state, physical storage, fava-event-store-sqlite and fava-event-store-memory.
+- [fava-events](events.md): shared event knowledge, merging, supersession, deletion and expiry.
+- [fava-observations](observations.md): filtered views, affected-reader matching and final selection.
+- [fava-subscriptions](subscriptions.md): routing and per-relay demand and progress.
+- [fava-publications](publications.md): admission, signing, destinations, stop, and restart.
+- [fava-routing](routing.md): routers, the outbox and hints routers, and how routes grow.
+- [fava-scope](scope.md): the scope an operation runs under, and `FavaHandle`.
+- [fava](fava.md): assembly and the single entry point.
 - [Protocols](protocols.md): crates that give a NIP its builders, decoders, and live values.
 - [End-to-end apps](e2e-apps.md): the example apps that prove the library, and the REPL engine.
 - [Verification](verification.md): the gates, fixtures, benchmarks, and how the build is checked.

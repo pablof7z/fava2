@@ -252,5 +252,5 @@ impl Router for Outbox { .. } // see fava-routing's README for the trait itself
 
 `fava-router-outbox` re-exports nothing; an external crate names `Fava` from `fava`, and
 `Routers`/`Router` from `fava-routing`, on its own to install it. See
-[routing](../../docs/specs/routing.md) for the built-in router table this crate's row belongs to,
+[fava-routing](../../docs/specs/routing.md) for the built-in router table this crate's row belongs to,
 and the worked multi-router example beside it.

@@ -84,22 +84,22 @@ source evidence, not successful execution of a future change. Links and line num
 |---|---|---|---|---|
 | 1 | [LevelIndex.merged](../../crates/fava-subscriptions/src/level.rs#L205), lines 205/231/434/481: four uses, no read. `apply`'s `changed.len()` return at 412 is discarded by its only caller (`lib.rs:651`). | Delete the unused retained map and return member. Removes a representation, per-record writes and an unused result. | Low / high | Subscription `tests`, `stream`, `doc`; selection oracle and incremental-work checks |
 | 2 | [CoreState.synced_relays/reported](../../crates/fava-subscriptions/src/lib.rs#L398): both are assigned the same `current` at 781/783; no independent production mutation. | Keep one `reported_relays` map. Rewrite/remove the test that hand-corrupts one copy. Keep distinct `synced_routing_pending`. | Low / high | Subscription relay result/delivery and unchanged-read scenarios |
-| 4 | [main_auth](../../crates/fava-relay/src/relay/auth.rs#L237), lines 237–268: `Auth` is translated into integer states 0–3 before dispatch. | Match the existing enum directly. Deletes a second encoding of authentication state. | Low / high | Relay `tests`, including AUTH decline/reconnect outcomes |
+| 4 | [main_auth](../../crates/fava-relay/src/relay/auth.rs#L237), lines 237–268: `Auth` is translated into integer states 0–3 before dispatch. | Match the existing enum directly. Deletes a second encoding of authentication state. | Low / high | fava-relay `tests`, including AUTH decline/reconnect outcomes |
 | 8 | [ReaderQueue.eager_view](../../crates/fava-subscriptions/src/reader.rs#L119): production constructs only `eager()`; four unit tests use the alternate default mode. | Keep the production batch model; remove lazy pop/drain branches and mode flag. Adapt tests to exercise real batching. | Medium / high on unused mode | Subscription `tests`, `stream`; unread coalescing, ephemeral events, removals and stalled-reader shrinking |
 | 9 | [AppliedRequest](../../crates/fava-subscriptions/src/request.rs#L97), [SubscriptionReader](../../crates/fava-subscriptions/src/lib.rs#L1068), [ClockOwner](../../crates/fava-subscriptions/src/level.rs#L60) | Replace wrappers with `applied_filters: Vec<Filter>`, `reader_id: Option<usize>`, and a direct private `ExpiryClock` implementation for `C: Clock`. Preserve reader registration/drop and object-safe clock storage. | Low / high | Subscription `tests`, `stream`, `doc`; sharing, live-filter and expiry scenarios |
 | 11 | [Relay.inner/shared](../../crates/fava-relay/src/relay.rs#L306), [routing Work](../../crates/fava-routing/src/lib.rs#L242), [websocket Command](../../crates/fava-transport-websocket/src/lib.rs#L17), [Condition](../../crates/fava-publications/src/lib.rs#L331) | Relay field `shared`; `Arc<[Box<dyn RouterWork>]>`; `WriteRequest { frame, completion }`; `closed: Mutex<bool>`. Preserve lifecycle/locking. Each is independently useful. | Low / high | Affected owner `tests`/`doc`; routing retention, transport completion and closure outcomes |
-| 12 | [AcceptError](../../crates/fava-events/src/lib.rs#L32) repeats `VerifyEventError`; three consumers translate/match the same invalid-ID/signature facts. | `AcceptError::Invalid(VerifyEventError)`; delete the duplicate variants/translation. Preserve existing conflicting-copy handling and relay forged counts. | Low–medium / high | Events ingestion, Relay tests, Publications acceptance, Fava tests |
+| 12 | [AcceptError](../../crates/fava-events/src/lib.rs#L32) repeats `VerifyEventError`; three consumers translate/match the same invalid-ID/signature facts. | `AcceptError::Invalid(VerifyEventError)`; delete the duplicate variants/translation. Preserve existing conflicting-copy handling and relay forged counts. | Low–medium / high | fava-events ingestion, fava-relay tests, fava-publications acceptance, fava tests |
 | 13 | Duplicate app `fixture_url` and `answer_name`, explorer `fail`, [CommandError::from_error](../../examples/crates/e2e-repl/src/output.rs#L234) taking `&impl Debug` | Shared helpers in `e2e-repl`; `from_debug` takes the error by value and removes forwarding `fail`. | Low / high | REPL `tests`; relevant E2E app targets |
 | 14 | [relay_inspection.py](../../examples/crates/e2e-support/live/relay_inspection.py): importers use only WebSocket/error; `sign_auth` ×3 and `challenge` ×2 | Delete unused inspection code; rename file `ws_client.py`, `InspectionError → WebSocketError`; consolidate auth/challenge helpers there. | Low / high on helper usage | `e2e-support:{auth-profiles,ordinary-checks}` and fixture lifetime checks |
-| 15 | [encode_store_state](../../crates/fava-publications/src/store.rs#L215), lines 215–255: mapped closure cannot fail | Drop intermediate `Ok(..)` and `collect::<Result<..>>`. Deletes fictitious failure handling while preserving serialization errors. | Low / high | Publications `file_store_tests`, `doc` |
+| 15 | [encode_store_state](../../crates/fava-publications/src/store.rs#L215), lines 215–255: mapped closure cannot fail | Drop intermediate `Ok(..)` and `collect::<Result<..>>`. Deletes fictitious failure handling while preserving serialization errors. | Low / high | fava-publications `file_store_tests`, `doc` |
 | 16 | Each of seven apps has Cargo `tests/e2e.rs` and [tests/bazel_e2e.rs](../../examples/e2e/replaceable-update/tests/bazel_e2e.rs); account adds an accounts runner pair. Runner difference is fixture path resolution; Bazel is the sole gate. | Pilot one app, then remove duplicate Cargo runners and their `[[test]]` entries. **Keep `autotests = false` and Bazel runner filenames**: Bazel supplies compile-time variables Cargo lacks. | Low / high; manual Cargo users unknown | Affected app Bazel targets, then all seven app targets |
 | 17 | [run-supervised.py](../../examples/crates/e2e-support/live/run-supervised.py#L586) copies process labels into nine `required` lists; `groups[label]` repeats `processes[label].pid` at 88; unused `relay_binary` parameter at 225. | Let `monitor_app` use `self.processes`; delete duplicated groups/required collections and unused parameter. Update supervisor-lifetime membership check. Confirm each profile's spawned set before deleting its required list. | Low on groups, medium on required / high on duplicate storage | `e2e-support:ordinary-checks`; all profile app launches |
 | 18 | `verify-nip11-profile.py`, `verify-mutable-nip11-profile.py`, `run-e2e.sh` referenced only by BUILD data; `check-local-relay.sh` has no current caller. | Remove each obsolete script and BUILD references in separate bounded changes. With the local check removed, recheck non-zero-port callers before removing `run-local-relay.sh` port validation. | Low / medium-high; hand runs unknown | Relevant fixture/scenario Bazel checks; recheck direct script users |
 | 19 | [FAVA_E2E_FAILURE_INDEXER_URL](../../examples/crates/e2e-support/live/run-supervised.py#L591) is set and never read; only README names explorer as a 503 endpoint user, while explorer reads other URLs. | Delete unused 503 endpoint, `run-failure-endpoint.py`, variable, supervisor test branch and obsolete README paragraph together. Keep refusal and post-handshake-close fixtures serving required failures. | Low–medium / medium-high; hand-run explorer use unknown | `e2e-support:ordinary-checks` and routing-explorer app |
 | 20 | Three fixture servers duplicate WebSocket upgrade parsing/accept key; GUID occurs in four files. Frame readers differ in masking, PING and return types. | Share only upgrade parse, accept key and frame header after row 14. Retain distinct frame readers; one protocol utility without merging different behavior. | Low / medium | AUTH/post-handshake/publication fixtures and lifetime checks |
 | 21 | [check_quotes.py](provenance/check_quotes.py#L11) and [fix_trims.py](provenance/fix_trims.py#L6) duplicate `norm` and `STAMP`. | One local provenance module for those definitions; verify remaining loader duplication before moving it. | Low / high on these definitions | Existing quote-check workflow and transcript parsing samples |
-| 22 | [TagValue for Tag](../../crates/fava-publications/src/construction.rs#L141) cannot fail, while fourteen call sites propagate `tag_value` errors. | Use nostr's infallible `builder.tag(..)` after checking each argument type; retain fallible `tag_value` for app-provided typed values. Can accompany row 15. | Low / medium until per-call type confirmation | Publications `tests`, `doc`; event-builder tag behavior |
-| 23 | [wire::decode](../../crates/fava-relay/src/wire.rs) repeats one parse pattern six times. | One local `field::<T>(index, what)` helper; preserve parse error text and variant meanings. Low priority. | Low / medium | Relay `tests`, wire codec cases |
+| 22 | [TagValue for Tag](../../crates/fava-publications/src/construction.rs#L141) cannot fail, while fourteen call sites propagate `tag_value` errors. | Use nostr's infallible `builder.tag(..)` after checking each argument type; retain fallible `tag_value` for app-provided typed values. Can accompany row 15. | Low / medium until per-call type confirmation | fava-publications `tests`, `doc`; event-builder tag behavior |
+| 23 | [wire::decode](../../crates/fava-relay/src/wire.rs) repeats one parse pattern six times. | One local `field::<T>(index, what)` helper; preserve parse error text and variant meanings. Low priority. | Low / medium | fava-relay `tests`, wire codec cases |
 | 25 | [e2e-support/Cargo.toml](../../examples/crates/e2e-support/Cargo.toml) alone in workspace repeats literal dependency pins and edition. | Inherit workspace declarations; remove duplicate dependency/version policy. | Low / medium | `e2e-support` wire/helper and fixture targets |
 
 ### Names that reveal the subject
@@ -115,13 +115,13 @@ by compatibility concerns. These are recommendations, not user-approved vocabula
 | [Holder, holders](../../crates/fava-subscriptions/src/lib.rs#L464) | Retention of a shared subscription | `SubscriptionHold`, `holds` |
 | [store](../../crates/fava-subscriptions/src/lib.rs#L446) | An `Events` owner, not `EventStore` | `events`; internal field |
 | [Held, held.rs](../../crates/fava-subscriptions/src/held.rs) | Retained routed relay work | `RelayWork`, `relay_work.rs`, `held → relay_work`, `run_network → maintain_relay_work` |
-| [Network](../../crates/fava-subscriptions/src/lib.rs#L53) | RelayPool plus optional Routing used to obtain relay work | Optional `RelayAccess`, `relay_access`; keep pair struct |
+| [Network](../../crates/fava-subscriptions/src/lib.rs#L53) | RelayPool plus optional fava-routing used to obtain relay work | Optional `RelayAccess`, `relay_access`; keep pair struct |
 | [LevelIndex, level, level.rs, shown](../../crates/fava-subscriptions/src/level.rs#L205) | Index maintaining current matching records | `MatchIndex`, `match_index`, `match_index.rs`, `matches`. Keep "one event level" as the spec concept. |
 | [PublicationLevel, PublicationOwner, LevelClock](../../crates/fava-subscriptions/src/level.rs#L21) | Publication records, retained-publication adapter and expiry clock | `PublicationRecords`, `RetainedPublications`, `ExpiryClock` |
 | [caller_watch, support_watch](../../crates/fava-subscriptions/src/lib.rs#L413) | Accepted request candidates and publication-support records | `request_watch`, `publication_support_watch`; `support_filters → publication_support_filters`; rename matching parameters |
 | [run_watch, watch_changes, notify_watch_change](../../crates/fava-subscriptions/src/lib.rs#L1195) | Maintain and invalidate current subscription results | `maintain_results`, `results_changed`, `notify_results_changed` |
 | [Item, Results](../../crates/fava-subscriptions/src/results.rs) | Initial matching records/changes; subscription snapshot | `SubscriptionItem`, `SubscriptionResults`; public re-exports also change |
-| [include_history](../../crates/fava-events/src/lib.rs#L75) in Events/Subscriptions options | Whether this read uses cache, also affecting saving | `cache`; public fields. Keep distinct `relay_work`. |
+| [include_history](../../crates/fava-events/src/lib.rs#L75) in fava-events/fava-subscriptions options | Whether this read uses cache, also affecting saving | `cache`; public fields. Keep distinct `relay_work`. |
 | [Runtime, State](../../crates/fava-accounts/src/lib.rs#L383) | Signing-worker coordination; known account records | `SigningScheduler`, `KnownAccounts`; internal |
 | [SigningControl, Cancellation](../../crates/fava-accounts/src/lib.rs#L229) | Shared signing job; cancellation on last guard drop | `SigningJob`, `CancelOnDrop`; internal |
 | [Stream, emit](../../crates/fava-events/src/lib.rs#L439) | Delivery classification/action for accepted events | `Delivery`, `deliver`; internal |
@@ -153,14 +153,14 @@ protocol builders. Crate names generally state their owner clearly; a repo-wide 
 is not supported by this review.
 
 - Do not replace `Owner`, `Inner`, `Shared` or `State` mechanically with `Engine`, `Services`,
-  `Entry` or `Key`. Many are the sole private body of a clear public handle. Accounts ownership
+  `Entry` or `Key`. Many are the sole private body of a clear public handle. fava-accounts ownership
   wrappers also support weak references; flattening them was not proved
   equivalent.
 - Keep distinct `eligible` and `visible` stages, `held_authors` versus `wanted_authors`,
   stop versus release, `ReaderGuard` and mapped-value contribution counts. They have different
   responsibilities; fewer names here would hide the distinctions. `CoreState.shown` is a mirror,
   not independently authoritative; deleting it is lower value than the write-only map.
-- Keep `Network`'s RelayPool/optional Routing pair: replacing it with two independent optional
+- Keep `Network`'s RelayPool/optional fava-routing pair: replacing it with two independent optional
   fields permits routing without a pool and loses a meaningful relationship. Rename optionally.
 - Reject new `Change::Updated` or `AcceptError::ConflictingCopy` variants as mechanical naming
   changes: they change consumer cases and existing relay/publication behavior.
@@ -171,7 +171,7 @@ is not supported by this review.
 - Do not make `advance_signing`/`advance_event_acceptance` private merely because automated
   progression exists. The public manual hooks are used and designed as library surface.
 - Keep `Scope::merge`: composing two partial scopes differs from applying scope to a resolved
-  handle. Keep signing APIs pending the already-open question in Accounts.
+  handle. Keep signing APIs pending the already-open question in fava-accounts.
 - Keep `follows`, `join_request`, `leave_request`, `/event follow`, `REQ_DEBOUNCE`,
   `Conn`, `Auth`, `Id`, `parse_sub`, `Decline` and `PublishError` where their present contexts are
   clear. A prior name ruling is evidence; the reason to retain them is their meaning and lack of
@@ -183,7 +183,7 @@ is not supported by this review.
   distinguishes it from `nostr::Filter` and from a network request. The retention note stays here
   as the historical record of what was decided and when; it is not a competing current
   recommendation.
-- Reject splitting SQLite `save_event` solely because it is long: the split removes no concept.
+- Reject splitting fava-event-store-sqlite `save_event` solely because it is long: the split removes no concept.
   A local helper for its four repeated row-ID lookups is worth considering separately.
 - Reject changing vendored relay patches for one readiness-prefix spelling, splitting Launcher
   profiles without deletion, or adding clap to event-samples solely to reshape argument parsing.
@@ -204,14 +204,14 @@ The audit makes no deletion recommendation for that config.
    ordering representations (`Version`, `EventRank`, SQLite `rank`) may share policy, but their
    in-memory and persisted representations differ. A shared ordering primitive is a hypothesis,
    not justification for a new owner or an admission change.
-2. **Publication observation.** [Subscriptions A17](../specs/subscriptions.md) and
-   [Publications](../specs/publications.md) describe retained-event input. `PublicationOwner`
+2. **Publication observation.** [fava-subscriptions A17](../specs/subscriptions.md) and
+   [fava-publications](../specs/publications.md) describe retained-event input. `PublicationOwner`
    reconstructs events from retained publications, and `PublicationsSnapshot`/`PublicationStoreState`
-   duplicate map/revision structure. A maintained Publications event view could remove repeated
+   duplicate map/revision structure. A maintained fava-publications event view could remove repeated
    conversion and simplify observation. Measure/update semantics before choosing a snapshot or
    `Live` contract. Sending placeholder signatures through verified `Events::accept` changes
    admission semantics and is not a naming simplification.
-3. **Retention/testing seams.** Driving publication-race tests through real Publications might
+3. **Retention/testing seams.** Driving publication-race tests through real fava-publications might
    remove `PublicationEvents`; test use alone neither proves necessity nor proves deletion safe.
    Weak background references might remove `Holder`/registry bookkeeping, but release timing and
    sharing must be demonstrated first. Removing `Clock: Clone` could remove `LevelClock`; this
@@ -238,7 +238,7 @@ The audit makes no deletion recommendation for that config.
 2. **Rename the shared subscription and relay work together.** Update `Core`/its collection and
    accessor, accepted-event `store`, `Held`/its module/task, result/support vocabulary and affected
    spec wording together. No ownership or selection algorithm changes.
-   Run subscription/Fava/outbox targets and affected doctests.
+   Run fava-subscriptions/fava/fava-router-outbox targets and affected doctests.
 
 These are independent useful states, not one giant refactor. Queue-mode deletion and the small
 relay enum/accessor/module slice follow separately. Before implementing any slice, recheck current
@@ -251,4 +251,4 @@ callers and record changed design in its owning spec. Run the affected format/Cl
   tuple mirror and relay-auth's `Desk` prompt container. The baseline's proposed direct
   `BTreeSet<SimpleGroup>` comparison and `PendingPrompts` rename no longer target existing code.
 - ✓ Done: [remove copied publication routing descriptions and duplicate author](naming-audit-publication-route.md).
-- ✓ Done: [consolidate event-samples onto the Fava facade](naming-audit-event-samples-composition.md).
+- ✓ Done: [consolidate event-samples onto the fava facade](naming-audit-event-samples-composition.md).

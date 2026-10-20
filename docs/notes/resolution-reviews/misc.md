@@ -223,8 +223,8 @@ Verdict: RULE-DECIDED: delete `directives.md`; the reviewer loop primes from `AG
 
 | Directive | Source found | Verdict |
 |---|---|---|
-| Event path "as corrected Sep 14" | his quotes (2026-09-14, in event-store/events specs); "Planned as `save-before-delivery`" and the landing chain are history | his, already in specs; history part stale |
-| Superseded bullets (Events flow one way; immediate(); relays never wait) | marked superseded in the pad itself | stale: delete |
+| Event path "as corrected Sep 14" | his quotes (2026-09-14, in event-store/fava-events specs); "Planned as `save-before-delivery`" and the landing chain are history | his, already in specs; history part stale |
+| Superseded bullets (fava-events flow one way; immediate(); relays never wait) | marked superseded in the pad itself | stale: delete |
 | Watches belong to `fava-events` | "Watch doesn’t belong in the store; it belongs in fava-events" (f00390, 2026-09-11 13:38) | his; in specs |
 | Store is a cache with real indexes | "This needs PROPER SUPPORT at the store level, not a hack." (f00387, 2026-09-11 12:21) | his; in specs |
 | Expiry is the store's business | "Expire shouldn’t be something an outside caller calls" (f00390) | his; in specs |
@@ -232,7 +232,7 @@ Verdict: RULE-DECIDED: delete `directives.md`; the reviewer loop primes from `AG
 | One scope; account only for AUTH and signing; no `req_as` | "No req_as. The use of the account is just in case a relay demands auth" (f00393) | his |
 | Durability is each store's choice | "It’s a cache, if it loses things it’s completely irrelevant" (f00391) | his |
 | Ephemeral never cached | "ephemeral events should never be written to the cache" (f00393) | his |
-| "`cache: false` means that scope neither reads nor writes the cache" | no words (searched `neither read`, `cache: ?false` in user text: hits only f00185/f00632, which do not say it); Scope's spec lists it as Unsourced and master contradicts it | agent-originated: delete (Scope owns the question) |
+| "`cache: false` means that scope neither reads nor writes the cache" | no words (searched `neither read`, `cache: ?false` in user text: hits only f00185/f00632, which do not say it); fava-scope's spec lists it as Unsourced and master contradicts it | agent-originated: delete (fava-scope owns the question) |
 | Sent REQ never replaced; send only the uncovered difference; relay REQs are `fava-relay`'s | his 2026-09-14 quotes | his; in relays spec |
 | Routers are ordinary fava users; fallback last; routes only grow | "route only grows, yes, that's fine" (f00340, reaction); "ordinary consumers" is agent text he pasted (f00088, f00105) | mixed: reaction + agent wording |
 | Signals mean "changed, reread"; glitch-free | agent architecture text he pasted for review (f00088, f00105); his 2026-09-10 21:02 question about it | agent-originated wording |
@@ -245,7 +245,7 @@ Verdict: RULE-DECIDED: delete `directives.md`; the reviewer loop primes from `AG
 | Process: Evidence, not memory | his 2026-08-17 21:31 "PLEASE fucking VALIDATE before presenting" (in misc.md) | his; in AGENTS.md:55-56 |
 | Process: Report faithfully / Never idle | Unsourced 3, 4 | delete |
 | Process: Writing style laconic | his (misc.md, 2026-08-30 15:10) | his; in AGENTS.md:52 |
-| Decisions: recent-check reuse; outbox LRU; cancelling a publication is KISS | his quotes in the pad | his; in routing/publications specs |
+| Decisions: recent-check reuse; outbox LRU; cancelling a publication is KISS | his quotes in the pad | his; in routing/fava-publications specs |
 | Decisions: `Known::{List, NoList}` names | agent names | agent-originated: keep only in code/spec |
 | Decisions: landing order | all four named changes are archived (`2026-09-15-event-cache-stores`, `-save-before-delivery`, `-relay-subscription-sharing`, `2026-09-24-event-ingest-matching`); `scoped-operations` never landed and has no folder | stale: delete |
 | Decisions: `count` stays on the store trait | "Keep count." (f00391) | his |
@@ -260,7 +260,7 @@ Today: pad `default.md`, "As of master 40187b4, refreshed 2026-09-25". Checked a
 
 - Header: "Whether OpenSpec stays is undecided": becomes A6's outcome.
 - Item 6 **Match sources**: NOT-A-THING. `Match` no longer exists (`git grep -n -E "enum Match|pub struct Match" master -- crates` empty) and results hold `EventRecord` with `sources()` (`crates/fava-subscriptions/src/lib.rs:376`, `crates/fava-event-model/src/lib.rs:101`). Delete.
-- Item 8 **load-older**: superseded. `docs/specs/subscriptions.md:855-857` A26: pagination was excluded by him on 2026-09-07. Delete (Subscriptions reviewer owns the verdict).
+- Item 8 **load-older**: superseded. `docs/specs/subscriptions.md:855-857` A26: pagination was excluded by him on 2026-09-07. Delete (fava-subscriptions reviewer owns the verdict).
 - Item 11: "four apps carry an `account_result` shim" is now three (`git grep -l account_result master -- examples`: `publish-as-account`, `reactive-feed`, `relay-auth`); `live-identities` is gone. Edit.
 - Item 22 and `questions-from-specs.md` both carry the `.symbol-gate` and `//:all` items: one place only.
 - "Unsorted, could not verify": `relay-state-without-demand` is still open (`simple-groups/main.rs:302-313` busy-poll per the DX audit; `RelayPool` has no `connected(url)`); move to Pending. "Agent practice" and "Loops" lines duplicate AGENTS.md and A8: delete.

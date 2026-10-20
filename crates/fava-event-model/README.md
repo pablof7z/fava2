@@ -1,7 +1,7 @@
 # fava-event-model
 
 Shared event values and pure NIP-09/replaceable-version rules. This crate has no runtime of its
-own: Events interprets events, the cache merges additive storage updates, and Observations applies
+own: fava-events interprets events, the cache merges additive storage updates, and fava-observations applies
 resolved changes to held records.
 
 This README describes the target shared model. `EventFacts` and the broad `EventLookup` exchange
@@ -29,21 +29,21 @@ to that event–relay association, not to the event body. A same-ID signature up
 relay information do not create another event.
 
 `Event` and `EventRecord` implement `Serialize`/`Deserialize`; that capability does not choose a
-cache's storage format. SQLite's target stores parsed typed fields and separate event–relay
+cache's storage format. fava-event-store-sqlite's target stores parsed typed fields and separate event–relay
 associations rather than a serialized record that every read must decode.
 
 ## Records and resolved changes
 
-`EventRecordCallback` is the neutral full-record callback used by Relay and Publications. `EventChangeCallback`
-receives `EventChange { record, superseded, removed }` from Events. Superseded IDs leave latest
+`EventRecordCallback` is the neutral full-record callback used by fava-relay and fava-publications. `EventChangeCallback`
+receives `EventChange { record, superseded, removed }` from fava-events. Superseded IDs leave latest
 views but can stay in explicit-ID views; removed IDs represent deletion/expiry. The target change
 path must also carry enough of an interpreted deletion to affect a held body after cache eviction;
 it cannot be restricted to IDs whose bodies the cache still has. No new change fields are specified
 by this documentation.
 
 `merge_record` combines optional signatures and monotonic relay facts. The cache owns applying
-that additive storage behavior; Observations merges incoming information into its held record.
-Events need not read a complete old body or relay history to submit another arrival. Shared pure
+that additive storage behavior; fava-observations merges incoming information into its held record.
+fava-events need not read a complete old body or relay history to submit another arrival. Shared pure
 helpers do not create another state owner or repeat input verification.
 
 ## NIP-09 and versioning rules

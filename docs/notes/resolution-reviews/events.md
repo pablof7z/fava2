@@ -4,7 +4,7 @@ Master checked: `40187b4` (`git -C /Users/pablofernandez/Work/fava2 log -1 maste
 facts below come from `git show master:<path>` or `git grep … master` run in this review. Line
 numbers are master's.
 
-### events A3: a copy of a held event is verified again (not met)
+### fava-events A3: a copy of a held event is verified again (not met)
 
 Today: `Events::accept` asks `store.has_event_id`; on `Ok(true)` it runs the full `verify(event)`
 (id, then Schnorr) before saving the copy's relay as a source
@@ -46,7 +46,7 @@ Size S-M. Risk low: a relay can still claim a source by replaying the exact sign
 what "sent a good event" means. Depends on nothing; touches the same lines as the cache-off item,
 so land it first. Plain change, no OpenSpec.
 
-### events A13: `Events::query` and `Events::count` still present (not met)
+### fava-events A13: `Events::query` and `Events::count` still present (not met)
 
 Today: `pub fn query` (`crates/fava-events/src/lib.rs:771-785`) and `pub fn count` (`:787-801`)
 forward to the store. Callers across `crates` and `examples`
@@ -73,15 +73,15 @@ Verdict: SETTLED.
 Work: delete. `crates/fava-events/src/lib.rs:771-801`, the unit test at `:1334-1352`
 (`query_strips_filter_search_before_store`), `tests/batch.rs:53` (read through a watch opening
 instead). Size S, risk none (no production caller). After it, `EventStore::count` has no caller
-outside the stores and their conformance suite; that belongs to the event-store reviewer (the store
+outside the stores and their conformance suite; that belongs to the fava-event-store reviewer (the store
 spec records he asked to keep `count`). Plain change.
 
-### events A12: `WatchOptions.sources` unused
+### fava-events A12: `WatchOptions.sources` unused
 
 Today: `WatchOptions { include_history, sources }` (`crates/fava-events/src/lib.rs:65-81`), applied
 in `offer_matched_added`/`matches_sources` (`:120-160`) and passed to `store.query` (`:717-722`,
 `:745`). The only production builder, `Subscriptions::open`, passes `sources: None` twice
-(`crates/fava-subscriptions/src/lib.rs:1206-1219`); Subscriptions applies the scope's exclusive
+(`crates/fava-subscriptions/src/lib.rs:1206-1219`); fava-subscriptions applies the scope's exclusive
 relays itself (`:823-828`, `:1885-1890`), fed by `fava` (`crates/fava/src/lib.rs:366`).
 
 His words:
@@ -95,7 +95,7 @@ His words:
 2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
 Verdict: RULE-DECIDED (one door per thing: source restriction lives in the scope, applied once by
-Subscriptions; no API kept for tests).
+fava-subscriptions; no API kept for tests).
 
 Work: delete `WatchOptions::sources`, `WatchShared::sources`, `matches_sources`; the watch query
 passes `None`. If `include_history` is the only field left, replace `WatchOptions` with a plain
@@ -103,10 +103,10 @@ passes `None`. If `include_history` is the only field left, replace `WatchOption
 `fava-events/tests/watch.rs` that use `sources` go. Size S. After it, `EventStore::query`'s
 `sources` parameter has no production caller (hand to event-store). Plain change.
 
-### events A17: NIP-50 search still honoured by the store (not met)
+### fava-events A17: NIP-50 search still honoured by the store (not met)
 
 Today: `fava-events` strips `search` in four places (`lib.rs:292`, `:712`, `:780`, `:796`);
-Subscriptions strips it on every open (`crates/fava-subscriptions/src/lib.rs:1180`); `fava-relay`
+fava-subscriptions strips it on every open (`crates/fava-subscriptions/src/lib.rs:1180`); `fava-relay`
 strips it when encoding REQ/COUNT (`crates/fava-relay/src/wire.rs:84`). The store still matches it:
 conformance cases `crates/fava-event-store/tests/conformance.rs:641`, `:650`, `:833` (case named
 `filters_time_limits_distinct_ties_and_search`, `:763`, `:1178`) and the benchmark "search limit
@@ -121,13 +121,13 @@ His words:
 
 Verdict: SETTLED.
 
-Work: delete. Store side: the search conformance cases and the bench case (event-store files).
-Events side: the four strips go with `Events::query/count` (two of them) and with a single strip
-point; Subscriptions is the only way filters reach `fava-events` and relays, so its strip
+Work: delete. Store side: the search conformance cases and the bench case (fava-event-store files).
+fava-events side: the four strips go with `Events::query/count` (two of them) and with a single strip
+point; fava-subscriptions is the only way filters reach `fava-events` and relays, so its strip
 (`:1180`) is the one kept, and `wire.rs:84` stays only if `Relay::count`/`req` stay public to apps
 (relays reviewer). Size S. Plain change.
 
-### events cache-off write: a cache-off scope still writes to the cache (not met)
+### fava-events cache-off write: a cache-off scope still writes to the cache (not met)
 
 Today: `Events::accept(events, source)` takes no scope; every verified non-ephemeral event of a
 batch goes to one `store.save` (`crates/fava-events/src/lib.rs:648-649`). The scope's `cache`
@@ -164,10 +164,10 @@ held-copy and newest-version checks, so a second copy is treated as new and veri
 correct for a never-ingested event. Needs the Opus design review before building; spec edits in
 events, scope and event-store. Plain change is enough.
 
-### events A11: expiry while a watch holds the event (Open in the spec)
+### fava-events A11: expiry while a watch holds the event (Open in the spec)
 
 Today: `fava-events` has no expiry code (`git grep -i expir master -- crates/fava-events/src`:
-empty). Subscriptions, the only reader of watches, keeps an expiration index and removes an expired
+empty). fava-subscriptions, the only reader of watches, keeps an expiration index and removes an expired
 record from every open subscription at its deadline (`crates/fava-subscriptions/src/lib.rs:607-608`,
 `:692-694`, `:810-848`; positive control for the grep). The store excludes expired events on reads.
 
@@ -184,15 +184,15 @@ watches apply replacement, deletion and expiry themselves; the 11:05 option with
 expiry timer was the one he did not pick.
 
 Verdict: RULE-DECIDED (one door per thing: what the app observes already loses the expired event,
-at its deadline, in Subscriptions; a second expiry path in `fava-events` would repeat it).
+at its deadline, in fava-subscriptions; a second expiry path in `fava-events` would repeat it).
 
-Work: spec only, S: close A11 in `docs/specs/events.md` ("an open watch is not told; Subscriptions
+Work: spec only, S: close A11 in `docs/specs/events.md` ("an open watch is not told; fava-subscriptions
 removes it"). No code.
 
-### events A19: the unsent publication's Event does not go through `fava-events` (Open)
+### fava-events A19: the unsent publication's Event does not go through `fava-events` (Open)
 
 Today: `Publications` calls `events.accept([event], Source::Local)` only for a signed event it is
-accepting (`crates/fava-publications/src/lib.rs:2085-2091`). Before that, Subscriptions merges the
+accepting (`crates/fava-publications/src/lib.rs:2085-2091`). Before that, fava-subscriptions merges the
 publication level into every result itself: a `PublicationEvents` source
 (`crates/fava-subscriptions/src/lib.rs:416-441`), a second "support" watch per subscription whose
 filters are each publication's id, coordinate and author deletions (`support_filters`, `:495-506`;
@@ -214,7 +214,7 @@ His words:
 
 2026-09-19 07:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. Agreeing to "one event level
 that every admitted publication enters immediately"; the proposal did not say which crate holds it,
-and the agent built it in Subscriptions.
+and the agent built it in fava-subscriptions.
 
 > I might be persuaded that my thinking here is not correct, so feel free to push back, it's more of an instinct that I have
 
@@ -222,11 +222,11 @@ and the agent built it in Subscriptions.
 
 Verdict: OPEN. His 09-15 words point at `fava-events`; his 09-19 agreement is silent on the crate;
 following 09-15 changes what `fava-events` is (today: only verified events; then: also the app's
-unsigned events, never verified, never stored) and makes it read from Publications, a new
+unsigned events, never verified, never stored) and makes it read from fava-publications, a new
 dependency direction.
 
 Question: Should your not-yet-signed note travel the same road as a relay's event, through
-`fava-events`, as you said on Sep 15, instead of Subscriptions blending it in one level up as
+`fava-events`, as you said on Sep 15, instead of fava-subscriptions blending it in one level up as
 master does now?
 
 ```rust
@@ -239,16 +239,16 @@ new subscription opens
   -> fava-events backfills from the store AND from Publications
 ```
 
-Master today: Subscriptions opens a second watch per subscription just to follow your queued
+Master today: fava-subscriptions opens a second watch per subscription just to follow your queued
 notes' ids, coordinates and deletions, and ranks versions itself.
 
 Recommendation: yes, take the Sep 15 shape. Replacement, deletion and "better version" then happen
-in one place for relay events and your own, and Subscriptions loses its publication merge (support
+in one place for relay events and your own, and fava-subscriptions loses its publication merge (support
 watch, `EventRank`, `merge_sources`). Cost L; it lands after the held-copy change (the signed
 re-accept of the same id must not be refused as a signature mismatch against an unsigned copy,
 which is why unsigned events are never stored).
 
-### events A20: a relay that sends a forged event is not flagged (Open)
+### fava-events A20: a relay that sends a forged event is not flagged (Open)
 
 Today: `fava-relay` drops every accept result (`let _ = owner.accept(events, source);`,
 `crates/fava-relay/src/relay.rs:792`). `evil|misbehav|forged` over `fava-relay`, `fava-relay-pools`,
@@ -275,7 +275,7 @@ Recommendation: only the fact, on the relay's state: fava-relay stops discarding
 results and counts `BadId`/`BadSignature` per relay. It reports what is and leaves banning to the
 app. Size S-M, in the relays area; after the held-copy change so a signature mismatch counts too.
 
-### events A21 and pad: `Fava::accept`
+### fava-events A21 and pad: `Fava::accept`
 
 Today: `pub fn accept(&self, event: Event)` accepts one event as `Source::Local`
 (`crates/fava/src/lib.rs:247-254`). Callers outside `fava`'s own tests: none in `examples` or
@@ -305,7 +305,7 @@ Recommendation: delete it. Nobody asked for importing, its label `Source::Local`
 event look like your own publication, and every current caller is a test seeding the cache (they
 can call `Events::accept` on the `Events` they built). Size S.
 
-### events pad: `Watch::current` and `Watch::refilter`
+### fava-events pad: `Watch::current` and `Watch::refilter`
 
 Today: `Watch::current` (`crates/fava-events/src/lib.rs:259-266`). Every caller is a test:
 `fava-events/src/lib.rs:1305`, `fava-events/tests/watch.rs` (5), `fava-relay/src/tests.rs:582`,
@@ -327,7 +327,7 @@ records). `refilter`: NOT-A-THING (it does a production job; searched its caller
 Work: delete `Watch::current`; tests read `drain().current`. Size S. `refilter` stays; see Simplify
 for its `String` error.
 
-### events A24: a repost target is verified again after it leaves the store
+### fava-events A24: a repost target is verified again after it leaves the store
 
 Today: `RepostTarget::try_from` runs `VerifiedEvent::new` on the target
 (`crates/fava-publications/src/lib.rs:212-221`); an `EventTarget` is built only `from_record`
@@ -343,10 +343,10 @@ Verdict: SETTLED. The case the check still catches is reposting your own unsigne
 (placeholder signature, test `ordinary_targets_accept_local_placeholders_but_repost_targets_verify`,
 `:2901`); a "has a signature" check covers it without Schnorr.
 
-Work: code, S, publications area: replace the verification with a check that the target is signed.
-Hand to the publications reviewer.
+Work: code, S, fava-publications area: replace the verification with a check that the target is signed.
+Hand to the fava-publications reviewer.
 
-### events A5, A8: 4,096-entry memories
+### fava-events A5, A8: 4,096-entry memories
 
 Today: `VERSIONS_CAPACITY`, `RECENT_CAPACITY` (`crates/fava-events/src/lib.rs:20-21`) bound the
 newest-version LRU and the recent-ephemeral LRU.
@@ -363,7 +363,7 @@ LRU is slow, see Simplify.
 
 Work: none here.
 
-### events A16: `e` and `p` (and `a`, `q`) are special in the matcher
+### fava-events A16: `e` and `p` (and `a`, `q`) are special in the matcher
 
 Today: filters anchor first on ids, then on the smallest of the `e`, `p`, `a`, `q` sets, then
 authors, then any other tag (`crates/fava-events/src/matcher.rs:319-365`). `e`/`p` values are
@@ -395,7 +395,7 @@ This also removes the per-tag hex decode on kind-3 lists with thousands of `p` t
 2026-09-15 09:14 question named. Re-run the multiplexing measure (`crates/fava/tests/multiplexing.rs`)
 before and after. Plain change.
 
-### events A25, A23: no finding
+### fava-events A25, A23: no finding
 
 `refilter` (A25) is covered above. A23 (`Clock` in `fava-event-model`): stores share it; nothing
 contradicts a rule. No work.
@@ -405,13 +405,13 @@ contradicts a rule. No work.
 - `Events::query`, `Events::count` (`lib.rs:771-801`): second door to the store, tests only. Rule:
   one door; no API for tests; his "remove". (Item A13.)
 - `WatchOptions.sources` and `matches_sources` (`lib.rs:65-81`, `:153-160`): second way to restrict
-  sources; the scope does it in Subscriptions. (Item A12.) With it gone, fold `watch` and
+  sources; the scope does it in fava-subscriptions. (Item A12.) With it gone, fold `watch` and
   `watch_with_options` (`:697-769`) into one `watch(filters, include_history)`: production calls
   only `watch_with_options` (`fava-subscriptions/src/lib.rs:1206`, `:1213`); every `watch(...)`
   caller is a test, README or example (grep `(events|store|owner)\.watch\(`). Rule: one door.
 - `Watch::current` (`lib.rs:259-266`): tests only; `drain()` returns the same map. Rule: no API for
   tests.
-- Four `search` strips in `fava-events` (`:292`, `:712`, `:780`, `:796`) repeat Subscriptions'
+- Four `search` strips in `fava-events` (`:292`, `:712`, `:780`, `:796`) repeat fava-subscriptions'
   strip (`fava-subscriptions/src/lib.rs:1180`). Rule: one door; his NIP-50 removal.
 - Hand-written `LruMap` (`lib.rs:425-460`): `touch` runs `order.retain` over up to 4,096 keys on
   every `get` and `insert`, so each replaceable or ephemeral event on the ingest path costs O(n).
@@ -420,11 +420,11 @@ contradicts a rule. No work.
 - Matcher `e`/`p` hex special case and the silent drop of non-hex values (`matcher.rs:97-105`,
   `:319-387`). Rule: no exceptions; broken input works. (Item A16.)
 - `Watch::refilter` returns `Result<(), String>` (`lib.rs:288`), and the watch keeps an
-  `Arc<dyn Fn>` closure over the store only to run that query (`:100`, `:716-722`); Subscriptions
+  `Arc<dyn Fn>` closure over the store only to run that query (`:100`, `:716-722`); fava-subscriptions
   turns the `String` back into `EventStoreError` (`fava-subscriptions/src/lib.rs:1228-1229`).
   Return `EventStoreError` and hold `Arc<dyn EventStore>`. Rule: say what is; no invented wrappers.
 - `RetentionCountMismatch` (`lib.rs:650-663`, `:966-982`): a guard against a store that breaks its
-  own contract. Rule: no safety machinery unasked. Goes with the event-store decision on what `save`
+  own contract. Rule: no safety machinery unasked. Goes with the fava-event-store decision on what `save`
   returns (hedged there), so hand to event-store.
 - Adjacent, not events' to change: `examples/e2e/publish-as-account/main.rs:118-121` reads
   `Events::watch` directly to count stored events, although apps read only through `fava`

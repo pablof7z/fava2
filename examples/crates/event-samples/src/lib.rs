@@ -168,7 +168,7 @@ fn signer(index: usize) -> Result<LocalSigner, DynError> {
     Ok(LocalSigner::new(Keys::new(SecretKey::from_slice(&bytes)?)))
 }
 
-/// Signs `unsigned` with `signer` and assembles the finalized event. Accounts
+/// Signs `unsigned` with `signer` and assembles the finalized event. fava-accounts
 /// owns this same assembly for scoped signing; this tool signs directly
 /// because it has no scoped account to sign under.
 fn finalize_signed(signer: &LocalSigner, mut unsigned: UnsignedEvent) -> Result<Event, DynError> {

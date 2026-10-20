@@ -5,13 +5,13 @@ Everything under "Proposed order of work" is a proposal (an assumption), not the
 The ledger is `docs/EXPLICIT_REQUIREMENTS.md`; the product as designed is `docs/specs/`.
 
 **Ingestion target update (2026-10-20).** The current bounded work is documentation of the
-Events/cache/Observations redesign, authorized by the user's request to update affected crate
-READMEs to the target. Events handoff frees producers; Events owns Nostr interpretation, the
-cache owns additive storage and targeted indexed metadata, Observations owns direct held updates
-and deletion-only no-refill, and SQLite owns transactions/typed storage. The single Events worker
+fava-events/cache/fava-observations redesign, authorized by the user's request to update affected crate
+READMEs to the target. fava-events handoff frees producers; fava-events owns Nostr interpretation, the
+cache owns additive storage and targeted indexed metadata, fava-observations owns direct held updates
+and deletion-only no-refill, and fava-event-store-sqlite owns transactions/typed storage. The single fava-events worker
 and exact deletion-index representation are numbered agent target choices, not quoted user
-requirements. See [Events](../specs/events.md) A40–A41, [Event store](../specs/event-store.md)
-A39–A40 and [Observations](../specs/observations.md) A9. Rust implementation is not authorized
+requirements. See [fava-events](../specs/events.md) A40–A41, [fava-event-store](../specs/event-store.md)
+A39–A40 and [fava-observations](../specs/observations.md) A9. Rust implementation is not authorized
 by this docs request. The older proposal/order below does not reinstate superseded inline input,
 broad facts, global ingestion locking or deletion-triggered refill.
 
@@ -256,7 +256,7 @@ Platforms: web and TUI skipped, wasm out of v1, Android slowed.
 
 2026-08-15 11:45, Pi session `01a004d2-23ed-71c4-899e-fe38cde3653f`. Predecessor.
 
-Also parked in fava2, quoted in the specs (see the "Requested, not met by master" lists): signer encryption and NIP-46 "are not to be done yet" (2026-09-24), which holds back the per-capability signer checks and NIP-04/NIP-44 in [Accounts](../specs/accounts.md), and direct messages, private lists and drafts in [Protocols](../specs/protocols.md).
+Also parked in fava2, quoted in the specs (see the "Requested, not met by master" lists): signer encryption and NIP-46 "are not to be done yet" (2026-09-24), which holds back the per-capability signer checks and NIP-04/NIP-44 in [fava-accounts](../specs/accounts.md), and direct messages, private lists and drafts in [Protocols](../specs/protocols.md).
 
 ### 2.3 Not wanted, delete
 
@@ -323,30 +323,30 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 
 **P1. Deletions that need no design (S each, independent).**
 1. Relay AUTH: delete the `generation` field and the challenge-replacement guard, and the check on the AUTH event the signer returns (authentication and relays reviews). Basis: "You mean not using meaningless words like “generation” yes I want that done" (2026-08-31 21:26) and "Rather under validate than over validate. Always" (2026-09-02 05:12). Master: `generation` is present in `crates/fava-relay/src/relay.rs`.
-2. `Events::query` and `Events::count` (events review). Basis: "remove" (2026-09-14 16:24). Master: both are present in `crates/fava-events/src/lib.rs`.
-3. NIP-50 leftovers in the store's conformance suite and benchmark, and the strips in `fava-events` and `fava-subscriptions` (event-store, events, subscriptions reviews). Basis: "completely remove from everything anything related to nip-50 search" (2026-09-15 15:06).
+2. `Events::query` and `Events::count` (fava-events review). Basis: "remove" (2026-09-14 16:24). Master: both are present in `crates/fava-events/src/lib.rs`.
+3. NIP-50 leftovers in the store's conformance suite and benchmark, and the strips in `fava-events` and `fava-subscriptions` (event-store, events, fava-subscriptions reviews). Basis: "completely remove from everything anything related to nip-50 search" (2026-09-15 15:06).
 4. `RelayReply::eose` and the per-relay status rework (subscriptions and relays reviews; M for the status rework). Basis: repo rule "add no compatibility code" (AGENTS.md). Master: `pub eose: bool` is present in `crates/fava-subscriptions/src/lib.rs`.
-5. `Fava::log_in` and the eleven other account passthroughs (accounts, fava, e2e-apps reviews). Basis: "remove the seocnd door, fine" (2026-09-24) and one way of doing a thing. Master: `Fava::log_in` is present in `crates/fava/src/lib.rs`.
-6. `AccountError` becomes an `Error` with `Display` (accounts review). Master: no `Display` or `Error` impl for `AccountError` was found in `crates/fava-accounts/src`.
-7. `Scope::resolve`, `Scope::new` and their tests; `SqliteEventStore::open` and its refusal tests (scope, event-store reviews). Basis: no API kept for tests. Master: `Scope::resolve` is present.
-8. Old-format refusal tests, the fixture and the `"reasons"` assertion (product, verification, publications reviews). Basis: "I said no more schema versions" (2026-09-01 14:49, above).
+5. `Fava::log_in` and the eleven other account passthroughs (fava-accounts, fava, e2e-apps reviews). Basis: "remove the seocnd door, fine" (2026-09-24) and one way of doing a thing. Master: `Fava::log_in` is present in `crates/fava/src/lib.rs`.
+6. `AccountError` becomes an `Error` with `Display` (fava-accounts review). Master: no `Display` or `Error` impl for `AccountError` was found in `crates/fava-accounts/src`.
+7. `Scope::resolve`, `Scope::new` and their tests; `SqliteEventStore::open` and its refusal tests (scope, fava-event-store reviews). Basis: no API kept for tests. Master: `Scope::resolve` is present.
+8. Old-format refusal tests, the fixture and the `"reasons"` assertion (product, verification, fava-publications reviews). Basis: "I said no more schema versions" (2026-09-01 14:49, above).
 
 **P2. One door per thing (M; after P1).**
 1. Acting account recorded on a publication and passed to `Relay::send`; unscoped reads resolve to the current account; send-connection choice by acting account; delete `Conn::Author` (authentication review, items 4 and 5). Basis: "Eliminate ALL other ways of specifying an account other than fava.with_account(bob)" (2026-09-03 06:11).
-2. One signing door: one `Accounts` operation returning a `SigningRequest`, immediate `sign` deleted (accounts review; run the design review first). Basis: "one way of signing" (2026-08-19). Master: both `sign` and `wait_and_sign` are present in `crates/fava-accounts/src/lib.rs`.
+2. One signing door: one `Accounts` operation returning a `SigningRequest`, immediate `sign` deleted (fava-accounts review; run the design review first). Basis: "one way of signing" (2026-08-19). Master: both `sign` and `wait_and_sign` are present in `crates/fava-accounts/src/lib.rs`.
 3. Done: `Fava::builder(Stores { event_cache, unpublished_queue }).transport(..).auth_policy(..).build()` is the one constructor; `Fava` has no store type parameter; `Fava::publications()` returns the snapshot. Left for item 5: `auth_policy` takes one policy; the ordered list (asked one by one, first decision wins) needs the chain there, and item 5 must walk it inside `fava-relay` and give `Relay::with_authentication` the ordered policies, not add a public chain type beside the builder.
-4. Protocol helpers take the scoped handle, so a scope reaches nested reads (protocols, scope, subscriptions reviews). Basis: 2026-09-10 08:57. The mechanism is open (section 4, item 8).
+4. Protocol helpers take the scoped handle, so a scope reaches nested reads (protocols, scope, fava-subscriptions reviews). Basis: 2026-09-10 08:57. The mechanism is open (section 4, item 8).
 5. Shipped auth policies and the policy chain (authentication review, item 7; independent, any time). Master: only `Decline` exists.
 
 **P3. Behavior the specs already require (M; independent unless noted).**
-1. An exclusive scope also shows the app's own events, and publish destinations are limited to the exclusive relays (scope review; S). Basis: "3 y" (2026-09-11 18:11).
+1. An exclusive scope also shows the app's own events, and publish destinations are limited to the exclusive relays (fava-scope review; S). Basis: "3 y" (2026-09-11 18:11).
 2. A broader open filter covers a narrower new one (relays review; S-M). Master: `covers` in `crates/fava-relay/src/relay.rs` handles one differing set field only.
 3. The first contact list or group list when none exists (protocols review; S). Master: `fava_follows::follow` takes a base `&EventRecord`.
 4. Several relays per group, and `saved_by` returns who saved each group (protocols review; M, after P2.4). Master: `SimpleGroup` holds one host relay.
-5. Routers report "still looking", and a routed publication ends only when they finish (routing and publications reviews; M). Basis: 2026-09-07 10:32 "we don't say "its done publishing" until we have a finished result from the routers".
-6. Indexers for kinds 0, 3 and 1xxxx; recipients capped at two relays; `#p`/`#e`/`#q` routing on the same picker (routing review, in that order).
-7. A copy of a held event is compared by signature and not verified again; `save` reports nothing (events and event-store reviews; M). Basis: 2026-09-14 13:16. Master: `save` still returns a `Retention` per input.
-8. The store's binary form, measured against JSON with about a million events (event-store review; M). Basis: his NMP direction on the store (2026-07-12 21:08 and 2026-07-13 07:45, predecessor, not quoted in the specs).
+5. Routers report "still looking", and a routed publication ends only when they finish (routing and fava-publications reviews; M). Basis: 2026-09-07 10:32 "we don't say "its done publishing" until we have a finished result from the routers".
+6. Indexers for kinds 0, 3 and 1xxxx; recipients capped at two relays; `#p`/`#e`/`#q` routing on the same picker (fava-routing review, in that order).
+7. A copy of a held event is compared by signature and not verified again; `save` reports nothing (events and fava-event-store reviews; M). Basis: 2026-09-14 13:16. Master: `save` still returns a `Retention` per input.
+8. The store's binary form, measured against JSON with about a million events (fava-event-store review; M). Basis: his NMP direction on the store (2026-07-12 21:08 and 2026-07-13 07:45, predecessor, not quoted in the specs).
 
 **P4. Proofs (M-L; after the code they exercise).**
 1. Convert the remaining app groups to vertical REPLs, one change each (e2e-apps review; L). Basis: 2026-08-27 20:24. Each app's README follows the `account` README: a session, then the Rust.
@@ -377,9 +377,9 @@ Each is an `Open` item; the review for the area holds the example and the recomm
 
 1. Account or session as the name of the acting identity (accounts). Recommendation: keep "account".
 2. When a subscription has the cache off, are the events its relays send still saved (scope, event-store, events)? His words say no; doing that costs a second home for the replacement and deletion rules.
-3. Should an unsigned note reach subscribers through `fava-events`, as said on 2026-09-15, or blended in one level up as master does (events)?
-4. When a relay sends a forged event, should the app only see the fact per relay, or should fava2 stop using that relay (events)?
-5. Does an app ever show a signed event it got another way without publishing it, so `Fava::accept` stays (events)?
+3. Should an unsigned note reach subscribers through `fava-events`, as said on 2026-09-15, or blended in one level up as master does (fava-events)?
+4. When a relay sends a forged event, should the app only see the fact per relay, or should fava2 stop using that relay (fava-events)?
+5. Does an app ever show a signed event it got another way without publishing it, so `Fava::accept` stays (fava-events)?
 6. Does the cache store get the whole scope or only the list of relays a read is limited to (event-store)?
 7. A scope with "use relays", no relay named and routing off: should `subscribe` fail (scope)?
 8. Must the app pass the scoped handle to the follow-list helper, or does the scope reach it on its own (subscriptions)?

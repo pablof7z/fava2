@@ -114,11 +114,11 @@ two distinct sources handed to it:
   does not retract or otherwise affect a record already emitted for that same event through another
   path — emission is append-only.
 
-`EventRecordCallback` belongs to `fava-event-model`. The target assembly injects Events' quick
-record handoff: the callback invocation stays synchronous, but Events processes the record on
-its own worker, so cache reads and observation updates do not hold up frame processing. Fava
-owns no forwarding queue and Relay need not know how Events schedules its work. Current Events
-still processes inline; this target boundary does not change Relay's behavior for arbitrary
+`EventRecordCallback` belongs to `fava-event-model`. The target assembly injects fava-events' quick
+record handoff: the callback invocation stays synchronous, but fava-events processes the record on
+its own worker, so cache reads and observation updates do not hold up frame processing. fava
+owns no forwarding queue and fava-relay need not know how fava-events schedules its work. Current fava-events
+still processes inline; this target boundary does not change fava-relay's behavior for arbitrary
 caller-supplied callbacks.
 
 ## NIP-11 document

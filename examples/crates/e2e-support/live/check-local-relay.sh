@@ -68,7 +68,7 @@ fi
 cat <&"$relay_output" >>"$log" &
 output_pid=$!
 
-# This bounded protocol probe is infrastructure validation, not Fava E2E proof.
+# This bounded protocol probe is infrastructure validation, not fava2 E2E proof.
 # The eventual app performs its round trip only through public Fava2 APIs.
 if event_id="$(timeout --kill-after=2s 20s "$0" --probe "$url")"; then
   :

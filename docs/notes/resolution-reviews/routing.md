@@ -2,7 +2,7 @@
 
 Master is `40187b4`. Every master claim below was checked this turn with `git -C /Users/pablofernandez/Work/fava2 show master:<path>` or `git grep … master`. Corpus searches ran over `fava2-person.jsonl` and `predecessors-person.jsonl` (`python3 s.py '<regex>'`, case-insensitive, whole text).
 
-### routing R1 Indexers receive kind 0, kind 3 and kind 1xxxx publications
+### fava-routing R1 Indexers receive kind 0, kind 3 and kind 1xxxx publications
 
 Today: `Outbox` uses its indexers only for the kind-10002 lookup (`crates/fava-router-outbox/src/lib.rs:146-153`, the `on_indexers.subscribe` call). Its publication branch (`:387-407`) adds only the author's write relays and the recipients' read relays, so an indexer never receives a publication. `PublicationRouteRequest::kind()` exists (`crates/fava-routing/src/lib.rs:106-108`), but no router calls it: `git grep -n -E '\.(kind|content)\(\)' master -- 'crates/fava-router-*' crates/fava-routing` returned exit 1. The same pattern does hit `crates/fava-publications/src/lib.rs:1715`.
 
@@ -20,7 +20,7 @@ Verdict: SETTLED.
 
 Work: code + spec. `Outbox` already holds the indexers. For a publication whose `kind()` is 0, 3 or 10000–19999, `Outbox::routes` also returns each indexer, with empty `covers` so `Fallback` is unaffected. Add one outbox test: kind 0 reaches the indexer and kind 1 does not. In `docs/specs/routing.md`, remove "Indexers … never receive a publication" from Design and the item from "Requested, not met". Size S, low risk, nothing depends on it. A plain change is enough.
 
-### routing R2 The outbox map is an LRU of 1000 entries, built on an LRU crate
+### fava-routing R2 The outbox map is an LRU of 1000 entries, built on an LRU crate
 
 Today: `const CAPACITY: usize = 10_000;` (`crates/fava-router-outbox/src/lib.rs:21`). The LRU is written by hand: `entries`, `by_use` and `tick` (`:520-529`), `evict_over_capacity` (`:614-623`) and the touch in `routes` (`:627-640`). A second hand-written LRU exists in `crates/fava-events/src/lib.rs:425` (`struct LruMap`). Master has no LRU crate: `git grep -n -i -E '^(lru|quick_cache|moka|schnellru)' master -- Cargo.toml` returned exit 1. `hashlink` is already in `Cargo.lock:1220` as a transitive dependency, and it ships an `LruCache`.
 
@@ -40,9 +40,9 @@ His words:
 
 Verdict: SETTLED for the size (1000). RULE-DECIDED for the crate. His words lean that way as a question, and choosing a dependency is an implementation call he leaves to agents ("Decide implementation … yourself", AGENTS.md "Working with the user"). One LRU implementation instead of two also follows "One way to do a thing" (`docs/specs/product.md`, Rules every area follows).
 
-Work: code + spec. Set `CAPACITY` to 1000. Replace `entries`/`by_use`/`tick` with a crate LRU; `hashlink::LruCache` adds no new package to the lock file. Keep `by_event` beside it. Once the crate is in, replacing `fava-events`' `LruMap` with it belongs to the events area; hand that off rather than absorbing it here. Size S, low risk. It touches the unit tests at `:733-751`, which use `CAPACITY`. A plain change is enough.
+Work: code + spec. Set `CAPACITY` to 1000. Replace `entries`/`by_use`/`tick` with a crate LRU; `hashlink::LruCache` adds no new package to the lock file. Keep `by_event` beside it. Once the crate is in, replacing `fava-events`' `LruMap` with it belongs to the fava-events area; hand that off rather than absorbing it here. Size S, low risk. It touches the unit tests at `:733-751`, which use `CAPACITY`. A plain change is enough.
 
-### routing R3 A publication is not sent to all of a recipient's relays: same criteria for reads and writes, at most two per pubkey
+### fava-routing R3 A publication is not sent to all of a recipient's relays: same criteria for reads and writes, at most two per pubkey
 
 Today: for reads, `pick_relays` (`crates/fava-router-outbox/src/lib.rs:443-474`) greedily picks relays until each author is on `RELAYS_PER_AUTHOR = 2` (`:23`). For publications, `routes` adds every write relay of the author and every read relay of each `p`-tagged recipient, with no cap (`:387-407`).
 
@@ -66,7 +66,7 @@ Verdict: SETTLED for recipients. Their read relays go through the same `pick_rel
 
 Work: code + spec. In the publication branch, build `candidates` (recipient → read relays) and run `pick_relays` over them, keeping the picks in `OutboxWork::picked` as reads already do so that later passes add rather than reshuffle. Add tests: a recipient with 5 read relays gets 2, and two recipients sharing a relay get it once. In the spec, remove the item from "Requested, not met" and fix the Design sentence "without a cap". Size S, low risk. The existing publication tests give each recipient one read relay (`crates/fava-router-outbox/tests/outbox.rs:588,606`), and no `relay_list(` call in that file lists three or more relays, so they keep passing. Nothing depends on it. A plain change is enough.
 
-### routing R3b Whether the author's own write relays are capped too
+### fava-routing R3b Whether the author's own write relays are capped too
 
 Today: every write relay on the author's list gets the publication (`crates/fava-router-outbox/src/lib.rs:389-394`).
 
@@ -80,7 +80,7 @@ Example: Alice's list names 6 write relays. Today her note goes to all 6. Under 
 
 Recommendation: all of them. The author chose that list, so it carries no DoS risk, and followers reading any one of them find the note. Cap only other people's relays at 2. For reads, 2 per author is safe because the author's events should already be on all of their write relays.
 
-### routing R4 A routed publication is done when the routers have a finished result
+### fava-routing R4 A routed publication is done when the routers have a finished result
 
 Today: `RouterWork` has `routes` and `changes` and nothing else (`crates/fava-routing/src/lib.rs:155-164`). `RouteState` holds `id`, `revision` and `destinations` (`:209-225`). `Publication::is_terminal` returns false for any routed, unstopped publication (`crates/fava-publications/src/lib.rs:681-684`), and a test pins this (`:4896` `routed_work_is_never_terminal_…`). I searched for a finding or pending fact with `git grep -n -i -E 'finding_relays|pending|finished' master -- crates/fava-routing/src/lib.rs` and got exit 1. The same pattern does hit `crates/fava-routing/src/tests.rs` (`is_pending`, twice).
 
@@ -111,7 +111,7 @@ Work: code + spec.
 
 The same fact serves the reads-side "finding relays" item (pad Pending 5), so one change closes both. An indexer that stays unreachable keeps the route looking, which matches his 2026-09-03 21:31 scenario ("when the indexer relay becomes reachavble later the subscription for the missing 2 pubkeys complete"). Size M, medium risk, since it touches `fava-routing`, `fava-router-outbox`, `fava-publications` and `fava-subscriptions` `Results`. It depends on nothing. R3 should land first, so that "done" is measured against capped destinations. Run an Opus design review before building. A plain change is enough.
 
-### routing R5 Reads that name pubkeys or events only in tags get routed (`#p`, `#e`, `#q`)
+### fava-routing R5 Reads that name pubkeys or events only in tags get routed (`#p`, `#e`, `#q`)
 
 Today: `Outbox` builds its pubkey set from `filter.authors` alone (`crates/fava-router-outbox/src/lib.rs:416-422`), and `routes` reads only `filter.authors` (`:372`). `RelayHints` routes `ids` and `nevent` hints and never reads tag filters (`crates/fava-router-hints/src/lib.rs:56-70`). `git grep -n -E 'generic_tags|SingleLetterTag|Alphabet::' master -- 'crates/fava-router-*/src'` returned exit 1, and `generic_tags` does hit `crates/fava-events/src`. So `{kinds:[7], #p:[bob]}` reaches only app and fallback relays.
 
@@ -131,7 +131,7 @@ Verdict: SETTLED that the gap is fixed and how the design is reached. The design
 
 Work: code + spec. Re-run the unfinished steps of his procedure: the three re-reviews, then the Opus design. Reuse the three reports stored in `1917/chat.log`. The candidate the Opus step should test, taken from `notes-client-capabilities.md` run 5: `Outbox` routes a read filter's `#p` values to those pubkeys' read relays through the same map and `pick_relays`, and `RelayHints` treats `#e`/`#q` values as it treats `ids` (the relays where those events were seen). Size M, medium risk. It depends on R3, since it shares `pick_relays`. A plain change is enough.
 
-### routing R6 NIP-19 hints beyond `nevent`: `naddr`, `nprofile`, and an `naddr` without hints
+### fava-routing R6 NIP-19 hints beyond `nevent`: `naddr`, `nprofile`, and an `naddr` without hints
 
 Today: the only door is `Request::event_references(impl IntoIterator<Item = Nip19Event>)` (`crates/fava-subscriptions/src/lib.rs:180`). It is passed to routers through `RoutedRead` (`crates/fava-routing/src/lib.rs:16-33`). `RelayHints` uses only each reference's `relays` (`crates/fava-router-hints/src/lib.rs:59-63`). `git grep -n -E 'Nip19Coordinate|Nip19Profile' master -- crates/fava-routing crates/fava-subscriptions crates/fava-router-hints` returned exit 1. `Nip19Coordinate` does hit `crates/fava-simple-groups/src/lib.rs:17`. An `naddr` read that the app writes as `{kinds, authors:[pk], #d}` already reaches the author's write relays through `Outbox`, which routes by `authors` (`crates/fava-router-outbox/src/lib.rs:372`).
 
@@ -149,7 +149,7 @@ Verdict: The hint-less `naddr` case is NOT-A-THING: an `naddr` filter names its 
 
 Work: code + spec. `Request::event_references` accepts any NIP-19 reference that carries relays: `nevent`, `naddr` and `nprofile` (for example `nostr::nips::nip19::Nip19` or a small enum over the three). `RelayHints` unions their relays as it does today. Fold this into the `RoutedRead` deletion in Simplify S2. Size S, low risk. Nothing depends on it. A plain change is enough.
 
-### routing R7 A runtime-only "why this relay" view
+### fava-routing R7 A runtime-only "why this relay" view
 
 Today: `Destination` is `{relay, filters, covers}` (`crates/fava-routing/src/lib.rs:132-140`), and `SelectedDestination` is `{relay, filters}` (`:196-199`). `git grep -n -i 'reason' master -- crates/fava-routing/src` returned exit 1, while `reason` does hit `crates/fava-publications-redb/src/lib.rs` (7 lines). A subscription has no door to its route: `git grep -n -E 'fn route\(' master -- crates/fava-subscriptions/src crates/fava/src` returned exit 1. The same pattern hits `crates/fava-publications/src/lib.rs:1218`.
 
@@ -171,13 +171,13 @@ Verdict: OPEN. The shape is settled: a string, runtime only, compiled in or out.
 
 Question: Do you want the "why this relay" text now, or later when an app needs it?
 
-Example: `SelectedDestination { relay: "wss://a", filters, why: ["outbox: author alice", "fallback"] }`, behind a Cargo feature. Publications already expose their route. Reads would need a new `Subscription::route()`.
+Example: `SelectedDestination { relay: "wss://a", filters, why: ["outbox: author alice", "fallback"] }`, behind a Cargo feature. fava-publications already expose their route. Reads would need a new `Subscription::route()`.
 
 Recommendation: later. The routing explorer app already proves routing from the relays actually asked (notes-dx, "not needed here"), and no app is blocked without it.
 
-### routing R8 No loopback or LAN relay filtering now
+### fava-routing R8 No loopback or LAN relay filtering now
 
-Today: `git grep -n -i -E 'loopback|is_local|localhost|is_private' master -- 'crates/fava-rout*' crates/fava-relay-pools/src crates/fava-relay/src` returned exit 1. `RelayUrl` hits in the same paths (for example `crates/fava-relay-pools/src/lib.rs`, 14 lines). Routing admits local URLs (A25). The pad lists `no-local-relays-from-events` under "Superseded, not built".
+Today: `git grep -n -i -E 'loopback|is_local|localhost|is_private' master -- 'crates/fava-rout*' crates/fava-relay-pools/src crates/fava-relay/src` returned exit 1. `RelayUrl` hits in the same paths (for example `crates/fava-relay-pools/src/lib.rs`, 14 lines). fava-routing admits local URLs (A25). The pad lists `no-local-relays-from-events` under "Superseded, not built".
 
 His words:
 
@@ -189,7 +189,7 @@ Verdict: NOT-A-THING. Master already does what he asked, and the pad already rec
 
 Work: none. The spec's older 2026-07-12 and 2026-08-12 quotes are already marked "changed on 2026-09-24".
 
-### routing R9 Route preview ("what will this compute to")
+### fava-routing R9 Route preview ("what will this compute to")
 
 Today: `Fava` exposes no routing door. `git grep -n -E 'pub fn (routing|route)' master -- crates/fava/src` returned exit 1, and the same pattern hits `crates/fava-publications/src/lib.rs:2344` (`Publication::route`). No NIP-17 crate exists.
 
@@ -203,11 +203,11 @@ His words:
 
 2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. Private messages are blocked by that parked work (pad "Blocked by parked").
 
-Verdict: RULE-DECIDED. He asked for the preview of a NIP-17 crate, and that crate is blocked by parked signer work. "Build the smallest coherent product … Do not expand scope speculatively" (AGENTS.md, Product authority).
+Verdict: RULE-DECIDED. He asked for the preview of a NIP-17 crate, and that crate is blocked by parked signer work. "Build the smallest coherent product … Do not expand fava-scope speculatively" (AGENTS.md, Product authority).
 
 Work: spec only. Change A23 from "Open" to "belongs to the NIP-17 crate when private messages are unparked". Size S.
 
-### routing R10 Routers are listed with a closure over `Fava` (A2)
+### fava-routing R10 Routers are listed with a closure over `Fava` (A2)
 
 Today: `pub fn routers(self, build: impl FnOnce(&Self) -> Routers) -> Self` (`crates/fava/src/lib.rs:183-190`). The spec calls this a departure from his `.routers([ router1, router2... ])`.
 
@@ -232,7 +232,7 @@ Work: spec only. In `docs/specs/routing.md` A2 and in `docs/specs/fava.md`'s not
 - S3. `Outbox::indexers()` (`crates/fava-router-outbox/src/lib.rs:95-97`) has no caller: `git grep -n -E 'indexers\(\)' master -- crates examples` hits only the definition. It returns what the app passed in and does no app job, so it is dead code ("Keep nothing just in case: remove dead code", AGENTS.md). Delete it. S.
 - S4. `InstallError { AlreadyInstalled, Closed }` (`crates/fava-routing/src/lib.rs:483-487`) is matched only in `crates/fava-routing/src/tests.rs:284,287`. The one app door, `Fava::routers`, calls `.expect` on it (`crates/fava/src/lib.rs:186-188`). "No API kept for tests." Fix: `Routing::install` panics on misuse as `Fava::routers` already does, and the enum goes. S. Lower-crate tests that call `install` still work.
 - S5. `RouteId` / `RouteState::id()` (`crates/fava-routing/src/lib.rs:179-185, 216`) is read only by one publications unit test (`crates/fava-publications/src/lib.rs:4988`); `git grep` for `RouteId` or `.id()` on a route state found nothing else in crates or examples. Delete it: no app job, and it is kept for a test. S. `RouteRevision` stays, because `examples/e2e/publication-progress/src/main.rs:544,585,626` uses it.
-- S6. There are two hand-written LRUs: outbox `Lists` and `fava-events` `LruMap` (`crates/fava-events/src/lib.rs:425`). See R2. Outbox's copy goes in R2; hand the events one to the events owner.
+- S6. There are two hand-written LRUs: outbox `Lists` and `fava-events` `LruMap` (`crates/fava-events/src/lib.rs:425`). See R2. fava-router-outbox's copy goes in R2; hand the events one to the fava-events owner.
 - S7. To check, not a finding. `Outbox::open_for` reads relay lists already held through a throwaway `local.watch` (`crates/fava-router-outbox/src/lib.rs:124-141`), while the long-lived `held` watch (`:66-69`) is keyed on `held_authors`, which gains the same pubkeys at `commit`. If `fava-subscriptions` delivers existing records when a live `authors` set grows, step 3 duplicates the held watch. I did not verify the delivery behaviour. Check it before deleting anything.
 - Handoff, not routing: NIP-51 relay blacklist enforced at connection ("we gate there and refuse with "blacklisted relay, won't connect"", 2026-08-11 18:07, NMP). `git grep -n -i 'blacklist|blocked_relays' master -- crates` returned exit 1. This is for the relays reviewer.
 

@@ -317,7 +317,7 @@ planned tests for malformed persisted fields and a restart proof. The user objec
 tests only. At 17:58, asked what happens to the store's schema check and its mismatch test, the user
 picked "Keep it (Recommended)" over "Delete both"; that changes 17:54 for that check, which made a
 stale store refuse to open with a named error. The user's later 2026-09-06 13:16 goal
-([Publications](publications.md)) forbids "any type of code that allows for ANY type of
+([fava-publications](publications.md)) forbids "any type of code that allows for ANY type of
 compatibility with prior versions"; it does not name the check, and a check that refuses an old store
 allows no compatibility, so whether it withdraws the 17:58 answer is not settled. See A16.
 
@@ -568,8 +568,8 @@ a completed result.
 > I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff
 
 2026-10-18, current conversation. *Adjacent* (subscriptions): `fava-subscriptions` ("subsc") is
-named explicitly. See A24–A26 below and [Subscriptions](subscriptions.md) A34 and
-[Observations](observations.md) A8 for how this pilot was carried out.
+named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md) A34 and
+[fava-observations](observations.md) A8 for how this pilot was carried out.
 
 ## Assumptions
 
@@ -851,7 +851,7 @@ fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`, `Subs
 `Subscription::demands`); one Transport-mock setup is built once, on `Subscriptions::subscribe`
 (the entry point that actually creates relay demand) — `Demand`, `Subscriptions::new` and
 `Subscription::demands` point to that example instead of each re-deriving their own copy of it
-(see [Subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
+(see [fava-subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
 --doc -p fava-subscriptions`. `fava-observations` has the same treatment for its thirteen public
 items
 (`Request` and its two variants, `Request::live`, `Seed`, `Observations` and its `new`,

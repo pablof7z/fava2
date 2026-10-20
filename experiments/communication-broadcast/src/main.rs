@@ -1,5 +1,5 @@
 //! Measures the proposed communication baseline for fava2: one bounded
-//! broadcast of ordinary event-bearing changes, one indexed Events
+//! broadcast of ordinary event-bearing changes, one indexed fava-events
 //! matcher that owns per-read selection, many readers sharing those
 //! selections, and an independent cache that is allowed to be slower.
 //!
@@ -138,7 +138,7 @@ fn main() {
             "commbench [--only <label>[,<label>]] [--out <path>] [--quick] [--list]\n\
              \n\
              Measures backlog, loss, delay, processor time, memory and\n\
-             completion ordering on the broadcast -> Events matcher ->\n\
+             completion ordering on the broadcast -> fava-events matcher ->\n\
              shared reader path, with an independent cache."
         );
         return;

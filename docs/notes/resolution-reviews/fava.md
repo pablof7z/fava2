@@ -11,7 +11,7 @@ Today: the app builds the owners and hands them in. `Fava::new(accounts: Account
 (`crates/fava/src/lib.rs:84`); every app and README first writes `Accounts::new()`, `Events::new(store)`,
 `Publications::new(store, accounts.clone(), events.clone())?` (`crates/fava/README.md:10-19`;
 `git grep -n 'Fava::new(accounts, events, publications)' master` hits 6 READMEs and 5 examples, e.g.
-`examples/crates/e2e-repl/src/run.rs:67`). Because Publications exists before the relay pool and Routing,
+`examples/crates/e2e-repl/src/run.rs:67`). Because fava-publications exists before the relay pool and fava-routing,
 `assemble` installs them afterwards with `publications.install_relays(..)` and `install_routing(..)`
 (`crates/fava/src/lib.rs:124-125`; the setters are `crates/fava-publications/src/lib.rs:1113` and `:1142`).
 The pad's item 10 is the same finding: "`Fava::new(accounts, events, publications)` still hand-wired".
@@ -39,11 +39,11 @@ His words:
 
 > I wanted that installing routers should be done at fava construction, no "install_routers" thing just like Fava::new().routers([ router1, outbox, whatever ])
 
-2026-09-10 10:49, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. Said of routers; the same objection applies to `install_relays`/`install_routing`, which exist only because the app builds Publications first.
+2026-09-10 10:49, Pi session `01a08ae6-9a2e-7672-bf25-4124eca0da8c`. Said of routers; the same objection applies to `install_relays`/`install_routing`, which exist only because the app builds fava-publications first.
 
 No later message of his reverses `.stores(..)` (searched `Events::new|Publications::new|Accounts::new|construct|assembl|hand-?wir|Fava::` in his messages after 2026-09-07 08:59: hits are only router-list sketches, f00273, f00324, f00331, and pasted agent text).
 
-Verdict: SETTLED. The app names its stores when it builds `Fava`; `Fava` builds Accounts (which has no store, accounts A3), Events and Publications itself. The exact Rust spelling is the agent's, by his own hedge.
+Verdict: SETTLED. The app names its stores when it builds `Fava`; `Fava` builds fava-accounts (which has no store, fava-accounts A3), fava-events and fava-publications itself. The exact Rust spelling is the agent's, by his own hedge.
 
 Work: code + simplify. Replace `Fava::new(accounts, events, publications)` with one constructor that takes the stores, for example
 
@@ -55,13 +55,13 @@ let fava = Fava::new(Stores {
 .routers(|fava| Routers::new().with(Outbox::new(fava, [indexer])));
 ```
 
-`Fava` passes the relay pool and Routing into `Publications::new`, which deletes `Publications::install_relays` and
+`Fava` passes the relay pool and fava-routing into `Publications::new`, which deletes `Publications::install_relays` and
 `install_routing` and their replace-the-previous logic (A10). Files: `crates/fava/src/lib.rs`, `crates/fava-publications/src/lib.rs`
 (constructor, the two setters, their tests at `:3400`, `:4931-5498`, `tests/owner_transitions.rs:218,319`),
 `crates/fava-publications-redb/src/lib.rs:443,521,765`, every `Fava::new` caller (READMEs of fava, fava-routing,
 fava-router-{app,fallback,hints,outbox}; examples e2e-repl, publication-progress, reactive-feed,
 relay-query-routing-explorer, replaceable-update; fava tests). Size M. Risk: low-medium (mechanical, many callers;
-Publications' constructor contract changes). Depends on: nothing; do it together with Not-met 3 (AUTH at construction)
+fava-publications' constructor contract changes). Depends on: nothing; do it together with Not-met 3 (AUTH at construction)
 since both change the one constructor, and before or with A12 (the `P` parameter). Plain change, no OpenSpec needed.
 
 ### fava Not-met 2: crate folders grouped by purpose (A13)
@@ -143,7 +143,7 @@ Work: none.
 
 ### fava A7 / A6: the twelve account passthroughs on `Fava`
 
-Today: `Fava` exposes `accounts()` (`crates/fava/src/lib.rs:191-193`) and also forwards twelve calls to Accounts (`:194-231`): `log_in` (= `add_signer` + `select_account`), `switch_account` (= `select_account`), `log_out` (= `remove_account`), `current_account`, `account_state` (= `snapshot`), `add_account`, `add_signer`, `replace_signer`, `remove_account`, `select_account`, `clear_current_account`, `can_sign_as`. Each body is one call on `self.accounts` except `log_in`. Callers outside `crates/fava`: `examples/e2e/publish-as-account/main.rs:239-324` (`log_in`, `switch_account`, `clear_current_account`, `add_account`, `add_signer`, `account_state`, `current_account`), `examples/e2e/reactive-feed/main.rs:429-642` (`current_account`, `add_account`, `select_account`, `clear_current_account`), `examples/e2e/replaceable-update/src/main.rs:159,253` (`log_in`); inside, `crates/fava/src/lib.rs` tests `:1043-1463` and `crates/fava/tests/scoped_api.rs:45`. The newer code already uses the one door: `examples/crates/e2e-repl/src/account.rs:93`, `examples/e2e/account/README.md:5` ("calls `Accounts` through `Fava::accounts()`"), `crates/fava-follows/README.md:10`, `crates/fava-simple-groups/README.md:15`.
+Today: `Fava` exposes `accounts()` (`crates/fava/src/lib.rs:191-193`) and also forwards twelve calls to fava-accounts (`:194-231`): `log_in` (= `add_signer` + `select_account`), `switch_account` (= `select_account`), `log_out` (= `remove_account`), `current_account`, `account_state` (= `snapshot`), `add_account`, `add_signer`, `replace_signer`, `remove_account`, `select_account`, `clear_current_account`, `can_sign_as`. Each body is one call on `self.accounts` except `log_in`. Callers outside `crates/fava`: `examples/e2e/publish-as-account/main.rs:239-324` (`log_in`, `switch_account`, `clear_current_account`, `add_account`, `add_signer`, `account_state`, `current_account`), `examples/e2e/reactive-feed/main.rs:429-642` (`current_account`, `add_account`, `select_account`, `clear_current_account`), `examples/e2e/replaceable-update/src/main.rs:159,253` (`log_in`); inside, `crates/fava/src/lib.rs` tests `:1043-1463` and `crates/fava/tests/scoped_api.rs:45`. The newer code already uses the one door: `examples/crates/e2e-repl/src/account.rs:93`, `examples/e2e/account/README.md:5` ("calls `Accounts` through `Fava::accounts()`"), `crates/fava-follows/README.md:10`, `crates/fava-simple-groups/README.md:15`.
 
 His words:
 
@@ -181,13 +181,13 @@ His own sketches always put account operations on an accounts object reached fro
 
 2026-09-06 21:17, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`.
 
-Verdict: SETTLED for `log_in` (his words). RULE-DECIDED for the other eleven: each is a second door to an `Accounts` method already reachable as `fava.accounts().<method>()` ("one way of doing things"; AGENTS.md "Keep nothing 'just in case'"), and all three of his sketches place the operations under `fava.sessions`/`engine.sessions`, i.e. `fava.accounts()`. The spec's "Open" (A7, accounts A18) should close: this is not a question for him.
+Verdict: SETTLED for `log_in` (his words). RULE-DECIDED for the other eleven: each is a second door to an `Accounts` method already reachable as `fava.accounts().<method>()` ("one way of doing things"; AGENTS.md "Keep nothing 'just in case'"), and all three of his sketches place the operations under `fava.sessions`/`engine.sessions`, i.e. `fava.accounts()`. The spec's "Open" (A7, fava-accounts A18) should close: this is not a question for him.
 
-Work: delete. Remove `Fava::{log_in, switch_account, log_out, current_account, account_state, add_account, add_signer, replace_signer, remove_account, select_account, clear_current_account, can_sign_as}`; keep `accounts()` and `Fava::sign` (the scoped signing door, A8). Rewrite the callers listed above to `fava.accounts().…`; `log_in` callers become `add_signer` then `select_account`. Update `docs/specs/fava.md` (A6, A7, Design "Accounts") and `docs/specs/accounts.md` (A18, "From `Fava`", not-met item). Size S. Risk: low. Cross-area note for accounts (not decided here): his sketches `engine.sessions.add(signer, active = true)` and `fava.sessions.login(signer)` read as one call that attaches a signer and makes it current on the accounts object; whether `Accounts` gets that call is the accounts reviewer's item, and deleting `Fava::log_in` does not wait on it. Plain change.
+Work: delete. Remove `Fava::{log_in, switch_account, log_out, current_account, account_state, add_account, add_signer, replace_signer, remove_account, select_account, clear_current_account, can_sign_as}`; keep `accounts()` and `Fava::sign` (the scoped signing door, A8). Rewrite the callers listed above to `fava.accounts().…`; `log_in` callers become `add_signer` then `select_account`. Update `docs/specs/fava.md` (A6, A7, Design "fava-accounts") and `docs/specs/accounts.md` (A18, "From `Fava`", not-met item). Size S. Risk: low. Cross-area note for accounts (not decided here): his sketches `engine.sessions.add(signer, active = true)` and `fava.sessions.login(signer)` read as one call that attaches a signer and makes it current on the accounts object; whether `Accounts` gets that call is the fava-accounts reviewer's item, and deleting `Fava::log_in` does not wait on it. Plain change.
 
 ### fava `Fava::accept` leftover (A9; pad "fava-events-crate-relationships" leftover)
 
-Today: `pub fn accept(&self, event: Event) -> Result<(), AcceptError>` hands one event to Events as `Source::Local` (`crates/fava/src/lib.rs:247-254`). An agent design (save-before-delivery) planned to remove it in favour of `PublicationInput::signed`, which never existed (`git grep PublicationInput master -- crates` empty per the 2026-09-24 audit; rechecked: `git grep -n -E 'PublicationInput' master -- crates` returns nothing, while `git grep -n -E 'pub enum EventInput' master -- crates` hits `fava-publications/src/lib.rs:79`). Only `fava`'s own tests call `Fava::accept` (`git grep -n -E 'fava\.accept\(' master -- examples crates` hits only `crates/fava/src/lib.rs:695-1870` test code; `crates/fava/tests/multiplexing.rs:687-689` calls it across a line break; no example, router or protocol crate does).
+Today: `pub fn accept(&self, event: Event) -> Result<(), AcceptError>` hands one event to fava-events as `Source::Local` (`crates/fava/src/lib.rs:247-254`). An agent design (save-before-delivery) planned to remove it in favour of `PublicationInput::signed`, which never existed (`git grep PublicationInput master -- crates` empty per the 2026-09-24 audit; rechecked: `git grep -n -E 'PublicationInput' master -- crates` returns nothing, while `git grep -n -E 'pub enum EventInput' master -- crates` hits `fava-publications/src/lib.rs:79`). Only `fava`'s own tests call `Fava::accept` (`git grep -n -E 'fava\.accept\(' master -- examples crates` hits only `crates/fava/src/lib.rs:695-1870` test code; `crates/fava/tests/multiplexing.rs:687-689` calls it across a line break; no example, router or protocol crate does).
 
 His words: none on `Fava::accept` as an app door. The one line in the corpus that names it (2026-09-15 12:01, Pi session `01a0a4f1-7973-70af-84a6-cad927c65df2`, "Fava::accept(event) is the separate app-facing local-event entry") is agent text he pasted after `prime-context`, not his statement. His rule on unused public API:
 
@@ -197,7 +197,7 @@ His words: none on `Fava::accept` as an app door. The one line in the corpus tha
 
 Verdict: RULE-DECIDED: keep it; it is not a second door. The nearest other door, a scoped publish with relays off (`EventInput::Event`, `Sources::relays: Some(false)`), creates a retained Publication with delivery state; `accept` puts an event into the cache as an ordinary event. Different jobs. The removal plan was an agent's and its replacement never existed, so the leftover is stale.
 
-Work: doc + e2e. Reword its doc comment from "originating from this application" (which overlaps publishing) to the job it does: an event the app obtained outside relays (for example pasted or imported JSON) enters the event level with `Source::Local`. Give it an e2e app use (e2e-apps area; pad `questions-from-specs.md:18` lists it among uncalled APIs). Delete the leftover line from the pad. Size S. The events reviewer has the same item; align with it.
+Work: doc + e2e. Reword its doc comment from "originating from this application" (which overlaps publishing) to the job it does: an event the app obtained outside relays (for example pasted or imported JSON) enters the event level with `Source::Local`. Give it an e2e app use (e2e-apps area; pad `questions-from-specs.md:18` lists it among uncalled APIs). Delete the leftover line from the pad. Size S. The fava-events reviewer has the same item; align with it.
 
 ### fava A5: owner-versus-View
 
@@ -239,13 +239,13 @@ Today: `crates/fava/src/lib.rs:124-125`; setters at `crates/fava-publications/sr
 
 His words: the 2026-09-10 10:49 "no "install_routers" thing" quote under Not-met 1.
 
-Verdict: RULE-DECIDED (falls out of Not-met 1). Once `Fava` builds Publications, the pool and Routing are constructor arguments; the setters and their replace-previous paths are dead ("Keep nothing 'just in case'").
+Verdict: RULE-DECIDED (falls out of Not-met 1). Once `Fava` builds fava-publications, the pool and fava-routing are constructor arguments; the setters and their replace-previous paths are dead ("Keep nothing 'just in case'").
 
 Work: delete, inside Not-met 1. Size S on top of it.
 
 ### fava A12: `Fava<P: PublicationStore>` generic
 
-Today: `pub struct Fava<P: PublicationStore>` (`crates/fava/src/lib.rs:39`), while Events already erases its store (`store: Arc<dyn EventStore>`, `crates/fava-events/src/lib.rs:463`). The parameter spreads into every crate built on `Fava`: `fava-follows/src/lib.rs:12,21` (`follow_lists<P: PublicationStore>(fava: &Fava<P>, ..)`), `fava-router-hints/src/lib.rs:27`, `fava-router-outbox/src/lib.rs:29-363` (`Outbox<P>`, `Shared<P>`, `Lookup<P>`, `OutboxWork<P>`, `run_held<P>`, `run_lookup<P>`). `PublicationStore: Clone + Send + Sync + 'static` (`crates/fava-publications/src/lib.rs:827`).
+Today: `pub struct Fava<P: PublicationStore>` (`crates/fava/src/lib.rs:39`), while fava-events already erases its store (`store: Arc<dyn EventStore>`, `crates/fava-events/src/lib.rs:463`). The parameter spreads into every crate built on `Fava`: `fava-follows/src/lib.rs:12,21` (`follow_lists<P: PublicationStore>(fava: &Fava<P>, ..)`), `fava-router-hints/src/lib.rs:27`, `fava-router-outbox/src/lib.rs:29-363` (`Outbox<P>`, `Shared<P>`, `Lookup<P>`, `OutboxWork<P>`, `run_held<P>`, `run_lookup<P>`). `PublicationStore: Clone + Send + Sync + 'static` (`crates/fava-publications/src/lib.rs:827`).
 
 His words:
 
@@ -253,15 +253,15 @@ His words:
 
 2026-09-10 11:59, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
-Verdict: RULE-DECIDED. A type parameter every router and protocol crate must carry to take `&Fava` is the artifact code he rejected; the two stores are also treated two ways. Erase it as Events does.
+Verdict: RULE-DECIDED. A type parameter every router and protocol crate must carry to take `&Fava` is the artifact code he rejected; the two stores are also treated two ways. Erase it as fava-events does.
 
-Work: simplify. Publications holds `Arc<dyn PublicationStore>` (drop the `Clone` bound, which `Arc` covers); `Fava`, `FavaHandle`, `Publication`, `Outbox`, `follows`, `RelayHints` lose `<P>`. Files: `fava-publications`, `fava-publications-redb`, `fava`, `fava-router-outbox`, `fava-router-hints`, `fava-follows`, `fava-simple-groups`, examples. Size M. Risk: medium (touches the publication store trait; check the trait is object-safe once `Clone` goes). Do with or right after Not-met 1 (the constructor signature changes anyway). Plain change.
+Work: simplify. fava-publications holds `Arc<dyn PublicationStore>` (drop the `Clone` bound, which `Arc` covers); `Fava`, `FavaHandle`, `Publication`, `Outbox`, `follows`, `RelayHints` lose `<P>`. Files: `fava-publications`, `fava-publications-redb`, `fava`, `fava-router-outbox`, `fava-router-hints`, `fava-follows`, `fava-simple-groups`, examples. Size M. Risk: medium (touches the publication store trait; check the trait is object-safe once `Clone` goes). Do with or right after Not-met 1 (the constructor signature changes anyway). Plain change.
 
 ## Simplify / cohesion
 
 - Second publish door past `.scoped()`: `Fava::publications()` returns the whole owner (`crates/fava/src/lib.rs:238-240`), whose `pub fn publish(event, PublishOptions)` (`crates/fava-publications/src/lib.rs:1314`) takes relays, routing and account directly, and `fava` re-exports `PublishOptions` (`crates/fava/src/lib.rs:18`). An app uses it: `examples/e2e/publication-progress/src/main.rs:32-36,665-667,708` (`publications.publish(.., fixed([..]))`). Rule: "I want .scoped() to be the only way of doing this kind of thing" (2026-09-17 07:59, quoted under A8). Fix: `Fava` exposes publication reads only (current state, one publication's handle), stops re-exporting `PublishOptions`, and the example publishes through `fava.scoped(..)`. Cross-area with publications/scope. S-M.
 - Two doors for one publication's handle: `Fava::publication(id)` (checks the snapshot, returns `Option`, `:241-246`) beside `fava.publications().publication(id)` (unchecked, `crates/fava-publications/src/lib.rs:1179`). Rule: one way of doing things. Keep one (the `Option` one on `Fava`, if the owner stops being exposed per the item above). S.
-- Second signing door past `.scoped()`: `fava.accounts().sign(builder, account)` beside `fava.sign`/`fava.scoped(..).sign`. Accounts A6 owns this; flagged, not decided here.
+- Second signing door past `.scoped()`: `fava.accounts().sign(builder, account)` beside `fava.sign`/`fava.scoped(..).sign`. fava-accounts A6 owns this; flagged, not decided here.
 - NIP-42 split across two crates: `fava` builds the kind-22242 AUTH event (`AccountAuthenticationSigner`, `crates/fava/src/lib.rs:49-79`) while `fava-relay` checks kind 22242 (`crates/fava-relay/src/relay.rs:834`). Rule: "why does fava need to pass around delivery messages, translate things at all???" (2026-09-10 08:21, `docs/specs/fava.md:151`). Fix: `fava-relay` builds the AUTH event and its `AuthenticationSigner` (`crates/fava-relay/src/context.rs:40-48`) signs a given builder for an account; `fava`'s bridge shrinks to calling `Accounts::wait_and_sign`. Authentication area. S.
 - Doctests that assert removed APIs: `compile_fail` blocks for the removed `fava.with_account(..)` (`crates/fava/src/lib.rs:30-37`) and the removed `EventInput::Builder(builder, relays)` (`:304-314`) encode awareness of old shapes. Rule: "Positive or negative awareness are both awareness. We should simply delete "legacy" bullshit." (2026-07-28 22:53, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`, in `docs/specs/product.md:94`). Delete both; keep the `handles_do_not_apply_defaults` one (`:296-302`), which states a current rule, not an old API. S.
 - Two constructors for one job (`new`, `with_transport_and_authentication`): covered by Not-met 1 + 3.
@@ -279,7 +279,7 @@ Nothing in the `fava` area needs him. The two items the spec left Open (A2's AUT
 Order (dependencies, smallest first):
 1. Delete the twelve account passthroughs; move callers to `fava.accounts()` (S). Delete the two legacy `compile_fail` doctests (S). Reword `Fava::accept`'s doc and drop the pad leftover (S).
 2. Move the kind-22242 construction into `fava-relay` (S, with the authentication reviewer).
-3. One constructor taking the stores, with a policy list and a transport option; `Fava` builds Accounts/Events/Publications; delete `with_transport_and_authentication`, `install_relays`, `install_routing` (M). Remove the second publish door (`Fava::publications()` read-only, no `PublishOptions` re-export) and one of the two `publication(id)` doors in the same change (S-M).
+3. One constructor taking the stores, with a policy list and a transport option; `Fava` builds fava-accounts/fava-events/fava-publications; delete `with_transport_and_authentication`, `install_relays`, `install_routing` (M). Remove the second publish door (`Fava::publications()` read-only, no `PublishOptions` re-export) and one of the two `publication(id)` doors in the same change (S-M).
 4. Erase `P` (`Arc<dyn PublicationStore>`) through fava, routers and protocol crates (M), right after 3.
 5. Regroup crate folders by purpose (M, mechanical), last and alone, because it conflicts with every open branch.
 6. The policy chain and shipped policies are authentication's; they plug into the slot from step 3.

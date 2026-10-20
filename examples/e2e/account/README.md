@@ -1,6 +1,6 @@
 # account
 
-An account REPL using current Fava operations: attach signers, select an account, sign without
+An account REPL using current fava operations: attach signers, select an account, sign without
 publishing, publish the exact signed event, and keep a read whose author follows account selection.
 
 Run `cargo run -p fava2-account` for local `/key`, `/account`, `/status`, `/sign` and `/count`.
@@ -30,4 +30,4 @@ does not enter event storage. `/publish` retains the same signed event through
 `/follow --kind 1 --relay <url>` returns a watch number. `/changed <watch> <event-id>` waits for
 that event to be the retained read's only result. The request uses `Accounts::live()` mapped into
 `FilterInput::live` filters, so changing the selected account updates the existing read and relay demand.
-It performs no event validation or account-specific filtering outside Fava.
+It performs no event validation or account-specific filtering outside fava.

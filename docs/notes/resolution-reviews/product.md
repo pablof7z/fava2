@@ -320,7 +320,7 @@ His words:
 Verdict: RULE-DECIDED. Line count is not the measure; responsibilities and test-only surfaces are.
 Test hooks woven into production paths are code kept for tests (his 09-11 and 09-02 20:59 rule).
 
-Work: code, owned by the Publications and Subscriptions reviewers. Remove the `#[cfg(test)]` hooks
+Work: code, owned by the fava-publications and fava-subscriptions reviewers. Remove the `#[cfg(test)]` hooks
 from production types and paths; tests that need them test observable behavior instead, or go.
 Split each `lib.rs` only where it holds a separate responsibility (for example publications' store
 codec `WireState`/`encode_store_state`/`decode_store_state`, :2487-2640, is its own concern). Size
@@ -366,7 +366,7 @@ longer exists.
 Work: delete `spikes/`, `experiments/`, the five `API-*.md`, `notes/`, and `.gitignore` lines 8 and
 14-17 that name them. Keep `after-numbers.md` until verification A11 (where measurement records
 live) is settled. Before deleting `API-EXPLORATION-CONVERGED.md`, confirm each "settled" point in it
-is in the ledger or a spec (the Fava spec's A2 builder settlement cites it). Size S; risk none; no
+is in the ledger or a spec (the fava spec's A2 builder settlement cites it). Size S; risk none; no
 code depends on them. Plain change.
 
 ### product pad-22 Small doc/code leftovers
@@ -427,7 +427,7 @@ Work: none; delete from the pad.
    literal (`examples/e2e/relay-query-routing-explorer/src/main.rs:791`). Rule: his "for sure
    there shouldn't be two enums for the same thing" (2026-08-30 18:06) and "not carrying two
    sources of truth for one fact" (18:12). Delete the field; readers compare `status`. S,
-   Subscriptions reviewer.
+   fava-subscriptions reviewer.
 3. `examples/e2e/README.md` "historical request notes" (from :20; 46-line file) keeps a survey of
    his old requests with "superseded shapes" and "not compatibility promises". The ledger holds his
    words now. Rule: one source of truth (08-30 18:12). Delete the section. S, E2E apps reviewer.

@@ -61,12 +61,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   Explicitly general, not only about that example: "don't think that this feedback applies only to
   this VerifiedEvent -- what I'm pointing at is that responsibilities need to be owned much more
   cleanly by the different crates" (2026-10-10 09:31 UTC, Pi session
-  `01a11608-2203-76b7-adb6-4872f2b835b2`; see Boundaries, Events, Event store, Accounts and
-  Publications for where this was found applying). The same message generalizes checking across
+  `01a11608-2203-76b7-adb6-4872f2b835b2`; see Boundaries, fava-events, fava-event-store, fava-accounts and
+  fava-publications for where this was found applying). The same message generalizes checking across
   boundaries, not only for one signer: "you keep trying to add WAY more pre-emptive checks across
   boundaries that needed! you should ALWAYS default to LESS checks, err on the side of NOT checking
   things rather than on pre-emptive checking/validating things" (same source; see Boundaries,
-  Accounts). The correction applies broadly: "Don't narrowly take all this feedback specifically to
+  fava-accounts). The correction applies broadly: "Don't narrowly take all this feedback specifically to
   the areas I'm correcting; understand the underlying current because you are keeping WAY too much
   complexity that's absolutely no warranted at all! KISS!" (same source).
 - Crates: neither one crate doing twenty things nor many crates that are "faking bullshit
@@ -120,19 +120,19 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - Local-first: it must be possible to publish offline; the event "becomes immediately visible (as
   unsigned if the signer is not yet available ...)" in matching observers, and publishing continues
   when online (2026-09-03). Offline-first is needed; protection against a failing disk is not, and
-  the database is a cache (see Event store).
+  the database is a cache (see fava-event-store).
 - No backwards compatibility ("ZERO backwards compat concerns", 2026-07-26), no legacy, no schema
   preservation, no migrations, no legacy names or `_v1` suffixes (2026-07-26 to 2026-09-10). Until
   the user says otherwise the codebase has no database schema changes, legacy support or
   compatibility code of any kind (2026-09-06). A test that asserts old data is refused is itself
   compatibility (see Verification); whether an event store's schema check stays is not settled (see
-  Event store). The reason: there are no external consumers (2026-07-28, 2026-08-19, 2026-08-24,
+  fava-event-store). The reason: there are no external consumers (2026-07-28, 2026-08-19, 2026-08-24,
   2026-09-06, 2026-09-10); but the user also said consumers do not matter either way — "clean design
   is always the north start regardless of whether there are consumers or not … breaking doesn't
   expire" (2026-09-03). Both reasons stand unreconciled.
 - A library's callers are apps: having no external consumer is no reason to cut something
   (2026-08-19, see Protocols); "nothing in production calls" is meaningless for a library
-  (2026-09-14); an unused public API gets an e2e app, not a deletion (see Event store). A test is no
+  (2026-09-14); an unused public API gets an e2e app, not a deletion (see fava-event-store). A test is no
   reason to keep code (see Verification); dead code is always removed (see Miscellaneous).
 - No feature flags for requested behavior: when asked about Mosaico's rules the user objected to
   requested work behind a flag such as "enable_bla_bla=1" ("I hate when sometimes agents add
@@ -147,7 +147,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   weakness" (2026-09-03); an app should be able to guess (an agent's principle, agreed 2026-09-03).
   No special vocabulary where existing types serve (2026-08-23). Idea, not settled: "maybe this is
   bikeshedding and we can just go with Routing* names?" (2026-08-23). Bech32 is only for people (see
-  Accounts).
+  fava-accounts).
 - Name approval: the signing of names, Symbol Gate, and what holds now (see Verification).
 - Naming audit: the user called `Core` obscure because it "can mean a million things", then
   asked to identify bad or generic names throughout the entire codebase and recommend improvements
@@ -168,16 +168,16 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   "standards" packages that take control from developers ("just moves the boilerplate from A to B.
   We still want developers in control", 2026-09-06, 2026-09-07); apps never need to know internal
   mechanisms such as a "materializer" (2026-08-29); if a router or anything else needs boilerplate
-  to follow a subscription, subscriptions are fixed (see Subscriptions).
+  to follow a subscription, subscriptions are fixed (see fava-subscriptions).
 - Performance: concurrency and performance are weighed in every design (2026-09-03). The main
-  measure and the matching algorithm are in Events; the competing SQLite store is in Event store;
-  the recent-check memory and its LRU are in Routing.
+  measure and the matching algorithm are in fava-events; the competing SQLite store is in fava-event-store;
+  the recent-check memory and its LRU are in fava-routing.
 - Keep things correct even when a defect has no visible effect (2026-08-15). The architecture must
   be exquisite before higher-level work builds on it (2026-09-09).
 - The user's ideas are turned into idiomatic Rust and one cohesive design (2026-09-03, 2026-09-07);
   examples and sketches are illustrations (see Miscellaneous).
 
-## Live values
+## fava-live
 
 - Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds
   a user picks) changes by itself ("automatically recomputes"). The user asked this of NMP
@@ -219,9 +219,9 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   settled: inferring which filters are reactive, and `sub.eosed.await`-style direct access to EOSE.
 - An agent offered combinators (`wait_until`, `wait_true`, `stream`) and `eosed()`/`relays()`
   accessors; the user declined: "no, we can keep the combinators thing out" (2026-09-15).
-- Live relay sets were floated and then removed; the removal holds (see Scope).
+- Live relay sets were floated and then removed; the removal holds (see fava-scope).
 
-## Accounts
+## fava-accounts
 
 - An event is signed with the current account ("the active signer") unless the app names another;
   the app never has to supply the author itself (2026-07-28, 2026-08-12, 2026-08-17: "apps DO need
@@ -256,7 +256,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   once (2026-08-13).
 - The app must be able to know that an event is failing to be signed, such as when a remote signer
   is unreachable (2026-08-17). An event waiting for its signer stays visible with the right author
-  (see Subscriptions); its placeholder signature is in Publications.
+  (see fava-subscriptions); its placeholder signature is in fava-publications.
 - "multiple keys signing events" was one item of the Mosaico MVP (2026-09-03), which the user
   removed on 2026-09-06; the later holds, so it is no requirement by itself (see Product). Several
   known accounts rest on the user's other words: switching between accounts (2026-08-13,
@@ -270,7 +270,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   persistence crate and every session-payload API, keeping account persistence in the app; the user
   agreed ("do it", "apply it").
 - Queries built on the current account follow an account switch (2026-08-13, 2026-08-30); the
-  current account is a reactive value like any other (see Live values). A switch should recompute
+  current account is a reactive value like any other (see fava-live). A switch should recompute
   only what depends on it: an unneeded recompute is still to be fixed (2026-08-15). An agent
   proposed that no selected account means no matching authors, never an unrestricted query; the user
   agreed (2026-09-06).
@@ -280,7 +280,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   for the current account (2026-08-25); builders do not pin an author, and publishing supplies it
   (2026-08-29: an agent asked how an authorless builder is finalized and the user chose "Only
   publish finalizes it"; 2026-08-31). How the account is named, from `.with_account` to `.scoped()`
-  as the only way (2026-09-17), is in Scope. Not naming an account still means the current one.
+  as the only way (2026-09-17), is in fava-scope. Not naming an account still means the current one.
 - The account's use is signing and answering a relay's AUTH (2026-09-11); there is no `req_as` (see
   Authentication).
 - The scope's account, in order: on 2026-09-17 (08:07) the user said the scope's account is not a
@@ -300,12 +300,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   primitive is in Protocols.
 - A separate signing crate, in order: on 2026-09-10 the user suggested a small `fava-sign` crate
   that is told a signature is needed and signals when it is ready or rejected; the same morning the
-  user relayed a critique that Accounts already signs, an agent proposed putting waiting for a
-  signature in Accounts instead, with no `fava-sign` crate, and the user said "update the spec". The
-  later holds: waiting for a signature is in Accounts, with no `fava-sign` crate.
+  user relayed a critique that fava-accounts already signs, an agent proposed putting waiting for a
+  signature in fava-accounts instead, with no `fava-sign` crate, and the user said "update the spec". The
+  later holds: waiting for a signature is in fava-accounts, with no `fava-sign` crate.
 - Signer encryption and NIP-46 support "are not to be done yet" (2026-09-24).
-- An agent called `Fava::log_in` a second door beside Accounts, and the user asked for it to be
-  removed (2026-09-24, see Fava).
+- An agent called `Fava::log_in` a second door beside fava-accounts, and the user asked for it to be
+  removed (2026-09-24, see fava).
 - Our own signer's own produced signature is not to be checked by anything downstream of the signer:
   "no, our own signer's signature shouldn't be checked! you keep trying to add WAY more pre-emptive
   checks across boundaries that needed! you should ALWAYS default to LESS checks, err on the side of
@@ -313,7 +313,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`). Sharpens the "err on the side of deleting
   checks" direction (2026-10-01, see Publications) and "always err on the side of validating LESS
   than OVER-validating" (2026-08-26, see Protocols) specifically against our own signer's own
-  produced output (see Events and Publications for where such a check would otherwise sit).
+  produced output (see fava-events and fava-publications for where such a check would otherwise sit).
 
 ## Authentication
 
@@ -431,7 +431,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - Results, in order: an agent proposed that a query keep how it accesses a relay and never merge
   results from a public and an authenticated connection; the user approved (2026-08-24). On
   2026-09-11 an agent listed that events read over AUTH as one account (for example a private group)
-  are visible to the other accounts' scopes, since every account in one Fava belongs to one local
+  are visible to the other accounts' scopes, since every account in one fava belongs to one local
   user; the user answered "9. Yes". Only the merging part changed: results read over AUTH as one
   account are visible to every account's scopes. Separate network work per account for reads still
   holds (2026-09-18, see «`req_as`, in order…»).
@@ -458,7 +458,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - Authenticating is not a state of a REQ (2026-09-10).
 - A subscription scoped to Bob authenticates as Bob if one of its relays requires auth (2026-09-17).
 
-## Relays
+## fava-relay and fava-relay-pools
 
 - Entries dated before 2026-09-03 were said in the fava and NMP sessions, the earlier libraries
   fava2 replaced; the user treats the three as one product.
@@ -494,11 +494,11 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   (2026-08-15). The user asked for designs "to prevent trying to reach a relay forever that's is
   permanently offline" (2026-08-15). Reconnecting to a relay should resume the publishing and REQs
   waiting for it (2026-08-15). Giving up on a relay that keeps failing, not hammering relays when
-  the app reopens, and no visibility into backoff are in Publications.
+  the app reopens, and no visibility into backoff are in fava-publications.
 - REQ sharing happens at the relay level (2026-08-17, 2026-09-09, 2026-09-14), without hashing
   filters (2026-08-17). The user first put it as checking whether a filter "that is = or a superset"
   of the new one already exists or is scheduled (2026-08-17), and asked that this be written down
-  (2026-08-17, 2026-09-03). Reusing a completed query is in Routing.
+  (2026-08-17, 2026-09-03). Reusing a completed query is in fava-routing.
 - Before sending: REQs arriving during a short debounce and compatible with each other execute as
   one, even though they are independent to the app (2026-08-31, 2026-09-09, 2026-09-14); a pending
   `a,b` plus `a,b,c` executes as `a,b,c` (2026-09-14). An agent asked whether a later arrival
@@ -515,7 +515,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   `a,b` subscription (2026-09-14). A new REQ contained in one already executing (`alice` against an
   open `alice,carol`) does not execute; it adds a reference, and the current state comes from the
   cache (2026-09-09). A subscription closes when its last taker leaves (2026-09-09). A fallback REQ
-  is not closed when a better route appears (see Routing). Promising that the number of open REQs
+  is not closed when a better route appears (see fava-routing). Promising that the number of open REQs
   "SHALL NOT grow" is absurd (2026-09-14).
 - An agent described two unsent REQs of different shapes going out as one REQ with two filters; the
   user said "no that's wrong" without saying which part (2026-09-03).
@@ -533,12 +533,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   the user changed this: "there should be NO readers of relay.req()", "THERE ARE NO DIRECT
   CONSUMERS", and a REQ "should send whatever fucking came in the wire so that fava-events processes
   it". fava-relay must not fan events out, does not store what the relay sends, and must not
-  re-relay events from fava-events; "a store is required" (2026-09-14, see Event store). The later
+  re-relay events from fava-events; "a store is required" (2026-09-14, see fava-event-store). The later
   statement holds.
 - A REQ's state: the relay is connected or not; a REQ on a relay that is not connected is pending
   and is sent when the relay connects; there is no connecting or writing state for a REQ; a relay's
   closing of a REQ matters (2026-09-10). Whether EOSE is a state or a flag is not settled (see
-  Subscriptions).
+  fava-subscriptions).
 - fava-relay does not verify event signatures: "MUST NOT check signatuer itself" (2026-09-14). The
   user asked why fava-relays would need to query the store (2026-09-14). It hands the event to
   fava-events directly, which sends it to the store; the call could be `Events::accept(event,
@@ -551,18 +551,18 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   (2026-08-31), and then one change in which the session speaks NIP-01 both ways (2026-08-31).
 - Verbs, in order: the user asked for "the other nip01 verbs like relay.count, relay.search"
   (2026-09-10). On 2026-09-15 the user had NIP-50 search removed completely, everywhere: "it's too
-  early to support that". `count()` stays (see Event store).
+  early to support that". `count()` stays (see fava-event-store).
 - Sends: if the EVENT was written and the websocket died, the send fires again when the relay
   reconnects (2026-09-10). What an app sees of a relay's answer, and retrying by publishing again,
-  are in Publications.
+  are in fava-publications.
 - Which connection serves which account, and answering AUTH on a relay's own connection (see
   Authentication).
 - Relays are plain relay URLs; canonicalizing, deduping and refusing empty relay lists belong in the
   lower layer where REQ and EVENT converge, not in every place that takes relays (2026-08-12).
-  Separate read and write relay types are in Scope.
+  Separate read and write relay types are in fava-scope.
 - Idea, not settled: a gate at connection time that refuses relays on the user's NIP-51 block list,
   enforced where connections are made, not in routing (2026-08-11, "food for thought"). Local
-  addresses are not filtered (see Routing).
+  addresses are not filtered (see fava-routing).
 - Idea, not settled: relays exposing their active subscriptions, or a central place scoring relays
   for routers (2026-09-10). Settled the same day: ranking relays, such as favouring connected or
   better-scoring relays, is for the future, "not to do now at all", but the design should not shut
@@ -589,7 +589,7 @@ explanations of the other three proposals:
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
 
-## Event store
+## fava-event-store
 
 - On 2026-10-17 12:48 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`,
   an agent asked whether this implementation should require an event-cache backend and include
@@ -600,24 +600,24 @@ explanations of the other three proposals:
 - On 2026-10-17 12:43 UTC, the same session, the user assigned received-record visibility to
   the cache: "It's the responsibility of the event cache to provide what it has been given,
   regardless of when/how often it writes to disk". Avoid a second large filter matcher in
-  `fava-events`; the cache and unfinished Publications answer matching reads. Small cache races
+  `fava-events`; the cache and unfinished fava-publications answer matching reads. Small cache races
   are acceptable: "simplicity is preferrable". This replaces earlier per-reader cache bypass
   and physical-flush-dependent seeding mechanics; physical storage behavior remains the adapter's.
 
 - On 2026-10-17 the user asked: "Implement the plan in a fresh context. Treat the plan as the
   source of user intent, re-read files as needed, and carry the work through implementation and
   verification." The supplied plan, "Remove separate ephemeral-event handling", keeps ephemeral
-  records in ordinary Events and Subscriptions state and excludes signed and unsigned ephemeral
+  records in ordinary fava-events and fava-subscriptions state and excludes signed and unsigned ephemeral
   writes in the shared store before enqueueing. All submitted retired ids and existing reads remain
   unchanged, including when every record is excluded. Physical adapters stay unchanged.
 
 - The event cache is its own area, with efficient indexing so it can serve a REQ such as `"#t":
   ['nostr']` (2026-09-03).
-- How stores are given to Fava when it is built, and the crate folders grouped by purpose, are in
-  Fava (see Fava).
+- How stores are given to fava when it is built, and the crate folders grouped by purpose, are in
+  fava (see fava).
 - Which engine, in order: the user asked not to start the event cache with redb but with "a database
   adapter that's more flexible, like either a nosql or sqlite" (2026-09-04). An agent then offered
-  keeping Events volatile behind an adapter or making them persistent with SQLite now; the user
+  keeping fava-events volatile behind an adapter or making them persistent with SQLite now; the user
   chose volatile behind an adapter, deferring SQLite (2026-09-04). On 2026-09-11 the user asked for
   a SQLite store competing with redb, so the store is not coupled to one implementation. On
   2026-09-14 the user had the redb and memory stores deleted: "sqlite only for now, once things
@@ -719,7 +719,7 @@ explanations of the other three proposals:
   commit number: "DO LESS" (2026-09-14 13:53). An agent then asked whether `save` should return the
   events it kept and removed; the user answered "sure, whatever" (14:22), then asked why it needs to
   return `kept` (15:28), and described a model in which `fava-events` keeps the best known version
-  per coordinate in an LRU and asks the store only when it does not know (15:55; see Events). The
+  per coordinate in an LRU and asks the store only when it does not know (15:55; see fava-events). The
   later question and the LRU model call the 14:22 agreement into question without withdrawing it in
   words (an agent, not the user, then said `save` returns nothing in that model), so whether `save`
   returns what it kept, or anything, is not settled. Idea, not settled: the store's save could
@@ -746,7 +746,7 @@ explanations of the other three proposals:
 - Caches that can should let a subscription start with its results available synchronously, "up to
   the cache" (2026-09-11, answering an agent's question).
 - The user thinks the store should use the same scope as `fava-events` and publishing (2026-09-11,
-  see Scope). In an example scope the user described loading from the cache "only from events that
+  see fava-scope). In an example scope the user described loading from the cache "only from events that
   we know came from relay 1 or 2" (2026-09-07).
 - Schema checks: in the first fava, tests for wrong persisted schemas are "completely pointless
   code", as is the code that rejects them, when there is nothing to migrate (2026-08-30 17:54). Four
@@ -766,7 +766,7 @@ explanations of the other three proposals:
 
   2026-10-19, current conversation.
 
-## Events
+## fava-events
 
 - On 2026-10-16 08:50 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
   user required exact-ID observations to keep a superseded event: "the one thing we want to make
@@ -778,14 +778,14 @@ explanations of the other three proposals:
   that superseded versions are dropped everywhere; it adds no permanent history requirement.
 - On 2026-10-17 10:45 UTC, the same session, the user chose synchronous event input:
   "Let's just keep it to sync version for now, if we want to explore mspc will do it later."
-  On 2026-10-17 11:26 they proposed Events owning deduplication, replacement, deletion and expiry,
-  with Observations owning live views and Subscriptions owning relay demands. At 12:43 they
+  On 2026-10-17 11:26 they proposed fava-events owning deduplication, replacement, deletion and expiry,
+  with fava-observations owning live views and fava-subscriptions owning relay demands. At 12:43 they
   corrected the destination of event changes: "yes, I mispoke there; changes go to fava-observations".
   These replace the earlier assignment of observation multiplexing to `fava-events`.
 - On 2026-10-17 12:43 UTC, the user specified seeding: "when seeding, fava-observations asks
   fava-events for events matching the requested filter, fava-events retrieves from the event cache
-  and the publications." They approved final matching and selection in Observations, without a
-  second large matcher in Events. At 12:45 they asked to "plan the implementation, remember to
+  and the publications." They approved final matching and selection in fava-observations, without a
+  second large matcher in fava-events. At 12:45 they asked to "plan the implementation, remember to
   prioritize simplicity"; at 19:53 they said "Implement the plan." Agent interface choices remain
   design decisions, not additional user requirements.
 
@@ -824,7 +824,7 @@ explanations of the other three proposals:
   not equal skip it" (2026-08-17); a mismatch shows the relay is bad (2026-08-12, 2026-08-17, about
   NMP). On 2026-09-14 the user restated it: "only verify the event and signature if it's going to be
   ingested because it's a new" event; only a new event is verified, not even its id otherwise. The
-  2026-10-10 edge-only ruling supersedes any interpretation of this history that makes Events own
+  2026-10-10 edge-only ruling supersedes any interpretation of this history that makes fava-events own
   validation.
 - Changed on 2026-10-10, current conversation. The user rejected `fava-events` making a trust or
   validation decision: "From the point of view of fava-events, all events are \"trusted\";
@@ -841,8 +841,8 @@ explanations of the other three proposals:
   relay banned (2026-08-12, left for later).
 - Deleting a post removes it from the feed at once: the deletion is recorded and every open live
   query that would match the deleted event is told to remove it (2026-08-18). What the store records
-  for deletions and superseded versions is in Event store.
-- Events matched by one subscription's relay request also reach every other observer whose filter
+  for deletions and superseded versions is in fava-event-store.
+- fava-events matched by one subscription's relay request also reach every other observer whose filter
   matches, unless that observer asked for results exclusively from one relay; matching incoming
   events to interested parties must be efficient (2026-09-03).
 - The algorithm matching incoming events to watchers must be properly optimized, "stress tested and
@@ -863,11 +863,11 @@ explanations of the other three proposals:
   (2026-09-11).
 - `fava-events` knows nothing about the network (2026-09-15).
 - The app's own events: on 2026-09-15 the user said something, perhaps `fava-events`, asks
-  Publications for matches as it asks the store, and Publications sends a new publication to
+  fava-publications for matches as it asks the store, and fava-publications sends a new publication to
   `fava-events`' accept even before its signature arrives; the pre-signature value is an Event with
   an empty signature, and when the signed event is accepted again it is delivered like a better
-  version. The 2026-09-19 agreement on one event level (see Subscriptions) names no path, so the
-  2026-09-15 words, that Publications sends the unsigned Event to `fava-events`' accept, are the
+  version. The 2026-09-19 agreement on one event level (see fava-subscriptions) names no path, so the
+  2026-09-15 words, that fava-publications sends the unsigned Event to `fava-events`' accept, are the
   user's latest on the path. On 2026-09-15 the user also said `Publications::unsigned` "should
   definitely not exist".
 - Asked about verification when a scope's `cache` is false:
@@ -876,11 +876,11 @@ explanations of the other three proposals:
   > sure, yes, it can check the cache to see if the event was already validated, but ffs, this is
   > such an irrelevant detail...
 
-  2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` (see Subscriptions for
+  2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` (see fava-subscriptions for
   the same message's other half). Shared verification may consult the cache to see whether an
   event was already validated even when `cache: false`; this grants `cache: false` neither
   historical selection nor reduction support. The 2026-10-12 correction supersedes the earlier
-  conclusion that the flag also excludes writes (see Event store).
+  conclusion that the flag also excludes writes (see fava-event-store).
 - The type `VerifiedEvent` must not bake in that it was verified, because the user wants the option,
   later, to stop verifying every incoming event's signature and instead sample signatures only on
   some relays (as NDK does): "why does it need to carry in the symbol that it was Verified? what if
@@ -893,7 +893,7 @@ explanations of the other three proposals:
   a nostr event, that's it, we don't need to check it hashes to the right id... whatever ingested it
   has already done the checks if it was pertinent to do so -- we don't need to relitigate ids all the
   time" (same source). Checking our own signer's own produced signature is explicitly out (see
-  Accounts).
+  fava-accounts).
 - `EventRecord`'s `imported` and `claims` fields, and an `Origin` type distinct from `Source`, read
   to the user as more complexity than they could follow, none of them something the user asked for:
   "Similarly, I trired to undertsand what EventRecord's types are for, the "imported", "claims",
@@ -945,7 +945,7 @@ explanations of the other three proposals:
   2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
   message times unavailable. This reopens the 2026-10-17 synchronous-input choice above;
   no replacement processing mechanism has been chosen. The same direction constrains the
-  Event store: Events interprets deletion, the cache receives the result, and prior relay
+  fava-event-store: fava-events interprets deletion, the cache receives the result, and prior relay
   history need not be read before recording another event–relay association.
 
 - The user clarified the optimization priority and requested exploration and proposals:
@@ -970,7 +970,7 @@ explanations of the other three proposals:
   2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
   message time unavailable. An agent had described separate event-body and event–relay rows.
   The user distinguishes event–relay associations from immutable `created_at` and rejects SQLite's write
-  preference as a reason to batch Events processing; batching itself is not rejected. The scan
+  preference as a reason to batch fava-events processing; batching itself is not rejected. The scan
   and reseeding statements are agent claims the user asks to have explained. The decoded-storage
   question proposes a direction, not a selected schema or implementation.
 
@@ -987,9 +987,9 @@ explanations of the other three proposals:
   > "and sightings separately" -> yes, different table, but for the love of god don't call it "sightings" -- sounds like its from X-Files.
 
   2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
-  message time unavailable. An agent had suggested Events batching for observation work,
+  message time unavailable. An agent had suggested fava-events batching for observation work,
   indexing pending cache state, and fetching another result after deletion. The user assigns
-  observation-oriented chunking to Observations, agrees to pending indexes by ID and coordinate,
+  observation-oriented chunking to fava-observations, agrees to pending indexes by ID and coordinate,
   and rejects deletion-triggered refill. The relay observation time belongs to the event–relay
   association, separate from the immutable event timestamp. The rejected agent term appears
   only in historical quotations. These constraints do not authorize implementation of the
@@ -1004,7 +1004,7 @@ explanations of the other three proposals:
   discussed above. It does not authorize Rust implementation or turn agent mechanism choices
   into quoted user requirements. Prior questions and proposals retain their recorded provenance.
 
-- The user corrected the README presentation and requested a consumer-facing rewrite of Events:
+- The user corrected the README presentation and requested a consumer-facing rewrite of fava-events:
 
   > the readmes dont follow the guideline I want -- rewrite the fava-events readme following $write-readme -- ensure the readme.md reflects what we are targeting, not what it currently is; write assuming the proposal we're working with has already been fully landed.
 
@@ -1018,8 +1018,9 @@ explanations of the other three proposals:
   > why do you keep calling fava-events "Events"? use the fucking crate name!!!!
 
   2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
-  message time unavailable. Use `fava-events` for the crate/owner in README prose. Actual Rust
-  identifiers such as `Events::new` retain their API spelling; this is not an API rename.
+  message time unavailable. Use `fava-events` for the crate. The later correction under Names
+  applies this everywhere; the earlier README-only interpretation was too narrow. Actual Rust
+  identifiers such as `Events::new` retain their API spelling.
 
 - The user required the README to stay within the crate's own knowledge and contract:
 
@@ -1091,16 +1092,16 @@ explanations of the other three proposals:
   message time unavailable. The correction covers the whole artifact, including descriptions of
   direct dependencies' operations that are not `fava-events`' own interface contract.
 
-## Subscriptions
+## fava-subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
   user proposed `fava-subscriptions` receiving observations that require relay work, using routing
   and managing per-relay demand. At 12:43 they confirmed changes go to `fava-observations`, which
   owns final matching and selection. This changes the earlier assignment of the whole event level
-  to Subscriptions; the app still observes ordinary matching events from all sources.
+  to fava-subscriptions; the app still observes ordinary matching events from all sources.
 
 - On 2026-10-17 the user authorized the supplied "Remove separate ephemeral-event handling" plan
-  with "Treat the plan as the source of user intent". Subscriptions exposes ephemeral records through
+  with "Treat the plan as the source of user intent". fava-subscriptions exposes ephemeral records through
   its existing retained record-observation lifetime; remove its Occurrences wrapper with no alias.
 
 - On 2026-10-07, correcting a proposed publication-specific input:
@@ -1131,7 +1132,7 @@ explanations of the other three proposals:
 - An event waiting for its signer is visible to every matching read with the right author
   (2026-08-12, 2026-09-03, 2026-09-10: "unsigned publications need to be included"). The
   pre-signature value "MUST be called Event" (2026-09-15); its placeholder signature is in
-  Publications, and how it reaches observers is in Events.
+  fava-publications, and how it reaches observers is in fava-events.
 - A read never requires a limit: an agent said group content queries require an explicit bounded
   limit; the user answered "huh?! requires a limit?! why?!" and "this is outright WRONG -- remove
   it" (2026-08-26, predecessor); remove `.limit()` from examples (2026-08-24).
@@ -1165,8 +1166,8 @@ explanations of the other three proposals:
   longer running (2026-09-09, 2026-09-15); cached matches reach the app independently of routing
   (2026-09-09). The user endorsed an agent's architecture document on relay and REQ demand: "this is
   how things should work" (2026-09-09).
-- Subscriptions own no network machinery (2026-09-15); the scope says whether relays are used (see
-  Scope). Nothing reads events from a relay REQ directly (see Relays). The only valid architecture:
+- fava-subscriptions own no network machinery (2026-09-15); the scope says whether relays are used (see
+  fava-scope). Nothing reads events from a relay REQ directly (see Relays). The only valid architecture:
   `fava.subscribe(<filter>)` registers with the events owner, is backfilled from the store, then
   observes and receives what matches while open (2026-09-14).
 - Change feed: noticing what a subscription just received should be "a VERY normal process for ANY
@@ -1177,7 +1178,7 @@ explanations of the other three proposals:
   written: the outbox router was to "do the stupid recomputation internally", and how subscriptions
   work would be taken up "somewhere else in a different session". The user took it up the same
   evening ("a good moment to attack how subscriptions should actually work", 20:21), leading to the
-  model agreed at 21:09 (see Live values: «Signals, in order…»). The 12:11 arrangement was an
+  model agreed at 21:09 (see fava-live: «Signals, in order…»). The 12:11 arrangement was an
   interim for that routing work; the 11:59 requirement was not withdrawn.
 - The user rejected keeping several ways of receiving events (2026-09-14); asked whether a
   subscription should be only the stream, the user answered that the agent was to make things
@@ -1206,11 +1207,11 @@ explanations of the other three proposals:
 - `fava-subscriptions` ("subsc") is named explicitly in the per-symbol Rustdoc request quoted in
   Verification (2026-10-18).
 
-## Publications
+## fava-publications
 
 - Publishing is offline-first and optimistic (2026-07-25, predecessor).
 - A pending publication is read through the one ordinary read path and is always shown, signed or
-  not (see Subscriptions).
+  not (see fava-subscriptions).
 - The user first thought a publication should "probably not even be invoked until a signature has
   been gathered", unsure (2026-09-04); on 2026-09-10 the user required unsigned publications to be
   included. The later statement holds.
@@ -1219,26 +1220,26 @@ explanations of the other three proposals:
   it demands the kind; apps can set created_at and arbitrary tags, "ANYTHING" (2026-07-28,
   predecessor). Apps can bring in any event payload, tags, content and created_at included
   (2026-09-03, predecessor).
-- Who the author is, and how the account is named, are in Accounts and Scope (see Accounts).
+- Who the author is, and how the account is named, are in fava-accounts and fava-scope (see fava-accounts).
 - An app can publish any exact signed event as it is, including someone else's, to a relay it
   chooses (2026-07-28, predecessor); a publish takes an event builder or an already signed event
   (2026-08-17, predecessor).
-- Routing keeps working "at publish time, including after a crash" and when coming back online
+- fava-routing keeps working "at publish time, including after a crash" and when coming back online
   (2026-07-28, predecessor). By default a publish is routed, and an app can give exact relays (see
-  Routing).
-- Publications does not know about routers: it asks for routes and gets relays, whether 1, 3 or 5
+  fava-routing).
+- fava-publications does not know about routers: it asks for routes and gets relays, whether 1, 3 or 5
   routers answer, with or without fallback (2026-09-10); publishing is not concerned with how to
   route (2026-08-18, predecessor). The user asked about removing stored router reasons and any
   legacy decoder for them ("I don't want any legacy bullshit", 2026-09-10; "is legacy stuff still in
   the code?", 2026-09-14); an agent described removing the stored reasons, and the user answered
-  with a proposal command for "the removal" (2026-09-14). What routers may report is in Routing.
+  with a proposal command for "the removal" (2026-09-14). What routers may report is in fava-routing.
 - The publish flow is its own owner ("nmp-publish should become its own crate", 2026-08-18,
   predecessor; strong pushback against keeping it in an engine, 2026-08-17, predecessor). The user
   asked "why can't fava.publish() simply call onto fava-publications crate", sketching, as "a
   gross/coarse example, not to be taken literally", the publications crate asking for routes,
   demanding each relay and publishing on it (2026-09-10). An agent then proposed redesigning a
   publication as one complete operation; the user answered "Yes!", with notes (2026-09-10).
-- A publish that can never be sent anywhere errors immediately (see Scope).
+- A publish that can never be sent anywhere errors immediately (see fava-scope).
 - A publication's persistent work is kept ("of course it should be persisted", 2026-07-28,
   predecessor). Persistence guarantees can be loosened and progress need not be rescued (2026-08-18,
   predecessor); what a persistence error may lose, and that offline-first is needed while "faulty
@@ -1250,7 +1251,7 @@ explanations of the other three proposals:
   (2026-08-18, predecessor); "something simpler than the redb thing?" (2026-08-19, predecessor);
   "redb doesnt NEED to go ... it's a research task" (2026-08-19, predecessor). For fava2 the user
   first answered "no adapter needed for publishing queue storage" (2026-09-04 09:26), then called
-  Publications writing to redb directly "a massive coupling" (2026-09-04 09:34); the later holds:
+  fava-publications writing to redb directly "a massive coupling" (2026-09-04 09:34); the later holds:
   publishing writes through a storage adapter, not to redb directly. On 2026-09-23 the user asked
   why `fava-publications-redb` is still kept, "if I said that ... shouldn't exist or whatever the
   fuck I said". Decided 2026-09-30: "publications has a redb adapter??? I don't want that, I want a
@@ -1260,7 +1261,7 @@ explanations of the other three proposals:
   (2026-09-07), then "How about 'PublishQueue'?" (2026-09-07). Open.
 - No schema versions: "just flatten it all to 1" and "it's all version 1 until any of this crap is
   usable" (2026-09-01, predecessor); no schema changes or compatibility code (see Product). The
-  store's schema check is in Event store.
+  store's schema check is in fava-event-store.
 - Retention: idea, not settled: a finished write "should be deleted" once executed on all its relays
   (2026-08-15, predecessor, "I think ... feel free to push back"). An agent's point was that an app
   can ask what happened to a post after it finished; the user agreed, in the cheap version: once
@@ -1287,7 +1288,7 @@ explanations of the other three proposals:
   Apps show exactly what the relay answered, OK true and OK false, accepted or not, with no answer
   time (2026-08-17, predecessor). A "sent" state is "kinda worthless" (2026-08-17, predecessor); the
   user asked whether a write that was evicted would be "no found" when looked up (2026-08-17,
-  predecessor). Knowing that signing is failing is in Accounts.
+  predecessor). Knowing that signing is failing is in fava-accounts.
 - The user rejected adding an `intended` boolean to a relay fact and rejected id-only
   `Intended`/`Observed` reports:
 
@@ -1316,7 +1317,7 @@ explanations of the other three proposals:
 - When a publication counts as "published": a default ("published to 2 relays or 100% of relays
   ...") and an app-supplied `done_when` (2026-09-07 10:09, "We don't need to overengineer this"); a
   routed publication is not done until the routers have a finished result (2026-09-07 10:32, see
-  Routing). Earlier, routed and published are different facts ("it's done in terms of routing",
+  fava-routing). Earlier, routed and published are different facts ("it's done in terms of routing",
   2026-07-28, predecessor). Decided. How routers report "finished", and the exact `done_when` shape,
   are open.
 - Per-relay states: an agent proposed Pending, Attempting, Accepted, Rejected, Failed, Unknown,
@@ -1334,7 +1335,7 @@ explanations of the other three proposals:
 - While waiting for a signer the event carries a placeholder signature; idea, not settled: the user
   would rather it were null, "" or "signature-pending" than zeros (2026-08-12, predecessor); on
   2026-09-15 called the value before its signature an ordinary event that "just has an empty sig
-  field" (see Events). Open.
+  field" (see fava-events). Open.
 - An agent asked to confirm that publishing fixes `created_at` so an unsigned event keeps its id;
   the user agreed (2026-09-10). An event written offline on Monday keeps Monday's `created_at`
   (2026-08-18, predecessor).
@@ -1388,7 +1389,7 @@ explanations of the other three proposals:
   event change on top of the best-known version at the time of publishing and hope for the best"
   (2026-09-04). The last holds. Lossless list-edit conflicts are out of scope (2026-09-07).
 
-The user corrected the publication-storage and Scope proposals, and approved observing invalid
+The user corrected the publication-storage and fava-scope proposals, and approved observing invalid
 events through Relay. The adapter owns persistence details; deletion and periodic GC are candidate
 mechanisms, not a selected algorithm. For publication, an exclusive set replaces explicit and
 routed destinations. The exact message follows:
@@ -1432,7 +1433,7 @@ writes:
   whatever)". The user asked for restart to resume from wherever a publication was left, plainly,
   with no case-split type added on top of it.
 
-## Routing
+## fava-routing
 
 - The library, not the app, deals with relay hints in NIP-19 references (`nevent1`, `naddr1`,
   `npub1`, `nprofile1`) and with outbox when fetching what they name; an `naddr1` without relay
@@ -1457,7 +1458,7 @@ writes:
   the routers have a finished result, for the outbox router an EOSE for the recipients' kind 10002
   (2026-09-07).
 - A routing crate uses the ordinary querying system to fetch what it needs, never a parallel one
-  (2026-07-28). Routing engines that query relays differently from apps are "an immediate tell of a
+  (2026-07-28). fava-routing engines that query relays differently from apps are "an immediate tell of a
   bad design" (2026-09-03).
 - Idea, not settled: a "what will this compute to" preview of the relays a DM would use, so an app
   can disable sending when a party's relay is unknown; the preview could be one-shot, with an
@@ -1466,7 +1467,7 @@ writes:
   recipients' known read relays, the relay where a replied-to event was found) get the event at
   once, and an unknown recipient's relays are added when they are found, a relay learned later (for
   example after the indexer answers) being published to when it arrives (2026-08-11 question;
-  2026-08-18 and 2026-09-03 scenarios). Routing results come in stages and are streamed in
+  2026-08-18 and 2026-09-03 scenarios). fava-routing results come in stages and are streamed in
   (2026-09-03, 2026-09-09).
 - On 2026-10-06 the user restated this for both reads and writes:
 
@@ -1480,7 +1481,7 @@ writes:
   arrangement is an example; the requirement is that slower discoveries do not hold up using
   destinations already found.
 - The user authorized replacing separate router destinations/completion reads with one
-  observation, removing Outbox's stored completion flag while preserving incremental reads
+  observation, removing fava-router-outbox's stored completion flag while preserving incremental reads
   and writes: "do it." (2026-10-06, current Codex conversation; exact UTC time and session
   attribution unavailable).
 - Not publishing a reply to the relay where the parent event was read is a bug (2026-08-11).
@@ -1512,17 +1513,17 @@ writes:
   give up after a retry (2026-08-15, NMP whiteboarding).
 - Explicit relays and routing: "if there's no `relay` attribute then it's Auto" (2026-08-17).
   Made-up routing categories ("public", "AuthorOutboxes", "Demand::outboxes", "Demand::open") must
-  not exist (2026-08-17). Separate read- and write-routing types are in Scope.
+  not exist (2026-08-17). Separate read- and write-routing types are in fava-scope.
 - Explicit relays and routing, change of direction: first "routing is always skipped if the
   read/write is done with an explicit list of relays" (2026-09-03) and "routing is always automatic
   *unless* the app specifies relays explicitly" (2026-09-06). On 2026-09-17 the user changed this:
   `sources.routing` says whether routers add relays; setting relays (`on_relays`) or exclusive
   relays defaults it to false; relays plus `routing: true` publishes to those relays "and in
-  whatever else the routers say". The later statement holds. Which combinations fail is in Scope.
+  whatever else the routers say". The later statement holds. Which combinations fail is in fava-scope.
 - The routers: an outbox router, a relay hint router and an app relay router; the outbox router gets
   the indexer relays (2026-09-03, also at construction, 2026-09-03); the app relay router's relays
   are always included (2026-09-03). The list was an example, not exhaustive (2026-09-03).
-- Routers are installed when Fava is built (see Fava).
+- Routers are installed when fava is built (see fava).
 
 > I think my idea was to have it publish/req to relays following relay hints of an event we are tagging or loading stuff from. for example REQ "#e":[<some-id>] would mean: 1. load event some-id from the event-store; if not found: no route added by hints router 2. if some-id event is found in the event-store: return route hints of the relays where we've seen that event coming from. if we receive on the router a "publish event x" and the event payload has a [ "e", <event-id>, <marker>, <route-hint> ] the router returns <route-hint> as a target of where we should publish the event.
 
@@ -1536,9 +1537,9 @@ writes:
   vocabulary, trait, artifact code or lookup API for routers, or for any fava crate calling fava
   ("RouterQueries", "Lookups") (2026-08-23, 2026-09-10). Giving routers something special is worse
   than the public subscription interface (2026-09-04).
-- Routing fragments a request: a filter for alice and bob may go to relay1 for alice and relay2 for
+- fava-routing fragments a request: a filter for alice and bob may go to relay1 for alice and relay2 for
   bob (2026-09-09, 2026-09-10); routers choose a few relays, not all of each author's (2026-09-09).
-- Fallback, change of direction: the user floated marking a fallback router, composing routers, or a
+- fava-router-fallback, change of direction: the user floated marking a fallback router, composing routers, or a
   `fallbackRelays` option (2026-09-09, ideas). On 2026-09-10 the user proposed, as a question
   ("something like that?"), that routers run in order, each synchronously returning what it knows
   given the routes before it and signalling additions later, with "fallback wouldn't be a special
@@ -1559,7 +1560,7 @@ writes:
   (2026-09-10 09:40); then: router names are not hardcoded anywhere, no special forks based on which
   router is active, and ideally a simple runtime-only view of why a relay was used, not persisted,
   "very cherry-on-top" (2026-09-10 10:31). The last holds.
-- Outbox memory, change of direction: the user asked whether queries could accept results checked
+- fava-router-outbox memory, change of direction: the user asked whether queries could accept results checked
   within some time (2026-08-23 and 2026-09-03, earlier repositories; again 2026-09-10); when an
   agent proposed reusing an indexer's completion of the exact same filter, the user said a query
   already run that contains the new one should count, "Should be if a query was contained. No need
@@ -1576,7 +1577,7 @@ writes:
   2026-09-13: the outbox memory is an LRU map of pubkey to relays, recording an empty result for a
   pubkey whose lookup ended with EOSE and nothing, so kind 10002 is not fetched again, "not even
   from the cache". The 2026-09-12 decision, with the 2026-09-13 detail, holds now.
-- Outbox consumes the selected event data; it does not choose the replacement winner:
+- fava-router-outbox consumes the selected event data; it does not choose the replacement winner:
   "yes, outbox router shouldn't be doing that check; wherever that check belongs, it definitely
   doesn't belong in a consumer, and outbox router is just consuming that data" (2026-10-06,
   current Codex conversation).
@@ -1585,7 +1586,7 @@ writes:
   event-replacement rules live**' questions wherever we're tracking all these things so we don't
   lose sight of it" (2026-10-06, current Codex conversation).
 - Noticing what a subscription just received, which the outbox router needs, is a normal part of
-  every subscription, not bookkeeping in the router (see Subscriptions).
+  every subscription, not bookkeeping in the router (see fava-subscriptions).
 - An agent asked the user to confirm that a changed request gets a fresh route and REQs it no longer
   needs are closed; the user agreed (2026-09-10).
 - An audit said replies and reactions are not routed to the author's read relay; the user asked why
@@ -1593,7 +1594,7 @@ writes:
   routing of reads that name pubkeys only in tags parked; the user said "the filter gap on outbox is
   real and should be addressed" (2026-09-24).
 
-## Scope
+## fava-scope
 
 - On 2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
   user removed the store-read bypass while requiring a way to ask the relay for current data
@@ -1605,7 +1606,7 @@ writes:
   (2026-09-17), and a relay "policy" must stay simple, since "we already have a type for relays"
   (2026-09-17; the user's words "it should invent a new type" are read, from the sentence around
   them, as "should not").
-- Explicit relays and routing, and how that changed on 2026-09-17, are in Routing (see Routing).
+- Explicit relays and routing, and how that changed on 2026-09-17, are in fava-routing (see fava-routing).
 - No separate read-relay and write-relay types: an agent said separate read-routing and
   write-routing types go away if "empty means route it", and the user agreed (2026-08-17, earlier
   repository); "separating "ReadRelay" and "WriteRelay" as a type is kinda strange" (2026-09-06); a
@@ -1665,7 +1666,7 @@ writes:
   recommended that `on_relays` be a subset of `exclusive_relays` when both are given, and the user
   told it to update the change; when the user asked whether the proposal deviated from what the user
   wanted, the agent withdrew the subset rule (2026-09-17).
-- A scope with relay work off still observes (see Subscriptions). There is no "NetworkPolicy": "the
+- A scope with relay work off still observes (see fava-subscriptions). There is no "NetworkPolicy": "the
   scope is "use relays for this or not"" (2026-09-15), and an agent's report that the design still
   kept `NetworkPolicy`, `VisibilityPolicy` and fetch-stage machinery got "ok, fix it then"
   (2026-09-15).
@@ -1683,19 +1684,19 @@ writes:
   user put it the other way: `fava.publish()` without `scoped()` "literally takes a FavaHandle with
   the default values", so `Fava`'s own methods are the handle's with the defaults, and operations do
   not care whether `scoped` was used. The later statement holds; in both, there is one path.
-  `fava.watch` is sugar over subscribe (see Subscriptions). `query`/`count` do not get their own way
+  `fava.watch` is sugar over subscribe (see fava-subscriptions). `query`/`count` do not get their own way
   to restrict sources, which would be a second way of saying the same thing: "isn't that what
   .scoped() is for?" (2026-09-15).
 - Naming: an agent proposed a cloneable scoped handle called "View" and said the name was open; the
   user rejected "View" as "such a generic name", the agent recommended `FavaHandle`, and the user
-  chose it (2026-09-14). The account in a scope names an account by its public key (see Accounts).
+  chose it (2026-09-14). The account in a scope names an account by its public key (see fava-accounts).
 - Changeable defaults: the user proposed treating the handle as "current configuration" the app can
   change (`fava.default.use_relays = false`, 2026-09-17), then asked whether it could be
   `fava.scoped({ .... }).apply()` or `fava.apply(fava.scoped(...))`. An agent recommended
   `fava.apply(overrides)` for future defaults and `fava.scoped(overrides)` for an independent
   handle; the user agreed (2026-09-17). No backwards compatibility for the removed selectors
   (2026-09-17).
-- Changed on 2026-10-10, current conversation: remove the direct Fava operation doors for now.
+- Changed on 2026-10-10, current conversation: remove the direct fava operation doors for now.
   "instead of calling fava.publish() or fava.query(), etc etc apps will always call
   fava.scoped(....).publish(). And we can have a fava.default() which returns the currently
   configured scope so apps can do fava.default().publish(...) -- this is just to simplify things
@@ -1731,10 +1732,10 @@ writes:
   it "an implementation detail" and asked for the agent's recommendation (2026-09-24). The agent
   recommended keeping `Fava` cloneable, as on master; the user agreed ("ok", 2026-09-24).
 
-## Fava
+## fava
 
 - On 2026-10-17, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the user chose
-  synchronous event input (10:45 UTC), described Fava as assembling the event-flow owners
+  synchronous event input (10:45 UTC), described fava as assembling the event-flow owners
   (11:26), selected a required cache backend plus configurable memory LRU (12:48), and said
   "Implement the plan." (19:53). The selected event-flow direction removes the assembly forwarding
   queue; exact constructor and callback shapes belong in the specs as agent assumptions.
@@ -1750,7 +1751,7 @@ writes:
   (2026-09-03), and must not orchestrate work (2026-09-10); "no single part of Fava can grow out of
   scope and derail things" (2026-09-04).
 - The entry point knows no protocol (see Protocols).
-- The app configures routing and storage when it builds Fava, in app terms (AUTH policies at
+- The app configures routing and storage when it builds fava, in app terms (AUTH policies at
   construction appear only in the 2026-09-07 sketch below): routing configured like
   `outbox(indexerRelays)` without leaking NIP names into app code (2026-08-12); the user asked
   whether a sketch like `Fava::at(path)` implies a single type of cache, and construction does not
@@ -1766,11 +1767,11 @@ writes:
   directories the user settled, the syntax is not settled.
 - `fava` does not orchestrate work between owners or translate between them: "why is `fava`
   orchestrating work at all?" (2026-09-10); `fava.publish()` should simply call the publications
-  crate (see Publications). A relay's operations belong to a relay, not to the `fava` crate
+  crate (see fava-publications). A relay's operations belong to a relay, not to the `fava` crate
   (2026-09-10).
 - Routers are installed at construction, like `Fava::new().routers([ router1, outbox, whatever ])`,
-  with no separate install step (2026-09-07 sketch, 2026-09-10). How routers use Fava is in Routing.
-- `Fava`'s own methods are the handle's with the default values, one path for both (see Scope).
+  with no separate install step (2026-09-07 sketch, 2026-09-10). How routers use fava is in fava-routing.
+- `Fava`'s own methods are the handle's with the default values, one path for both (see fava-scope).
 - Shutdown: the user never asked for anything about shutdown and does not care about it
   (2026-09-24). An agent had attributed to the user a design in which a non-cloneable `Fava` owns
   shutdown and shuts down when dropped; the user said it was not the user's. The agent recommended
@@ -1786,7 +1787,7 @@ writes:
   > special "shutdown" bullshit. `$simplify`
 
   2026-10-16, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`.
-- An agent called the `Fava::log_in` passthrough "a second door" beside Accounts and dropped the e2e
+- An agent called the `Fava::log_in` passthrough "a second door" beside fava-accounts and dropped the e2e
   REPL's log-in command that would use it; the user answered "remove the seocnd door, fine"
   (2026-09-24). The user did not say whether this also removes `Fava`'s other account passthroughs.
 
@@ -1799,7 +1800,7 @@ writes:
   removing a user from a group means is known to the NIP-29 crate, not the core (2026-07-28); the
   core must not depend on the crates that provide replaceable-event behaviour, "that's the opposite
   of the design we want" (2026-08-13); "fava shouldn't know simple groups crate exists"
-  (2026-08-29). The database has no NIP-29 awareness (see Event store).
+  (2026-08-29). The database has no NIP-29 awareness (see fava-event-store).
 - The user wants NIP-29 support (2026-07-28), and does not want it cut: "I want nip29, don't fucking
   cut it"; "just because something doesn't have, seemingly, external consumers, doesn't mean it
   should be cut" (2026-08-19). The user then listed NIP-29 support in an MVP that must satisfy
@@ -1809,7 +1810,7 @@ writes:
 - What every event needs (filling in what is missing, such as `created_at`, pubkey or id, and the
   app saying "use the active signer" or "use this explicit signer") is not a protocol crate's
   concern: "this is not particular to nip29 in anyway" (2026-07-28). Protocol crates do not pick the
-  author (see Accounts); builders must not pin an author: an invite need not carry one (2026-08-29),
+  author (see fava-accounts); builders must not pin an author: an invite need not carry one (2026-08-29),
   "eventbuilder shouldn't pin any fucking author on new()" (2026-08-29), and the NIP-02 and bookmark
   crates should not pin one either (2026-08-29).
 - A protocol crate may supply where its events go: a NIP-17 crate the DM relays, a wiki crate the
@@ -1867,7 +1868,7 @@ writes:
   subscription whose authors are `fava_nip02::followed_by(current account)` (2026-09-06,
   pseudocode), reactive follows of several people (2026-09-07). The user asked whether following
   someone new re-subscribes a subscription fed by the follow set (2026-09-10). Mapping one live
-  query's output into another is an idea in Live values.
+  query's output into another is an idea in fava-live.
 - An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
   apps can compose the underlying live query; that asking for the groups some people saved
   authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed
@@ -1875,13 +1876,13 @@ writes:
   contributed a value, such as who saved a group, is kept and exposed; the user agreed to each
   (2026-08-12).
 - Follow and list edits, first reapplied on newer versions and then built on the best-known version
-  at publish time (see Publications).
+  at publish time (see fava-publications).
 - A follow made offline shows in the app's follow list at once (2026-08-12).
 - Adding a follow to an existing list is pushing a new `p` tag onto it (2026-08-15).
 - Lists may mix public and encrypted items; existing encrypted content may use NIP-04 or NIP-44,
   both are supported, and a list is re-encrypted with NIP-44 when saved; encrypting event payloads
   is a reusable primitive beyond lists (2026-08-12). Signer encryption is not to be done yet (see
-  Accounts).
+  fava-accounts).
 - The first list, when none exists, is "just an empty event" with the addition, encoded by the crate
   (2026-08-14).
 - Recording an edit whose protocol code is unavailable is "a stupid requirement that IS NOT NEEDED";
@@ -1946,9 +1947,9 @@ writes:
   holds for a protocol crate's relays is not settled.
 - One public path per function, not both a module path and a root re-export (2026-08-27);
   `from_relays` should be `new`, fixed completely with no backwards compatibility (2026-08-27).
-- Group relays: the user asked whether Fava could follow a live relay list instead of simple groups
+- Group relays: the user asked whether fava could follow a live relay list instead of simple groups
   (2026-09-17 11:41); simple groups do not support live relays either, since live relays were
-  removed (see Scope).
+  removed (see fava-scope).
 - NIP-29 `previous` tags are skipped for now (2026-09-07).
 - A protocol crate decodes its protocol and checks nothing else: no signature verification, id
   construction, event size or tag counts in a simple-groups crate (2026-08-24); "ANYTHING THAT IS
@@ -1963,7 +1964,7 @@ writes:
 - A protocol crate has no error for things it does not own: simple groups has nothing to do with
   validating queries (2026-08-24); a query cap is not the crate's, which forwards a query error
   "as-is to the app" (2026-08-26). A required limit on group content queries is rejected (see
-  Subscriptions). Read and write limits an agent added are "made up and arbitrary", though the user
+  fava-subscriptions). Read and write limits an agent added are "made up and arbitrary", though the user
   was "ok with that" if some limit is needed as a shortcut (2026-08-24).
 
 ## End-to-end apps
@@ -2088,7 +2089,7 @@ writes:
   "Positive or negative awareness are both awareness"; delete legacy handling instead (2026-07-28).
   In the predecessor the user was "in favour of the extreme _compat _legacy, deprecated gate"
   (2026-07-28); whether that gate survives the user's 2026-08-15 demands to delete CI checks is not
-  settled. The store's schema check and its mismatch test are not settled either (see Event store).
+  settled. The store's schema check and its mismatch test are not settled either (see fava-event-store).
 - No CI. The user had CI jobs, their scripts and API-surface checks deleted, not disabled: "I DONT
   WANT A SINGLE FUCKING CI FUCKING BULLSHIT TO RUN UNTIL I FUCKING SAY SO!" (2026-08-13 to
   2026-08-15). Governance checks are agents' to decide pragmatically, not the user's to review, and
@@ -2150,7 +2151,7 @@ writes:
 - Deadlines and kept output belong in the tests and tooling, not in agent-side wrapper scripts: "how
   about fucking improving the tooling instead of working around limitations" (2026-09-09).
 - The user asked whether matching incoming events had been stress tested with real data
-  (2026-09-11); the matching algorithm and the main performance measure are in Events.
+  (2026-09-11); the matching algorithm and the main performance measure are in fava-events.
 - Benchmark data: an agent said a real ~1M-event relay dump could only come from the user; the user
   answered to sign a million events with fava using real payloads, or fetch real samples from Damus
   and Primal relays (2026-09-11).
@@ -2380,6 +2381,15 @@ as directions on how agents work with the user.
 - A rule the user never stated is not the user's rule (2026-09-24, about shutdown).
 
 ### Names
+
+- The user required actual names consistently everywhere:
+
+  > well fucking fix the naming FUCKING EVERYWHERE YOU FUCKING PIECE OF SHIT -- things should be referred to by their actual fucking name consistently!!!!
+
+  2026-10-20, Codex session `01a158ac-9f41-7da3-9148-3f5aa89e5406`; exact UTC
+  message time unavailable. This extends the earlier crate-name correction beyond README prose.
+  Refer to crates by their actual names throughout documentation, explanations and agent work;
+  preserve actual Rust identifiers and verbatim user quotations.
 
 - The signing of names and Symbol Gate, and what holds now (see Verification); what names should be
   (see Product).

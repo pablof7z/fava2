@@ -1,6 +1,6 @@
 //! One assembled event system under the communication baseline being
 //! evaluated: a single bounded Tokio broadcast of ordinary event-bearing
-//! changes, one Events input worker that owns the indexed matcher and the
+//! changes, one fava-events input worker that owns the indexed matcher and the
 //! per-read selected state, many readers sharing those selections, and an
 //! independent cache worker that reads the same broadcast and is free to
 //! be slower than everyone else.
@@ -101,7 +101,7 @@ enum Fact {
     /// A relay is now known to hold an event already delivered: a
     /// duplicate EVENT, or a successful OK.
     RelayKnown { event: Arc<Event>, relay: RelayUrl },
-    /// Publications' intended destinations for an event it holds.
+    /// fava-publications' intended destinations for an event it holds.
     IntendedTargets {
         event: Arc<Event>,
         relays: Arc<BTreeSet<RelayUrl>>,
@@ -446,7 +446,7 @@ pub fn run(config: &Config) -> serde_json::Value {
     let before = rusage();
     let started = Instant::now();
 
-    // The Events input worker: its own thread, so the processor time and
+    // The fava-events input worker: its own thread, so the processor time and
     // the backlog measured here are the matching and selection path, not
     // the reader scheduler.
     let worker_reads: Vec<Arc<Read>> = reads.clone();
@@ -1499,7 +1499,7 @@ mod tests {
     }
 
     /// A restricted read sees an event it has no relay attribution for
-    /// once Publications says it is meant for a relay the read admits,
+    /// once fava-publications says it is meant for a relay the read admits,
     /// and the event is still attributed only to where it came from.
     #[test]
     fn intended_targets_qualify_a_restricted_read_without_attributing_the_event() {

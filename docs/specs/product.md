@@ -1,10 +1,10 @@
 # Product
 
 What fava2 is for, and the rules that hold across every area. How an app assembles it is in
-[Fava](fava.md); each owner's behavior is in its own spec: [Live values](live-values.md),
-[Accounts](accounts.md), [Authentication](authentication.md), [Relays](relays.md),
-[Event store](event-store.md), [Events](events.md), [Subscriptions](subscriptions.md),
-[Publications](publications.md), [Routing](routing.md), [Scope](scope.md) and
+[fava](fava.md); each owner's behavior is in its own spec: [fava-live](live-values.md),
+[fava-accounts](accounts.md), [Authentication](authentication.md), [fava-relay and fava-relay-pools](relays.md),
+[fava-event-store](event-store.md), [fava-events](events.md), [fava-subscriptions](subscriptions.md),
+[fava-publications](publications.md), [fava-routing](routing.md), [fava-scope](scope.md) and
 [Protocols](protocols.md). How it is proved is in [E2E apps](e2e-apps.md) and
 [Verification](verification.md). How agents work with the user is in [Miscellaneous](misc.md).
 
@@ -59,7 +59,7 @@ every app; no single app's needs set its design.
 
 2026-07-28 15:47, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`, about letting apps
 describe an event roughly and having the library fill in pubkey, `created_at` and id
-([Publications](publications.md)). *Adjacent* (publications, protocols): a need that every event
+([fava-publications](publications.md)). *Adjacent* (publications, protocols): a need that every event
 has is solved once, generally, and no protocol crate is involved in it.
 
 > no backwards compatibility!!!! I told you this so many times!!! …
@@ -518,7 +518,7 @@ protocol meaning is owned by its protocol crate alone.
 > … well this is obviously stupid and makes fava aware of fucking simple groups... fava shouldn't know simple groups crate exists or shit like that
 
 2026-08-29 19:06, Codex session `01a04e9c-f69c-7da0-b62c-259ffffc2e6c`, about `fava` listing the
-protocol crates it ships. *Adjacent* ([Fava](fava.md), protocols).
+protocol crates it ships. *Adjacent* ([fava](fava.md), protocols).
 
 > 1. Don’t even ask; of course. Check. Remove anything that’s dead code. Always (remember this) …
 
@@ -744,7 +744,7 @@ those to be written as architecture documents, which these specs replace.
 
 > `fava` as a crate is an absolute terrible place to put all ownership; it will grow into owning everything, peaking into everything -- its going to grow into being a massive god thing that manages everything instead of the design being a spontaneous build up of locally consistent states and responsibilities.
 
-2026-09-03 20:32, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* ([Fava](fava.md)).
+2026-09-03 20:32, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. *Adjacent* ([fava](fava.md)).
 
 > … it should be perfectly possible to be offline, publish a kind:1 p-tagging someone's pubkey
 >
@@ -753,8 +753,8 @@ those to be written as architecture documents, which these specs replace.
 > Once we go online the publishing continues. …
 
 2026-09-03 20:55, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. The first line of the message
-asks for a local-first document. Specified in [Publications](publications.md) and
-[Subscriptions](subscriptions.md).
+asks for a local-first document. Specified in [fava-publications](publications.md) and
+[fava-subscriptions](subscriptions.md).
 
 > … The MVP should be able to satisfy the requirements of ~/Work/mosaico project
 >
@@ -825,7 +825,7 @@ proposes an exploration document and its layout.
 
 2026-09-07 08:34, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The elided example reports
 per relay whether it sent EOSE, which relays are still connecting and which refused the REQ
-([Subscriptions](subscriptions.md)).
+([fava-subscriptions](subscriptions.md)).
 
 > … 2. for the memory budget, yes, that sounds good -- we should probably use an actual lru crate instead of implementing our own?
 
@@ -848,7 +848,7 @@ budget. *Adjacent* (routing).
 > I'm speaking in very course, directionally correct ways, what I'm saying is not to be taken literally, it's just how very very high level it should work. …
 
 2026-09-09 12:30, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. The elided part applies the
-same to REQs, with sharing by reference count; specified in [Relays](relays.md). *Adjacent*
+same to REQs, with sharing by reference count; specified in [fava-relay and fava-relay-pools](relays.md). *Adjacent*
 (relays, publications, subscriptions): work states what it needs; the owner of the resource
 decides what to do.
 
@@ -865,7 +865,7 @@ decides what to do.
 > A crate says "I need this" (e.g. a route to publish, a route to REQ) and things react and propagate!!!! …
 
 2026-09-10 08:21, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`. The elided example walks a
-publication through routes, relay demand and per-relay results. *Adjacent* ([Fava](fava.md),
+publication through routes, relay demand and per-relay results. *Adjacent* ([fava](fava.md),
 publications).
 
 > read the pad fava2/architecture -- doesn't the stuff that was written there point agents against this idea of putting all this coupling and glue and embrace signals, constraint ownership and all this stuff? …
@@ -888,7 +888,7 @@ subscriptions).
 > MaterializationState => WHAT??!?!?!?! FFS! this is completely irrespective of fucking publication! and oh my god what an insane bad name!!!!!! "materialization state", what does it mean? wow, that must be some quantum physics shit, right? no, it means an event is signed... aah, ok... great …
 
 2026-09-10 18:52, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The elided part
-rejects REQ states and other names; specified in [Relays](relays.md).
+rejects REQ states and other names; specified in [fava-relay and fava-relay-pools](relays.md).
 
 > that sounds good, /opsx:propose
 
@@ -990,8 +990,8 @@ The comparison must cover other relay-building libraries and frameworks too.
 2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. The examples concern
 cache policy encoded in a shared type, repeated checks across boundaries, and publication recovery
 phases. The correction applies to the whole design, not only those names. The concrete rulings are in
-[Boundaries](boundaries.md), [Events](events.md), [Event store](event-store.md),
-[Accounts](accounts.md) and [Publications](publications.md); no replacement interface is approved.
+[Boundaries](boundaries.md), [fava-events](events.md), [fava-event-store](event-store.md),
+[fava-accounts](accounts.md) and [fava-publications](publications.md); no replacement interface is approved.
 
 ### Requested, not met by master
 
@@ -1020,13 +1020,22 @@ for the bounded event-flow change, not an independently testable product feature
 
 2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Accepts
 small races rather than machinery leaking outside the cache; the full owner split is specified in
-[Boundaries](boundaries.md), [Events](events.md) and [Observations](observations.md).
+[Boundaries](boundaries.md), [fava-events](events.md) and [fava-observations](observations.md).
+
+### Actual crate names
+
+> well fucking fix the naming FUCKING EVERYWHERE YOU FUCKING PIECE OF SHIT -- things should be referred to by their actual fucking name consistently!!!!
+
+2026-10-20, Codex session `01a158ac-9f41-7da3-9148-3f5aa89e5406`; exact UTC message time
+unavailable. Crates use their actual names in prose, headings, links, diagrams and agent work.
+This applies throughout the repository and explanations, extending the earlier README-only
+interpretation. Actual Rust identifiers and verbatim user quotations retain their spelling.
 
 ## Assumptions
 
-- A13. **Bounded event-flow composition (2026-10-17).** Events owns shared event facts;
-  Observations owns filtered views and final selection; Subscriptions owns network demand; the
-  required cache owns matching stored reads and storage behavior. Fava assembles synchronous
+- A13. **Bounded event-flow composition (2026-10-17).** fava-events owns shared event facts;
+  fava-observations owns filtered views and final selection; fava-subscriptions owns network demand; the
+  required cache owns matching stored reads and storage behavior. fava assembles synchronous
   callbacks. The configurable memory LRU is one adapter, not a retention-mode framework.
 
 - A1. fava2 is a Rust library only; master has no FFI, Swift or Kotlin code. Cross-platform
@@ -1059,7 +1068,7 @@ small races rather than machinery leaking outside the cache; the full owner spli
   a timer that waits for a known moment is not a poll. A loop that sleeps and rereads state to
   find out whether something changed is a poll and is not used in library code.
 - A7. The validation fava2 does because the protocol requires it is signature and id
-  verification of events accepted from relays ([Events](events.md)). Other validations exist only
+  verification of events accepted from relays ([fava-events](events.md)). Other validations exist only
   where they make the design simpler (2026-09-03 08:18, 08:19); input from the app is not
   defended against.
 - A8. Multiplexing — events arriving on many relay subscriptions, verified once and delivered to
@@ -1067,9 +1076,9 @@ small races rather than machinery leaking outside the cache; the full owner spli
   by fan-in, fan-out and per-observer latency; the thresholds and how the benchmark runs are in
   [Verification](verification.md).
 - A9. No test asserts that an older persisted layout is refused ([Verification](verification.md)
-  A16, [Publications](publications.md) A18): the 2026-07-28 22:53 and 2026-08-30 17:54 words and
+  A16, [fava-publications](publications.md) A18): the 2026-07-28 22:53 and 2026-08-30 17:54 words and
   the 2026-09-06 13:16 goal rule them out. `RelayReply::eose` in `fava-subscriptions` was documented
-  as a "Compatibility projection" of its status; it is deleted ([Subscriptions](subscriptions.md) A7).
+  as a "Compatibility projection" of its status; it is deleted ([fava-subscriptions](subscriptions.md) A7).
 - A10. Crate READMEs state what the crate is for and what it owns, and show real usage; they carry
   no generated list of symbols. Every public name is still reviewed by the user's name review
   (2026-08-25 16:33); the user signs acceptance of names in Symbol Gate (2026-09-06 13:20), and no
@@ -1079,14 +1088,14 @@ small races rather than machinery leaking outside the cache; the full owner spli
   is at `../symbol-gate`. Whether it has been run or names have been signed is unverified. It
   belongs to [Verification](verification.md), whose A14 records it.
 - A12. Open: the public-facing requirements and composition that let a consumer build a relay
-  from Fava's primitives. The 2026-10-07 request starts a requirements discussion; it selects no
+  from fava's primitives. The 2026-10-07 request starts a requirements discussion; it selects no
   new owner, crate, constructor, serving API or change to existing event semantics.
 
 ## Design
 
 fava2 is a Rust library of composable Nostr primitives for building apps, including clients and
 relays. The public-facing composition needed for relay builders is unresolved (A12). An app's
-current client assembly runs through the `fava` crate ([Fava](fava.md)) and uses it for everything
+current client assembly runs through the `fava` crate ([fava](fava.md)) and uses it for everything
 Nostr: accounts and signing, events
 from the local cache and from relays as live results, publishing that works offline, relay
 authentication, and routing. It is designed from the app's side: what an app asks for, what it
@@ -1097,26 +1106,26 @@ before it (A2).
 
 Each piece of mutable state has one owner, in its own crate. An owner makes its own transitions,
 shows its current state as a live value with a change signal (`Live` from `fava-live`,
-[Live values](live-values.md)), and uses only the public state and operations of other owners.
+[fava-live](live-values.md)), and uses only the public state and operations of other owners.
 A dependant woken by a signal reads the owner's current state and makes its own transition (A3).
 Nothing polls (A6). Work that needs a resource states the need, and the resource's owner decides
 what to do with it: a publication or a subscription asks for a relay, and the relay decides to
-connect, send and close ([Relays](relays.md)).
+connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 
-| Owner | Crate | Owns |
+| Rust type or storage role | Crate | Owns |
 |---|---|---|
-| `Accounts` | `fava-accounts` | Known accounts, the current account, their signers ([Accounts](accounts.md)) |
-| `Events` | `fava-events` over the required event cache | Shared knowledge, merging, supersession, deletion and expiry ([Events](events.md)) |
-| `Observations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([Observations](observations.md)) |
-| `Publications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([Publications](publications.md)) |
-| Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([Publications](publications.md) A18, A19) |
-| `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, counts, AUTH, NIP-11 ([Relays](relays.md), [Authentication](authentication.md)) |
-| `Routing` | `fava-routing` | The installed routers and each request's route ([Routing](routing.md)) |
-| `Subscriptions` | `fava-subscriptions` | Routing and per-relay demand and progress ([Subscriptions](subscriptions.md)) |
-| `Scope` | `fava-scope` | The defaults an operation runs under ([Scope](scope.md)) |
+| `Accounts` | `fava-accounts` | Known accounts, the current account, their signers ([fava-accounts](accounts.md)) |
+| `Events` | `fava-events` over the required event cache | Shared knowledge, merging, supersession, deletion and expiry ([fava-events](events.md)) |
+| `Observations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([fava-observations](observations.md)) |
+| `Publications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
+| Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([fava-publications](publications.md) A18, A19) |
+| `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, counts, AUTH, NIP-11 ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) |
+| `Routing` | `fava-routing` | The installed routers and each request's route ([fava-routing](routing.md)) |
+| `Subscriptions` | `fava-subscriptions` | Relay routing and per-relay demand and progress ([fava-subscriptions](subscriptions.md)) |
+| `Scope` | `fava-scope` | The defaults an operation runs under ([fava-scope](scope.md)) |
 
 The `fava` crate creates these owners, connects them and gives the app one entry point; it holds
-no domain state of its own ([Fava](fava.md)).
+no domain state of its own ([fava](fava.md)).
 
 ### Crates
 
@@ -1124,7 +1133,7 @@ no domain state of its own ([Fava](fava.md)).
 |---|---|
 | `fava` | Assembly and the app's entry point |
 | `fava-live` | Shared live values, change signals and derived values |
-| `fava-accounts` | Accounts, the current account and signers |
+| `fava-accounts` | Known accounts, the current account and signers |
 | `fava-signer-local` | A signer for a local key |
 | `fava-event-model` | Event-level values shared by several owners |
 | `fava-event-store` | The event store contract and its conformance suite |
@@ -1139,18 +1148,18 @@ no domain state of its own ([Fava](fava.md)).
 | `fava-transport-websocket` | The WebSocket and NIP-11 HTTP transport |
 | `fava-routing` | The router contract and the ordered pass over routers |
 | `fava-router-app`, `fava-router-hints`, `fava-router-outbox`, `fava-router-fallback` | The four routers |
-| `fava-subscriptions` | Routing and per-relay demand and progress |
+| `fava-subscriptions` | Relay routing and per-relay demand and progress |
 | `fava-scope` | Operation defaults |
 | `fava-follows` | NIP-02 follow lists as live values, and follow edits |
 | `fava-simple-groups` (pending implementation) | NIP-29 simple groups as live values, and builders |
 
 A crate exists for one of the reasons in A5. The crates sit flat under `crates/`; the user settled
-on directories grouped by purpose (2026-09-07 08:58), which [Fava](fava.md) records as not met by
+on directories grouped by purpose (2026-09-07 08:58), which [fava](fava.md) records as not met by
 master. Dependencies point one way: `fava` depends on the
 owners and on no protocol or router crate; `fava-follows`, `fava-simple-groups` and
-`fava-router-outbox` depend on `fava` and use its public operations as an app does. Hints uses the
-existing event-store provider for its fixed cache provenance lookup ([Protocols](protocols.md),
-[Routing](routing.md) A12). New requirements grow the product in
+`fava-router-outbox` depend on `fava` and use its public operations as an app does. fava-router-hints uses the
+existing fava-event-store provider for its fixed cache provenance lookup ([Protocols](protocols.md),
+[fava-routing](routing.md) A12). New requirements grow the product in
 the forms of A4.
 
 Each crate's README says what the crate is for and what it owns, and shows real usage (A10).
@@ -1169,12 +1178,12 @@ Each crate's README says what the crate is for and what it owns, and shows real 
   the app that uses it.
 - **Say what is.** Results report facts — a relay's EOSE, its answer to a publication and what it
   said, which relays are still connecting — and leave interpretation to the app
-  ([Subscriptions](subscriptions.md), [Publications](publications.md)).
+  ([fava-subscriptions](subscriptions.md), [fava-publications](publications.md)).
 - **Nothing polls.** Owners wake dependants; timers exist only for deadlines, protocol timeouts
   and backoff (A6).
 - **Local-first.** An app can publish offline; the event shows at once in every matching
   subscription, and delivery continues when signing, routing and relays allow
-  ([Publications](publications.md)).
+  ([fava-publications](publications.md)).
 - **No compatibility.** No migrations, legacy decoders, compatibility aliases or version suffixes.
   A store opens what it created; it does not upgrade older files. No test asserts that an older
   layout is refused (A9).

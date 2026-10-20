@@ -25,12 +25,12 @@ that the target cache keeps today's `CacheRead` fields.
 
 `Seed` is `Arc<dyn Fn(&[Filter]) -> fava_event_store::CacheRead + Send + Sync>`: a caller-supplied
 closure that supplies candidates for initial observation seeding, `query`, `count` and live-filter
-changes. Events combines the cache and unfinished Publications and resolves only the relationship
+changes. fava-events combines the cache and unfinished fava-publications and resolves only the relationship
 metadata those candidates require. The target removes broad `EventFacts` from that path. Limits
 are applied once after candidates from all sources have been combined; count ignores them.
 
-An ordinary incoming event change does not call `Seed` again. Observations owns any coalescing
-of work for the same view; this is not a reason to batch Events input.
+An ordinary incoming event change does not call `Seed` again. fava-observations owns any coalescing
+of work for the same view; this is not a reason to batch fava-events input.
 
 ## Requesting records: `FilterInput`
 
@@ -109,8 +109,8 @@ still counts) in that set.
 
 ## Selection: supersession, deletion, expiry, limits
 
-Initial reads and later live changes preserve the same selection semantics. Events supplies
-resolved replacement/deletion/expiry changes and candidate-specific metadata; Observations
+Initial reads and later live changes preserve the same selection semantics. fava-events supplies
+resolved replacement/deletion/expiry changes and candidate-specific metadata; fava-observations
 applies them to its held records without keeping a second collection of deletion events:
 
 - Records with the same id merge into one (`fava_event_model::merge_record`).
@@ -130,9 +130,9 @@ applies them to its held records without keeping a second collection of deletion
 An observed view owns its held bodies independently of cache retention. Incoming changes merge
 the incoming record and apply resolved supersessions, deletions and expirations directly to
 those held bodies. A later deletion must remove a matching held body even if the cache already
-evicted it: Events' interpreted change retains enough target/author/coordinate information to
+evicted it: fava-events' interpreted change retains enough target/author/coordinate information to
 match that body against the resolved deletion effect. Observation membership is this crate's
-responsibility; generic deletion interpretation is Events'.
+responsibility; generic deletion interpretation is fava-events'.
 
 Deletion does not fetch an older candidate to fill a limit. Twenty held events become nineteen
 when one is deleted. Future matching arrivals still update the view normally. Initial seeding,

@@ -20,7 +20,7 @@ pub enum SignerAvailability {
     Unavailable,
 }
 
-/// A signer implementation remains app-owned; Accounts owns its attachment.
+/// A signer implementation remains app-owned; fava-accounts owns its attachment.
 pub trait Signer: Send + Sync + 'static {
     /// Returns the public key this signer is authorized to use.
     fn public_key(&self) -> PublicKey;
@@ -87,7 +87,7 @@ impl Account {
     }
 }
 
-/// A complete revisioned Accounts level.
+/// A complete revisioned fava-accounts level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountsSnapshot {
     revision: AccountsRevision,

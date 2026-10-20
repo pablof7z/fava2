@@ -8,7 +8,7 @@ Reviewer's own pass over `docs/specs/protocols.md` at `master` 40187b4, the corp
 
 ### protocols Not-met 1: a scope reaches the protocol queries nested in the operation it scopes
 
-Today: every protocol read takes `&Fava<P>` and subscribes under Fava's shared defaults:
+Today: every protocol read takes `&Fava<P>` and subscribes under fava's shared defaults:
 `follow_lists` and `follows` (`crates/fava-follows/src/lib.rs:12-29`), `saved_by`, `events_in`,
 `state_of` (`crates/fava-simple-groups/src/lib.rs:227,265,287`). `Fava::scoped` returns a
 `FavaHandle` (`crates/fava/src/lib.rs:146`), and none of these functions accepts one. `FavaHandle`
@@ -30,7 +30,7 @@ the 2026-09-07 09:53 agreement that nested queries keep their own scope. Nothing
 sample keeps master's shape: the protocol call receives the engine and returns a live set that
 feeds the next subscription.
 
-Verdict: SETTLED. The requirement is his; the mechanism is implementation (Scope A13 already says
+Verdict: SETTLED. The requirement is his; the mechanism is implementation (fava-scope A13 already says
 it "is not chosen"), so the agent picks it.
 
 Work: code, M. Make the protocol reads accept whatever the app ran the outer operation on, so the
@@ -390,7 +390,7 @@ Verdict: NOT-A-THING for `count` (stale). The `Match` half belongs to publicatio
 not protocols: there is no `Match` type to accept.
 
 Work: doc, S. Delete the `count` clause from pad item 16; hand the `Match` clause to the
-publications reviewer.
+fava-publications reviewer.
 
 ### protocols parked: encrypted list items, private mutes, direct messages
 

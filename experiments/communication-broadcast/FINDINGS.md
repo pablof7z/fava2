@@ -128,7 +128,7 @@ quiet; 4,096-slot ring; local SQLite cache; half the reads restricted to
 2 of 8 relays. Host load 9.48 before, 8.79 after, on 14 hardware
 threads. Source hash `ecdbeac0a0cb7b65`.
 
-**Nothing was lost on the Events input path.** 10,750 ordinary changes
+**Nothing was lost on the fava-events input path.** 10,750 ordinary changes
 offered, 10,750 processed, 0 skipped — the three balance. Ring backlog
 after a receive reached 14 of 4,096 slots. The cache, reading the same
 broadcast, also skipped nothing.

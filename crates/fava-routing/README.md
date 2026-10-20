@@ -107,7 +107,7 @@ assert!(state.finished());
 
 (`FixedRelay` above is this README's own stand-in, written only against the public `Router`
 contract; fava2 has no built-in "app relays" router under `crates/` yet — see
-[routing](../../docs/specs/routing.md) for what's merged versus still planned.)
+[fava-routing](../../docs/specs/routing.md) for what's merged versus still planned.)
 
 `Destination { relay, filters, covers }` names one pick: `filters` are the filters to send that
 relay for a read (publications leave it empty — a publication has one event, not per-relay
@@ -331,5 +331,5 @@ impl Routing { // Clone; all clones share one engine
 
 `fava-routing` re-exports nothing; an external crate names `Changes`/`Live` from `fava-live`,
 `Event` from `fava-event-model`, and `Filter`/`PublicKey`/`RelayUrl`/`Nip19Event` from `nostr` on
-its own. See [routing](../../docs/specs/routing.md) for the system-wide design this engine
+its own. See [fava-routing](../../docs/specs/routing.md) for the system-wide design this engine
 implements, including the built-in routers' exact relay-selection rules.

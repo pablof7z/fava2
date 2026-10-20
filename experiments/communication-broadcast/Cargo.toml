@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Isolated measurement of the proposed broadcast -> Events matcher -> shared reader delivery path. Experiment, not product code."
+description = "Isolated measurement of the proposed broadcast -> fava-events matcher -> shared reader delivery path. Experiment, not product code."
 
 [dependencies]
 fava-event-model.workspace = true

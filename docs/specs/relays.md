@@ -1,10 +1,10 @@
-# Relays
+# fava-relay and fava-relay-pools
 
 One relay: its connection while something needs it, the REQs, counts and sends on it, its NIP-11
 document, and the pool that keeps one relay per URL and account. Which relays to ask is
-[Routing](routing.md); what an app observes is [Subscriptions](subscriptions.md); accepted events
-are [Events](events.md); AUTH decisions are [Authentication](authentication.md); durable sends are
-[Publications](publications.md).
+[fava-routing](routing.md); what an app observes is [fava-subscriptions](subscriptions.md); accepted events
+are [fava-events](events.md); AUTH decisions are [Authentication](authentication.md); durable sends are
+[fava-publications](publications.md).
 
 ## Requested
 
@@ -18,7 +18,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > yes #9 needs addressing, localhost, 192.168, tor-relays, relays like nostr.wine/$npub (yes, people do that)
 > …
 
-2026-07-12 14:55, Claude Code session `d39dcb3c-b90d-4866-8b0a-331d69a0a26c`. In NMP, answering item 9 of an agent's review list; the archive of this session holds only the user's messages, so what "addressing" meant is lost. The first of the entries on local relay addresses; see 2026-08-12 and the 2026-09-24 08:17 decision below (A26). [Routing](routing.md) quotes it too.
+2026-07-12 14:55, Claude Code session `d39dcb3c-b90d-4866-8b0a-331d69a0a26c`. In NMP, answering item 9 of an agent's review list; the archive of this session holds only the user's messages, so what "addressing" meant is lost. The first of the entries on local relay addresses; see 2026-08-12 and the 2026-09-24 08:17 decision below (A26). [fava-routing](routing.md) quotes it too.
 
 > does nmp provide a way to consume nip11 docs reactively?
 >
@@ -46,7 +46,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > 2. ideally the app is able to peek into what events came from what relays, again, just as something that engine.observe or livequery or whatever, already provides apps (again, this is also required regardless of nip29; any REQ needs to be able to explain from which relays we receie different things).
 > …
 
-2026-07-29 11:10, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent* (events, subscriptions): the relay hands each event on with the relay it came from (A12). The first point of the same message, about per-relay publishing answers, is quoted in [Publications](publications.md).
+2026-07-29 11:10, Claude Code session `e818c1a1-a463-4012-8173-16fb56289f5a`. *Adjacent* (events, subscriptions): the relay hands each event on with the relay it came from (A12). The first point of the same message, about per-relay publishing answers, is quoted in [fava-publications](publications.md).
 
 > …
 > no, obviously I don't want things that are rejected permanently to be retried forever; and even things that are seemingly temporary like a relay offline or a rate-limit shouldn't be attempted forver!
@@ -149,7 +149,7 @@ Pasted agent text inside a message is not quoted as the user's.
 
 2026-08-17 20:28, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. Same thread: the REQ-sharing rules are to be written down.
 
-- An agent said "NIP-42 visibility is connection-scoped"; the user agreed ("yeaht that makes sense", 2026-08-17 21:48, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`). Said in the NMP sessions of what a relay shows a connection: AUTH is answered per connection, which is why connections are identified by URL and account (A1, A20). What was read over AUTH is not kept per connection: events read over one account's connection are visible to every account's scope, as the user decided on 2026-09-11 (item 9); that is [Scope](scope.md)'s A12 and [Authentication](authentication.md)'s A20.
+- An agent said "NIP-42 visibility is connection-scoped"; the user agreed ("yeaht that makes sense", 2026-08-17 21:48, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`). Said in the NMP sessions of what a relay shows a connection: AUTH is answered per connection, which is why connections are identified by URL and account (A1, A20). What was read over AUTH is not kept per connection: events read over one account's connection are visible to every account's scope, as the user decided on 2026-09-11 (item 9); that is [fava-scope](scope.md)'s A12 and [Authentication](authentication.md)'s A20.
 
 > A relay that keeps failing eventually gets given up on: yes, give up after a while
 > Don't hammer relays the instant the app reopens: yes, obviously
@@ -184,7 +184,7 @@ Pasted agent text inside a message is not quoted as the user's.
 >
 > If query kinds 0 authors [1, 2] has been ran then kinds 0 authors [1] should match
 
-2026-08-24 05:41, Pi session `01a03078-d129-7825-a2d9-4cfe4666ef31`. Answering an agent's plan for fava's outbox routing to reuse only "exact" earlier indexer queries. It was said of reusing a completed query, which is [Routing](routing.md)'s, not of sharing open REQs; it is the same containment rule as "= or a superset" (2026-08-17 20:27) and bears on it by analogy (A8). Reusing completed queries itself was kept out of the primitives on 2026-09-12 09:19 (below).
+2026-08-24 05:41, Pi session `01a03078-d129-7825-a2d9-4cfe4666ef31`. Answering an agent's plan for fava's outbox routing to reuse only "exact" earlier indexer queries. It was said of reusing a completed query, which is [fava-routing](routing.md)'s, not of sharing open REQs; it is the same containment rule as "= or a superset" (2026-08-17 20:27) and bears on it by analogy (A8). Reusing completed queries itself was kept out of the primitives on 2026-09-12 09:19 (below).
 
 > The problem where running a simple observe would create relay connection right of the gate and, you know, in a synchronous way and all that stuff where if the relay is not online, it blocks the app and whatnot.
 > …
@@ -812,7 +812,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > "delete fava-relay-pools" -- why? relay pool should be a separate concern, send a sonnet agent to look at how NDK separates NDKRelay and NDKPool to separate the concerns -- fava-relay::RelayPool shouldn't exist.
 > …
 
-2026-09-15 13:23, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. Answering an agent's plan that kept a delivery wrapper and deleted `fava-relay-pools`. Events enter through `Events::accept` with their source (A12); the pool is its own crate (A1).
+2026-09-15 13:23, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. Answering an agent's plan that kept a delivery wrapper and deleted `fava-relay-pools`. Incoming events enter through `Events::accept` with their source (A12); the pool is its own crate (A1).
 
 > why would nip-11 be something relaypool owns? its obviously something about an individual relay, not a relaypool
 
@@ -852,13 +852,13 @@ not authorized for implementation by this message.
 > yes, $simplify this -- makes sense. Dont' say it as "forged", the term should be invalid_events()
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-The user approved moving the relay-wide observation from Req to Relay, and named it
+The user approved moving the relay-wide observation from `Req` to `Relay`, and named it
 `invalid_events()`. Changed on 2026-10-10: the receiver that accepts relay input decides any
-checks before it enters Events; Events neither verifies it nor returns rejection results to count.
+checks before it enters fava-events; fava-events neither verifies it nor returns rejection results to count.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
-2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Subscriptions](subscriptions.md)
+2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([fava-subscriptions](subscriptions.md)
 carries the same message). A relay's own EOSE flag (A11, A29) reports protocol progress, not
 completion of an observer. There is no additional composed completion gate waiting for matching,
 cache or app consumption; the observer keeps receiving source observations.
@@ -881,10 +881,10 @@ The user decided these; master does not do them.
 > update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
 
 2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
-unavailable. Adjacent (Events): document its nonblocking handoff in the assembly. Relay still
-invokes its ordinary record callback inline; the target callback hands work to the Events owner
-instead of running cache reads and observation processing on Relay's frame loop. This does not
-promise that an arbitrary user-supplied callback is nonblocking or change Relay's input checks.
+unavailable. Adjacent (fava-events): document its nonblocking handoff in the assembly. fava-relay still
+invokes its ordinary record callback inline; the target callback hands work to the fava-events owner
+instead of running cache reads and observation processing on fava-relay's frame loop. This does not
+promise that an arbitrary user-supplied callback is nonblocking or change fava-relay's input checks.
 
 ## Assumptions
 
@@ -915,7 +915,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change Relay'
   failed attempts it waits 200 ms, then 400 ms, doubling up to 5 min; a success resets the count.
   The 5 min cap is the agent's number (the user: "whatever is easiest"); at 5 s a dead relay was
   redialed about 17,000 times a day. The relay never gives up on a relay that stays unreachable
-  while held: giving up is the holder dropping its demand ([Publications](publications.md) A12
+  while held: giving up is the holder dropping its demand ([fava-publications](publications.md) A12
   for a send's destination). Backoff is not observable.
 - A5. On every new connection the relay writes again each relay subscription already sent, with
   the same id and filters, every open count, and every send still waiting for its answer. A
@@ -947,7 +947,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change Relay'
 - A9. A relay subscription stays open while any REQ references it and is `CLOSE`d when the last
   one drops. One never written is removed without a frame. A REQ that references a relay
   subscription that has already sent `EOSE` reads `eosed` at once; the events that subscription
-  delivered before are in the cache, which is [Subscriptions](subscriptions.md)' to read.
+  delivered before are in the cache, which is [fava-subscriptions](subscriptions.md)' to read.
 - A10. The relay mints subscription ids: `fava-<n>` for REQs and `fava-count-<n>` for counts,
   from one counter per `Relay`.
 - A11. A REQ's state is `ReqState { phase, eosed }`. The phase is `ReqPhase::Pending` (a relay
@@ -963,7 +963,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change Relay'
   relay subscription however many REQs hold it, in batches of up to 30 events already queued. An
   `EOSE` or `CLOSED` is handled only after the events before it were accepted. `fava-relay`
   depends on `fava-events` and reads no store. The relay-facing receiver is responsible for any
-  checks it decides are needed before handing an event to Events; the user illustrated, but did not
+  checks it decides are needed before handing an event to fava-events; the user illustrated, but did not
   lock, this placement as "somewhere around the fava-relay crate or something".
 - A13. Each connection gets a number. An `EOSE` or `CLOSED` from an earlier connection is
   ignored; events from it are still accepted. The number is not on `Relay`; the AUTH policy
@@ -984,7 +984,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change Relay'
   `Send::release()` stops those reconnects and writes but keeps an optional answer from the
   current connection; it does not keep a connection open. Two sends of
   one event are two sends, including independent progress counts when their wire work is shared.
-  Publications send on the relay without a required account; which account answers AUTH for a send
+  fava-publications send on the relay without a required account; which account answers AUTH for a send
   is [Authentication](authentication.md)'s.
 - A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
   fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
@@ -1060,10 +1060,10 @@ promise that an arbitrary user-supplied callback is nonblocking or change Relay'
   `Relay`; `Fava::relay` only returns the matching identity.
 - A36. A relay that sends an event whose id or signature fails verification is counted, not
   dropped: `Events::accept` returns `BadId` or `BadSignature` for it, the relay adds each to one
-  per-Relay total, and `Relay::invalid_events()` is that total as a `Live<u64>`. The subscription
-  observes it once for that Relay and reports it as `RelayReply::invalid_events`
-  ([Subscriptions](subscriptions.md) A7). The total stays with that Relay identity across its
-  REQs and reconnects; separate required-account Relay instances have separate totals. The relay
+  per-`Relay` total, and `Relay::invalid_events()` is that total as a `Live<u64>`. The subscription
+  observes it once for that `Relay` and reports it as `RelayReply::invalid_events`
+  ([fava-subscriptions](subscriptions.md) A7). The total stays with that `Relay` identity across its
+  REQs and reconnects; separate required-account `Relay` instances have separate totals. The relay
   stays connected and no relay policy is added; what an invalid event costs is the app's call (the user's "flag this to
   the app in some way, perhaps disconnect", 2026-07-11 08:00, is met by the flag).
 
@@ -1087,12 +1087,12 @@ let document = relay.nip11();                           // Live<Option<Result<Re
 let connected = relay.connected();                      // Live<bool>
 ```
 
-### Relay identity
+### `Relay` identity
 
 `Fava::relay(url, required_account)`, with `required_account` an `Option`, gives the app's one
 `Relay` for that URL and required account, making it on first use. Equal pairs share one relay and
 its connection; different accounts, and no account versus an account, do not (A1).
-[Subscriptions](subscriptions.md) take relays for the scope's account; [Publications](publications.md)
+[fava-subscriptions](subscriptions.md) take relays for the scope's account; [fava-publications](publications.md)
 take them without one (A16, A20). The registry holds no connection and makes no decision about one.
 
 ### Connection
@@ -1119,7 +1119,7 @@ connection, and one more per author whose send must authenticate as that author 
   connection or after AUTH (A5, A20).
 
 A REQ yields no events: what the relay sends goes to `Events::accept` with the relay as its
-source, and everything that shows events reads them from [Events](events.md) (A12). The REQ
+source, and everything that shows events reads them from [fava-events](events.md) (A12). The REQ
 reports the relay's answer as `Req::state()`, a live `ReqState` (A11). Replies from a dropped
 connection do not change it (A13). Subscription ids are the relay's own (A10).
 
@@ -1128,7 +1128,7 @@ connection do not change it (A13). Subscription ids are the relay's own (A10).
 `relay.count(filters)` asks NIP-45 `COUNT` and gives the count or the relay's reason (A14).
 `relay.send(event)` gives the relay's `OK` answer with its message; until then the event is
 written again after a reconnect. `send.progress()` counts real connection attempts while that send
-is held; what a publication does with that count or the answer is [Publications](publications.md)'.
+is held; what a publication does with that count or the answer is [fava-publications](publications.md)'.
 
 ### NIP-11 and notices
 

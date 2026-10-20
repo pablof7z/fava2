@@ -104,7 +104,7 @@ item). Size M. Risk low. `publish-as-account`'s `stored_events` (item below) bec
 
 ### e2e-apps / fava A7: `Fava`'s account passthroughs (the "second door")
 
-Today: `crates/fava/src/lib.rs:191-231`: `accounts()` plus twelve one-line forwards to Accounts
+Today: `crates/fava/src/lib.rs:191-231`: `accounts()` plus twelve one-line forwards to fava-accounts
 (`log_in`, `switch_account`, `log_out`, `current_account`, `account_state`, `add_account`,
 `add_signer`, `replace_signer`, `remove_account`, `select_account`, `clear_current_account`,
 `can_sign_as`). `log_out` is `remove_account` and `switch_account` is `select_account` under a

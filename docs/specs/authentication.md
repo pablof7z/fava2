@@ -1,9 +1,9 @@
 # Authentication
 
 NIP-42: how fava answers a relay that asks a connection to authenticate, who decides, and as
-whom. Connections, REQs, COUNTs and sends are in [Relays](relays.md); accounts and signing in
-[Accounts](accounts.md); the scope that names an account in [Scope](scope.md); what a publication
-records per relay in [Publications](publications.md); rules that hold everywhere, such as signals
+whom. Connections, REQs, COUNTs and sends are in [fava-relay and fava-relay-pools](relays.md); accounts and signing in
+[fava-accounts](accounts.md); the scope that names an account in [fava-scope](scope.md); what a publication
+records per relay in [fava-publications](publications.md); rules that hold everywhere, such as signals
 instead of polling, in [Product](product.md).
 
 ## Requested
@@ -107,7 +107,7 @@ is itself changed on 2026-09-01 15:39.
 > how about we do .with_account(\<pubkey>) for both publishing and querying instead of .authenticated_as and .by()? or it creates implementation problems to use the same name for publishing and querying?
 
 2026-08-30 16:07, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. *Adjacent* (scope): one way to name the acting account, for reads and writes. In fava2 that is
-the scope's account ([Scope](scope.md)).
+the scope's account ([fava-scope](scope.md)).
 
 > yes => .with_account()
 >
@@ -406,7 +406,7 @@ deferred on 2026-08-31 21:26.
 > I truly don't understand what the complication is. If I say publish an event using Bob's account, how is it so fucking difficult? The moment it gets to publish, whatever fucking crate says, here are the relays. Here is the relay pool. Oh, I see that you wanna publish as Bob in relay one dot com. Okay. I'm gonna fucking give you the relay one dot com that is authenticated as fucking Bob. Oh, I don't have one. Oh, but I have a relay one dot com that is un authenticated. Okay. I will fucking use that. …
 
 2026-09-03 06:23, Claude Code session `5d425901-2347-41ea-888a-e96b18eb0d90`. Dictated. The rest of the message describes connecting when no connection exists
-([Relays](relays.md)). A minute later (06:24, same session) the user said this was a high-level
+([fava-relay and fava-relay-pools](relays.md)). A minute later (06:24, same session) the user said this was a high-level
 description of a design that should work, to be checked against the code base, not followed
 literally.
 
@@ -415,7 +415,7 @@ literally.
 > and it should just say that the app should be able to provide some way to decide to authenticate to a relay or not, but don't mandate a closure
 
 2026-09-03 10:07, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. An agent had proposed a paragraph counting the decisions an app makes at startup, one of them
-"Fava asks; the app answers" for AUTH.
+"fava asks; the app answers" for AUTH.
 
 > "Whether to authenticate to a relay is a decision only the app can make" => this is not completely correct, fava could (and should) provide some primitives to help
 >
@@ -529,7 +529,7 @@ asked, and receives the scope's account.
 > … Scope::account shouldn't be `Current`, I don't know what that `Current` class is but it's wrong, it should be a signer or a session
 
 2026-09-17 08:07, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent* (scope). Changed at 08:36 (the next entry): not to change anything for a wrong name; the scope names
-an account by its public key ([Accounts](accounts.md)).
+an account by its public key ([fava-accounts](accounts.md)).
 
 - An agent asked whether a scoped session should govern NIP-42 authentication as well as
   signing, recommending yes, with connections kept apart per session. The user answered "let's
@@ -633,9 +633,9 @@ an account by its public key ([Accounts](accounts.md)).
   id, not only the refused ones, and waiting COUNTs and sends are written again.
 - A16. A send or COUNT waiting for authentication has no reply deadline; it waits as long as the
   decision and the AUTH take.
-- A17. The AUTH event is signed through Accounts' `wait_and_sign`, which waits for the account's
+- A17. The AUTH event is signed through fava-accounts' `wait_and_sign`, which waits for the account's
   signer without a timer. It is written only as an `AUTH` frame on the connection: it is not
-  published, not a publication, and not given to Events.
+  published, not a publication, and not given to fava-events.
 - A18. A connection's authentication state is private to `fava-relay`. No public API says that a
   relay asked for authentication or whom a connection is authenticated as; the app learns of a
   challenge when its policy is called. A REQ's state has no authentication value.
@@ -649,8 +649,8 @@ an account by its public key ([Accounts](accounts.md)).
 - A19. AUTH lives inside each relay's connection in `fava-relay`; no other crate or owner handles
   it. `AuthenticationSigner` is the relay's seam to signing: `fava-relay` builds the kind 22242
   event (`relay` and `challenge` tags) and hands the builder to `sign(account, builder)`, and
-  `fava` supplies the signer that signs that builder through Accounts.
-- A20. Events read on an authenticated connection enter Events like any relay's events, with source
+  `fava` supplies the signer that signs that builder through fava-accounts.
+- A20. fava-events read on an authenticated connection enter fava-events like any relay's events, with source
   `Source::Relay(url)`; which account read them is not recorded.
 
 ## Design
@@ -669,13 +669,13 @@ completes leaves what waits waiting (A3).
 
 ### When a challenge is answered
 
-AUTH is handled inside the relay connection that received the challenge ([Relays](relays.md));
+AUTH is handled inside the relay connection that received the challenge ([fava-relay and fava-relay-pools](relays.md));
 REQs, COUNTs, sends and publications do not handle it (A19). A relay's `AUTH` frame stores the
 challenge on its connection. The policy is asked at once (A6), without waiting for a refusal (A7). A `CLOSED` or `OK` false with an
 `auth-required:` message makes the refused REQ, COUNT or send wait for authentication when the
 connection can still authenticate; otherwise it ends with the relay's message (A14).
 
-When the policy agrees, the relay builds the kind 22242 event and its signer signs it as that account through Accounts (A17); the relay
+When the policy agrees, the relay builds the kind 22242 event and its signer signs it as that account through fava-accounts (A17); the relay
 writes it as an `AUTH` frame (A10). The relay's `OK` for that event settles it:
 
 - `OK` true: the connection is authenticated as that account. Every open REQ on it is written
@@ -690,8 +690,8 @@ reconnect starts the connection over (A8).
 
 Reads authenticate as their relay's required account (A11). The pool keeps one relay per
 `(URL, required account)`, so reads under different accounts, or under an account and under none,
-never share a connection ([Relays](relays.md)). The scope's account decides which relay a
-subscription uses ([Scope](scope.md)); without one, the policy picks the account.
+never share a connection ([fava-relay and fava-relay-pools](relays.md)). The scope's account decides which relay a
+subscription uses ([fava-scope](scope.md)); without one, the policy picks the account.
 
 Sends authenticate as the event's author (A12). A send is written on the main connection of the
 relay with no required account. If that connection has no identity yet it authenticates as the
@@ -705,13 +705,13 @@ is not limited. Authenticating the main connection for a send also covers the RE
 Nothing that waits for authentication knows about it: a REQ stays open, a COUNT or send stays
 unanswered, with no deadline (A16), until the connection authenticates and writes it again, or
 authentication does not happen and it ends with the relay's message (A14). A publication records
-that relay's answer as refused ([Publications](publications.md)). A REQ's state has no
-authentication value ([Subscriptions](subscriptions.md)).
+that relay's answer as refused ([fava-publications](publications.md)). A REQ's state has no
+authentication value ([fava-subscriptions](subscriptions.md)).
 
 ### What the app sees
 
-A relay reports whether it is connected; a reconnect is visible there ([Relays](relays.md)). How far
-a connection's authentication has got is not visible (A18). Events read over AUTH are visible to
+A relay reports whether it is connected; a reconnect is visible there ([fava-relay and fava-relay-pools](relays.md)). How far
+a connection's authentication has got is not visible (A18). fava-events read over AUTH are visible to
 every scope, whatever account read them (A20).
 
 ### Requested, not met by master
@@ -727,7 +727,7 @@ The user decided these; master does not do them.
   as applied here, since the two messages were about a compare-and-swap guard and a cap on a
   per-relay list, and neither names these checks. Met for the replaced-challenge guard (A9) and
   the check of the event the signer returns (A10); master still refuses a policy answer naming
-  an account other than the required one (A10). [Relays](relays.md) lists the same rule with the
+  an account other than the required one (A10). [fava-relay and fava-relay-pools](relays.md) lists the same rule with the
   same marks.
 - A send as Bob uses only a connection authenticated as Bob or an unauthenticated one; a
   connection authenticated as Alice "simply does not match", and a new connection is made

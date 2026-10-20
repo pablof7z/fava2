@@ -3,7 +3,7 @@
 Master is `40187b4`. Every master fact below was read this turn with `git show master:<path>` or
 `git -C /Users/pablofernandez/Work/fava2 grep -n -E '<pat>' master -- <paths>`.
 
-### accounts A18 / pad 11 "one-door-per-account-transition": `Fava`'s account passthroughs
+### fava-accounts A18 / pad 11 "one-door-per-account-transition": `Fava`'s account passthroughs
 
 Today: `Fava::accounts()` returns the owner (`crates/fava/src/lib.rs:191`). Beside it, `Fava`
 forwards twelve account methods under two vocabularies: `log_in` (`add_signer` then
@@ -50,7 +50,7 @@ the four e2e apps listed above and any `crates/fava` tests to `fava.accounts().â
 mechanical and compile-checked. Nothing depends on it. Merge it with the `AccountError` item below,
 since both touch the same app shims. A plain change is enough; no OpenSpec needed.
 
-### accounts pad 11b: `AccountError` is not an `Error`
+### fava-accounts pad 11b: `AccountError` is not an `Error`
 
 Today: `AccountError` (`crates/fava-accounts/src/lib.rs:142`) has only `Debug`. `git grep -n -E
 'impl.*(Display|Error) for AccountError' master` is empty, while `SignerError` (:56, :62) and
@@ -68,20 +68,20 @@ His words:
 2026-09-01 11:36, Pi session `01a05c2e-ccd7-7a8f-bc6e-abde8c661f3a`.
 
 Verdict: RULE-DECIDED. The shims exist because the library error cannot be `?`-ed into
-`Box<dyn Error>`. The rule is to fix Fava, not the app.
+`Box<dyn Error>`. The rule is to fix fava, not the app.
 
 Work: code. Add `Display` and `std::error::Error` for `AccountError`, matching `SignError`. Delete
 the three `account_result` shims and use `?`. Size S, risk none. Do it together with the
 passthrough deletion (same files). A plain change is enough.
 
-### accounts A6 / "Requested, not met" #4: two signing calls, `sign` and `wait_and_sign`
+### fava-accounts A6 / "Requested, not met" #4: two signing calls, `sign` and `wait_and_sign`
 
 Today: `Accounts::sign(builder, Option<PublicKey>)` signs at once and fails with
 `SignerUnavailable` when the signer is down (`crates/fava-accounts/src/lib.rs:625-658`).
 `Accounts::wait_and_sign(builder, author) -> SigningRequest` waits with no timeout (:664-711).
-Callers: Publications uses `wait_and_sign` (`crates/fava-publications/src/lib.rs:1968`), and so
+Callers: fava-publications uses `wait_and_sign` (`crates/fava-publications/src/lib.rs:1968`), and so
 does relay authentication, which awaits the request with its own loop (`crates/fava/src/lib.rs:66-76`).
-The app door `FavaHandle::sign` uses `sign` (`crates/fava/src/lib.rs:324-325`). Publications also
+The app door `FavaHandle::sign` uses `sign` (`crates/fava/src/lib.rs:324-325`). fava-publications also
 has its own `NoSigner` / `NoCurrentAccount` admission check before it calls `wait_and_sign`
 (`crates/fava-publications/src/lib.rs:1340-1375`). So with Bob's signer offline,
 `fava.scoped(bob).publish(b)` waits but `fava.scoped(bob).sign(b)` fails.
@@ -118,18 +118,18 @@ Work: simplify. Keep one operation in `Accounts`: resolve the author (the named 
 current one), refuse at once with `NoCurrentAccount` / `UnknownAccount` / a no-signer error (his
 read-only rule), then return the waiting `SigningRequest`. Give the request one await (for example
 `SigningRequest::result().await`). Relay authentication's hand loop (`crates/fava/src/lib.rs:66-76`)
-and `FavaHandle::sign` both use it, and `FavaHandle::sign` becomes `async`. Publications drops its
+and `FavaHandle::sign` both use it, and `FavaHandle::sign` becomes `async`. fava-publications drops its
 own `NoSigner` / `NoCurrentAccount` admission copy and maps the `SignError`. Delete the immediate
 `sign`. What apps see changes in one way: `fava.sign` for an account whose signer is attached but
 unavailable now waits instead of failing. With `LocalSigner` it never waits. Callers:
 `crates/fava/src/lib.rs:66,325,1056-1062`, `crates/fava/tests/scoped_api.rs:71`,
 `crates/fava-publications/src/lib.rs:1340-1375,1968`, `examples/crates/e2e-repl/src/account.rs:153`,
 `examples/e2e/publish-as-account/main.rs:321`, `crates/fava-accounts/README.md:31`. Size M. Risk
-medium: the Publications admission path changes. The async `Signer` trait is not needed; it stays
+medium: the fava-publications admission path changes. The async `Signer` trait is not needed; it stays
 parked (next item). Do this after the passthrough deletion. A plain change is enough, but it touches
 accounts, publications and fava, so run the design review first.
 
-### accounts parked signer work: A5, A16, A17, "Requested, not met" #1 and #2
+### fava-accounts parked signer work: A5, A16, A17, "Requested, not met" #1 and #2
 
 Today: `Signer::sign` is blocking (`crates/fava-accounts/src/lib.rs:34`). The only signer is
 `LocalSigner` (`crates/fava-signer-local`). `git grep -n -i -E 'nip44|nip04|nip46|RemoteSigner|encrypt' master -- crates`
@@ -152,11 +152,11 @@ something once a capability other than signing exists.
 Work: none now. Spec: in "Requested, not met", mark the two items as parked rather than unmet. When
 unparked, capability checks join the snapshot's `Account` beside availability.
 
-### accounts pad open decision "Can this account sign right now?" (`SignerAvailability`, `can_sign_as`)
+### fava-accounts pad open decision "Can this account sign right now?" (`SignerAvailability`, `can_sign_as`)
 
 Today: `SignerAvailability::{Available, Unavailable}` (`crates/fava-accounts/src/lib.rs:16`),
 `Signer::availability` (:27), `Account::signer_availability()` / `can_sign()` in the snapshot
-(:78, :83), `Accounts::can_sign_as` (:618), `refresh_signer_availability` (:574). Publications uses
+(:78, :83), `Accounts::can_sign_as` (:618), `refresh_signer_availability` (:574). fava-publications uses
 the snapshot's availability for its admission (`crates/fava-publications/src/lib.rs:1347,1369`). The
 REPL shows `can_sign` (`examples/crates/e2e-repl/src/account.rs:181`). The pad weighs A (delete it:
 a signer that is not ready is a slow future, and the only refusal is `NoSigner`) against B (keep it).
@@ -186,10 +186,10 @@ question for him.
 Work: none on the concept. The duplicate reads are covered under "Simplify / cohesion". Delete the
 pad's open-decision entry.
 
-### accounts A14: `Scope::account` is a public key, not "a signer or a session"
+### fava-accounts A14: `Scope::account` is a public key, not "a signer or a session"
 
 Today: `Scope::account` carries a `PublicKey`. `FavaHandle::sign` passes `self.scope.account()`,
-an `Option<PublicKey>`, to Accounts (`crates/fava/src/lib.rs:325`).
+an `Option<PublicKey>`, to fava-accounts (`crates/fava/src/lib.rs:325`).
 
 His words:
 
@@ -208,9 +208,9 @@ His words:
 Verdict: SETTLED. The 08:07 target was the `Current` marker, which is gone. At 08:36 he withdrew the
 naming push. The key form matches his 07-28 rule.
 
-Work: none. Delete the pad question "accounts A14".
+Work: none. Delete the pad question "fava-accounts A14".
 
-### accounts A15: "account" or "session"
+### fava-accounts A15: "account" or "session"
 
 Today: everything says account: the crate `fava-accounts`, `Accounts`, `Account`, `AccountError`,
 `Scope::account`, `current_account`.
@@ -250,7 +250,7 @@ Recommendation: keep "account" for now. The rename is mechanical, touches every 
 changes no behaviour. If you want "session", it lands as its own change after the
 passthrough/signing cleanup, so it does not grow those.
 
-### accounts `replace_signer` beside `add_signer` (A10)
+### fava-accounts `replace_signer` beside `add_signer` (A10)
 
 Today: `add_signer` "attach or reattach" (`crates/fava-accounts/src/lib.rs:478-496`).
 `replace_signer` does the same but refuses an unknown key (:503-521). `git grep -n
@@ -272,7 +272,7 @@ known account is `add_signer`.
 Work: delete `Accounts::replace_signer`. Repoint the tests and README to `add_signer`. Update A10.
 Size S, risk none. Do it with the passthrough deletion (`Fava::replace_signer` goes there anyway).
 
-### accounts pad 21: the account app never follows the current account in a query
+### fava-accounts pad 21: the account app never follows the current account in a query
 
 Today: the account REPL has no command that feeds the current account into a query. `git grep -n
 -i -E 'subscribe|query|authors' master -- examples/e2e/account examples/crates/e2e-repl/src` hits
@@ -292,10 +292,10 @@ Work: code in the e2e-apps area. Add a REPL command that subscribes with the cur
 live author set, plus a script that switches accounts and expects the results to follow. Size M.
 Risk low. Hand it to e2e-apps; nothing in accounts changes.
 
-### accounts A20: all-zero placeholder signature
+### fava-accounts A20: all-zero placeholder signature
 
-Today: Accounts never makes a placeholder (`git grep -n -E 'zero|placeholder' master --
-crates/fava-accounts` is empty). The zeros live in Publications (`crates/fava-publications/README.md:5`,
+Today: fava-accounts never makes a placeholder (`git grep -n -E 'zero|placeholder' master --
+crates/fava-accounts` is empty). The zeros live in fava-publications (`crates/fava-publications/README.md:5`,
 `crates/fava-publications-redb/src/lib.rs:332`) and in the event model
 (`crates/fava-event-model/src/lib.rs:313`).
 
@@ -305,7 +305,7 @@ His words:
 
 2026-09-15 11:43, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
 
-Verdict: NOT-A-THING for accounts. Publications owns this (its A4). My read for that reviewer: the
+Verdict: NOT-A-THING for accounts. fava-publications owns this (its A4). My read for that reviewer: the
 firm part (the value is an `Event`) is met, and zeros are the only "empty" a 64-byte `nostr`
 `Signature` can hold.
 
@@ -318,9 +318,9 @@ Work: none here. Spec: drop A20 from accounts, or leave it as a pointer only.
 - **Two signing calls.** Covered above ("one way of signing"). Relay authentication's hand-written
   await loop over `SigningRequest` (`crates/fava/src/lib.rs:66-76`) is the code that `FavaHandle::sign`
   would otherwise need a second copy of. A single `SigningRequest` await removes both.
-- **Publications re-derives signing admission.** Resolving the author and refusing
+- **fava-publications re-derives signing admission.** Resolving the author and refusing
   `NoSigner`/`NoCurrentAccount` happens in `crates/fava-publications/src/lib.rs:1340-1375`, outside
-  the accounts owner. That is "something that each part has to figure out". It folds into the
+  the fava-accounts owner. That is "something that each part has to figure out". It folds into the
   one-signing-door work.
 - **Two revision counters for one value.** `AccountsSnapshot::revision()` / `AccountsRevision`
   (`crates/fava-accounts/src/lib.rs:98,127`) counts the same commits as the live `Level::revision()`
@@ -352,9 +352,9 @@ Order, smallest first, following dependencies:
 2. Delete the twelve `Fava` passthroughs, `Accounts::replace_signer` and `Accounts::can_sign_as`;
    repoint the apps, tests and READMEs (S). Steps 1-2 can be one plain change.
 3. One signing door: a single `Accounts` operation returning `SigningRequest` with one await;
-   `FavaHandle::sign` async; Publications drops its admission copy; delete the immediate `sign`
+   `FavaHandle::sign` async; fava-publications drops its admission copy; delete the immediate `sign`
    (M; run the design review first).
 4. Hand to e2e-apps: the current-account-following query in the account REPL (M). Hand to
    live-values: the duplicate revision counters.
-5. Spec and pad updates: accounts A6, A10, A12, A14, A16, A18, A20; fava A6/A7; remove pad
+5. Spec and pad updates: fava-accounts A6, A10, A12, A14, A16, A18, A20; fava A6/A7; remove pad
    items 11, 12, the "Can this account sign" decision and the questions A14, A16, A18.

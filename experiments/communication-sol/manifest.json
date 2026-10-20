@@ -1,5 +1,5 @@
 {
-  "purpose": "One ordinary broadcast input, one indexed Events matcher, shared selected delivery, independent cache",
+  "purpose": "One ordinary broadcast input, one indexed fava-events matcher, shared selected delivery, independent cache",
   "classification": "synthetic-assumed",
   "seed": 20261009,
   "broadcast_capacity": 4096,

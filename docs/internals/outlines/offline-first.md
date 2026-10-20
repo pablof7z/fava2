@@ -6,7 +6,7 @@ illustrations it uses. Source/authority notes live separately, outside the repos
 **Teaches:** that offline is an ordinary state cross-crate, not a mode — what keeps working
 without a relay, how a publish becomes durable intent before any network operation, and what a
 reconnect and a restart each resume without being told to.
-**Depth:** the behavior an app sees crossing Events, Publications, Relays, Routing and
+**Depth:** the behavior an app sees crossing fava-events, fava-publications, Relays, fava-routing and
 Authentication. No single crate's storage schema or wire framing.
 **Not covered:** ground [the architecture overview](../architecture-overview.md) already
 teaches (the owners, a scope, the one event level, observing a value) — referenced, not
@@ -22,7 +22,7 @@ signer; and reconnecting resuming on its own.
 
 ## 1. Reading without a relay
 
-Teaches Events' combined selection answering the same way with zero relays reachable: direct
+Teaches fava-events' combined selection answering the same way with zero relays reachable: direct
 retained records and an optional cache — supplied or not, by the app — are sources like any
 other; cache-off removes only the calling read's own cache contribution, never writes or another
 source; a failed cache read is that one caller's empty candidate/support set, not an error any
@@ -41,11 +41,11 @@ same whether or not a relay is reachable.
 Teaches `publish` committing before any network operation, with exactly two real admission
 failures — no permitted delivery path, or the initial store write failing — and nothing about a
 current account or an attached signer gating it: an unsigned event's author resolves from the
-scope's account, else the event body's own pubkey. The committed record then reaches Events
-through Fava's one ordered full-record drain, the same queue relay-sourced records use, so a read
+scope's account, else the event body's own pubkey. The committed record then reaches fava-events
+through fava's one ordered full-record drain, the same queue relay-sourced records use, so a read
 sees it once that drain delivers it, not necessarily the instant `publish` returns. Signing waits
 with an absent signature and exposes no state of its own on the publication; an app reads signer
-availability from Accounts. Destinations start from the scope and grow as routers resolve, queued
+availability from fava-accounts. Destinations start from the scope and grow as routers resolve, queued
 the same way whether or not anything is reachable yet.
 
 - Worked scenario: offline, publish a note p-tagging three accounts — one relay list already
@@ -64,7 +64,7 @@ it held written again unchanged, and every send still held written again. The de
 authentication to the connection itself, not to what is waiting on it — a reconnect would start
 it over, and success would write every held subscription and send again — but no part of
 that challenge/sign/answer flow exists in code yet, and nothing exposes an authentication status
-either. Routing keeps adding destinations as routers resolve, independent of any one relay's
+either. fava-routing keeps adding destinations as routers resolve, independent of any one relay's
 connection state.
 
 - Timeline figure: connection drops → backoff retries → reconnects → held subscriptions

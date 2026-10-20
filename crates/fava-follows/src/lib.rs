@@ -10,7 +10,7 @@ use nostr::prelude::{EventBuilder, Filter, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
-/// The supplied scope owns the contact-list subscription's relay and cache policy. Fava owns
+/// The supplied scope owns the contact-list subscription's relay and cache policy. fava2 owns
 /// selection and replacement of those events; this function only ignores malformed and unrelated
 /// tag rows while mapping the selected records into one key set.
 pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTreeSet<PublicKey>> {

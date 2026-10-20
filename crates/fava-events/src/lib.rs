@@ -50,7 +50,7 @@ impl Events {
     }
 
     /// Merges full records and announces relationships. Storage is made readable
-    /// before notifying readers, and no Events lock spans the external callback.
+    /// before notifying readers, and no fava-events lock spans the external callback.
     pub fn accept(&self, mut record: EventRecord) {
         let change = {
             let _change = self
@@ -149,7 +149,7 @@ impl Events {
         (self.inner.output)(change);
     }
 
-    /// Delegates matching to the two known sources. Observations owns final
+    /// Delegates matching to the two known sources. fava-observations owns final
     /// admission, replacement selection, order and limits.
     pub fn seed(
         &self,

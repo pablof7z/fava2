@@ -1,8 +1,8 @@
-# Live values
+# fava-live
 
 Values that change while an app holds them, and values derived from them: the `fava-live` crate.
 What a subscription returns, and which request fields take a live value, is in
-[Subscriptions](subscriptions.md). The rule that every owner shows its current state and a change
+[fava-subscriptions](subscriptions.md). The rule that every owner shows its current state and a change
 signal, and that nothing polls, is in [Product](product.md). Protocol crates that return live
 values are in [Protocols](protocols.md).
 
@@ -277,8 +277,8 @@ Alice's mutes.
 2026-09-10 21:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The agent asked the user to
 confirm three things: signals only say "changed" and values are read fresh; a changed request gets a
 fresh route and REQs it no longer needs are closed; publish fixes `created_at`. The user agreed to
-all three. The first is this area's; the second is [Subscriptions](subscriptions.md)'s, the third
-[Publications](publications.md)'s.
+all three. The first is this area's; the second is [fava-subscriptions](subscriptions.md)'s, the third
+[fava-publications](publications.md)'s.
 
 > explain to me why we need this `live` thing, the `fava-live` crate, and stuff related to it; I
 > don't quite get why its needed -- I understand its related to the fact that we want to support
@@ -395,7 +395,7 @@ primitive, payload, public method or replacement of readable current values.
 - A4. A read never mixes old and new inputs: after computing, it checks that no source moved and
   computes again if one did. The follows-minus-mutes example is the agent's.
 - A5. Derivations are ordinary Rust closures (`map`, `derived`, and `Subscription::flat_map` in
-  [Subscriptions](subscriptions.md)). In NMP the user agreed to reduce query output without
+  [fava-subscriptions](subscriptions.md)). In NMP the user agreed to reduce query output without
   closures, for performance and FFI reasons (2026-08-12); fava2 has no FFI, and the user has not
   spoken about closures for fava2 derivations (the user's fava2 messages mention "closure" only in pasted
   agent text and in "don't mandate a closure" for relay authentication, 2026-09-03).
@@ -416,7 +416,7 @@ primitive, payload, public method or replacement of readable current values.
   user's next messages (09:55, 09:57) neither accepted nor rejected it.
 - A11. Wakes use `tokio::sync::watch`; several changes before a read give one wake, and a reader
   sees the latest value only. A reader that needs every event uses a subscription's item stream
-  ([Subscriptions](subscriptions.md)).
+  ([fava-subscriptions](subscriptions.md)).
 - A12. `Live` has no helper that waits for a value to satisfy a condition, and no other
   combinator (`wait_until`, `wait_true`, `stream`, `eosed()`/`relays()` accessors): the user kept
   them out (2026-09-15 09:57); an app waits with `changed()` and `snapshot()`. The pad's pending
@@ -487,13 +487,13 @@ closes when all its inputs have (A8).
 
 ### Where live values appear
 
-- [Subscriptions](subscriptions.md): `Subscription::live()` is a `Live<Results>`,
+- [fava-subscriptions](subscriptions.md): `Subscription::live()` is a `Live<Results>`,
   `Subscription::flat_map` derives a live set from the matches, and `LiveFilter` takes live sets for
   `ids`, `authors`, `kinds` and single-letter tags. A changed live input changes the running
   subscription.
-- [Accounts](accounts.md): `Accounts::live()`, and `SigningRequest::live()`.
-- [Relays](relays.md): `Relay::connected()`, `Relay::nip11()` and `Req::state()`.
-- [Routing](routing.md): `Route::live()`. [Events](events.md): `Observation::records()`.
+- [fava-accounts](accounts.md): `Accounts::live()`, and `SigningRequest::live()`.
+- [fava-relay and fava-relay-pools](relays.md): `Relay::connected()`, `Relay::nip11()` and `Req::state()`.
+- [fava-routing](routing.md): `Route::live()`. [fava-events](events.md): `Observation::records()`.
 - [Protocols](protocols.md): `fava_follows::follows` and `fava_simple_groups::saved_by` take a live
   set of authors and return a live set; `fava_simple_groups::state_of` returns a live value.
-- [Scope](scope.md) takes plain relay sets: no live relay set can be given.
+- [fava-scope](scope.md) takes plain relay sets: no live relay set can be given.

@@ -2,7 +2,7 @@
 
 This module deliberately knows only the NIP-01 wire envelope.  It neither
 constructs nor signs events; the application under test owns that work through
-the public Fava API.
+the public fava API.
 """
 
 from __future__ import annotations
