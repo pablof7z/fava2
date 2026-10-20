@@ -1,125 +1,75 @@
 # fava-events
 
-Shared event facts and synchronous producer input. One `Events` value (and every clone of it)
-decides which body is current for a coordinate, what a NIP-09 deletion removes, and when a NIP-40
-expiration removes a record; `Events::new` creates independent state, and cloning shares it.
-`accept` receives a record; the output callback receives the facts that changed as a result.
+Interprets incoming events: replacement, deletion and expiry. Relay and Publications hand over
+ordinary admitted records and continue without waiting for cache reads or observation updates.
 
-## State and lifetime
+This README describes the target design. The current implementation still processes `accept`
+inline under a global mutation lock and calls the broad `read_facts` method. Those paths are to
+be replaced; the Rust code has not changed. [Events](../../docs/specs/events.md) separates the
+user's requirements from the numbered design assumptions.
 
-- `Events::new` takes the `Arc<dyn fava_event_store::EventCache>`: `accept` reads and writes
-  through it, and `seed` reads it and registers expiry deadlines for what it returns.
-- `Events::new` also takes the `fava_event_model::EventChangeCallback` it reports through. `accept`
-  and the expiry worker both call it synchronously, on whichever thread triggered the change — the
-  caller's own thread for `accept`, the expiry worker's own thread for a deadline firing — once
-  that operation's own transition is complete.
-- Every record with a NIP-40 `expiration` tag schedules a deadline. A dedicated OS thread, started
-  once when `Events::new` runs, wakes for each deadline in turn, queues the due records' removal
-  to the cache, and reports it through the callback as an `EventChange { removed, .. }`.
-- `Events` is `Clone`: every clone shares the same cache, callback and background worker. The
-  worker's lifetime follows the shared state's own: it keeps running as long as any clone of
-  `Events` is alive, and stops once the last one drops.
+## Processing
 
-## Admitting a record (`accept`)
+One Events-owned worker processes incoming records and due expirations. This is the proposed
+mechanism for keeping producers free while preserving decision order, not a requirement for
+SQLite batching. Fava connects callbacks; it owns no forwarding worker. Events does not wait
+to accumulate a batch, and observation-oriented coalescing belongs to Observations.
 
-`accept(record)` admits one full `EventRecord`. Record and expiry transitions run one at a time.
-The callback runs after the transition releases its locks and may call `accept` again. `seed`
-runs concurrently with these transitions.
+For each incoming record:
 
-1. It asks the cache for named support (`EventCache::read_facts`) on the record's own id and
-   coordinate — and, for a NIP-09 deletion, every id and coordinate the deletion names — to find
-   facts that same-process state alone cannot supply yet (a cold cache, a coordinate winner
-   written by an earlier process run).
-2. If a record with the same id is already known (from that support or from an earlier `accept`),
-   `fava_event_model::merge_record` combines them: it keeps whichever signature is already held,
-   and keeps each relay's most recent observed timestamp.
-3. It decides the coordinate winner by `fava_event_model::supersedes` (newer `created_at` wins,
-   ties break on the lower event id), selecting the latest version for that coordinate regardless
-   of the order its records arrived in, and records that winner as a cache fact.
-4. For a NIP-09 deletion, it reads the cache for every candidate the deletion names by author,
-   kind (and, for an addressable kind, the `d` identifier), and marks every one
-   `fava_event_model::deletes` actually matches as removed.
-5. It checks NIP-40 expiration against the wall clock and the cache's own known deletions, adding
-   to the removed set as needed.
-6. If the incoming record equals what is already known and nothing is being removed, `accept`
-   leaves the cache facts and callback untouched — a resend of an already-held, unchanged record
-   is a genuine no-op (see Using it).
-7. Otherwise it schedules the record's own expiry deadline, queues the record and its support
-   facts to the cache, and builds one `EventChange { record, superseded, removed }`.
-8. The callback is called once with that `EventChange`.
+1. Tell the cache about the body and its event–relay associations. Do not first ask whether the
+   body exists or retrieve the relays previously associated with it. The cache merges same-ID
+   signature upgrades and additive relay information without erasing anything already known.
+2. For a replaceable/addressable event, ask only for the coordinate's best-known rank: event ID
+   and `created_at`. Events compares it with the incoming rank and tells the cache which version
+   is current. The adapter can answer from its own coordinate LRU, falling back on storage on a
+   miss; an unknown answer is distinct from an empty coordinate.
+3. Check deletion metadata by the incoming ID and author, and by coordinate and creation time
+   where applicable. The proposed minimum is an exact indexed lookup, not a scan of deletion
+   events or a database round trip for every ordinary event.
+4. For a deletion event, retrieve only its named targets or the affected coordinate versions.
+   Events checks authorship and the coordinate time bound. Tell the cache which IDs are deleted
+   and record the author-scoped target metadata needed when a target arrives later. The cache
+   stores these decisions; it does not reinterpret the incoming deletion event.
+5. Apply expiry, make resolved cache changes logically visible, then report changes to
+   Observations. Physical writes may follow later. A later decision sees prior accepted changes
+   even while they remain unflushed.
 
-## Seeding a read (`seed`)
+The ordinary path performs no body-existence read, relay-history read or broad `EventFacts`
+read. A duplicate still supplies its association update; merging it is idempotent. `created_at`
+never changes because another copy arrived. A missing signature can become present for the same
+ID, and an intended relay never replaces an observed timestamp.
 
-`seed(filters, pending)` returns the candidate records and facts for a given filter set, combining
-the cache's own matching read (`EventCache::read(filters)`) with whatever `pending` separately
-returns for the same filters: it merges each side's supporting facts (deletions, coordinate
-winners) into one `EventFacts`, appends the pending records to the cache's own, schedules expiry
-for every returned record that carries an `expiration` tag, and returns the combined
-`fava_event_store::CacheRead`. `seed` runs concurrently with `accept` and with other `seed` calls.
+## Deletions and live views
 
-## Results
+For an ID deletion, the proposed exact metadata key is the target ID plus deleter author. Alice
+can mark Alice's event deleted; the same request cannot delete Bob's event. Remembering a request
+before its target arrives is useful even when the target body is absent. Coordinate deletions
+also retain their time cutoff, so they do not delete a newer version.
 
-`accept` reports changed facts through the callback as an `EventChange`. `seed` returns a
-`CacheRead` containing records and facts. See the cache implementation's interface for storage
-diagnostics.
+Prefer a cheap in-memory negative check to delaying every ordinary arrival. If deletion knowledge
+is cold, an event may appear briefly while a targeted check completes; a discovered deletion
+then retracts it. Forgetting an acceleration entry does not itself mean that a retained deletion
+request has ceased to exist. Bloom filters and shortened fingerprints are possible later adapter
+optimizations, not mandatory machinery or permission to delete a different author's event.
 
-## API
+Observations matches and applies Events-resolved author-scoped deletion effects to bodies it
+already holds, including ones evicted from the cache. It does not reinterpret incoming deletion
+events or need a second copy of all deletion events. Deleting one of 20 held records leaves 19; it does
+not fetch another merely to fill the limit. Future matching arrivals still update the view.
 
-```text
-impl Events { // Clone
-    fn new(cache: Arc<dyn fava_event_store::EventCache>, on_change: fava_event_model::EventChangeCallback) -> Self
-    fn accept(&self, record: fava_event_model::EventRecord)
-    fn seed(
-        &self,
-        filters: &[nostr::Filter],
-        pending: &dyn Fn(&[nostr::Filter]) -> Vec<fava_event_model::EventRecord>,
-    ) -> fava_event_store::CacheRead
-}
-```
+## Reads and ephemeral records
 
-`EventRecord`, `EventChange` and `EventChangeCallback` are `fava-event-model`'s (see that crate's README
-for `EventRecord`'s relay-fact shape and the NIP-09/version-ordering helpers `accept` uses);
-`EventCache` and `CacheRead` are `fava-event-store`'s.
+Events passes seed filters to the required cache and unfinished Publications. It supplies
+candidates with only the targeted relationship decisions needed for those candidates; no broad
+`EventFacts` envelope survives. Observations owns matching, relay admission, order and limits.
+Stored matches never suppress explicitly requested relay work.
 
-## Using it
+Ephemeral records take the same live interpretation and delivery path, including same-ID
+upgrades, deletion and expiry. The logical cache skips their bodies and event–relay associations
+before pending physical writes; no adapter retains an ephemeral record. A live view can retain
+its body without creating a second cache or a separate ephemeral API.
 
-Updating to a newer version reports the older id as superseded at that coordinate; a resend of an
-unchanged record is a genuine no-op, firing the output sink zero times:
-
-```rust
-use std::sync::{Arc, mpsc};
-use fava_event_model::EventRecord;
-use fava_event_store::{EventStore, StoreBackend};
-use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_events::Events;
-use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
-
-let keys = Keys::generate();
-let profile = |at: u64| {
-    let event = EventBuilder::new(Kind::Metadata, at.to_string())
-        .custom_created_at(Timestamp::from_secs(at))
-        .finalize(&keys).unwrap();
-    EventRecord::new(Arc::new(event.into()), Default::default())
-};
-let first = profile(1);
-let second = profile(2);
-let backend = SqliteStoreBackend::open(":memory:").unwrap();
-let mut facts = fava_event_model::EventFacts::default();
-facts.latest_versions.insert(first.event().coordinate().unwrap(), first.event().clone());
-backend.write(std::slice::from_ref(&first), &facts).unwrap();
-let (sent, changes) = mpsc::channel();
-let events = Events::new(
-    Arc::new(EventStore::new(backend)),
-    Arc::new(move |change| { sent.send(change).unwrap(); }),
-);
-let seeds = events.seed(&[Filter::new().kind(Kind::Metadata)], &|_| vec![]);
-assert_eq!(seeds.records, vec![first.clone()]);
-events.accept(second.clone());
-let change = changes.recv().unwrap();
-assert_eq!(change.record, Some(second.clone()));
-assert!(change.superseded.contains(&first.id()));
-
-// Resending the exact same record leaves the facts and callback unchanged.
-events.accept(second);
-assert!(changes.try_recv().is_err());
-```
+The target adds no public queue configuration, drain receipt, flush barrier or lifecycle API.
+Worker ownership follows Events' existing shared owner; its concrete implementation belongs to
+the implementation change.

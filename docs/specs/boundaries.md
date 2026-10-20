@@ -1122,9 +1122,24 @@ the event-change destination in the proposal above.
 shared event facts; Observations owns views and final selection; the cache and unfinished
 Publications match seed queries.
 
+> update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Target documentation adopts the later ingestion owner corrections without treating
+an agent's worker or index representation as a quoted user requirement.
+
 ## Assumptions
 
-- A14. **Event-flow boundaries (2026-10-17).** The required logical cache owns matching stored
+- A15. **Target ingestion boundaries (2026-10-20), not implemented.** Events owns Nostr
+  interpretation on its worker (Events A40); the cache owns additive same-ID storage merging,
+  associations and indexed pending visibility (Event store A39–A40). Events sends ordinary
+  body/association updates without reading prior existence or relays. Targeted rank/deletion
+  metadata replaces broad `EventFacts`. Observations owns direct held updates and coalescing;
+  it applies Events-resolved effects to bodies held past cache eviction, with deletion20→19
+  and no refill. SQLite owns physical transaction grouping and typed representation. This
+  updates A14's merge/inline mechanism; Fava remains callback assembly with no forwarding worker.
+
+- A14. **Event-flow boundaries (2026-10-17), merge/input mechanism superseded by A15.** The required logical cache owns matching stored
   reads and visibility regardless of physical write timing. Events merges records and owns
   supersession/deletion/expiry facts, with named support lookup rather than another filter
   engine. Observations owns views, affected-reader membership, final selection and delivery, and
@@ -1193,7 +1208,7 @@ entries used only in tests.
 | `fava-event-store` | logical cache visibility and the physical storage contract | event-model | relays, observations |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | event-store, event-model | events, relays |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | event-model, event-store | relays, observations |
-| `fava-events` | merging, provenance and supersession/deletion/expiry facts ([Events](events.md)) | event-model, event-store | reader membership, relay work, input validation |
+| `fava-events` | Nostr supersession/deletion/expiry interpretation ([Events](events.md)); current inline processing and storage merging are superseded by target A15 | event-model, event-store | reader membership, relay work, input validation |
 | `fava-observations` | live views, affected-reader matching and final selection ([Observations](observations.md)) | event-model, event-store, live | physical storage, signing, wire frames |
 | `fava-accounts` | accounts, current account, signers, signing ([Accounts](accounts.md)) | live | storage of secrets, login policy |
 | `fava-signer-local` | one local `Keys` as a `Signer` | accounts | account selection |
@@ -1216,6 +1231,12 @@ management events and kind 10009. `fava-router-outbox` owns kind 10002. No other
 kinds.
 
 ### Direction of knowledge
+
+The target splits additive storage merging from Nostr interpretation: the cache merges same-ID
+signatures and event–relay associations; Events chooses coordinate winners and deletion/expiry
+effects. The target worker belongs to Events, pending visibility to the cache, and view-oriented
+coalescing to Observations. Fava connects them. The owner map's dependency inventory describes
+current Rust; A15 records the target change without claiming its implementation is complete.
 
 - `fava-live`, `fava-event-model` and `fava-scope` depend on no other fava crate; `fava-accounts`
   depends only on `fava-live`.

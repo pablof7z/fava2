@@ -775,9 +775,33 @@ unavailable. Observation-oriented chunking belongs to Observations; it cannot ju
 batching. The cache indexes its pending state and keeps relay observation time on the event–relay
 association. These owner constraints are settled; the overall ingestion mechanism remains open.
 
+> update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Authorizes target documentation, not Rust implementation. The nonblocking producer
+outcome and owner corrections above govern the target; A40 chooses a mechanism separately.
+
 ## Assumptions
 
-- A39. **Open ingestion simplification (2026-10-19).** The user challenges `EventFacts` and
+- A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**
+  Use one Events-owned worker for handed-over records and due expirations. The producer only
+  hands over its admitted record; cache work and observation delivery do not run on its call
+  stack. Processing in one owner gives ordered decisions without a global mutation lock around
+  ingestion. No wait-to-fill batch, Fava forwarding worker, queue configuration, drain/flush
+  receipt or new lifecycle API is selected. This is the proposed simple mechanism for the user's
+  nonblocking outcome, not the user's approval of a particular queue. It supersedes A38's inline
+  producer processing and A39's open mechanism for this documented target.
+- A41. **Target cache boundary, agent design choice (2026-10-20), not implemented.** Remove
+  `EventFacts` and its broad lookup/merge path from admission, cache writes and seeds. Submit
+  additive bodies and event–relay associations without a pre-read. The cache owns idempotent
+  same-ID storage merges; Events owns coordinate ranking, author-scoped deletion and expiry.
+  Ask for compact coordinate ranks and only the target bodies/deletion metadata a decision needs.
+  Use an exact ID-plus-author deletion index and coordinate cutoff metadata as the minimum
+  proposed acceleration; adapter-local LRUs are allowed, not a second Events cache. Cold
+  deletion verification may retract brief visibility. Optional Bloom/fingerprint experiments
+  are not target requirements. Concrete method names, fields and encodings are not specified.
+
+- A39. **Historical ingestion exploration (2026-10-19), target resolved by A40–A41.** The user challenges `EventFacts` and
   the broad per-event read path, proposes keeping producers running while Events interprets
   incoming records, and prioritizes low latency over occasionally showing a deleted record
   momentarily. Events retains interpretation; the cache receives bodies, event–relay associations
@@ -789,7 +813,7 @@ association. These owner constraints are settled; the overall ingestion mechanis
   below describe the current implementation, not approval of retaining its synchronous path or
   `EventFacts`; no queue, new LRU, shortened key or relay numbering is adopted here.
 
-- A38. **Event-flow owner split (2026-10-17).** Events owns same-ID merging and
+- A38. **Event-flow owner split (2026-10-17), input/merge mechanism superseded by A40–A41.** Events owns same-ID merging and
   supersession/deletion/expiry facts. It receives a required cache, passes seed filters to that
   cache and unfinished Publications, and sends changes to Observations. It owns no observer
   registrations, membership, filter index, limits or final result selector. Input is synchronous
@@ -979,30 +1003,40 @@ association. These owner constraints are settled; the overall ingestion mechanis
 
 ## Design
 
-`fava-events` owns knowledge about event bodies and relay facts, which version supersedes which,
-what a deletion targets and when an event expires. The receiver that brings an event into fava2
-decides any input checks. Events makes no trust or validation judgment.
+This is the target design; A40–A41 are agent mechanism choices, and Rust still implements the
+older inline path. Events owns which version supersedes which, what a deletion targets and when
+an event expires. Input edges own admission checks; Events performs no input validation.
 
-Relay and Publications supply full records through the same synchronous injected input. Events
-merges a signed body into its same-ID unsigned record and combines relay facts: an absent relay
-is unknown, `None` is intended, and `Some(timestamp)` is observed. An intention never erases an
-observation. Events decides supersession by coordinate and timestamp, with event ID breaking
-ties, and obtains named cache support when its current facts are insufficient.
+Relay and Publications hand over full records and continue. One Events-owned worker interprets
+them and due expirations. Events neither waits for batches nor works in chunks to serve a
+particular database or observation; SQLite owns physical write grouping and Observations owns
+coalescing work for its views.
 
-The synchronous input above describes the implementation while ingestion simplification remains
-under discussion (A39). Events' processing shape does not follow a particular cache engine's
-write preference or Observations' opportunity to coalesce changes. Relay observation times belong
-to event–relay associations; another arrival does not alter the event's `created_at`.
+The cache receives additive bodies and event–relay associations without a body-existence or
+relay-history read first. It preserves signatures, accepts same-ID signing upgrades and merges
+relay times monotonically. Events asks for a compact best-known coordinate rank only when the
+incoming event has a coordinate, compares `created_at` and ID, and supplies the chosen winner.
+Adapter-local acceleration and indexed pending visibility keep those checks local when possible.
 
-Events forwards useful records and causal changes to the cache and Observations. The cache owns
-read visibility and physical writes; its received records remain available independently of
-flush timing. Observations owns the meaning of those changes for each filtered reader. In
-particular, supersession does not mean that an existing exact-ID view must discard its body.
+Deletion checks use exact author-scoped target metadata and coordinate time cutoffs, not every
+stored deletion event. Events retrieves only named deletion targets/affected coordinate versions,
+checks authorship and time bounds, and sends explicit deleted IDs plus interpreted target
+effects. Remembering targets before their bodies arrive does not let Alice delete Bob's event.
+Cold metadata verification may retract a briefly visible event; an acceleration miss is not proof
+that backing deletion knowledge does not exist. Retention of the bounded memory adapter remains
+its own limit. No Bloom filter, shortened key or second unbounded cache is required.
 
-For seeds, Events passes the requested filters to the cache and unfinished Publications and
-supplies their ordinary records and event facts to Observations' final selector. No second large
-filter matcher or reader-specific cache snapshot lives in Events. There is no cache-read bypass,
-and reading stored matches never prevents requested relay work.
+Resolved cache changes become logically visible before a later decision consults them and before
+Events reports them to Observations. Physical persistence follows independently. The change
+retains sufficient author/coordinate/time information to apply a deletion to a held body even
+after cache eviction; Observations applies that resolved effect to its holders. Deletion of one
+of 20 held results leaves 19, without a refill read. Later matching arrivals remain normal.
+
+For seeds, Events passes filters to the cache and unfinished Publications and resolves only the
+relationship metadata needed for returned candidates. Observations owns matching, relay admission,
+ordering and limits. There is no broad `EventFacts` envelope, second filter engine in Events or
+cache-read bypass. Cached matches never suppress requested relay work. Ephemeral events use the
+ordinary live path; the logical cache excludes their bodies/associations before physical writes.
 
 ### Shared values (`fava-event-model`)
 
@@ -1010,22 +1044,21 @@ and reading stored matches never prevents requested relay work.
   full event, relay and optional observation time: no time denotes intended publication and a time
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
-- `EventLookup` and `EventFacts` identify bodies and coordinates and carry their causal facts.
+- Targeted rank/deletion metadata replaces `EventLookup`/`EventFacts`; no replacement public
+  names or fields are chosen by this document.
 
-An independent naming-authority review of the public event-model/event-store surface (2026-10-18)
-renamed these and other shared symbols (`Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/
-`support`/`merge_support` and `CacheRead`/`CacheWrite.support`, among others); see
-[Event store](event-store.md)'s shared-values section for the full renamed-symbol map.
+The 2026-10-18 naming review describes the pre-redesign implementation; its broad fact-envelope
+names are superseded by A41, rather than a compatibility surface to preserve.
 
 ### Observation boundary
 
-Events emits event facts rather than searching every live reader. Observations finds affected
+Events emits resolved changes rather than searching every live reader. Observations finds affected
 views, retains explicit IDs when superseded, applies final relay admission and limits, and
 publishes record snapshots. It also owns query and count selection. Subscriptions manages the
 relay work those views request; neither owner repeats Events' replacement/deletion decisions.
 
 ### Requested, not met by master
 
-The user decided these; master does not do them.
-
-None.
+The Rust path still runs `accept` inline under the global mutation lock, performs broad per-event
+`read_facts` calls and supplies `EventFacts` to cache/seed consumers. Nonblocking handoff, targeted
+metadata and additive cache merging described above are target work, not delivered behavior.

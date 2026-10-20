@@ -773,9 +773,32 @@ time belongs only to the event–relay association table, separate from the even
 `created_at`. The association is not a new domain concept; table names and representation are
 not settled here. [Events](events.md) quotes the adjacent processing-owner correction.
 
+> update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Authorizes target documentation, not Rust implementation.
+
 ## Assumptions
 
-- A38. **Open ingestion/cache contract simplification (2026-10-19).** The user proposes
+- A39. **Target cache contract, agent design choice (2026-10-20), not implemented.** Replace
+  broad `EventFacts` operations with additive body/association updates, explicit resolved
+  removals and coordinate/deletion metadata, and targeted reads. Compact coordinate rank is ID
+  plus `created_at`; deletion indexes use exact target-ID-plus-author keys and author-scoped
+  coordinate cutoffs. These are proposed internals, not user-chosen public fields. Pending
+  ID/coordinate indexing is explicitly agreed by the user. Physical completion must not erase
+  newer pending state. Concrete method signatures and flush receipts are not selected.
+  This supersedes A28–A34/A38's broad-facts mechanics for the target, retaining their storage
+  ownership and failure behavior.
+- A40. **Target adapters, agent design choice (2026-10-20), not implemented.** SQLite stores
+  parsed typed fields and binary IDs/keys, with separate event–relay associations and observed
+  time only there. This follows the user's proposed decoded-storage direction; table names,
+  tag encodings and column layouts remain unspecified. Adapter-local LRUs may accelerate ranks
+  and exact deletion metadata. Cold verification may retract brief visibility; acceleration
+  eviction does not erase retained backing deletion knowledge. Bloom filters/fingerprints are
+  optional later work. Memory keeps one bounded LRU with associated indexes and no unbounded
+  history. SQLite owns transactions and physical write grouping, not Events.
+
+- A38. **Historical exploration (2026-10-19), target superseded by A39–A40.** The user proposes
   replacing the broad `EventFacts` exchange with targeted replacement/deletion support and
   unconditional writes of bodies and event–relay associations. Events interprets the event;
   the cache stores the result and owns any adapter-local acceleration. The exact methods, processing mechanism,
@@ -943,15 +966,15 @@ not settled here. [Events](events.md) quotes the adjacent processing-owner corre
 
 ## Design
 
-`StoreBackend` has
-`write`, `read`, `read_facts`, `count`, `contains` and `remove`; each adapter returns its own
-ordinary physical error. Writes receive bodies and explicit supporting facts separately, so an
-older body's persistence cannot demote a coordinate winner. `read` returns candidate records,
-and `read_facts` returns named bodies and relay facts plus retained deletion and Events-directed
-coordinate facts. Physical storage makes no reader-selection decision.
+This is the target contract (A39–A40); current Rust still uses `EventFacts` and pending-queue
+scans. The required cache owns received-data visibility and physical storage. Events supplies
+additive bodies and event–relay associations without an existence/relay-history read. The cache
+merges same-ID signing upgrades and association information idempotently. Intended relay entries
+never erase observed times; `created_at` never changes with another arrival. Events owns Nostr
+ranking, deletion and expiry, supplying chosen ranks and explicit resolved deletion instructions.
 
-The app supplies one event cache. Cache reads return matching known records and their supporting
-facts, including received records whose physical writes have not completed. The cache owns that
+The app supplies one event cache. Reads return matching records and candidate-specific resolved
+metadata, including accepted updates whose physical writes have not completed. The cache owns that
 visibility; Events has no second searchable collection to cover flush delays. Storage scheduling,
 physical errors and status remain inside this boundary. Small races do not require an external
 coordination or replay protocol. Final selection belongs to Observations.
@@ -959,27 +982,36 @@ coordination or replay protocol. Final selection belongs to Observations.
 The cache must index pending updates by event ID and coordinate so targeted lookups need not scan the
 write queue. SQLite owns its write grouping. Relay observation time belongs only to the
 event–relay association table, separate from immutable event fields such as `created_at`.
-These constraints settle part of the ingestion discussion (A38); table names, representation
-and the overall processing mechanism remain open, and this reconciliation adds no implementation.
+Targeted reads resolve compact coordinate ranks, named deletion targets and relevant author-scoped
+deletion metadata, replacing broad `EventFacts`/`read_facts` and global deletion scans. Exact keys
+and adapter-local acceleration keep the common negative check cheap. A cold acceleration miss
+can verify against backing storage and retract a briefly visible event; it is not proof that
+retained deletion metadata has disappeared. A physical completion cannot remove a newer pending
+update. No method names, schema layout or public queue controls are selected here.
 
 The logical cache excludes ephemeral records entirely: `EventStore::write` drops any record whose
 kind is ephemeral before it reaches the pending queue or a backend, while still applying every
 submitted retirement unchanged, including when a batch holds only ephemeral records. No backend
 ever stores, answers a read for, or counts an ephemeral record, signed or unsigned, and no backend
 carries ephemeral-specific code of its own; the one check lives where records are handed to the
-cache. There is no separate ephemeral app surface. The cache also answers named support lookups so
-Events can establish replacement and deletion facts after a cold start without reimplementing
-adapter queries.
+cache. The same exclusion applies to ephemeral event–relay associations. There is no separate
+ephemeral app surface. Targeted metadata supports Events' decisions after a cold start without
+requiring a broad body/relay/deletion envelope.
 
 The configurable memory adapter supplies one LRU. Its entries own their retained record and
-associated facts; eviction does not create a second historical store. No adapter is required to
+associated metadata and indexes; eviction does not create a second historical store. Targeted
+retained-metadata lookups do not scan every deletion. No adapter is required to
 keep an old version forever merely because an existing observation still holds it.
 
-SQLite serializes the existing `EventRecord` and `Event` values directly. Candidate removal deletes
-only the record row; deletion and coordinate facts remain available to `read_facts`. This preserves
-support when Events retires a body without creating a second Nostr usefulness or replacement
-reducer in the adapter.
+SQLite stores parsed typed event fields and binary IDs/keys. Event–relay associations have their
+own table; association insertion need not load/decode/rewrite the full event and relay history.
+SQLite owns prepared operations and transaction grouping. Removing a body need not remove
+retained coordinate/deletion metadata. No table names, column layout or tag encoding are fixed.
 
+### Pre-redesign implementation names (historical)
+
+The following names describe current Rust, not target compatibility requirements. The broad
+fact-envelope operations are superseded by A39; no replacement API signatures are invented here.
 Following an independent naming-authority review of the public event-model/event-store surface
 (2026-10-18), `Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
 `EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
@@ -988,7 +1020,10 @@ Following an independent naming-authority review of the public event-model/event
 `CacheWrite.facts`, and `Event::signed` as `Event::to_signed_event`. A subsequent addition
 to that same review renames `EventCache::persist` to `EventCache::write`, with its parameter renamed
 from `write: CacheWrite` to `update: CacheWrite`. This is the canonical copy of that renamed-symbol
-map; [Events](events.md) cross-references it rather than repeating it.
+map.
+
+The target is not implemented: broad-facts reads/writes, pending-queue scans and SQLite JSON
+serialization remain in Rust. Documentation changes neither storage nor runtime behavior.
 
 ## Superseded cache-store design (historical)
 

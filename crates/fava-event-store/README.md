@@ -1,66 +1,54 @@
 # fava-event-store
 
-The required logical event cache and its physical backend contract.
+The required logical event cache and its physical backend contract. It owns received-data
+visibility, additive storage updates and targeted metadata access. Events owns Nostr decisions.
 
-- `EventCache::read(filters) -> CacheRead` supplies matching records and supporting facts.
-- `EventCache::read_facts(lookup) -> EventFacts` resolves named bodies and relationship facts.
-- `EventCache::write(CacheWrite)` makes accepted input readable without waiting for disk.
-- `CacheWrite` carries full records, explicitly supplied `EventFacts`, and deletion/expiry
-  removals. Supersession updates a coordinate fact; it does not mandate physical body removal.
+This README describes the target design, not the current `EventFacts`/`read_facts` API. The Rust
+implementation still scans its pending queue and carries broad facts in reads and writes.
+Replacement method signatures are not specified here; [Event store](../../docs/specs/event-store.md)
+records the target and its design assumptions.
 
-`EventStore<B>` implements the logical cache over a `StoreBackend`. One cache-owned pending queue
-overlays unflushed input on backend reads; one writer applies the submitted records/facts and
-then removals. No flush receipt, retry protocol or Events-side mirror exists. Reads are synchronous.
-Physical errors increment `EventStoreStatus` counters; reads return empty cache data on errors.
-`EventStore`'s own `write` drops any record whose kind is ephemeral from the batch first; this is
-that implementation's choice, not a promise the `EventCache` trait itself makes. If nothing is
-left afterward — no record, no fact, no removal — the call is a complete no-op: nothing is queued
-and no backend is called. A batch that still carries facts or removals proceeds normally, so a
-backend never sees, stores, or needs its own code for an ephemeral record.
+## Writes
 
-`StoreBackend` supplies `write(records, facts)`, `read(filters)`, `read_facts(lookup)`,
-`count`, `contains` and `remove`. Reads ignore filter limits. Backends store supplied
-relationship facts instead of choosing coordinate winners from body-write order. A backend owns
-its retention and storage behavior. `EventStore` does not proxy physical count.
+Events submits a body and whichever event–relay associations this arrival supplies, without
+first reading the old body or relay set. Applying the same update again is harmless. The cache
+preserves a known signature when an unsigned copy arrives, upgrades an unsigned body when a
+signature becomes available, and unions relay associations. An intended destination never erases
+an observed relay time; another arrival never changes the event's `created_at`.
 
-`fava-event-store-sqlite` supplies SQLite storage. `fava-event-store-memory` supplies one
-configurable LRU, including records and their facts. Every stored kind uses the same logical
-read path; an ephemeral record is never stored, so it never reaches either backend. Disk
-persistence is not required for logical visibility.
+Events separately supplies its resolved coordinate winner, author-scoped deletion metadata and
+explicit deleted/expired IDs. The cache stores those instructions, rather than ranking bodies or
+reapplying a deletion event. Physical write order cannot demote an accepted winner.
 
-Dropping the final sender lets the detached writer drain accepted input and exit. No API promises
-that an unflushed write survives process exit. The cache's failure counters are its error surface.
+The cache makes an accepted update readable before physical persistence. Pending state is
+indexed by event ID and coordinate; targeted reads do not search the write queue. An earlier
+physical completion cannot remove a newer pending update for the same key. Matching reads also
+include relevant pending data, without an Events-owned mirror or second filter engine.
 
-The gated integration test holds the physical writer before its first write and verifies that
-both the record and its relationship facts are already readable.
+## Targeted reads
 
-```rust
-use std::sync::Arc;
-use fava_event_model::{EventFacts, EventLookup, EventRecord};
-use fava_event_store::{CacheWrite, EventCache, EventStore, StoreBackend};
-use fava_event_store_sqlite::SqliteStoreBackend;
-use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind};
+- Matching records for ordinary reads and initial observation seeds.
+- The best-known rank for a requested coordinate: ID and `created_at`, not an entire profile.
+- Named bodies/metadata needed to interpret a deletion, restricted to its targets.
+- Deletion metadata for a requested ID/author or coordinate/time, not every known deletion.
 
-let signed = EventBuilder::new(Kind::Metadata, r#"{"name":"alice"}"#)
-    .finalize(&Keys::generate()).unwrap();
-let record = EventRecord::new(Arc::new(signed.into()), Default::default());
-let coordinate = record.event().coordinate().unwrap();
-let mut facts = EventFacts::default();
-facts.latest_versions.insert(coordinate.clone(), record.event().clone());
-// Seed a physical backend to model records from an earlier app run.
-let backend = SqliteStoreBackend::open(":memory:").unwrap();
-backend.write(std::slice::from_ref(&record), &facts).unwrap();
-let cache = EventStore::new(backend);
-assert_eq!(cache.read(&[Filter::new().id(record.id())]).records, vec![record.clone()]);
-let found = cache.read_facts(&EventLookup {
-    ids: [record.id()].into(),
-    coordinates: [coordinate.clone()].into(),
-});
-assert_eq!(found.latest_versions[&coordinate].id, record.id());
-// Events supplies subsequent changes without waiting for the writer.
-cache.write(CacheWrite {
-    records: vec![record],
-    facts,
-    ..Default::default()
-});
-```
+Adapter-local LRUs can accelerate ranks and metadata. The proposed minimum deletion check uses
+exact indexed keys; a cold or evicted acceleration entry may require a targeted backing read.
+Brief visibility pending that check is acceptable, followed by retraction when needed. A hot-LRU
+miss must not be described as proof that no deletion exists. Bloom filters and fingerprints are
+optional later optimizations, not part of the required contract.
+
+The one configurable memory LRU and SQLite remain the two physical adapters. Their retention,
+write scheduling and encoding stay inside the cache boundary. SQLite owns transaction grouping;
+its preferred batch size does not determine Events processing.
+
+## Preserved behavior
+
+Ephemeral bodies and associations are excluded at the logical cache write boundary before
+enqueueing or invoking a backend. Other valid removals or metadata in the same submission still
+apply. Ephemeral events remain visible through the ordinary live Events/Observations path.
+
+Backend failures remain cache diagnostics; cache reads return empty cache data on error rather
+than adding query or observer errors. Logical visibility does not promise crash durability,
+history retention, a flush receipt or replay machinery. Existing held views retain their bodies
+independently of physical eviction; the cache need not pin them.

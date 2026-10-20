@@ -345,6 +345,12 @@ and Events the event-fact owner.
 to the agent's explicit choice between a required cache with the configurable memory LRU adapter
 and retaining optional storage.
 
+> update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Authorizes documenting the target assembly; the worker mechanism is the agent
+choice in [Events](events.md) A40, not a new Fava-owned queue or public lifecycle API.
+
 ## Assumptions
 
 - A18. **Event-flow assembly (2026-10-17).** Fava requires the supplied event cache, assembles
@@ -353,6 +359,9 @@ and retaining optional storage.
   Publications and signing to Accounts. Reverse callbacks do not create owning cycles. This
   replaces A10/A16's drain, optional cache and read delegation to Events. A1/A2 remain historical
   descriptions of superseded constructor proposals; the current constructor keeps direct inputs.
+  The target updates the injected input to Events' quick handoff (Events A40); Fava still owns
+  no forwarding queue and no Nostr interpretation. Candidate-specific seed data replaces the
+  broad-facts envelope in the existing owner composition.
 
 - A1. **Superseded assembly assumption (2026-10-14).** This previously prescribed one
   `Stores { event_cache, publication_store }` value. The user's 2026-09-07 `.stores(...)` sketch
@@ -470,11 +479,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 The app supplies its required cache and publication store at assembly (A18). `Fava::new`
 builds Accounts, Events, Observations, Routing, Publications and Subscriptions. It connects Relay
-and Publications synchronously to Events input; Events sends changes to Observations. Observation
+and Publications to Events' nonblocking handoff; its callback invocation is synchronous, but
+Events processes the record on its own worker before sending resolved changes to Observations.
+The producer's return does not signal observation consumption. Observation
 seeds pass through Events to the cache and unfinished Publications, with no matching in Fava.
 Its relay registry creates one
 `Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
 its own connection work. What a policy decides is in [Authentication](authentication.md).
+
+This is the target ingestion assembly. Current Rust still processes Events inline and passes
+`EventFacts` through seed/cache contracts. No Rust implementation or new facade API is added by
+the documentation update. Unfinished Publications remains a direct seed source while handed-over
+events are being processed; ordinary live observation delivery follows Events processing.
 
 The app installs its routers on `fava.routing()` after construction. A router that reads, such as
 `Outbox`, receives `&Fava` and uses the same scoped subscriptions as an app

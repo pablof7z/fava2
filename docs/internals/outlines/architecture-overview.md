@@ -48,7 +48,7 @@ whose cache write the shared runtime excludes before enqueueing, with no backend
 exclusion left to any adapter; the cache as a required contributor to a read.
 
 - Cross-crate trace: `subscribe` → observation + route → REQ → verification at the receiving
-  connection → the shared synchronous callback → `Events::accept` → Observations'
+  connection → the shared callback → quick Events handoff → Events-owned processing → Observations'
   `change_callback` → wake → the app's bound records view.
 - Selection figure — one-shot and live reads meeting at one combined selection.
 - Relay-fact table (absent / intended / observed), ordinary versus exclusive read.

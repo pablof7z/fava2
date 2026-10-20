@@ -878,6 +878,14 @@ The user decided these; master does not do them.
   `generation`, against the user's ban on that word (2026-08-31 21:26, firm) and the same
   under-validate rule (firm as a rule; hedged as applied). Both are gone; see
   [Authentication](authentication.md#requested-not-met-by-master), which owns them.
+> update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Adjacent (Events): document its nonblocking handoff in the assembly. Relay still
+invokes its ordinary record callback inline; the target callback hands work to the Events owner
+instead of running cache reads and observation processing on Relay's frame loop. This does not
+promise that an arbitrary user-supplied callback is nonblocking or change Relay's input checks.
+
 ## Assumptions
 
 - A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters)` is the

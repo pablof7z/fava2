@@ -49,7 +49,23 @@ next candidate after deletion. The user assigns observation-oriented chunking to
 and rejects deletion-triggered refill. This supersedes A2's earlier permission to reseed a
 limited result after deletion; it does not prevent later matching arrivals from joining the view.
 
+> update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Authorizes target documentation, not implementation. A9 distinguishes the agent's
+direct-update mechanism from the user's deletion-only no-refill ruling.
+
 ## Assumptions
+
+- A9. **Target live updates, agent design choice (2026-10-20), not implemented.** Apply
+  incoming resolved changes directly to held bodies instead of taking a full seed for each
+  change. Initial seeds, one-shot reads and filter changes remain candidate-read paths;
+  candidate-specific decisions replace broad `EventFacts`. Events-resolved author/target/
+  coordinate effects must reach bodies retained after cache eviction. Observations applies
+  those effects without interpreting NIP-09 input again. View-local additive merging and
+  coalescing remain here. Explicit expiry removals use the same direct held-update mechanism;
+  this is an agent mechanism choice, not an extension of the user's deletion-only ruling or
+  a new product guarantee about expiry refill.
 
 - A1. Observations owns filters, held membership, final relay admission, ordering, limits and
   notification. Queries and counts use that same final selector; count ignores filter limits.
@@ -65,7 +81,8 @@ limited result after deletion; it does not prevent later matching arrivals from 
   introduced. Coalescing work for the same observation belongs here and does not justify Events
   batching; no new chunking mechanism is selected by that owner ruling.
 - A5. An observation asks Events for seeds, with its filters passed to the cache and unfinished
-  Publications. It applies final selection to their combined ordinary records and event facts.
+  Publications. It applies final selection to combined records and candidate-specific resolved
+  metadata; the broad-facts envelope is superseded by A9.
   Registration and seeding add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
   Subscriptions-owned network demand handle when enabled; passive observations create no route
@@ -103,17 +120,23 @@ limited result after deletion; it does not prevent later matching arrivals from 
 
 ## Design
 
+This is the target; current Rust still reseeds affected views and consumes `EventFacts`.
 The app opens an observation through its scoped operation handle. Observations records its
 filters, asks Events for matching seeds, performs final selection, and keeps that view live.
 The required cache and unfinished Publications each match their own records. Events combines
 event knowledge; it does not maintain another large filter matcher.
 
-Events sends ordinary record changes and the facts that supersede, delete or expire records.
+Events sends ordinary record changes and resolved supersession, deletion and expiry effects.
 Observations finds views matching the incoming body and views already holding affected IDs,
 then updates that set once. A view which follows current versions removes an older body even
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
 when superseded. Same-ID signing and relay facts update the held record rather than adding a
 second event. Limits apply after candidates are combined.
+
+Live changes apply directly to held records without a full seed read per arrival. Observations
+may coalesce its own work. It matches Events-resolved deletion effects against held bodies even
+after cache eviction; it does not load and reinterpret every deletion event. Explicit expiry
+removals follow that same held-update mechanism (A9).
 
 Deleting a held result does not trigger a cache read to fill the vacated place. If a view holds
 20 events and one is deleted, it holds 19 after that deletion; the limit does not request a
@@ -132,5 +155,5 @@ Exact-ID retention requires no global archive or storage pin API.
 ### Requested, not met by master
 
 The implementation still reseeds affected views through `View::refresh`, including after a
-deletion, and can refill a limited result. The no-refill ruling above is recorded here without
-changing Rust code; the overall ingestion redesign has not been authorized for implementation.
+deletion, and can refill a limited result. Direct held updates, candidate-specific metadata and
+deletion-only no-refill remain target work. This documentation implements none of them.

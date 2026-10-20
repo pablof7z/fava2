@@ -1,5 +1,14 @@
 # Architecture overview
 
+**Implementation snapshot, superseded ingestion description (2026-10-20).** The inline producer
+and observation-visibility timing described below reflects current Rust. The target moves
+processing into Events' own worker, removes the broad facts/global mutation-lock path, and applies
+live changes directly to held observations without deletion-triggered refill. The authoritative
+target is [Events](../specs/events.md), [Event store](../specs/event-store.md) and
+[Observations](../specs/observations.md), with target crate READMEs. This walkthrough is not a
+promise that returning from `publish` means a view has consumed its record. Physical implementation
+has not changed with the documentation.
+
 fava2 is a Nostr client library an app embeds. The app supplies two different kinds of thing:
 runtime inputs — account keys and their signers, a transport — and the stores that carry data across
 a restart: a publication store, and a required event cache. There is no cache-less path; an app

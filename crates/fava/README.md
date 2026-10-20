@@ -1,8 +1,13 @@
 # fava
 
 Assembles accounts, Events, Observations, routing, publications and relay demand behind the app's
-scoped operations. Relay and Publications call the same synchronous Events callback. Events makes
-cache inputs readable and notifies Observations; Fava has no per-record queue or worker.
+scoped operations. Relay and Publications use the same Events handoff. Events processes records
+on its own worker, makes resolved cache inputs readable and notifies Observations; Fava owns no
+per-record queue or worker.
+
+This is the target ingestion design. Current Rust still runs Events processing inline and uses
+the broad `EventFacts` cache contract. The implementation change will adapt this assembly and
+its seed integration; this documentation does not add a new public API.
 
 `Fava::new(publication_store, event_cache, transport)` requires an event cache. Choose a physical
 backend such as SQLite or the bounded memory LRU. Publication intent storage is separate: it owns
@@ -66,12 +71,16 @@ fava.apply(Scope {
 });
 let filter = Filter::new().kind(Kind::TextNote);
 let subscription = fava.default().subscribe(filter.clone());
+let records = subscription.records();
+let mut changes = records.changes();
 let signed = fava.default().sign(EventBuilder::new(Kind::TextNote, "hello"))?;
 let publication = fava.default().publish(EventRecord::new(Arc::new(signed.into()), Default::default()))?;
 assert!(fava.default().publication(publication).is_some());
 assert_eq!(fava.default().query(&[filter.clone()]).len(), 1);
 assert_eq!(fava.default().count(&[filter]), 1);
-let records = subscription.records();
+while records.snapshot().is_empty() {
+    changes.changed().await?;
+}
 assert_eq!(records.snapshot().len(), 1);
 # Ok(())
 # }
@@ -86,9 +95,11 @@ subscription combines an Observation handle with a relay-demand handle; its `rec
 owners. It is not an atomic snapshot across them. Live values carry wake signals: arm a changes
 cursor, read the current snapshot, await a wake and read again.
 
-An offline publication becomes locally readable after its synchronous input has been applied;
-its relay attribution initially expresses intent. Signing and relay answers merge later by event
-id. Physical cache writes remain asynchronous. Restored publication records replay synchronously
-at construction, then resume delivery. Restore account/signers and operation defaults separately
+Unfinished publications remain a source for reads while the Events handoff is being processed.
+Live observation delivery follows that processing; returning from the producer callback does
+not mean an observation already consumed the record. Relay attribution initially expresses
+intent. Signing and relay answers merge later by event ID. Physical cache writes remain
+asynchronous. Restored publication records are handed to Events at construction, then resume
+delivery; construction does not wait for live views to consume them. Restore account/signers and operation defaults separately
 on each app launch; restored publications retain their own saved scopes. Publishing, restoring
 delivery work and relay-enabled subscriptions require Tokio.

@@ -995,6 +995,15 @@ explanations of the other three proposals:
   only in historical quotations. These constraints do not authorize implementation of the
   overall ingestion redesign or choose table names or a processing mechanism.
 
+- The user authorized updating the documentation to represent the target design:
+
+  > update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
+
+  2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. This authorizes documentation execution for the ingestion design
+  discussed above. It does not authorize Rust implementation or turn agent mechanism choices
+  into quoted user requirements. Prior questions and proposals retain their recorded provenance.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

@@ -1,38 +1,28 @@
 # fava-event-store-memory
 
-One configurable LRU of full event records and supplied relationship facts. Clones share that LRU.
-Reading matching or named bodies refreshes their recency. Eviction forgets the entry completely;
-there is no unbounded fact store. A retired body may leave its supplied fact in the same entry,
-counting against the same capacity.
-
+One configurable LRU of event records and their associated Events-resolved metadata. Clones
+share it; eviction forgets retained entries without creating an unbounded history store.
 Construct `MemoryStoreBackend::new(NonZeroUsize)` and wrap it in `fava_event_store::EventStore`.
-Every kind uses the same LRU; `fava_event_store::EventStore::write` drops an ephemeral record
-before it ever reaches this backend.
 
-```rust
-use std::num::NonZeroUsize;
-use std::sync::Arc;
-use fava_event_model::EventRecord;
-use fava_event_store::StoreBackend;
-use fava_event_store_memory::MemoryStoreBackend;
-use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
+This README describes the target. The current adapter still stores `EventFacts` and scans entries
+to retrieve deletion facts and coordinate winners. The target removes that broad exchange; Rust
+implementation and exact internal index layout remain to be changed.
 
-let keys = Keys::generate();
-let note = |at: u64| {
-    let event = EventBuilder::new(Kind::TextNote, at.to_string())
-        .custom_created_at(Timestamp::from_secs(at))
-        .finalize(&keys).unwrap();
-    EventRecord::new(Arc::new(event.into()), Default::default())
-};
-let first = note(1);
-let second = note(2);
-let third = note(3);
-let backend = MemoryStoreBackend::new(NonZeroUsize::new(2).unwrap());
-backend.write(&[first.clone(), second.clone()], &Default::default()).unwrap();
-// Reading first makes second the least recently used entry.
-assert_eq!(backend.read(&[Filter::new().id(first.id())]).unwrap(), vec![first.clone()]);
-backend.write(&[third.clone()], &Default::default()).unwrap();
-assert!(backend.contains(&first.id()).unwrap());
-assert!(!backend.contains(&second.id()).unwrap());
-assert!(backend.contains(&third.id()).unwrap());
-```
+Apply additive body and event–relay updates idempotently. Preserve known signatures, permit a
+same-ID unsigned-to-signed upgrade, union relays, and keep observed times over intentions. Events
+supplies coordinate winners and deletion decisions; this adapter stores them without interpreting
+Nostr input again.
+
+Targeted indexes resolve retained coordinate ranks and author-scoped deletion metadata without
+walking every retained deletion. Indexes follow the same LRU's entry lifetime and capacity;
+they are not a second retention cache. Retiring a body may leave associated metadata in an entry
+that still counts against that same capacity. No extra user-facing retention policy is added.
+
+An evicted record or metadata entry is unknown to this bounded adapter, not proof about the
+network's history. Unlike SQLite, there is no persistent backing read after eviction. This
+retention limitation is distinct from losing only an acceleration entry in a persistent adapter.
+An observation may still hold the evicted body and must apply later deletion changes to it.
+
+The surrounding logical cache indexes unflushed input and excludes ephemeral records before any
+backend call. This adapter stores no ephemeral body or relay association and needs no separate
+ephemeral code. Matching reads, recency and capacity remain this adapter's responsibility.

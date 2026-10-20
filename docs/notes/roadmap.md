@@ -4,6 +4,17 @@
 Everything under "Proposed order of work" is a proposal (an assumption), not the user's decision.
 The ledger is `docs/EXPLICIT_REQUIREMENTS.md`; the product as designed is `docs/specs/`.
 
+**Ingestion target update (2026-10-20).** The current bounded work is documentation of the
+Events/cache/Observations redesign, authorized by the user's request to update affected crate
+READMEs to the target. Events handoff frees producers; Events owns Nostr interpretation, the
+cache owns additive storage and targeted indexed metadata, Observations owns direct held updates
+and deletion-only no-refill, and SQLite owns transactions/typed storage. The single Events worker
+and exact deletion-index representation are numbered agent target choices, not quoted user
+requirements. See [Events](../specs/events.md) A40–A41, [Event store](../specs/event-store.md)
+A39–A40 and [Observations](../specs/observations.md) A9. Rust implementation is not authorized
+by this docs request. The older proposal/order below does not reinstate superseded inline input,
+broad facts, global ingestion locking or deletion-triggered refill.
+
 Two facts frame all of it. The user's request behind this note (this session's brief, not a
 stamped message): SRP, simplicity and very clear boundaries are fundamental, and what they
 explained in the earlier repositories must shape the buildup, roadmap and design of fava2. And

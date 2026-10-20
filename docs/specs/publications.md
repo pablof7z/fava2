@@ -1270,15 +1270,22 @@ without a read-only source requirement.
 
 2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Unfinished
 Publications supplies matching ordinary records for seeding; the cache supplies stored records.
-Synchronous publication input uses the same Events callback as relay input, following the user's
-10:45 choice quoted in [Events](events.md).
+The synchronous input choice describes the earlier implementation. The later nonblocking
+producer outcome and target Events worker are recorded in [Events](events.md) A40.
+
+> update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Target documentation only; durable publication ledger behavior remains with this owner.
 
 ## Assumptions
 
 - A34. **Event-flow producer and read boundary (2026-10-17).** Publications emits its ordinary
-  full record synchronously through the injected Events input on admission and later changes.
+  full record through the injected Events input on admission and later changes. The callback
+  invocation remains synchronous; the target hands off processing to Events' own worker (Events
+  A40) and does not wait for its cache reads or observation delivery.
   It also answers seed filters over unfinished publications, without owning final combined
-  selection or a general event-history index. Events combines event facts; Observations owns
+  selection or a general event-history index. Events interprets changes; Observations owns
   the resulting view. This replaces A8/A21's Fava drain and source-only mechanisms. Durable
   publication intent and its relay answers remain separate from cache retention.
 
@@ -1533,8 +1540,10 @@ completion advances its own publication (A26).
 
 ### Visibility
 
-A publication's event enters the ordinary matching flow synchronously through Events, unsigned
-or signed; unfinished Publications also supplies seeds for later reads (A34). An exclusive read
+A publication's event enters the ordinary flow through Events' quick handoff, unsigned or
+signed; its callback return does not promise that a live view consumed it. Unfinished Publications
+also supplies seeds while that processing proceeds (A34). Current Rust processes Events inline;
+this target documentation changes neither the durable publication store nor delivery. An exclusive read
 requires a matching intended destination or actual relay source. A routed publication with no
 destination yet does not qualify on local provenance alone. Signing replaces it in place:
 same id, new signature. The event level and how reads combine it with stored events are

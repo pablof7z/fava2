@@ -62,13 +62,12 @@ opening's local-only case), `on_relays` (adds demand), `exclusive_relays` (the w
 demand, and together with `on_relays` the only provenance a read admits), `cache` (this read's own
 cache contribution only — offline-first's table covers the rest, referenced not repeated).
 
-A retained publication's record joins that same selection whenever Fava's own ordered drain
-applies it — one channel, one thread calling `Events::accept` in arrival order, never a second,
-subscription-specific merge of Publications' own state. That can land before or after a `publish`
-call returns, and before or after a particular read opens. Separately, opening or refiltering an
-observation takes its cache snapshot first, then registers and makes its first selection under
-`Events`' one mutation lock, so an arrival landing between those two steps still lands in that
-first result.
+A retained publication's record uses the target Events handoff; Events owns processing, not
+Fava. Unfinished Publications also supplies ordinary seed candidates. The producer callback return
+does not mean a view has consumed the record. Initial seeding and refiltering use the cache and
+unfinished Publications, without a global Events mutation lock or an observation barrier. Live
+changes update held records directly; deletion does not refill a limit. These are target owner
+contracts, not evidence that current Rust already implements them; see the owning specs.
 
 Passing a `Scoped` explicitly into a helper like `follows` already carries the outer scope into
 its inner read (§2); what's still undecided is only whether a request built from several such

@@ -27,6 +27,13 @@ the store's `load` returns.
 
 ## The durable record
 
+The target Fava assembly connects the synchronous record callback to Events' nonblocking
+handoff. Publications still saves its own durable state before emitting; it does not wait for
+Events' cache reads or live observation updates. Returning from this callback means the record
+was handed over, not that a view already consumed it. Current Events still processes inline;
+the handoff change does not move this crate's durable ledger into the event cache or alter its
+store contract. Unfinished publications remain directly available to the seed path.
+
 `PublicationId` is a stable identity allocated once, at `publish`. Its `Display` is 32 lowercase
 hex characters.
 

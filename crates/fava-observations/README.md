@@ -5,6 +5,11 @@ holds. A `Seed` closure supplies candidate records for `observe`, `query` and `c
 over; `Observations` does its own matching, admission, ordering and limiting against whatever that
 closure returns.
 
+This README describes the target live-update behavior. Current Rust still uses `EventFacts` and
+reseeds affected views on incoming changes; that path is to be replaced with direct held-record
+updates. The existing entry-point examples below illustrate matching and retention, not a promise
+that the target cache keeps today's `CacheRead` fields.
+
 ## State and ownership
 
 - `Observations` is a cheap `Clone` handle onto a shared registry of views. `Observations::new()`
@@ -19,10 +24,13 @@ closure returns.
 ## Seeding and the `Seed` closure
 
 `Seed` is `Arc<dyn Fn(&[Filter]) -> fava_event_store::CacheRead + Send + Sync>`: a caller-supplied
-closure that turns a filter set into a `fava_event_store::CacheRead` of candidate records and their
-supporting facts. Every call into this crate that needs candidates — `observe`, `query`, `count`,
-and a view's own refilter/refresh — takes filter `limit`s out before calling `Seed`, and reapplies
-them only once every candidate source has been combined.
+closure that supplies candidates for initial observation seeding, `query`, `count` and live-filter
+changes. Events combines the cache and unfinished Publications and resolves only the relationship
+metadata those candidates require. The target removes broad `EventFacts` from that path. Limits
+are applied once after candidates from all sources have been combined; count ignores them.
+
+An ordinary incoming event change does not call `Seed` again. Observations owns any coalescing
+of work for the same view; this is not a reason to batch Events input.
 
 ## Requesting records: `FilterInput`
 
@@ -101,11 +109,9 @@ still counts) in that set.
 
 ## Selection: supersession, deletion, expiry, limits
 
-Every read (`observe`'s initial seed, its every later refresh, `query` and `count`) applies the
-same selection rules to decide what is actually returned, from a seed's records and its
-`EventFacts` facts plus any locally re-derived ones (a deletion or coordinate-replaceable event
-that shows up as a candidate body contributes its own deletion/`latest_versions` fact too, even if
-the seed's own `EventFacts` missed it):
+Initial reads and later live changes preserve the same selection semantics. Events supplies
+resolved replacement/deletion/expiry changes and candidate-specific metadata; Observations
+applies them to its held records without keeping a second collection of deletion events:
 
 - Records with the same id merge into one (`fava_event_model::merge_record`).
 - A record whose NIP-40 `expiration` has passed, or that a known NIP-09 deletion targets, is
@@ -114,20 +120,24 @@ the seed's own `EventFacts` missed it):
   filter whose `ids` names that exact event id: an exact-id filter keeps its match through
   supersession, not through deletion or expiry (see the worked example in
   `docs/specs/observations.md`). "Superseded" here means either named in the triggering change's
-  own `superseded` set or currently dominated by `EventFacts.latest_versions`'s coordinate winner.
+  own resolved supersession information or dominated by the winner resolved for a seed candidate.
 - Surviving records are sorted newest-`created_at`-first, lowest-id-first on a tie (the same order
   `supersedes` uses to pick a winner), then each filter independently takes up to its own `limit`
   from that order, and the results are unioned.
 
 ## Live refresh and why a body can outlive the cache
 
-An `observe`d view remembers its own currently-held records across refreshes. On every refresh (an
-incoming `EventChange`, or a live filter changing) the view re-seeds from the `Seed` closure, then
-appends its *previously held* records to those candidates before selecting again — so a body the
-backend has since evicted remains a candidate for this pass, and selection re-admits it through
-whichever filter actually matches it (see Selection above for exactly which filter that can be).
-An incoming change's own `record`, `superseded` and `removed` are spliced into that same re-seed's
-candidates directly: `removed` ids are dropped from the candidate set outright.
+An observed view owns its held bodies independently of cache retention. Incoming changes merge
+the incoming record and apply resolved supersessions, deletions and expirations directly to
+those held bodies. A later deletion must remove a matching held body even if the cache already
+evicted it: Events' interpreted change retains enough target/author/coordinate information to
+match that body against the resolved deletion effect. Observation membership is this crate's
+responsibility; generic deletion interpretation is Events'.
+
+Deletion does not fetch an older candidate to fill a limit. Twenty held events become nineteen
+when one is deleted. Future matching arrivals still update the view normally. Initial seeding,
+one-shot queries and filter changes remain separate reasons to read candidates; no deletion
+refill or full cache reread hides inside an ordinary live update.
 
 An incoming `EventChange`, delivered through `change_callback()`, refreshes only the views it can
 actually affect: views already holding the incoming record's own id (regardless of whether their

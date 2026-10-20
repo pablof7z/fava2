@@ -1,8 +1,13 @@
 # fava-event-model
 
-Shared event values and NIP-09/replaceable-version rules. This crate has no runtime of its own:
-`fava-events` owns event facts and `fava-event-store` holds and persists records. Both use these types to
-combine incoming records with constructor-supplied cache records.
+Shared event values and pure NIP-09/replaceable-version rules. This crate has no runtime of its
+own: Events interprets events, the cache merges additive storage updates, and Observations applies
+resolved changes to held records.
+
+This README describes the target shared model. `EventFacts` and the broad `EventLookup` exchange
+still exist in Rust but are to be removed from cache reads, writes and seeds. Exact replacement
+contract signatures belong to implementation; the stable event values and pure helpers below
+remain useful.
 
 ## Event and EventRecord
 
@@ -19,28 +24,27 @@ combine incoming records with constructor-supplied cache records.
   `event()`, `id()` and `relays()` read it back. `EventRecord` is `Clone` (it clones the
   `BTreeMap` and the `Arc`, not the event body) and compares by value (`PartialEq`/`Eq`).
 
-`Event` and `EventRecord` implement `Serialize`/`Deserialize` — a cache backend or a wire
-encoding can round-trip either directly. `EventLookup` and `EventFacts` do not implement those traits.
-`EventLookup` describes a lookup; `EventFacts` carries facts which cache writes pass to a backend
-separately from bodies. The backend chooses how to encode and retain those facts.
+`created_at` is an immutable hashed event field. The time an event was observed on a relay belongs
+to that event–relay association, not to the event body. A same-ID signature upgrade and additional
+relay information do not create another event.
 
-## Named records and supporting facts
+`Event` and `EventRecord` implement `Serialize`/`Deserialize`; that capability does not choose a
+cache's storage format. SQLite's target stores parsed typed fields and separate event–relay
+associations rather than a serialized record that every read must decode.
+
+## Records and resolved changes
 
 `EventRecordCallback` is the neutral full-record callback used by Relay and Publications. `EventChangeCallback`
 receives `EventChange { record, superseded, removed }` from Events. Superseded IDs leave latest
-views but can stay in explicit-ID views; removed IDs represent deletion/expiry. `merge_record`
-combines optional signatures and monotonic relay facts.
+views but can stay in explicit-ID views; removed IDs represent deletion/expiry. The target change
+path must also carry enough of an interpreted deletion to affect a held body after cache eviction;
+it cannot be restricted to IDs whose bodies the cache still has. No new change fields are specified
+by this documentation.
 
-`StoreBackend::read_facts` in `fava-event-store` uses these values to return facts that a
-candidate read alone cannot supply, including deletions and current coordinate versions.
-
-- `EventLookup` carries what a selection needs resolved: `ids: BTreeSet<EventId>` and
-  `coordinates: BTreeSet<Coordinate>`.
-- `EventFacts` carries what is known about those names: `events: BTreeMap<EventId,
-  Arc<Event>>`, `relays: BTreeMap<EventId, BTreeMap<RelayUrl, Option<Timestamp>>>`,
-  `deletions: Vec<Arc<Event>>` (NIP-09 deletion events), and
-  `latest_versions: BTreeMap<Coordinate, Arc<Event>>` (the current winner per replaceable/addressable
-  coordinate). All four default to empty.
+`merge_record` combines optional signatures and monotonic relay facts. The cache owns applying
+that additive storage behavior; Observations merges incoming information into its held record.
+Events need not read a complete old body or relay history to submit another arrival. Shared pure
+helpers do not create another state owner or repeat input verification.
 
 ## NIP-09 and versioning rules
 
@@ -93,14 +97,6 @@ impl EventRecord {
     fn relays(&self) -> &BTreeMap<RelayUrl, Option<Timestamp>>
 }
 
-pub struct EventLookup { pub ids: BTreeSet<EventId>, pub coordinates: BTreeSet<Coordinate> }
-pub struct EventFacts {
-    pub events: BTreeMap<EventId, Arc<Event>>,
-    pub relays: BTreeMap<EventId, BTreeMap<RelayUrl, Option<Timestamp>>>,
-    pub deletions: Vec<Arc<Event>>,
-    pub latest_versions: BTreeMap<Coordinate, Arc<Event>>,
-}
-
 fn deletes(deletion: &Event, target: &Event) -> bool
 fn supersedes(candidate: &Event, held: &Event) -> bool
 fn expired(event: &Event, now: Timestamp) -> bool
@@ -115,8 +111,8 @@ own `nostr` dependency.
 
 ### Build an event and read its coordinate
 
-A replaceable/addressable event's `coordinate()` is what `supersedes` and the `latest_versions` map
-key on; an ordinary event (like a text note) has none.
+A replaceable/addressable event's `coordinate()` identifies the versions `supersedes` compares;
+an ordinary event (like a text note) has none.
 
 ```rust
 use fava_event_model::Event;

@@ -1,26 +1,33 @@
 # fava-event-store-sqlite
 
-SQLite storage for full event records and explicitly supplied relationship facts.
+SQLite storage for event bodies, event–relay associations and Events-resolved metadata.
 Construct `SqliteStoreBackend::open(path)` and wrap it in `fava_event_store::EventStore`.
 
-`write(records, facts)` merges same-ID signatures and monotonic relay facts. Coordinate and
-deletion facts come from the supplied facts; writing a historical body does not select it as the
-winner. `read` matches records without applying per-filter limits. `read_facts` supplies named
-bodies and relay facts, deletion facts and requested coordinate winners.
+This README describes the target. The current Rust adapter serializes complete records and
+relationship facts as JSON, decodes them for reads/merges, and implements the broad `read_facts`
+contract. That storage path is to be replaced; no schema change is implemented by this document.
 
-Record removal preserves supplied causal facts. Physical retention belongs to this backend;
-supersession does not itself erase a named historical body or promise permanent history. This
-backend carries no ephemeral-specific code: `fava_event_store::EventStore::write` drops an
-ephemeral record before it ever reaches a backend.
+Store already-parsed event fields in typed storage rather than a JSON record that must be
+decoded each time it is read. IDs and public keys use their binary values. Keep event–relay
+associations in a separate table; the time an event was observed on a relay belongs there,
+never in the event's immutable `created_at`. Table names, column layouts and tag encoding are
+implementation decisions, not a new public schema.
 
-Clones share the connection. Backend operations return `SqliteStoreError`;
-the surrounding EventStore runtime exposes failures through its counters.
+Body insertion and association addition are idempotent. Adding a relay need not load and decode
+the old event or rewrite its full relay collection. Preserve signed bodies over unsigned copies,
+allow same-ID signing upgrades, and never replace an observed relay time with an intention.
 
-```rust
-use fava_event_store::{EventCache, EventStore};
-use fava_event_store_sqlite::SqliteStoreBackend;
-use nostr::prelude::Filter;
+Maintain targeted access to the coordinate rank, author-scoped deletion targets and coordinate
+deletion cutoffs supplied by Events. The adapter stores the chosen rank and resolved deletion
+instructions; it does not choose a Nostr winner or interpret an incoming deletion event. Indexed
+metadata and adapter-local acceleration avoid full deletion scans. An accelerator miss can fall
+back on storage without blocking Relay or Publications on the Events decision.
 
-let cache = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
-assert!(cache.read(&[Filter::new()]).records.is_empty());
-```
+SQLite owns its transactions, prepared writes and grouping of queued physical work. These choices
+do not impose chunks, timers or batch configuration on Events. Logical pending visibility belongs
+to the surrounding cache and does not wait for a SQLite commit.
+
+Eviction/removal of a body does not by itself erase retained coordinate/deletion metadata.
+Neither supersession nor a view retaining an explicit ID creates an archival promise. The
+logical cache excludes ephemeral records before this backend sees them, so this adapter has no
+ephemeral-specific map or branch. Backend errors remain cache diagnostics through EventStore.
