@@ -787,6 +787,12 @@ outcome and owner corrections above govern the target; A40 chooses a mechanism s
 unavailable. The README describes the completed target for consumers; implementation status and
 the provenance of design choices remain in this spec rather than its consumer-facing narrative.
 
+> why do you keep calling fava-events "Events"? use the fucking crate name!!!!
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. README prose names the crate `fava-events`; literal Rust identifiers retain their
+spelling. This correction changes naming in the narrative, not the Rust API or design.
+
 ## Assumptions
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**

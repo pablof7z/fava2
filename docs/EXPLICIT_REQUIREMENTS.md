@@ -1013,6 +1013,14 @@ explanations of the other three proposals:
   behavior in the present tense. It does not authorize implementation or change the target's
   ownership boundaries. Other crate READMEs are outside this bounded rewrite.
 
+- The user corrected the crate's narrative name:
+
+  > why do you keep calling fava-events "Events"? use the fucking crate name!!!!
+
+  2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. Use `fava-events` for the crate/owner in README prose. Actual Rust
+  identifiers such as `Events::new` retain their API spelling; this is not an API rename.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
