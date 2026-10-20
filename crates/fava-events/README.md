@@ -1,75 +1,142 @@
 # fava-events
 
-Interprets incoming events: replacement, deletion and expiry. Relay and Publications hand over
-ordinary admitted records and continue without waiting for cache reads or observation updates.
+Interprets incoming Nostr events and reports what they change: which version replaces another,
+which events a deletion removes, and when events expire. Relay receivers and local publishers
+use the same input. Submitting a record returns without waiting for cache lookups, persistence
+or live-view updates.
 
-This README describes the target design. The current implementation still processes `accept`
-inline under a global mutation lock and calls the broad `read_facts` method. Those paths are to
-be replaced; the Rust code has not changed. [Events](../../docs/specs/events.md) separates the
-user's requirements from the numbered design assumptions.
+Events owns these event decisions. The supplied cache stores bodies, event–relay associations
+and resolved metadata. `fava-observations` uses Events' changes to maintain filtered views; Events
+does not own observation registrations, filter limits, relay requests or network connections.
+Input producers perform any required validation before submitting a record.
 
-## Processing
+## Create an Events owner
 
-One Events-owned worker processes incoming records and due expirations. This is the proposed
-mechanism for keeping producers free while preserving decision order, not a requirement for
-SQLite batching. Fava connects callbacks; it owns no forwarding worker. Events does not wait
-to accumulate a batch, and observation-oriented coalescing belongs to Observations.
+`Events::new(cache, on_change)` takes two dependencies:
 
-For each incoming record:
+- An `Arc<dyn fava_event_store::EventCache>`. It supplies matching records and targeted metadata
+  and accepts resolved updates. A cache is required; use the memory adapter when persistence is
+  unnecessary, or an adapter such as SQLite for storage across runs.
+- A `fava_event_model::EventChangeCallback` for consumers of resolved changes. Connect it to
+  Observations to drive live views, or supply another callback when composing Events directly.
 
-1. Tell the cache about the body and its event–relay associations. Do not first ask whether the
-   body exists or retrieve the relays previously associated with it. The cache merges same-ID
-   signature upgrades and additive relay information without erasing anything already known.
-2. For a replaceable/addressable event, ask only for the coordinate's best-known rank: event ID
-   and `created_at`. Events compares it with the incoming rank and tells the cache which version
-   is current. The adapter can answer from its own coordinate LRU, falling back on storage on a
-   miss; an unknown answer is distinct from an empty coordinate.
-3. Check deletion metadata by the incoming ID and author, and by coordinate and creation time
-   where applicable. The proposed minimum is an exact indexed lookup, not a scan of deletion
-   events or a database round trip for every ordinary event.
-4. For a deletion event, retrieve only its named targets or the affected coordinate versions.
-   Events checks authorship and the coordinate time bound. Tell the cache which IDs are deleted
-   and record the author-scoped target metadata needed when a target arrives later. The cache
-   stores these decisions; it does not reinterpret the incoming deletion event.
-5. Apply expiry, make resolved cache changes logically visible, then report changes to
-   Observations. Physical writes may follow later. A later decision sees prior accepted changes
-   even while they remain unflushed.
+```rust,ignore
+// `cache` is supplied by the app; `views` is its Observations owner.
+let events = fava_events::Events::new(cache, views.change_callback());
+```
 
-The ordinary path performs no body-existence read, relay-history read or broad `EventFacts`
-read. A duplicate still supplies its association update; merging it is idempotent. `created_at`
-never changes because another copy arrived. A missing signature can become present for the same
-ID, and an intended relay never replaces an observed timestamp.
+Events owns its processing worker and expiry scheduling. Each `Events::new` creates an independent
+owner; cloning an `Events` handle shares that owner, its cache and callback. Fava supplies the
+connections between these owners when using the assembled library.
 
-## Deletions and live views
+## Submit a record
 
-For an ID deletion, the proposed exact metadata key is the target ID plus deleter author. Alice
-can mark Alice's event deleted; the same request cannot delete Bob's event. Remembering a request
-before its target arrives is useful even when the target body is absent. Coordinate deletions
-also retain their time cutoff, so they do not delete a newer version.
+`accept(record)` hands over one complete `fava_event_model::EventRecord`: an event body plus the
+relay information contributed by this arrival. Events processes records on its own worker, so a
+relay can keep reading frames and Publications can continue its delivery work.
 
-Prefer a cheap in-memory negative check to delaying every ordinary arrival. If deletion knowledge
-is cold, an event may appear briefly while a targeted check completes; a discovered deletion
-then retracts it. Forgetting an acceleration entry does not itself mean that a retained deletion
-request has ceased to exist. Bloom filters and shortened fingerprints are possible later adapter
-optimizations, not mandatory machinery or permission to delete a different author's event.
+```rust,ignore
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use fava_event_model::EventRecord;
+use nostr::prelude::Timestamp;
 
-Observations matches and applies Events-resolved author-scoped deletion effects to bodies it
-already holds, including ones evicted from the cache. It does not reinterpret incoming deletion
-events or need a second copy of all deletion events. Deleting one of 20 held records leaves 19; it does
-not fetch another merely to fill the limit. Future matching arrivals still update the view.
+// `event` is an already-admitted fava_event_model::Event.
+events.accept(EventRecord::new(
+    Arc::new(event),
+    BTreeMap::from([(relay, Some(Timestamp::now()))]),
+));
+```
 
-## Reads and ephemeral records
+In a record's relay map, an absent relay is unknown, `None` marks an intended destination, and
+`Some(timestamp)` records when the event was observed on that relay. This time belongs to the
+event–relay association. It does not change the event's `created_at`, which is fixed by its ID.
 
-Events passes seed filters to the required cache and unfinished Publications. It supplies
-candidates with only the targeted relationship decisions needed for those candidates; no broad
-`EventFacts` envelope survives. Observations owns matching, relay admission, order and limits.
-Stored matches never suppress explicitly requested relay work.
+Submit the body and the associations you have. There is no need to ask whether the cache already
+contains the event or to retrieve its previous relay set. The cache adds associations idempotently,
+keeps observed times over intentions, and preserves an existing signature when an unsigned copy
+arrives. An unsigned event can gain its signature later under the same ID. Repeated arrivals do
+not become separate events.
 
-Ephemeral records take the same live interpretation and delivery path, including same-ID
-upgrades, deletion and expiry. The logical cache skips their bodies and event–relay associations
-before pending physical writes; no adapter retains an ephemeral record. A live view can retain
-its body without creating a second cache or a separate ephemeral API.
+For replaceable and addressable events, Events obtains the best-known rank for that coordinate
+and compares it with the incoming event. Newer `created_at` wins; equal times favor the lower
+event ID. The cache stores the winner Events chooses. Its pending updates are already visible
+to subsequent decisions, independently of physical writes. Adapter-local indexes and caches make
+these targeted checks fast without moving Nostr interpretation into storage.
 
-The target adds no public queue configuration, drain receipt, flush barrier or lifecycle API.
-Worker ownership follows Events' existing shared owner; its concrete implementation belongs to
-the implementation change.
+Returning from `accept` means the record has been handed over. It does not mean a live view has
+consumed the change. Use the view's normal snapshot-and-wake interface to observe its results.
+
+## Consume resolved changes
+
+The callback supplied to `Events::new` receives `EventChange` values as Events processes input
+and expirations. A change identifies the incoming record update when present, superseded IDs,
+and deleted or expired IDs. Deletion effects retain the author and target information needed to
+affect bodies that a view still holds after cache eviction.
+
+For example, after Alice's profile v1, receiving v3 reports v3 and that v1 is superseded. A later
+v2 does not make v3 cease to be current. Another relay reporting v3 adds that relay's information
+to the same event. Consumers merge that information into what they already hold; an arrival does
+not require Events to reload the complete relay history first.
+
+Supersession differs from removal. An observation following current profiles drops v1, while a
+view explicitly requesting v1's ID can retain it. Deletion and expiry remove a matching body even
+from an exact-ID view. Observations owns those memberships, matching, relay admission, ordering
+and limits. It applies Events-resolved effects directly to held records and owns any coalescing
+of work for the same view.
+
+Events makes resolved cache updates logically visible before reporting them. The callback does
+not certify a physical disk write. Cache failures remain cache diagnostics rather than query or
+observer errors.
+
+## Seed a read
+
+`seed(filters, pending)` obtains initial candidates from the cache and the caller-supplied
+`pending` function. Fava supplies `Publications::pending`, which returns matching unfinished
+publication records, including records still waiting for a signature or relay delivery. Events
+does not own that publication state or the function's lifetime.
+
+```rust,ignore
+let candidates = events.seed(&filters, &|filters| publications.pending(filters));
+```
+
+Events resolves the relationship metadata needed for those candidates and schedules their expiry.
+Observations performs final matching, relay admission, ordering and per-filter limits after
+combining the sources. Its count path ignores those limits. Unfinished publications remain
+available to this read path while submitted records are being processed.
+
+Seeding is for initial views, one-shot reads and changed filters. Incoming changes update held
+views directly. Reading a cached match does not suppress relay work requested by the caller;
+Subscriptions owns that work separately.
+
+## Delete and expire events
+
+For a deletion, Events retrieves the named targets or affected coordinate versions and checks
+authorship and any coordinate time cutoff. It tells the cache which events are deleted and
+records author-scoped target metadata for targets that have not arrived yet. The cache stores
+these decisions instead of interpreting the deletion event again.
+
+If Alice requests deletion of Alice's event and Bob's event, only Alice's event is removed.
+This holds whether the target bodies arrive before or after the deletion request. A coordinate
+deletion does not remove a version newer than its cutoff.
+
+Deletion checks favor a fast ordinary arrival path. When relevant metadata is cold, an event may
+appear briefly while a targeted check completes, then be retracted if it is deleted. Evicting
+an acceleration entry does not erase retained deletion knowledge in a backing store; the bounded
+memory adapter remains subject to its own retention policy.
+
+Views also apply resolved deletions to their held bodies after cache eviction. Deleting one of
+20 held results leaves 19: deletion does not fetch another event merely to fill the limit.
+Future matching arrivals still update the view normally.
+
+NIP-40 expiration is scheduled by Events for records received through `accept` or returned by
+`seed`. A deadline removes the record and reports that removal without requiring another incoming
+event. Callers do not drive an expiry sweep, and expiry is not a change to `created_at`.
+
+## Receive ephemeral events
+
+Ephemeral events use the same `accept`, resolved-change and live-view paths as other kinds,
+including same-ID signing updates, deletion and expiry. The logical cache skips their bodies and
+event–relay associations before enqueueing physical writes; no adapter retains or returns them.
+A live view can keep an ephemeral body it already received. There is no separate occurrence API
+or cache-backed ephemeral history.

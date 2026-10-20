@@ -1004,6 +1004,15 @@ explanations of the other three proposals:
   discussed above. It does not authorize Rust implementation or turn agent mechanism choices
   into quoted user requirements. Prior questions and proposals retain their recorded provenance.
 
+- The user corrected the README presentation and requested a consumer-facing rewrite of Events:
+
+  > the readmes dont follow the guideline I want -- rewrite the fava-events readme following $write-readme -- ensure the readme.md reflects what we are targeting, not what it currently is; write assuming the proposal we're working with has already been fully landed.
+
+  2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. This changes the README presentation: describe completed target
+  behavior in the present tense. It does not authorize implementation or change the target's
+  ownership boundaries. Other crate READMEs are outside this bounded rewrite.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

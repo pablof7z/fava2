@@ -781,6 +781,12 @@ association. These owner constraints are settled; the overall ingestion mechanis
 unavailable. Authorizes target documentation, not Rust implementation. The nonblocking producer
 outcome and owner corrections above govern the target; A40 chooses a mechanism separately.
 
+> the readmes dont follow the guideline I want -- rewrite the fava-events readme following $write-readme -- ensure the readme.md reflects what we are targeting, not what it currently is; write assuming the proposal we're working with has already been fully landed.
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. The README describes the completed target for consumers; implementation status and
+the provenance of design choices remain in this spec rather than its consumer-facing narrative.
+
 ## Assumptions
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**
