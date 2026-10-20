@@ -49,7 +49,7 @@ For replaceable and addressable events, newer `created_at` wins; equal times fav
 `on_change` receives `EventChange` values:
 
 - `record`: the incoming record update, absent for expiry-only changes.
-- `superseded`: IDs replaced at the same coordinate.
+- `replaced`: IDs replaced at the same coordinate.
 - `removed`: deleted or expired IDs.
 
 `record` carries this arrival's contributions, to combine with earlier updates for that ID.
@@ -61,8 +61,8 @@ let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
     if let Some(record) = change.record {
         println!("record {}: {} relay updates", record.id(), record.relays().len());
     }
-    for id in change.superseded {
-        println!("superseded: {id}");
+    for id in change.replaced {
+        println!("replaced: {id}");
     }
     for id in change.removed {
         println!("removed: {id}");
@@ -87,7 +87,7 @@ for record in candidates.records {
 }
 ```
 
-`fava-events` returns candidates with supersession/deletion decisions and schedules their expiry.
+`fava-events` returns candidates with replacement/deletion decisions and schedules their expiry.
 The result reflects records available during that call while input processing continues.
 
 ## Delete and expire events

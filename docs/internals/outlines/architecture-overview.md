@@ -40,7 +40,7 @@ separate things, and each gets its own short passage.
 
 ## 3. Reading events
 
-Teaches fava-events as owner of merging, provenance and the supersession/deletion/expiry facts, with
+Teaches fava-events as owner of merging, provenance and the replacement/deletion/expiry facts, with
 fava-observations as the sole owner of matching, admission and limits built on those facts; the
 relay-fact map as the one provenance vocabulary, with an observed timestamp coming from an
 arriving event or from that relay's `OK` true; ephemeral events as ordinary retained records

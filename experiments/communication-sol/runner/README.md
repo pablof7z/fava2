@@ -75,7 +75,7 @@ repository revision, dirty status, dependency versions, command, host informatio
 process activity. Preliminary `smoke.json` lacks source, executable and lockfile hashes; its exact
 source version cannot be established from the retained artifacts. The raw preliminary
 `smoke.json` and `smoke-final.json` are retained; their generic-body completion observations are
-superseded by `completion-real-relay-list.json`.
+replaced by `completion-real-relay-list.json`.
 
 Implemented: exact indexed body filters; source union and duplicate arrivals; scope changes;
 intended versus actual relay attribution; source-only withdrawal; shared body references;

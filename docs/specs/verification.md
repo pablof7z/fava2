@@ -635,7 +635,7 @@ named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md)
   runs at 10k, 100k and 1M events, the realistic size the user asked for (2026-07-13).
 - A11. A measurement record lives in the owning supported spec. It gives its commands, corpus size,
   machine core count, every threshold result and any cell that could not be measured. Git holds
-  superseded records.
+  replaced records.
 - A12. The event store's behavior is checked by one conformance suite
   (`crates/fava-event-store/tests/conformance.rs`) written against the `EventStore` trait. SQLite is
   the only implementation since the user deleted the redb and memory stores (2026-09-14), so no

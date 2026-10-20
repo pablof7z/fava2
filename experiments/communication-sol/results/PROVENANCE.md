@@ -51,7 +51,7 @@ source. Performance conclusions use the fifteen performance reports; corrected r
 conclusions use `completion-real-relay-list.json`.
 
 Both preliminary `smoke.json` and `smoke-final.json` are retained. Their completion probes used
-a generic matching body and are superseded by the corrected relay-list probe. The first smoke
+a generic matching body and are replaced by the corrected relay-list probe. The first smoke
 also lacks a lockfile hash; its exact source/build identity is unknown and is not reconstructed.
 Executable hashes identify the measured binaries, but ignored build outputs are not committed.
 

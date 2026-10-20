@@ -35,7 +35,7 @@ associations rather than a serialized record that every read must decode.
 ## Records and resolved changes
 
 `EventRecordCallback` is the neutral full-record callback used by fava-relay and fava-publications. `EventChangeCallback`
-receives `EventChange { record, superseded, removed }` from fava-events. Superseded IDs leave latest
+receives `EventChange { record, replaced, removed }` from fava-events. Replaced IDs leave latest
 views but can stay in explicit-ID views; removed IDs represent deletion/expiry. The target change
 path must also carry enough of an interpreted deletion to affect a held body after cache eviction;
 it cannot be restricted to IDs whose bodies the cache still has. No new change fields are specified
@@ -55,7 +55,7 @@ record means, independent of where the record came from:
   `target`: same author, kind `EventDeletion`, and either `target.id` named directly in an `e`
   tag, or `target`'s coordinate named in an `a` tag with `deletion.created_at >=
   target.created_at`.
-- `supersedes(candidate: &Event, held: &Event) -> bool` — whether `candidate` should replace
+- `replaces(candidate: &Event, held: &Event) -> bool` — whether `candidate` should replace
   `held` at the same replaceable/addressable coordinate: same coordinate, and a newer
   `created_at`, or an equal `created_at` broken by the lower event id.
 - `expired(event: &Event, now: Timestamp) -> bool` — whether a NIP-40 `expiration` tag on `event`
@@ -98,7 +98,7 @@ impl EventRecord {
 }
 
 fn deletes(deletion: &Event, target: &Event) -> bool
-fn supersedes(candidate: &Event, held: &Event) -> bool
+fn replaces(candidate: &Event, held: &Event) -> bool
 fn expired(event: &Event, now: Timestamp) -> bool
 fn matches_filter(event: &Event, filter: &Filter) -> bool
 ```
@@ -111,7 +111,7 @@ own `nostr` dependency.
 
 ### Build an event and read its coordinate
 
-A replaceable/addressable event's `coordinate()` identifies the versions `supersedes` compares;
+A replaceable/addressable event's `coordinate()` identifies the versions `replaces` compares;
 an ordinary event (like a text note) has none.
 
 ```rust
@@ -207,7 +207,7 @@ assert!(!deletes(&other_author, &target)); // deletion must come from the target
 ### Decide which version of a coordinate wins
 
 ```rust
-use fava_event_model::{Event, supersedes};
+use fava_event_model::{Event, replaces};
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
 
 let keys = Keys::generate();
@@ -221,8 +221,8 @@ let make = |created_at: u64| -> Event {
 let v1 = make(1);
 let v2 = make(2);
 
-assert!(supersedes(&v2, &v1)); // newer created_at wins
-assert!(!supersedes(&v1, &v2));
+assert!(replaces(&v2, &v1)); // newer created_at wins
+assert!(!replaces(&v1, &v2));
 ```
 
 ### Check NIP-40 expiration and a NIP-01 filter match

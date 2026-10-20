@@ -179,7 +179,7 @@ is not supported by this review.
   on this list: the user's standing rejection of that word applies to this public role too, and it
   is renamed to `RelayRequest`.
 - `Request` (the observations filter-set type) no longer belongs on the retained-names list above
-  either: that earlier retention call is superseded by the later `FilterInput` rename, which
+  either: that earlier retention call is replaced by the later `FilterInput` rename, which
   distinguishes it from `nostr::Filter` and from a network request. The retention note stays here
   as the historical record of what was decided and when; it is not a competing current
   recommendation.

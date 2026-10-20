@@ -102,7 +102,7 @@ REQ stay alive until every such clone is dropped, even after the `RelayRequests`
 Symmetrically, a clone of one `RelayRequest`'s own `progress` retains only that one REQ
 (`Arc<Req>`), independently of the subscription's own bookkeeping: if a refresh later replaces
 that relay's REQ (a refilter, or the relay dropping out of `work_relays()`), a caller who kept the
-superseded `RelayRequest`'s `progress` clone keeps that specific REQ open on the relay until that
+replaced `RelayRequest`'s `progress` clone keeps that specific REQ open on the relay until that
 clone, too, is dropped.
 
 ## Using it

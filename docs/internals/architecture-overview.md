@@ -1,6 +1,6 @@
 # Architecture overview
 
-**Implementation snapshot, superseded ingestion description (2026-10-20).** The inline producer
+**Implementation snapshot, replaced ingestion description (2026-10-20).** The inline producer
 and observation-visibility timing described below reflects current Rust. The target moves
 processing into fava-events' own worker, removes the broad facts/global mutation-lock path, and applies
 live changes directly to held observations without deletion-triggered refill. The authoritative
@@ -22,7 +22,7 @@ The design rests on four mechanisms:
   queries, counts and live reads are all methods on that handle, and each one takes its account and
   its relays from the scope rather than from the call.
 - **One event level, two owners.** Every read of every shape resolves against the same selection.
-  `fava-events` merges every record and settles supersession, deletion and expiry as shared facts;
+  `fava-events` merges every record and settles replacement, deletion and expiry as shared facts;
   `fava-observations` is the only owner that turns those facts into a read's final, admitted set.
 - **One synchronous callback.** Everything that produces events — a relay connection receiving an
   `EVENT`, a publication being accepted — calls one shared, synchronous callback that `fava` builds
@@ -45,7 +45,7 @@ parts of this design that master does not build yet.
 | `fava-live` | one current value per producer; views and derived values over it | — |
 | `fava-event-model` | the `Event` and `EventRecord` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
 | `fava-scope` | `Scope`/`Sources`, and the resolved context derived from them | — |
-| `fava-events` | shared event facts: merging by id, provenance, and the supersession/deletion/expiry decisions. Makes each accepted record readable to its required cache. Its only notion of a relay is a URL in a record's relay map | fava-event-model, the cache boundary |
+| `fava-events` | shared event facts: merging by id, provenance, and the replacement/deletion/expiry decisions. Makes each accepted record readable to its required cache. Its only notion of a relay is a URL in a record's relay map | fava-event-model, the cache boundary |
 | `fava-observations` | live filtered views: final selection, relay admission, ordering, limits, and the records each observation holds. Seeds from fava-events; does not route or retain REQs | fava-event-model, fava-event-store, fava-live |
 | `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | fava-event-model |
 | `fava-accounts` | known accounts, the current account, attached signers, and signing — the one signing door, for publications and relay AUTH events alike | fava-live |
@@ -243,7 +243,7 @@ one-shot (query / count)          live (subscribe)
      fava-observations asks fava-events for a seed:
        · the required cache's matching records
        · unfinished publications' matching records
-       (both already carry fava-events' supersession/deletion/expiry facts)
+       (both already carry fava-events' replacement/deletion/expiry facts)
                        │
                        ▼
        fava-observations: NIP-01 match each candidate
@@ -269,7 +269,7 @@ one-shot (query / count)          live (subscribe)
 | a live read's demand, progress and lifetime | fava-subscriptions |
 
 An observation whose filter names an id directly keeps that exact version once a newer one
-supersedes it elsewhere — supersession only ever removes a prior version from a filter that is
+replaces it elsewhere — replacement only ever removes a prior version from a filter that is
 tracking the current one. Deletion and expiry are not exempted this way: an explicitly named id
 still leaves such a view once it is deleted or expires.
 

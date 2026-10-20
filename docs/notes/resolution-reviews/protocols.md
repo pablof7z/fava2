@@ -409,7 +409,7 @@ Work: none now. The pad's "Blocked by parked" list already names these.
   (`crates/fava-simple-groups/src/lib.rs:102-109`), so `builder.tag_value(group)` adds it through the
   builder's one tagging door (A20); `apply(&group, builder)` (`:754-767`) does the same plus a
   duplicate check. Rule: "one way of doing things" (2026-08-19 21:01, quoted under A1) and AGENTS.md
-  "delete superseded paths". Delete `apply`; callers use `builder.tag_value(group)?`. The duplicate
+  "delete replaced paths". Delete `apply`; callers use `builder.tag_value(group)?`. The duplicate
   check goes with it: two identical `h` tags from applying one group twice is the app's call
   ("if the developer calls it like that just send it to the relay like that", 2026-08-28 12:57).
   Callers: `examples/e2e/simple-groups/main.rs:373,527,531`, `crates/fava-simple-groups/tests/package.rs`,

@@ -122,7 +122,7 @@ in `settings.scope_rule`.
 
 The input worker does, per ordinary change: the indexed filter match,
 duplicate-source merging, replaceable and addressable version comparison
-with removal of the version it supersedes, withdrawal of one source's
+with removal of the version it replaces, withdrawal of one source's
 contribution, the per-read scope and intended-target check, and the
 per-read selected `current` insert plus `pending` entry plus one
 collapsing wake. Readers drain `pending` on each wake and are timed from

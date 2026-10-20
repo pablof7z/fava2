@@ -39,7 +39,7 @@ protocol crate supplies the relays its events must reach. On master the group cr
 
 2026-08-17 20:13, Claude Code session `8cd692be-4e6d-425e-98e9-cd119b476aea`. *Predecessor.* The
 first statement of "explicit relays, otherwise routed". The former `sources.routing` mechanism
-was superseded by the 2026-10-07 answer: `on_relays` supplements routers and `exclusive_relays`
+was replaced by the 2026-10-07 answer: `on_relays` supplements routers and `exclusive_relays`
 bypasses them.
 
 > … yes, good! they should! they seem very stupid
@@ -180,14 +180,14 @@ on 2026-09-12 (below); the rest holds.
 > The one problem I do see is that keeping the combination of relay plus effective filter, even disregarding the authentication conditions, plus EOSE time, might get pretty hairy from memory pressure point of view. Not sure how to think about it. Perhaps queries should opt in to having this kind of thing tracked or perhaps we only actual track it when the last time checked is part of the scopes query. …
 
 2026-09-07 09:21, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. About the recent-check idea;
-superseded on 2026-09-12.
+replaced on 2026-09-12.
 
 > 1. I dont like the term "freshness", any better naming? give me some proposals showing how they would look like used in the code.
 > 2. for the memory budget, yes, that sounds good -- we should probably use an actual lru crate instead of implementing our own?
 
 2026-09-07 09:26, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. An agent proposed keeping
 recent-check records across queries under a memory budget; the user agreed to the budget and
-rejected the name. Superseded on 2026-09-12.
+rejected the name. Replaced on 2026-09-12.
 
 > isn't that going to get super verbose?
 >
@@ -319,7 +319,7 @@ Verse private group) are visible to Alice's scopes: **yes, visible**, since ever
 Fava belongs to one local user"; the user agreed (A12). Item 10 was "`cache: false` affects reads
 only, and every event is still written to the cache: **yes**. One relay REQ serves several scopes,
 so \"don't store\" can't be per scope"; the user answered no. It was read as: a cache-off scope
-writes nothing (A7), an interpretation superseded by the 2026-10-12 correction below.
+writes nothing (A7), an interpretation replaced by the 2026-10-12 correction below.
 The same message opens by rejecting keeping `Request::from` for a test (item 12). Items 11 and
 13 to 16 got no answer in it; the agent asked them again at 16:56, and the user answered at 18:11
 (below).
@@ -346,7 +346,7 @@ the agent's 16:56 list, each item recommended "Yes":
   accept.
 - "6. Replacements and deletions always reach the cache, even with cache off?": no. Together with
   the user's 15:42 "10 no", this was read as a cache-off write exclusion (A7); the 2026-10-12
-  correction supersedes that reading.
+  correction replaces that reading.
 - "7. The two odd scope combinations get meanings, not errors?": yes. The agent's two
   combinations were exclusive relays with no relay set, and relays off with a relay set. Changed
   on 2026-09-17 15:25 (below): an invalid combination fails at `scoped()`.
@@ -682,7 +682,7 @@ Planning requested; implementation has not been authorized in this request.
 > makes sense? lets make sure this is $cohesive -- if I'm getting something wrong let me know, don't just blindly comply.
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-For publication this supersedes the intersection design: exclusive destinations override
+For publication this replaces the intersection design: exclusive destinations override
 `on_relays` and routers. Without an exclusive set, explicit destinations supplement incremental
 router destinations. The message does not change read admission or read relay demand.
 
@@ -691,7 +691,7 @@ router destinations. The message does not change read admission or read relay de
 > Exclusive relays win; remove the rejection (Recommended)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
-This supersedes the prior routing parameter, default-off normalization, and exclusive/routing
+This replaces the prior routing parameter, default-off normalization, and exclusive/routing
 rejection. Reads request the exclusive set and admit the union of both sets when both are
 present; publications use only the exclusive set. Otherwise explicit relays add to incremental
 router destinations. The `relays` switch still controls whether work asks the network.
@@ -706,7 +706,7 @@ verification from consulting the store to see whether an event was already valid
 >
 > in that example both an observer and the cache should have version 3 (once the event is published to a relay).
 
-2026-10-12, current conversation. This supersedes the old interpretation that cache-off suppresses
+2026-10-12, current conversation. This replaces the old interpretation that cache-off suppresses
 writes: `cache` controls reads only. A successful relay publication is cached with its full event,
 even when its scope has cache off.
 
@@ -734,7 +734,7 @@ The user decided these; master does not do them.
 
 None. The scope rule agents' working notes recorded as the user's comes from the user's 2026-09-11
 15:42 answer to item 9 (visibility across accounts). The notes' item-10 reading, that `cache: false`
-also stops writes, is superseded by the 2026-10-12 correction quoted above.
+also stops writes, is replaced by the 2026-10-12 correction quoted above.
 
 ### Event-flow decisions
 
@@ -748,7 +748,7 @@ the cache-read choice. Relay work remains independently requestable even when st
 - A20. **Always-read storage (2026-10-17).** Remove the source `cache` field and its resolved
   getter/default. All reads include the supplied cache and unfinished fava-publications. `relays`
   still determines whether an observation creates relay work; stored matches do not suppress
-  that demand. This supersedes A1/A3's cache field/default and A7/A8's bypass mechanics.
+  that demand. This replaces A1/A3's cache field/default and A7/A8's bypass mechanics.
 
 - A1. `Scope` has two fields: `account`, an account key (`PublicKey`), and `sources` with
   `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`).
@@ -763,7 +763,7 @@ the cache-read choice. Relay work remains independently requestable even when st
 - A4. fava-scope applies supplied values without rewriting either relay set. `on_relays` is
   additive for reads and writes. `exclusive_relays` suppresses routers, including when empty;
   clearing it restores router participation whenever relay work is enabled. The 2026-10-07
-  answers supersede the previous default-off normalization.
+  answers replace the previous default-off normalization.
 - A5. Exclusive relays win. There is no routing flag to contradict them and no fava-scope rejection
   for that combination. fava-scope application is infallible.
 - A6. With `exclusive_relays`, reads admit a record that has a relay-map entry — observed
@@ -784,11 +784,11 @@ the cache-read choice. Relay work remains independently requestable even when st
   fava-scope owns this selection policy; the facade delegates the canonical `ResolvedScope`.
   Read demand and read admission retain their distinct sets: with an exclusive set, reads query
   that set but admit matching provenance or retained intent in its union with `on_relays`.
-- A7. Superseded by A20: the former `cache` read flag and its getter are removed. Reads always
+- A7. Replaced by A20: the former `cache` read flag and its getter are removed. Reads always
   consult the supplied event cache; relay demand remains a separate choice.
 - A8. Unfinished publications contribute matching seeds alongside the cache, subject to A6's
   exclusive-relay membership. Later destination, signature and relay changes use the ordinary
-  synchronous event input. The former open question about a no-cache query is superseded by A20.
+  synchronous event input. The former open question about a no-cache query is replaced by A20.
 - A9. `relays` false means no relay work: reads open no REQ and consult no router, whatever
   the relay sets say. Otherwise an exclusive set is the entire network demand; without one,
   network demand is `on_relays` plus destinations routers discover incrementally.

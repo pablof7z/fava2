@@ -2,7 +2,7 @@
 
 The original planning review below specifies the evidence sought from the isolated SOL
 experiment. It is retained as a plan, not a current "no runs" verdict. The executed assessment
-in this section and [measurement report](results/MEASURED.md) supersede that planning-only
+in this section and [measurement report](results/MEASURED.md) replace that planning-only
 status. They select no production architecture. The design packet was
 `/tmp/fava2-communication-design-context.md`; its capacities and rates are assumptions.
 Source was inspected at `fd9e4d1c2df693317ec9445c21cd94de1612abe6`.

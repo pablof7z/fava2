@@ -91,22 +91,22 @@ pub struct EventRecord {
 /// Receives a full event record.
 pub type EventRecordCallback = Arc<dyn Fn(EventRecord) + Send + Sync>;
 
-/// Describes updated records and superseded, deleted or expired ids.
+/// Describes updated records and replaced, deleted or expired ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventChange {
     /// The admitted record, present for a change produced by handling one input
     /// record; absent for a change produced by expiry alone.
     pub record: Option<EventRecord>,
-    /// Ids that a newer version at the same coordinate replaced. A superseded id
+    /// Ids that a newer version at the same coordinate replaced. A replaced id
     /// leaves the latest view for its coordinate, but can stay visible to a view
     /// that asked for it by explicit id.
-    pub superseded: BTreeSet<EventId>,
+    pub replaced: BTreeSet<EventId>,
     /// Ids that NIP-09 deletion or NIP-40 expiration took out of every view.
     pub removed: BTreeSet<EventId>,
 }
 
 /// Receives each `EventChange` as it is produced, so a caller can react to admitted
-/// records, supersessions and removals without polling.
+/// records, replacements and removals without polling.
 pub type EventChangeCallback = Arc<dyn Fn(EventChange) + Send + Sync>;
 
 /// Combines signature and relay information without losing an observed relay.
@@ -193,7 +193,7 @@ pub fn deletes(deletion: &Event, target: &Event) -> bool {
 }
 
 /// Returns whether `candidate` is the current version in place of `held`.
-pub fn supersedes(candidate: &Event, held: &Event) -> bool {
+pub fn replaces(candidate: &Event, held: &Event) -> bool {
     candidate.coordinate().is_some()
         && candidate.coordinate() == held.coordinate()
         && (candidate.created_at > held.created_at
@@ -288,13 +288,13 @@ mod tests {
     }
 
     #[test]
-    fn newer_coordinate_version_supersedes_the_older_one() {
+    fn newer_coordinate_version_replaces_the_older_one() {
         let keys = Keys::generate();
         let old = event(&keys, Kind::Metadata, 1, []);
         let new = event(&keys, Kind::Metadata, 2, []);
 
-        assert!(supersedes(&new, &old));
-        assert!(!supersedes(&old, &new));
+        assert!(replaces(&new, &old));
+        assert!(!replaces(&old, &new));
     }
 
     #[test]
@@ -304,6 +304,6 @@ mod tests {
         let new = event(&keys, Kind::Metadata, 2, [Tag::identifier("new")]);
 
         assert_eq!(old.coordinate(), new.coordinate());
-        assert!(supersedes(&new, &old));
+        assert!(replaces(&new, &old));
     }
 }

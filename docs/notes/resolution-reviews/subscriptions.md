@@ -135,7 +135,7 @@ question was "3. Exclusive scopes also show your own events? Yes." (read in the 
 > there is no "pending_projection", there is no "shiould this publication be shown" -- that's always a YES!
 
 2026-09-19 07:25, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. Later and unconditional; it
-supersedes his 2026-09-07 10:09 "if it's easy" idea to show it only when the publication targets a
+replaces his 2026-09-07 10:09 "if it's easy" idea to show it only when the publication targets a
 listed relay.
 
 Verdict: SETTLED.

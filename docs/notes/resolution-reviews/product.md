@@ -327,7 +327,7 @@ codec `WireState`/`encode_store_state`/`decode_store_state`, :2487-2640, is its 
 M per crate; risk: some race tests lose their pause points and must be rewritten or deleted. Plain
 change per crate, one at a time.
 
-### product pad-19b Old spikes, experiments and superseded root documents
+### product pad-19b Old spikes, experiments and replaced root documents
 
 Today: `spikes/api-contract`, `spikes/api-performance` (74 tracked files, including
 `spikes/api-contract/verification.log`) and `experiments/publication-signing-handle`,
@@ -429,7 +429,7 @@ Work: none; delete from the pad.
    sources of truth for one fact" (18:12). Delete the field; readers compare `status`. S,
    fava-subscriptions reviewer.
 3. `examples/e2e/README.md` "historical request notes" (from :20; 46-line file) keeps a survey of
-   his old requests with "superseded shapes" and "not compatibility promises". The ledger holds his
+   his old requests with "replaced shapes" and "not compatibility promises". The ledger holds his
    words now. Rule: one source of truth (08-30 18:12). Delete the section. S, E2E apps reviewer.
 4. Test hooks in production code (pad-19a). Rule: no API kept for tests (2026-09-02 20:59,
    2026-09-11 15:42). M.

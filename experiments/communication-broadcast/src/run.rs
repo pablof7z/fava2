@@ -907,7 +907,7 @@ fn apply(
 ) -> (usize, usize) {
     let event = message.fact.event();
     let id = event.id;
-    let mut superseded: Option<Arc<Event>> = None;
+    let mut replaced: Option<Arc<Event>> = None;
 
     match &message.fact {
         Fact::Event { .. } | Fact::RelayKnown { .. } => {
@@ -930,7 +930,7 @@ fn apply(
                             Some(best) if !newer(candidate, best) => return (0, 0),
                             Some(best) => {
                                 support.versions.insert(key, candidate);
-                                superseded =
+                                replaced =
                                     support.known.get(&best.1).map(|old| Arc::clone(&old.event));
                             }
                             None => {
@@ -994,7 +994,7 @@ fn apply(
         forget(support, id, event);
     }
 
-    if let Some(old) = superseded {
+    if let Some(old) = replaced {
         let old_id = old.id;
         for watch in matcher.matching(&old) {
             if let Some(read) = reads.get(&watch) {
@@ -1389,7 +1389,7 @@ mod tests {
                     source: Source::Local,
                 });
             }
-            // A late older version of an event already superseded.
+            // A late older version of an event already replaced.
             if index % 31 == 0 && index > 0 {
                 facts.push(Fact::Event {
                     event: Arc::clone(&events[index - 1]),

@@ -28,6 +28,6 @@ do not impose chunks, timers or batch configuration on fava-events. Logical pend
 to the surrounding cache and does not wait for a SQLite commit.
 
 Eviction/removal of a body does not by itself erase retained coordinate/deletion metadata.
-Neither supersession nor a view retaining an explicit ID creates an archival promise. The
+Neither replacement nor a view retaining an explicit ID creates an archival promise. The
 logical cache excludes ephemeral records before this backend sees them, so this adapter has no
 ephemeral-specific map or branch. Backend errors remain cache diagnostics through EventStore.

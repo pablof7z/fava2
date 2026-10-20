@@ -1148,9 +1148,9 @@ interpretation. Actual Rust identifiers and verbatim user quotations retain thei
   and no refill. fava-event-store-sqlite owns physical transaction grouping and typed representation. This
   updates A14's merge/inline mechanism; fava remains callback assembly with no forwarding worker.
 
-- A14. **Event-flow boundaries (2026-10-17), merge/input mechanism superseded by A15.** The required logical cache owns matching stored
+- A14. **Event-flow boundaries (2026-10-17), merge/input mechanism replaced by A15.** The required logical cache owns matching stored
   reads and visibility regardless of physical write timing. fava-events merges records and owns
-  supersession/deletion/expiry facts, with named support lookup rather than another filter
+  replacement/deletion/expiry facts, with named support lookup rather than another filter
   engine. fava-observations owns views, affected-reader membership, final selection and delivery, and
   requests fava-subscriptions-owned relay demand. fava injects synchronous callbacks and assembles
   owners. This settles A9/A13 for this event-flow path; relay-builder composition remains A12.
@@ -1217,7 +1217,7 @@ entries used only in tests.
 | `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
-| `fava-events` | Nostr supersession/deletion/expiry interpretation ([fava-events](events.md)); current inline processing and storage merging are superseded by target A15 | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
+| `fava-events` | Nostr replacement/deletion/expiry interpretation ([fava-events](events.md)); current inline processing and storage merging are replaced by target A15 | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
 | `fava-observations` | live views, affected-reader matching and final selection ([fava-observations](observations.md)) | `fava-event-model`, `fava-event-store`, `fava-live` | physical storage, signing, wire frames |
 | `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live` | storage of secrets, login policy |
 | `fava-signer-local` | one local `Keys` as a `Signer` | `fava-accounts` | account selection |
@@ -1268,7 +1268,7 @@ Each item was found by reading `master`; A7 says how to read the list. Items 1 a
 confirmed duplication whose owner is still open (A9, A8); items 3 and 4 are candidates whose
 ruling is open.
 
-1. **Historical finding, superseded by A14's event-flow owner split.** The previous audit found
+1. **Historical finding, replaced by A14's event-flow owner split.** The previous audit found
    two implementations of the replaceable-winner rule and deletion rule:
    `crates/fava-event-store-sqlite/src/lib.rs:49` (the `winners` table), `:316-346` (replacement)
    and `:355-395` (deletion) rank a replaceable event by `created_at` and id;

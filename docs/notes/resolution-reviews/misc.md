@@ -205,7 +205,7 @@ Verdict: SETTLED. Evidence that the two 2h loops are not running: both notes fil
 
 > * signer encryption, nip46 support are not to be done yet
 > * send an opus subagent to design publications+restart
-> * remove/edit whatever pads have stuff that was superseeded/already done/modified/etc
+> * remove/edit whatever pads have stuff that was [replaced]/already done/modified/etc
 
 2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`.
 
@@ -224,7 +224,7 @@ Verdict: RULE-DECIDED: delete `directives.md`; the reviewer loop primes from `AG
 | Directive | Source found | Verdict |
 |---|---|---|
 | Event path "as corrected Sep 14" | his quotes (2026-09-14, in event-store/fava-events specs); "Planned as `save-before-delivery`" and the landing chain are history | his, already in specs; history part stale |
-| Superseded bullets (fava-events flow one way; immediate(); relays never wait) | marked superseded in the pad itself | stale: delete |
+| Replaced bullets (fava-events flow one way; immediate(); relays never wait) | marked replaced in the pad itself | stale: delete |
 | Watches belong to `fava-events` | "Watch doesn’t belong in the store; it belongs in fava-events" (f00390, 2026-09-11 13:38) | his; in specs |
 | Store is a cache with real indexes | "This needs PROPER SUPPORT at the store level, not a hack." (f00387, 2026-09-11 12:21) | his; in specs |
 | Expiry is the store's business | "Expire shouldn’t be something an outside caller calls" (f00390) | his; in specs |
@@ -260,7 +260,7 @@ Today: pad `default.md`, "As of master 40187b4, refreshed 2026-09-25". Checked a
 
 - Header: "Whether OpenSpec stays is undecided": becomes A6's outcome.
 - Item 6 **Match sources**: NOT-A-THING. `Match` no longer exists (`git grep -n -E "enum Match|pub struct Match" master -- crates` empty) and results hold `EventRecord` with `sources()` (`crates/fava-subscriptions/src/lib.rs:376`, `crates/fava-event-model/src/lib.rs:101`). Delete.
-- Item 8 **load-older**: superseded. `docs/specs/subscriptions.md:855-857` A26: pagination was excluded by him on 2026-09-07. Delete (fava-subscriptions reviewer owns the verdict).
+- Item 8 **load-older**: replaced. `docs/specs/subscriptions.md:855-857` A26: pagination was excluded by him on 2026-09-07. Delete (fava-subscriptions reviewer owns the verdict).
 - Item 11: "four apps carry an `account_result` shim" is now three (`git grep -l account_result master -- examples`: `publish-as-account`, `reactive-feed`, `relay-auth`); `live-identities` is gone. Edit.
 - Item 22 and `questions-from-specs.md` both carry the `.symbol-gate` and `//:all` items: one place only.
 - "Unsorted, could not verify": `relay-state-without-demand` is still open (`simple-groups/main.rs:302-313` busy-poll per the DX audit; `RelayPool` has no `connected(url)`); move to Pending. "Agent practice" and "Loops" lines duplicate AGENTS.md and A8: delete.
@@ -271,7 +271,7 @@ Work: doc (pad), Size S.
 ### notes-client-capabilities.md (197 KB) and notes-dx.md (104 KB)
 
 Today: both last written 2026-09-14. Audit (Sonnet agents, disputed points re-checked by me):
-- **Agent decisions written as settled**: `notes-client-capabilities.md` "Lead decision (Sep 14, 14:40): relays named by events never point at the user's own machine or network" and "Your call: may Outbox connect to loopback and LAN relays" are superseded by his words:
+- **Agent decisions written as settled**: `notes-client-capabilities.md` "Lead decision (Sep 14, 14:40): relays named by events never point at the user's own machine or network" and "Your call: may Outbox connect to loopback and LAN relays" are replaced by his words:
 
 > * I don't want to filter out 127.0.0.1 relays -- at least not now, maybe later we add some stuff on this space -- update pad
 
@@ -283,7 +283,7 @@ Today: both last written 2026-09-14. Audit (Sonnet agents, disputed points re-ch
 - Disputed claim resolved: the capabilities agent said `Match::Unsigned` exists; it does not (search above empty). The DX agent's "`account_result` only in one app" is also wrong (three).
 - Still open and not in `default.md` (DX): AUTH policy shape per app (`relay-auth/src/main.rs:80-138`); facade misses re-exports (`crates/fava/src/lib.rs:17-22`); `add_account`/`add_signer` return an always-`Ok` `Result` (`fava-accounts/src/lib.rs:460`); `follow`/`unfollow` accept any author's list (`fava-follows/src/lib.rs:52,72`); `Fava::routers` panics on a second call while `InstallError::AlreadyInstalled` is public (`crates/fava/src/lib.rs:187`); apps that prove less than claimed. Capabilities still open: profiles, relay-list reader, NIP-10 thread reading, grouped/live reaction counts, public NIP-51 lists, quotes and `#q` routing, recording the accepting relay as a source, zaps, Blossom, notifications. (These line numbers come from the agents; I re-checked only `Match`, `account_result`, `sources()`.)
 
-Verdict: SETTLED (his 2026-09-24 08:25 instruction). Work: doc (pad): replace both files with one short list of still-open items, each one line with file:line, feeding the area specs' "not met" lists; delete the rest (runs, pins, queued lists, agent decisions, parked, superseded). Size M. Depends on the area reviewers' verdicts for the open items, so do it last.
+Verdict: SETTLED (his 2026-09-24 08:25 instruction). Work: doc (pad): replace both files with one short list of still-open items, each one line with file:line, feeding the area specs' "not met" lists; delete the rest (runs, pins, queued lists, agent decisions, parked, replaced). Size M. Depends on the area reviewers' verdicts for the open items, so do it last.
 
 ## AGENTS.md vs docs/notes/agents-md-rules.md
 

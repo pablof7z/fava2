@@ -108,7 +108,7 @@ integration. Each probe has its own answer handle, deliberately resolved immedia
 enqueue. The result demonstrates a possible visibility gap, not its frequency in normal use.
 Actual fava-router-outbox and publication work were not exercised; preservation of that work after premature
 completion remains unmeasured. The preliminary generic-body completion observations in
-`smoke.json` and `smoke-final.json` are superseded by this corrected relay-list probe.
+`smoke.json` and `smoke-final.json` are replaced by this corrected relay-list probe.
 
 Performance and `smoke-final.json` used source SHA-256
 `af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f`, preserved as

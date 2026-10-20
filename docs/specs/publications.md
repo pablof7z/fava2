@@ -1157,7 +1157,7 @@ subscriptions): retained delivery intent determines optimistic membership in exc
 > 5. yes, that sounds like it should be completely simplified
 
 2026-10-01 08:47, Codex session `01a0f28b-b64c-79b0-99bd-da5d5317a8bd`.
-Reply to a publishing-flow review. Item 1 supersedes the 2026-09-07 published cutoff with
+Reply to a publishing-flow review. Item 1 replaces the 2026-09-07 published cutoff with
 terminal in any way. Item 2 answers per-publication advancement instead of broad coordination,
 with startup enumerating unfinished work once. Item 3 assigns construction and signature work
 to their owners. Item 4 floats channels but selects no API. Item 5 answers deleting the routing
@@ -1321,7 +1321,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
 - A7. fava-publications asks fava-accounts for the fixed payload's signature and continues when it arrives;
   it does not compare returned payload fields or verify the signature again. A signing error must
   be visible to the app somehow; no interface for that is settled, and none is invented here to
-  fill the gap. The old returned-event comparison is superseded by the 2026-10-01 ruling. A signer
+  fill the gap. The old returned-event comparison is replaced by the 2026-10-01 ruling. A signer
   returns only its signature string; fava-accounts attaches it to the fixed payload
   ([fava-accounts](accounts.md) A8).
 - A8. **Producer integration (2026-10-14).** fava-publications emits its ordinary full `EventRecord`
@@ -1436,7 +1436,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   The 2026-10-10 ruling removes a separate admission-proof/restoration classification: neither the
   builder's id nor our own signer's signature is rechecked to restore observation. The replacement
   observation interface remains unapproved; no signing request itself is persisted.
-- A21. **Superseded source mechanism.** The earlier mechanism made fava-publications an event source
+- A21. **Replaced source mechanism.** The earlier mechanism made fava-publications an event source
   for reads. Under A8 and A8a, admission, every record change, and restoration instead hand the
   full retained record to fava-events through fava's one drain. fava-events retains all of those bodies and
   their causal facts, and is the sole owner of usefulness selection. An exclusive read admits a
@@ -1473,7 +1473,7 @@ unavailable. Target documentation only; durable publication ledger behavior rema
   that destination. Startup enumerates unfinished publications once to resume them. There is no
   history-wide progress scan on every change, generic scheduler, or app-facing progress-driving
   operation. The old public `advance_signing()` and `advance_event_acceptance()` design is
-  superseded by the 2026-10-01 answer.
+  replaced by the 2026-10-01 answer.
 - A27. `Publications::new` takes the relay pool and the shared routing engine and resumes recovered
   publications there: their waiting sends start and their routes open. There is no install step and
   no state without a pool or routing engine. It also takes the app's `done_when` (A13a).

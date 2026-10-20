@@ -203,7 +203,7 @@ becomes a REPL (A2), not twice. Size M overall. Risk none.
 
 Today: `examples/e2e/README.md:3` "all nine apps below"; the table lists eight
 (`git ls-tree --name-only master examples/e2e/` shows eight directories + README). Lines 22-end
-("historical request notes", "superseded shapes") restate the user's past words with transcript
+("historical request notes", "replaced shapes") restate the user's past words with transcript
 numbers such as "(33882, 39470)"; the ledger (`docs/EXPLICIT_REQUIREMENTS.md`) and the specs now
 hold his words.
 
@@ -286,7 +286,7 @@ His words:
 Verdict: RULE-DECIDED (fix fava, not the app). The shape is an implementation call with an Opus
 review, not a question for him.
 
-Work (superseded: the user declined combinators on `Live`, see `open-questions.md` item 3): one
+Work (replaced: the user declined combinators on `Live`, see `open-questions.md` item 3): one
 `e2e_repl::wait_until` over `Live::changed()` in the e2e engine crate; the REPL uses it now and each app
 uses it when converted to a REPL. Nothing goes into `fava-live`.
 

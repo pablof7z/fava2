@@ -803,7 +803,7 @@ settled requirement for a group context with multiple selected hosts and separat
 
 2026-09-30 14:33, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Clarifies the earlier
 constructor request: relay strings always come as a collection, for one or several selected hosts.
-The agent's scalar-only proposal is superseded.
+The agent's scalar-only proposal is replaced.
 
 ### Requested, not met by master
 

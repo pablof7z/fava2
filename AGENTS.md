@@ -41,7 +41,7 @@ Before a material product change: restate the current outcome and constraints fr
 evidence; separate required behavior from examples, proposed mechanisms, and assumptions; ask whether
 the affected subsystem would be designed this way if today's requirements had always held; choose the
 smallest coherent design; record the decision in `docs/specs/` before or with the implementation. Do
-not preserve a now-wrong abstraction to keep the diff small, and delete superseded paths.
+not preserve a now-wrong abstraction to keep the diff small, and delete replaced paths.
 
 ## Working with the user
 

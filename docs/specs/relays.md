@@ -263,7 +263,7 @@ Pasted agent text inside a message is not quoted as the user's.
 
 2026-08-31 13:45, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's example in which publishers and queries built `["EVENT", …]` and `["REQ", …]` themselves. In fava2 these are `Relay::send` and `Relay::req` (A1).
 
-- An agent asked how the verbs change should relate to an earlier routing proposal; the user chose "One change, supersede", whose description was that the relay session "speaks NIP-01 in both directions: verbs out (event/req/close/auth), routed messages in" (2026-08-31 13:54, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`).
+- An agent asked how the verbs change should relate to an earlier routing proposal; the user chose "One change, [replace]", whose description was that the relay session "speaks NIP-01 in both directions: verbs out (event/req/close/auth), routed messages in" (2026-08-31 13:54, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`).
 
 > …
 > As for subid I don’t have a strong preference either way; I would think that if an id can clash with another id the one that knows all the current ids would be better positioned to choose the right id instead of the consumer asking for an id that might be used
@@ -300,7 +300,7 @@ Pasted agent text inside a message is not quoted as the user's.
 
 > this sounds like extremely complex machinery for basically comparing a string with another string and ignoring stuff that comes in if they don't match? can't this be massively simplify ?
 
-2026-08-31 21:02, Pi session `01a0591f-9d4b-74d2-986c-6aeac169d377`. About fava's two-number "work epoch" that discarded replies from superseded relay work. fava2 compares one per-relay connection number (A13).
+2026-08-31 21:02, Pi session `01a0591f-9d4b-74d2-986c-6aeac169d377`. About fava's two-number "work epoch" that discarded replies from replaced relay work. fava2 compares one per-relay connection number (A13).
 
 > Rename relay’s cone to connection since that’s a more clear name WorkEpoch is almost as bad as the other one.
 > …

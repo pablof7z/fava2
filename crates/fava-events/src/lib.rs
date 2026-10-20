@@ -3,7 +3,7 @@
 
 use fava_event_model::{
     EventChange, EventChangeCallback, EventFacts, EventLookup, EventRecord, deletes, expired,
-    merge_record, supersedes,
+    merge_record, replaces,
 };
 use fava_event_store::{CacheRead, CacheWrite, EventCache, merge_facts};
 use nostr::prelude::{EventId, Filter, Kind, Timestamp};
@@ -79,15 +79,15 @@ impl Events {
             }
 
             let mut facts = EventFacts::default();
-            let mut superseded = BTreeSet::new();
+            let mut replaced = BTreeSet::new();
             if let Some(coordinate) = record.event().coordinate() {
                 let latest = match known.latest_versions.get(&coordinate) {
-                    Some(latest) if supersedes(latest, record.event()) => {
-                        superseded.insert(record.id());
+                    Some(latest) if replaces(latest, record.event()) => {
+                        replaced.insert(record.id());
                         Arc::clone(latest)
                     }
-                    Some(latest) if supersedes(record.event(), latest) => {
-                        superseded.insert(latest.id);
+                    Some(latest) if replaces(record.event(), latest) => {
+                        replaced.insert(latest.id);
                         Arc::clone(record.event())
                     }
                     _ => Arc::clone(record.event()),
@@ -142,7 +142,7 @@ impl Events {
             // removed set controls visibility; the record still targets held views.
             EventChange {
                 record: Some(record),
-                superseded,
+                replaced,
                 removed,
             }
         };
@@ -335,10 +335,7 @@ mod tests {
         backend.write(std::slice::from_ref(&new), &facts).unwrap();
         let (events, changes) = owner(backend);
         events.accept(old.clone());
-        assert_eq!(
-            changes.recv().unwrap().superseded,
-            BTreeSet::from([old.id()])
-        );
+        assert_eq!(changes.recv().unwrap().replaced, BTreeSet::from([old.id()]));
         let seed = events.seed(&[Filter::new().id(old.id())], &|_| vec![]);
         assert_eq!(seed.records, vec![old]);
         assert_eq!(seed.facts.latest_versions[&coordinate].id, new.id());
@@ -435,7 +432,7 @@ mod tests {
     }
 
     #[test]
-    fn superseded_seed_keeps_its_expiry_deadline_after_backend_eviction() {
+    fn replaced_seed_keeps_its_expiry_deadline_after_backend_eviction() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();
         let old = record(
@@ -458,7 +455,7 @@ mod tests {
             vec![old.clone()]
         );
         events.accept(record(&keys, 2, vec![]));
-        assert!(changes.recv().unwrap().superseded.contains(&old.id()));
+        assert!(changes.recv().unwrap().replaced.contains(&old.id()));
         backend.remove(&BTreeSet::from([old.id()])).unwrap();
         assert!(!backend.contains(&old.id()).unwrap());
         assert!(

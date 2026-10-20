@@ -46,7 +46,7 @@ replacement observation mechanism. [fava-event-store](event-store.md) quotes the
 2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
 unavailable. An agent suggested fava-events chunking for shared observation work and fetching the
 next candidate after deletion. The user assigns observation-oriented chunking to fava-observations
-and rejects deletion-triggered refill. This supersedes A2's earlier permission to reseed a
+and rejects deletion-triggered refill. This replaces A2's earlier permission to reseed a
 limited result after deletion; it does not prevent later matching arrivals from joining the view.
 
 > update the README of each crate you'll modify (it should represent the target of the design) as well as any docs that would need to be updated.
@@ -70,11 +70,11 @@ direct-update mechanism from the user's deletion-only no-refill ruling.
 - A1. fava-observations owns filters, held membership, final relay admission, ordering, limits and
   notification. Queries and counts use that same final selector; count ignores filter limits.
 - A2. Incoming records are matched against registered predicates with the existing model matcher;
-  no new filter-index framework is introduced. Supersession, deletion and expiry also find actual
+  no new filter-index framework is introduced. Replacement, deletion and expiry also find actual
   holders by event ID. Only affected views are reselected or notified. Deletion removes the held
   result without fetching another event to refill a limit. The prior permission to reseed a
-  limited result after deletion is superseded by the user's 2026-10-19 ruling.
-- A3. Exact-ID selection exempts the named body from supersession only. It does not exempt it
+  limited result after deletion is replaced by the user's 2026-10-19 ruling.
+- A3. Exact-ID selection exempts the named body from replacement only. It does not exempt it
   from deletion or expiry, guarantee an archive, or change the cache adapter's retention policy.
 - A4. Live records remain snapshots with change wakes; several updates can coalesce. Every kind,
   including ephemeral events, uses this surface. No arrival queue or separate occurrence API is
@@ -82,7 +82,7 @@ direct-update mechanism from the user's deletion-only no-refill ruling.
   batching; no new chunking mechanism is selected by that owner ruling.
 - A5. An observation asks fava-events for seeds, with its filters passed to the cache and unfinished
   fava-publications. It applies final selection to combined records and candidate-specific resolved
-  metadata; the broad-facts envelope is superseded by A9.
+  metadata; the broad-facts envelope is replaced by A9.
   Registration and seeding add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
   fava-subscriptions-owned network demand handle when enabled; passive observations create no route
@@ -126,11 +126,11 @@ filters, asks fava-events for matching seeds, performs final selection, and keep
 The required cache and unfinished fava-publications each match their own records. fava-events combines
 event knowledge; it does not maintain another large filter matcher.
 
-fava-events sends ordinary record changes and resolved supersession, deletion and expiry effects.
+fava-events sends ordinary record changes and resolved replacement, deletion and expiry effects.
 fava-observations finds views matching the incoming body and views already holding affected IDs,
 then updates that set once. A view which follows current versions removes an older body even
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
-when superseded. Same-ID signing and relay facts update the held record rather than adding a
+when replaced. Same-ID signing and relay facts update the held record rather than adding a
 second event. Limits apply after candidates are combined.
 
 Live changes apply directly to held records without a full seed read per arrival. fava-observations

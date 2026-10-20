@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::{
     EventChange, EventChangeCallback, EventRecord, deletes, expired, matches_filter, merge_record,
-    supersedes,
+    replaces,
 };
 use fava_event_store::CacheRead;
 use fava_live::{Changes, Live, Value};
@@ -164,11 +164,11 @@ impl Observations {
     /// });
     /// receive(EventChange {
     ///     record: Some(second.clone()),
-    ///     superseded: [first.id()].into(),
+    ///     replaced: [first.id()].into(),
     ///     ..Default::default()
     /// });
     /// // `latest` tracks the current kind:0; `exact` keeps the id it asked for even though a
-    /// // newer version superseded it.
+    /// // newer version replaced it.
     /// assert_eq!(latest.records().snapshot()[0].id(), second.id());
     /// assert_eq!(exact.records().snapshot()[0].id(), first.id());
     /// ```
@@ -312,7 +312,7 @@ impl Observations {
             let mut registry = self.inner.lock().expect("observations lock poisoned");
             registry.views.retain(|_, view| view.strong_count() > 0);
             let mut affected = BTreeSet::new();
-            for id in change.superseded.iter().chain(&change.removed) {
+            for id in change.replaced.iter().chain(&change.removed) {
                 if let Some(holders) = registry.holders.get(id) {
                     affected.extend(holders);
                 }
@@ -330,7 +330,7 @@ impl Observations {
                             .iter()
                             .any(|filter| matches_filter(record.event(), filter))
                             || view.records.live().snapshot().iter().any(|held| {
-                                supersedes(record.event(), held.event())
+                                replaces(record.event(), held.event())
                                     || deletes(record.event(), held.event())
                             }))
                     {
@@ -486,7 +486,7 @@ impl View {
                         .latest_versions
                         .entry(coordinate)
                         .and_modify(|latest| {
-                            if supersedes(record.event(), latest) {
+                            if replaces(record.event(), latest) {
                                 *latest = Arc::clone(record.event());
                             }
                         })
@@ -501,7 +501,7 @@ impl View {
             seeded,
             filters,
             self.admitted_relays.as_ref(),
-            change.map(|change| &change.superseded),
+            change.map(|change| &change.replaced),
         );
         {
             let mut registry = self.registry.lock().expect("observations lock poisoned");
@@ -579,7 +579,7 @@ fn select(
     mut seed: CacheRead,
     filters: &[Filter],
     admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    superseded: Option<&BTreeSet<EventId>>,
+    replaced: Option<&BTreeSet<EventId>>,
 ) -> Vec<EventRecord> {
     let mut records = BTreeMap::<EventId, EventRecord>::new();
     for record in seed.records {
@@ -608,7 +608,7 @@ fn select(
                 .latest_versions
                 .entry(coordinate)
                 .and_modify(|latest| {
-                    if supersedes(record.event(), latest) {
+                    if replaces(record.event(), latest) {
                         *latest = Arc::clone(record.event());
                     }
                 })
@@ -643,12 +643,12 @@ fn select(
                 .filter(|record| {
                     matches_filter(record.event(), filter)
                         && (explicit_id(filter, &record.id())
-                            || (!superseded.is_some_and(|ids| ids.contains(&record.id()))
+                            || (!replaced.is_some_and(|ids| ids.contains(&record.id()))
                                 && !record.event().coordinate().is_some_and(|coordinate| {
                                     seed.facts
                                         .latest_versions
                                         .get(&coordinate)
-                                        .is_some_and(|newer| supersedes(newer, record.event()))
+                                        .is_some_and(|newer| replaces(newer, record.event()))
                                 })))
                 })
                 .take(filter.limit.unwrap_or(usize::MAX))

@@ -828,7 +828,7 @@ say that on the channel". The user asks whether the small-pull-request rule is b
 2026-08-17 07:02, Claude Code session `8a631b12-58c1-4579-a9c0-6852699940a3`. Then:
 
 > actually do clean git branch for anything that is not unfinished -- i.e. we are CLEANING UP,
-> local and origin -- if there's shit that's has accumulated that is already merged, superseeded,
+> local and origin -- if there's shit that's has accumulated that is already merged, [replaced],
 > etc, etc, I want to actually cleanup everything without losing work that needs to be completed
 > and revisited, etc
 
@@ -1814,7 +1814,7 @@ interpretation. Actual Rust identifiers and verbatim user quotations retain thei
   request rather than an ordinary crate README, and the user rejected that. A crate README's
   headings and structure are the agent's own, not a restatement of the request's wording or order,
   and its public API is a structured reference (types and signatures), not prose. Its guidance that
-  what the crate does not do is a short bullet list is superseded by A11: a crate README does not
+  what the crate does not do is a short bullet list is replaced by A11: a crate README does not
   list another crate's responsibilities at all, as a bullet or otherwise.
 - A11. After the four-crate rollout (`fava-events`, `fava-observations`, `fava-publications`,
   `fava-subscriptions`) landed, the user rejected it on reading only the first paragraph of one

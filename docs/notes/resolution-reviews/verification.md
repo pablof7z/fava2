@@ -112,7 +112,7 @@ On 2026-09-24 he asked for docs stored exactly like DigDig (docs/specs plus ledg
 
 Verdict: RULE-DECIDED. What a record contains is settled by his words: its conditions. Where it lives is an implementation choice ("Decide implementation…", AGENTS.md).
 
-Work: delete and doc. Delete the root `after-numbers.md` now, since the archived copy supersedes it (keep nothing "just in case"). Keep records beside the change that ran them while OpenSpec exists. If misc's OpenSpec question removes OpenSpec, move the latest numbers into one `docs/benchmarks.md` and let git history hold the old runs. Update A11 to match. Size S, risk none. A plain change is enough.
+Work: delete and doc. Delete the root `after-numbers.md` now, since the archived copy replaces it (keep nothing "just in case"). Keep records beside the change that ran them while OpenSpec exists. If misc's OpenSpec question removes OpenSpec, move the latest numbers into one `docs/benchmarks.md` and let git history hold the old runs. Update A11 to match. Size S, risk none. A plain change is enough.
 
 ### verification A15: how README samples are checked
 
@@ -193,7 +193,7 @@ His words:
 
 2026-08-15 17:07, Claude Code session `8a631b12-58c1-4579-a9c0-6852699940a3`.
 
-Verdict: SETTLED. The later 08-15 words supersede 07-28: no gate. The rule against compatibility code stands (AGENTS.md, and 09-06 13:16), enforced by deleting such code.
+Verdict: SETTLED. The later 08-15 words replace 07-28: no gate. The rule against compatibility code stands (AGENTS.md, and 09-06 13:16), enforced by deleting such code.
 
 Work: delete the leftovers listed under Simplify. No gate. Update A22. Size S.
 

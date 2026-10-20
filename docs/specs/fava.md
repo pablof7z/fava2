@@ -358,19 +358,19 @@ choice in [fava-events](events.md) A40, not a new fava-owned queue or public lif
   callbacks without a forwarding queue. Scoped reads delegate to fava-observations, publishing to
   fava-publications and signing to fava-accounts. Reverse callbacks do not create owning cycles. This
   replaces A10/A16's drain, optional cache and read delegation to fava-events. A1/A2 remain historical
-  descriptions of superseded constructor proposals; the current constructor keeps direct inputs.
+  descriptions of replaced constructor proposals; the current constructor keeps direct inputs.
   The target updates the injected input to fava-events' quick handoff (fava-events A40); fava still owns
   no forwarding queue and no Nostr interpretation. Candidate-specific seed data replaces the
   broad-facts envelope in the existing owner composition.
 
-- A1. **Superseded assembly assumption (2026-10-14).** This previously prescribed one
+- A1. **Replaced assembly assumption (2026-10-14).** This previously prescribed one
   `Stores { event_cache, publication_store }` value. The user's 2026-09-07 `.stores(...)` sketch
   remains in Requested with its explicit "just wild ideas" qualification; `Stores { .. }` was an
   agent spelling, not a settled public type. Current assembly is
   `Fava::new(publication_store, event_cache, transport)`, where `event_cache` is
   `Option<Arc<dyn EventCache>>` (A16). fava builds fava-accounts, fava-events, fava-routing, fava-publications,
   relay runtimes and fava-subscriptions from those direct inputs.
-- A2. **Superseded assembly assumption (2026-10-14).** This previously prescribed
+- A2. **Replaced assembly assumption (2026-10-14).** This previously prescribed
   `Fava::builder(stores)` and follow-up configuration methods. The direct constructor in A1 and
   A16 replaces that builder; there is no `Stores` wrapper or compatibility constructor. The
   user's policy-chain sketch remains historical Requested context, not a current builder API.

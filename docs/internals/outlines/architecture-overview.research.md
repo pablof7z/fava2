@@ -8,7 +8,7 @@ the citation trail and status-labeling work already done isn't lost.
 
 The user's own words govern, and where they changed, the latest dated statement governs. A spec
 `## Design` heading is not evidence that the paragraph under it is current or approved: several
-areas carry later Assumptions that supersede earlier text without the heading structure saying so,
+areas carry later Assumptions that replace earlier text without the heading structure saying so,
 and several `Open:` labels were simply never edited after the user ruled. Source code proves what
 the current implementation does; it is never, by itself, authority that the current shape is
 final. Each evidence line below is labeled:
@@ -54,7 +54,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
 ## 2. Scope and the scoped handle
 
 - [target] `scope.md:721-731` (2026-09-10 08:57): one scope applied to a subscribe "applies to the
-  two fava.queries inside the subscribe." Marked Firm; supersedes the 2026-09-07 agreement that
+  two fava.queries inside the subscribe." Marked Firm; replaces the 2026-09-07 agreement that
   nested queries keep their own scopes.
 - [target] `product.md:956` (2026-09-19): "there is no special path for watch/query/count....
   everything is the same! exceptions are ALWAYS a tell that you are overcomplicating things."
@@ -88,13 +88,13 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   *support* selected names with bodies/relay facts/deletions/newest coordinate versions. Also
   `events.md:709-734` (A33-A35, 2026-10-14): one cache snapshot per caller, a failed cache read
   being an empty snapshot, the admission rule, expiry keeping deletion/newest facts.
-- [do not cite as current] `events.md:869` onward ("Superseded one-store implementation") and its
+- [do not cite as current] `events.md:869` onward ("Replaced one-store implementation") and its
   per-kind "Accepting events"/"Watches" subsections — `A28` (`events.md:674-679`) names exactly
   what it replaces: "the removed one-store `accept` and `Watch` design." Not heading-marked, so a
   reader must be told explicitly if ever quoted.
 - [current] `crates/fava-event-model/src/lib.rs:25` (`sig: Option<Signature>`), `:281-291` (test
   fixing the unsigned→signed behavior), `:18-26`, `:77-99` (`EventRecord`), `:100-105` (`Source`),
-  `:123-156` (`deletes`/`supersedes`/`expired`).
+  `:123-156` (`deletes`/`replaces`/`expired`).
 - [current] `crates/fava-events/src/lib.rs:156-189` (`update`), `:191-258` (`select`), `:263-279`
   (`count`), `fn admitted`.
 - [current] `crates/fava-event-store/src/lib.rs:25-33` (`EventCache` boundary), `:41-47` +
@@ -134,7 +134,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   publication to the event owner "even before its fucking signature arrives."
   `EXPLICIT_REQUIREMENTS.md:793, 866-869` carry the same ruling. The agent-attribution note at
   `publications.md:929-931` ("Events stores only the verified signed copy; the unsigned event
-  reaches reads through Subscriptions") is **stale** — not current-master fact — superseded by the
+  reaches reads through Subscriptions") is **stale** — not current-master fact — replaced by the
   one-sink/`Events::accept` mechanism actually in master; `Subscriptions` no longer depends on
   `Publications` at all.
 - [target] `publications.md:945` / `product.md:956` (2026-09-19): no "should this be shown"

@@ -136,7 +136,7 @@ claim that a change "prevented user data loss".
 
 > REQ-evt-006: Leave up to the apps; but when we ingest a kind:5 (or when we publish one from the app itself), the ingestion of the kind:5 that deletes events (assuming they are deleted by the same owner, i.e. pubkey1 can’t delete pubkey2’s event), the kind:5 event is ingested and the deleted event is marked as deleted (such that the same event is not refetched and resucitated later)
 >
-> req-evt-008: when a replaceable event is superseded the superseded one must be immediately dropped. Auto-cancel.
+> req-evt-008: when a replaceable event is [replaced] the [replaced] one must be immediately dropped. Auto-cancel.
 > …
 
 2026-08-19 19:10, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`, ruling on an agent's
@@ -216,7 +216,7 @@ illustrative: the cache is something an app plugs in.
 > I dont think we need that
 
 2026-09-04 05:26, Pi session `01a066cf-9f98-747f-ae32-3cbf0abe7980`. An agent proposed reading
-either the current version of a replaceable event or every version fava still stores, superseded
+either the current version of a replaceable event or every version fava still stores, replaced
 ones included; the user declined the stored older versions.
 
 > for the mvp, let's not start the event cache with something like redb; let's start it with a database adapter that's more flexible, like either a nosql or sqlite
@@ -382,7 +382,7 @@ scopes, so 'don't store' can't be per scope". The user answered: delivery first,
 cache, fire and forget (changed on 2026-09-14 11:05 below); the store crate holds types only; the
 latest SQLite; benchmark data signed by fava or sampled from Damus and Primal (*adjacent*,
 verification); yes to 9; no to 10, and ephemeral events are never written to the cache. The
-2026-10-12 correction below supersedes reading item 10 as a scope-controlled write exclusion.
+2026-10-12 correction below replaces reading item 10 as a scope-controlled write exclusion.
 
 > 1. Y
 > 2 yes, if a relay issues some authentication requirement because of a req the auth policy is enacted (with the account on the scope as the one the auth policy receives)
@@ -454,7 +454,7 @@ owning the Nostr rules: the store applies them when it saves.
 
 2026-09-14 13:53, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`, answering an agent's
 plan in which `save` reported per event whether it was saved, already held, not held,
-superseded, deleted, expired or ephemeral, plus the removed ids and a commit number.
+replaced, deleted, expired or ephemeral, plus the removed ids and a commit number.
 
 > sure, whatever
 
@@ -596,7 +596,7 @@ validation decision.
 >
 > in that example both an observer and the cache should have version 3 (once the event is published to a relay).
 
-2026-10-12, current conversation. This supersedes the old cache-off write exclusion: the scope
+2026-10-12, current conversation. This replaces the old cache-off write exclusion: the scope
 controls cache reads only; a successful relay publication caches its full event.
 
 > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
@@ -654,7 +654,7 @@ stats/status, but no query, source or observer error path follows from them.
 > no, it only has an LRU, stop expanding the fucking scope! KISSS!
 
 2026-10-09, current Codex conversation; exact UTC time and session attribution unavailable.
-This correction limits the proposed in-memory adapter to its LRU and supersedes the temporary
+This correction limits the proposed in-memory adapter to its LRU and replaces the temporary
 2026-09-14 SQLite-only direction for that adapter. It does not change SQLite's own retention.
 
 > … my question is: $wtf does add_source even exist? the event cache and publications as sources of events are known... so why have it as this runtime thing that's added at any random time? this seems unnecessary flexibility
@@ -787,7 +787,7 @@ unavailable. Authorizes target documentation, not Rust implementation.
   coordinate cutoffs. These are proposed internals, not user-chosen public fields. Pending
   ID/coordinate indexing is explicitly agreed by the user. Physical completion must not erase
   newer pending state. Concrete method signatures and flush receipts are not selected.
-  This supersedes A28–A34/A38's broad-facts mechanics for the target, retaining their storage
+  This replaces A28–A34/A38's broad-facts mechanics for the target, retaining their storage
   ownership and failure behavior.
 - A40. **Target adapters, agent design choice (2026-10-20), not implemented.** fava-event-store-sqlite stores
   parsed typed fields and binary IDs/keys, with separate event–relay associations and observed
@@ -798,7 +798,7 @@ unavailable. Authorizes target documentation, not Rust implementation.
   optional later work. fava-event-store-memory keeps one bounded LRU with associated indexes and no unbounded
   history. fava-event-store-sqlite owns transactions and physical write grouping.
 
-- A38. **Historical exploration (2026-10-19), target superseded by A39–A40.** The user proposes
+- A38. **Historical exploration (2026-10-19), target replaced by A39–A40.** The user proposes
   replacing the broad `EventFacts` exchange with targeted replacement/deletion support and
   unconditional writes of bodies and event–relay associations. fava-events interprets the event;
   the cache stores the result and owns any adapter-local acceleration. The exact methods, processing mechanism,
@@ -814,7 +814,7 @@ unavailable. Authorizes target documentation, not Rust implementation.
   support supplies the facts needed for cold-cache incoming relationship decisions. An ephemeral
   record is excluded before it reaches the cache (A35) and never participates in a query or count.
   Final combined ordering, limits and reader membership belong to fava-observations.
-  This supersedes A24's cache flag, A30-A31's physical-only visibility and A34's proposal status.
+  This replaces A24's cache flag, A30-A31's physical-only visibility and A34's proposal status.
 - A37. **Single memory LRU implementation (2026-10-17).** The memory adapter uses one
   configurable-capacity LRU for retained records and their associated support. Eviction follows
   that adapter's retention policy; it adds no archival guarantee, second unbounded history map
@@ -857,13 +857,13 @@ unavailable. Authorizes target documentation, not Rust implementation.
   for an id that was replaced, deleted, expired or never saved.
 - A7. A replaceable or addressable coordinate holds one winner: newest `created_at`, and on a
   tie the lowest id (nostr's `Event` order). The loser's row is deleted; an older version that
-  arrives later is dropped. No superseded version is kept.
+  arrives later is dropped. No replaced version is kept.
 - A8. A NIP-09 deletion by id applies only when the deletion and its target have the same
   author. The store records the deletion permanently, so a target arriving later, from any
   relay, is dropped. Deletion records are never pruned.
 - A9. A NIP-09 deletion of an address hides that coordinate's versions whose `created_at` is at
   or before the deletion's; a later version is stored.
-- A10. **Removed (2026-10-19).** Described the superseded `Clock`-driven `save` design below
+- A10. **Removed (2026-10-19).** Described the replaced `Clock`-driven `save` design below
   (`SqliteEventStore<C: Clock>`). The current `StoreBackend` makes no expiry decision of its own;
   NIP-40 expiry is `fava-events`' own responsibility, read from wall time directly with no shared
   `Clock` abstraction ([fava-events](events.md) A23, A29, A30).
@@ -911,7 +911,7 @@ unavailable. Authorizes target documentation, not Rust implementation.
   publication used cache off; the cache and its observers therefore receive the same current
   version. The store has no scope flag. Any input check remains the receiver's concern, not the
   store's or fava-events'.
-- A25. **Removed (2026-10-19).** Described the superseded `Clock`-parameterized
+- A25. **Removed (2026-10-19).** Described the replaced `Clock`-parameterized
   `SqliteEventStore::create` below. The current `SqliteStoreBackend::open` takes a path only;
   `Clock`, `SystemClock` and `ManualClock` are deleted from `fava-event-model`.
 - A26. A store's correctness is fixed by one shared suite: `fava-event-store/tests/conformance.rs`
@@ -1011,7 +1011,7 @@ retained coordinate/deletion metadata. No table names, column layout or tag enco
 ### Pre-redesign implementation names (historical)
 
 The following names describe current Rust, not target compatibility requirements. The broad
-fact-envelope operations are superseded by A39; no replacement API signatures are invented here.
+fact-envelope operations are replaced by A39; no replacement API signatures are invented here.
 Following an independent naming-authority review of the public fava-event-model/fava-event-store surface
 (2026-10-18), `Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
 `EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
@@ -1025,7 +1025,7 @@ map.
 The target is not implemented: broad-facts reads/writes, pending-queue scans and SQLite JSON
 serialization remain in Rust. Documentation changes neither storage nor runtime behavior.
 
-## Superseded cache-store design (historical)
+## Replaced cache-store design (historical)
 
 The following earlier design assigned selection, expiry, and caller failure policy to the store.
 It is historical and does not constrain the current `StoreBackend` slice above.

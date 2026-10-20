@@ -43,7 +43,7 @@ covers that shape.
 
 ## 3. What's useful: reduction on read, admission on write
 
-Teaches: the read-side check — deleted, expired, or superseded, one combined pass with no
+Teaches: the read-side check — deleted, expired, or replaced, one combined pass with no
 promised order — runs once per call; scope admission and each filter's own `limit` apply
 after, in that order; `count` runs the identical pipeline with every limit stripped. A
 separate, earlier check inside `update` rejects an incoming record's own content when a
@@ -54,7 +54,7 @@ a deletion or a coordinate winner, in which case direct state keeps only its cau
 but the cache is still queued the full expired record together with the retirements it
 causes, not just that fact, so the old body can't resurface later.
 
-- Table: the three ways a candidate is dropped (deleted/expired/superseded) against the one
+- Table: the three ways a candidate is dropped (deleted/expired/replaced) against the one
   way it survives that but is still excluded (not admitted).
 - Example: two filters sharing one `query` call, each with its own `limit`, showing reduction
   and admission run once while each filter's limit is still applied independently.

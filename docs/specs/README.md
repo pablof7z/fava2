@@ -12,7 +12,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [Authentication](authentication.md): NIP-42 AUTH, the app's policy, and connection identity per account.
 - [fava-relay and fava-relay-pools](relays.md): connections, REQ sharing and coverage, sends, and relay documents.
 - [fava-event-store](event-store.md): read-visible cache state, physical storage, fava-event-store-sqlite and fava-event-store-memory.
-- [fava-events](events.md): shared event knowledge, merging, supersession, deletion and expiry.
+- [fava-events](events.md): shared event knowledge, merging, replacement, deletion and expiry.
 - [fava-observations](observations.md): filtered views, affected-reader matching and final selection.
 - [fava-subscriptions](subscriptions.md): routing and per-relay demand and progress.
 - [fava-publications](publications.md): admission, signing, destinations, stop, and restart.

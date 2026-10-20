@@ -177,7 +177,7 @@ Recommendation: later. The routing explorer app already proves routing from the 
 
 ### fava-routing R8 No loopback or LAN relay filtering now
 
-Today: `git grep -n -i -E 'loopback|is_local|localhost|is_private' master -- 'crates/fava-rout*' crates/fava-relay-pools/src crates/fava-relay/src` returned exit 1. `RelayUrl` hits in the same paths (for example `crates/fava-relay-pools/src/lib.rs`, 14 lines). fava-routing admits local URLs (A25). The pad lists `no-local-relays-from-events` under "Superseded, not built".
+Today: `git grep -n -i -E 'loopback|is_local|localhost|is_private' master -- 'crates/fava-rout*' crates/fava-relay-pools/src crates/fava-relay/src` returned exit 1. `RelayUrl` hits in the same paths (for example `crates/fava-relay-pools/src/lib.rs`, 14 lines). fava-routing admits local URLs (A25). The pad lists `no-local-relays-from-events` under "Replaced, not built".
 
 His words:
 

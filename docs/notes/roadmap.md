@@ -12,7 +12,7 @@ and deletion-only no-refill, and fava-event-store-sqlite owns transactions/typed
 and exact deletion-index representation are numbered agent target choices, not quoted user
 requirements. See [fava-events](../specs/events.md) A40–A41, [fava-event-store](../specs/event-store.md)
 A39–A40 and [fava-observations](../specs/observations.md) A9. Rust implementation is not authorized
-by this docs request. The older proposal/order below does not reinstate superseded inline input,
+by this docs request. The older proposal/order below does not reinstate replaced inline input,
 broad facts, global ingestion locking or deletion-triggered refill.
 
 Two facts frame all of it. The user's request behind this note (this session's brief, not a

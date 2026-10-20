@@ -236,7 +236,7 @@ no inspection API, and no error type of its own — a resolution failure for a p
 ever found) is `State::NoList`, a fact the route's eventual `finished()` and destinations reflect,
 not a `Result` this crate returns. It decodes NIP-65 relay-list events it is given through the ordinary
 subscription mechanism; it does not verify, fetch outside that mechanism, or replace a relay list
-by any means other than a newer kind-10002 event superseding the old one at the event-store level
+by any means other than a newer kind-10002 event replacing the old one at the event-store level
 (ordinary kind replacement, not `Outbox`'s own rule).
 
 ## API

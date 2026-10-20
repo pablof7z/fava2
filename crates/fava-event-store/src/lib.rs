@@ -2,7 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    EventFacts, EventLookup, EventRecord, matches_filter, merge_record, supersedes,
+    EventFacts, EventLookup, EventRecord, matches_filter, merge_record, replaces,
 };
 use nostr::prelude::{EventId, Filter};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -56,7 +56,7 @@ pub struct CacheRead {
     pub facts: EventFacts,
 }
 
-/// Supersession updates facts, not removals; backend retention owns body availability.
+/// Replacement updates facts, not removals; backend retention owns body availability.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheWrite {
     /// Full records to make readable.
@@ -241,7 +241,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
 /// `incoming`'s own body for the same id (not combined the way `merge_record` preserves a
 /// signature); each relay's timestamp only ever moves forward, never back; deletions are
 /// deduplicated by event id rather than appended again; and a coordinate's current winner
-/// only advances to `incoming`'s body when `supersedes` says it should, never regressing to
+/// only advances to `incoming`'s body when `replaces` says it should, never regressing to
 /// an older one.
 pub fn merge_facts(held: &mut EventFacts, incoming: &EventFacts) {
     for (id, event) in &incoming.events {
@@ -269,7 +269,7 @@ pub fn merge_facts(held: &mut EventFacts, incoming: &EventFacts) {
         held.latest_versions
             .entry(coordinate.clone())
             .and_modify(|latest| {
-                if supersedes(event, latest) {
+                if replaces(event, latest) {
                     *latest = Arc::clone(event);
                 }
             })

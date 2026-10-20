@@ -342,7 +342,7 @@ means no matching authors, never an unrestricted query; the user accepted.
 2026-09-07 07:46, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, from the outline of an API
 exploration document the user asked for. Any filter input can change a live feed.
 
-> … 7. I really dislike the Loading/Ready/Incomplete states; we should just report outcomes, not interpret them / label them. I.e. say for example "this query maps out to these relays and this is a stream of their current results like "{ relays: { 'relay1': { eosed: true, events: { new: 5, known: 7, superseeded: 9 (i.e. perhaps we know relay1 has an older version of replaceable event with coordinate x so maybe we can show that, but this is extremely non-important if it's hard to get or computationally expensive, etc) } }, none of this level of details is anywhere remotely necessary to be decomposed in this way for 99% of cases, most of the time just saying "this query resulted has EOSEd in these relays, and we're still trying to connect to relay x, y and z and relay a, b and c rejected the REQ with ...." is more than enough.
+> … 7. I really dislike the Loading/Ready/Incomplete states; we should just report outcomes, not interpret them / label them. I.e. say for example "this query maps out to these relays and this is a stream of their current results like "{ relays: { 'relay1': { eosed: true, events: { new: 5, known: 7, [replaced]: 9 (i.e. perhaps we know relay1 has an older version of replaceable event with coordinate x so maybe we can show that, but this is extremely non-important if it's hard to get or computationally expensive, etc) } }, none of this level of details is anywhere remotely necessary to be decomposed in this way for 99% of cases, most of the time just saying "this query resulted has EOSEd in these relays, and we're still trying to connect to relay x, y and z and relay a, b and c rejected the REQ with ...." is more than enough.
 >
 > 8. Are settings/reports of queries provided at the fava.subscribe() level or at the Query() level?
 >
@@ -867,7 +867,7 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
 - A33. **Relay-demand owner split (2026-10-17).** fava-subscriptions owns routing, retained per-relay
   REQs and their progress, and accepts the request from fava-observations. It has no observation,
   event result map, final matcher or fava-events dependency. fava-observations owns the app-facing live
-  view and its selected records. This supersedes A28's combined owner and earlier assumptions
+  view and its selected records. This replaces A28's combined owner and earlier assumptions
   assigning query/count selection, record queues, aggregate results or atomic record/demand
   snapshots to fava-subscriptions. Existing progress remains a relay fact; it is not an event-delivery
   barrier. Request and result type spellings are agent interface choices.
@@ -875,7 +875,7 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
 - A32. **Ordinary ephemeral observations (2026-10-17).** fava-subscriptions presents every kind through
   `records()` and the record level in `current()`. An extracted record view retains the existing
   subscription owner, including its fava-events observation and relay demand. No separate ephemeral
-  lifetime or queue remains. This supersedes A18's never-current ephemeral behavior.
+  lifetime or queue remains. This replaces A18's never-current ephemeral behavior.
 
 - A28. **Restored thin-subscription decision (2026-10-14).** One subscription owns one fava-events
   observation, its current request inputs, its retained route, and its retained relay request

@@ -687,8 +687,10 @@ explanations of the other three proposals:
   32 vs 64 bytes) (2026-07-12, 2026-07-13, 2026-08-17, about NMP). On 2026-09-15 the user asked
   whether fava2's SQLite store keeps events as JSON and ids and pubkeys as strings or bytes. Not
   settled for fava2.
-- Superseded replaceable versions are dropped immediately (2026-08-19, a ruling an agent asked for);
-  an agent proposed reading or keeping every stored version of a replaceable event, superseded ones
+- Canonical event terminology is "replaced" (2026-10-20, current conversation): "The canonical term
+  is \"replaced\"". Applies throughout code and documentation.
+- Replaced replaceable versions are dropped immediately (2026-08-19, a ruling an agent asked for);
+  an agent proposed reading or keeping every stored version of a replaceable event, replaced ones
   included; the user declined ("I dont think we need that", 2026-09-04).
 - An agent listed an open ruling on kind:5 deletion for NMP, without restating the question; the
   user answered "Leave up to the apps", then said what the library itself still does when it
@@ -769,13 +771,13 @@ explanations of the other three proposals:
 ## fava-events
 
 - On 2026-10-16 08:50 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
-  user required exact-ID observations to keep a superseded event: "the one thing we want to make
+  user required exact-ID observations to keep a replaced event: "the one thing we want to make
   sure is that if the observer used a specific filter like ids:[1] because it WANTS the event id 1
   then, even though event id 1 is older it would not be replaced in the observer." Their example
   removes an older tagged version from a tag view when the replacement no longer matches, while
   a kind view follows each replacement. Matching the previous body or tracking actual holders
   were alternatives the user proposed, not a chosen algorithm. This narrows the earlier rule
-  that superseded versions are dropped everywhere; it adds no permanent history requirement.
+  that replaced versions are dropped everywhere; it adds no permanent history requirement.
 - On 2026-10-17 10:45 UTC, the same session, the user chose synchronous event input:
   "Let's just keep it to sync version for now, if we want to explore mspc will do it later."
   On 2026-10-17 11:26 they proposed fava-events owning deduplication, replacement, deletion and expiry,
@@ -824,7 +826,7 @@ explanations of the other three proposals:
   not equal skip it" (2026-08-17); a mismatch shows the relay is bad (2026-08-12, 2026-08-17, about
   NMP). On 2026-09-14 the user restated it: "only verify the event and signature if it's going to be
   ingested because it's a new" event; only a new event is verified, not even its id otherwise. The
-  2026-10-10 edge-only ruling supersedes any interpretation of this history that makes fava-events own
+  2026-10-10 edge-only ruling replaces any interpretation of this history that makes fava-events own
   validation.
 - Changed on 2026-10-10, current conversation. The user rejected `fava-events` making a trust or
   validation decision: "From the point of view of fava-events, all events are \"trusted\";
@@ -841,7 +843,7 @@ explanations of the other three proposals:
   relay banned (2026-08-12, left for later).
 - Deleting a post removes it from the feed at once: the deletion is recorded and every open live
   query that would match the deleted event is told to remove it (2026-08-18). What the store records
-  for deletions and superseded versions is in fava-event-store.
+  for deletions and replaced versions is in fava-event-store.
 - fava-events matched by one subscription's relay request also reach every other observer whose filter
   matches, unless that observer asked for results exclusively from one relay; matching incoming
   events to interested parties must be efficient (2026-09-03).
@@ -879,7 +881,7 @@ explanations of the other three proposals:
   2026-10-09 21:05 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` (see fava-subscriptions for
   the same message's other half). Shared verification may consult the cache to see whether an
   event was already validated even when `cache: false`; this grants `cache: false` neither
-  historical selection nor reduction support. The 2026-10-12 correction supersedes the earlier
+  historical selection nor reduction support. The 2026-10-12 correction replaces the earlier
   conclusion that the flag also excludes writes (see fava-event-store).
 - The type `VerifiedEvent` must not bake in that it was verified, because the user wants the option,
   later, to stop verifying every incoming event's signature and instead sample signatures only on
@@ -1270,7 +1272,7 @@ explanations of the other three proposals:
   that doesn't surive restarts"; provide a signal so an app can show a button with events waiting to
   be published and let the user act on each (2026-09-07). On 2026-10-01 the user changed the durable
   cutoff to terminal in any way: "yes, the publication should just persist advances in state, but
-  once it becomes terminal in some way we don't keep persisting it". This supersedes published as
+  once it becomes terminal in some way we don't keep persisting it". This replaces published as
   the cutoff; it includes stopped and failed publications. In-memory results remain distinct from
   the unfinished durable queue. How an app removes an unfinished item is open.
 - The publish queue's store also serves matching events to subscriptions; the unsigned event is not
@@ -1598,7 +1600,7 @@ writes:
 
 - On 2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
   user removed the store-read bypass while requiring a way to ask the relay for current data
-  regardless of cached matches. This supersedes earlier `cache: false` read semantics; disabling
+  regardless of cached matches. This replaces earlier `cache: false` read semantics; disabling
   relay demand remains a separate choice.
 
 - A set of relays is a plain collection, not a type of its own: "a simple array should be used"
@@ -1641,7 +1643,7 @@ writes:
   >
   > in that example both an observer and the cache should have version 3 (once the event is published to a relay).
 
-  2026-10-12, current conversation. This supersedes the preceding write-exclusion interpretation:
+  2026-10-12, current conversation. This replaces the preceding write-exclusion interpretation:
   `cache` controls reading the cache, not whether a successful relay publication is cached.
 
 > 3. I really dont care about what happens when saving publication progress... whatever is simpler/requires less code... it's such a stupid mundane detail I dont care one way or the other
@@ -2321,7 +2323,7 @@ as directions on how agents work with the user.
   fix in a follow-up, "land IT EVEN if there's something to fIx!" (2026-08-13); land first, fix
   afterwards (2026-07-29).
 - Clean up worktrees that are no longer needed (2026-07-27); the end state of cleanup is no
-  worktrees, with work worth resuming kept as draft pull requests (2026-08-17); merged or superseded
+  worktrees, with work worth resuming kept as draft pull requests (2026-08-17); merged or replaced
   branches, local and remote, are cleaned too, without losing work still to finish (2026-08-17);
   that day's documentation cleanups were new commits, not a history rewrite (2026-08-17).
 - Merging, in order: the user asked for two pull requests to be left unmerged but ready (2026-08-13

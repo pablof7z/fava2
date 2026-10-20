@@ -107,7 +107,7 @@ admits every combined record regardless of its relay facts; `Some(set)` keeps on
 least one relay key (confirmed or merely intended — an intended relay with no observed timestamp
 still counts) in that set.
 
-## Selection: supersession, deletion, expiry, limits
+## Selection: replacement, deletion, expiry, limits
 
 Initial reads and later live changes preserve the same selection semantics. fava-events supplies
 resolved replacement/deletion/expiry changes and candidate-specific metadata; fava-observations
@@ -116,19 +116,19 @@ applies them to its held records without keeping a second collection of deletion
 - Records with the same id merge into one (`fava_event_model::merge_record`).
 - A record whose NIP-40 `expiration` has passed, or that a known NIP-09 deletion targets, is
   dropped for every filter.
-- A record superseded at its coordinate is dropped from an *ordinary* filter match, but kept for a
+- A record replaced at its coordinate is dropped from an *ordinary* filter match, but kept for a
   filter whose `ids` names that exact event id: an exact-id filter keeps its match through
-  supersession, not through deletion or expiry (see the worked example in
-  `docs/specs/observations.md`). "Superseded" here means either named in the triggering change's
-  own resolved supersession information or dominated by the winner resolved for a seed candidate.
+  replacement, not through deletion or expiry (see the worked example in
+  `docs/specs/observations.md`). "Replaced" here means either named in the triggering change's
+  own resolved replacement information or dominated by the winner resolved for a seed candidate.
 - Surviving records are sorted newest-`created_at`-first, lowest-id-first on a tie (the same order
-  `supersedes` uses to pick a winner), then each filter independently takes up to its own `limit`
+  `replaces` uses to pick a winner), then each filter independently takes up to its own `limit`
   from that order, and the results are unioned.
 
 ## Live refresh and why a body can outlive the cache
 
 An observed view owns its held bodies independently of cache retention. Incoming changes merge
-the incoming record and apply resolved supersessions, deletions and expirations directly to
+the incoming record and apply resolved replacements, deletions and expirations directly to
 those held bodies. A later deletion must remove a matching held body even if the cache already
 evicted it: fava-events' interpreted change retains enough target/author/coordinate information to
 match that body against the resolved deletion effect. Observation membership is this crate's
@@ -141,9 +141,9 @@ refill or full cache reread hides inside an ordinary live update.
 
 An incoming `EventChange`, delivered through `change_callback()`, refreshes only the views it can
 actually affect: views already holding the incoming record's own id (regardless of whether their
-filters would currently match it), views already holding an id the change superseded or removed,
+filters would currently match it), views already holding an id the change replaced or removed,
 views whose live filters match the incoming record, and views holding a record the incoming event
-supersedes or deletes. A view's `Live` revision advances only when its records or filters actually
+replaces or deletes. A view's `Live` revision advances only when its records or filters actually
 changed.
 
 ## Closing an observation
@@ -180,7 +180,7 @@ let receive = views.change_callback();
 receive(EventChange { record: Some(first.clone()), ..Default::default() });
 receive(EventChange {
     record: Some(second.clone()),
-    superseded: [first.id()].into(),
+    replaced: [first.id()].into(),
     ..Default::default()
 });
 assert_eq!(latest.records().snapshot()[0].id(), second.id());
