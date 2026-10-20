@@ -818,6 +818,13 @@ The ledger records both complete corrections. These change README scope, not pro
 2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
 unavailable. The same owning-contract correction applies to the README opening.
 
+> $write-readme ok, update it
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Authorizes the agreed owning-contract rewrite using the updated `write-readme`
+guidance: positive subject behavior and actual callback consumption, without wider assembly
+guidance or invented interfaces. Product ownership and target decisions remain unchanged.
+
 ## Assumptions
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**

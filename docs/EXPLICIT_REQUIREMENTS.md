@@ -1055,6 +1055,16 @@ explanations of the other three proposals:
   2026-10-20, same session. The owning-contract correction includes the opening, not only
   constructor guidance and examples.
 
+- After agreeing on the owning-contract README corrections, the user authorized the update:
+
+  > $write-readme ok, update it
+
+  2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. Applies the supplied `write-readme` guidance: the subject's own
+  view, direct known dependencies, positive contract descriptions, omitted routine imports,
+  and representative consumption of the main output callback. It adds no product API or
+  runtime implementation authorization.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
