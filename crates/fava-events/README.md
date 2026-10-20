@@ -1,12 +1,15 @@
 # fava-events
 
-Interprets incoming Nostr events and reports what they change: which version replaces another,
-which events a deletion removes, and when events expire. All producers use the same input.
-Submitting a record hands it to background processing, allowing the producer to continue.
+`fava-events` receives event records from different sources and reconciles event state. It handles:
 
-`fava-events` owns these event decisions. The supplied cache stores bodies, event–relay
-associations and resolved metadata. The supplied output callback receives the resolved changes.
-Producers supply records that have already passed any required validation.
+- Best-version selection for replaceable and addressable events.
+- Same-ID event updates: repeated IDs refer to the same event.
+- Relay associations and observation times supplied with each arrival.
+- Deletion and expiration, reporting the resulting changes through the supplied callback.
+
+The supplied cache performs additive body, signature and relay-association merging. Producers
+supply records that have passed any required validation; handing them over lets the producer
+continue while `fava-events` processes them in the background.
 
 ## Create a fava-events owner
 

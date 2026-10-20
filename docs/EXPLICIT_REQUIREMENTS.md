@@ -1065,6 +1065,24 @@ explanations of the other three proposals:
   and representative consumption of the main output callback. It adds no product API or
   runtime implementation authorization.
 
+- The user proposed a concise introduction and responsibility bullets, conditional on accuracy:
+
+  > I think something more like:
+  >
+  > fava-events receives incoming events from different sources and reconciles the internal state of events that will flow through the system. It's reponsible for:
+  >
+  > * replaceable event best-version
+  > * deduping
+  > * hydrating relays where each event was seen and when
+  > * deletiong and expiration
+  >
+  >
+  > if this is accurate and correct; update the readme accordingly
+
+  2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message time unavailable. Requests that opening style after checking its ownership claims.
+  The conditional wording does not itself move additive storage merging from the supplied cache.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

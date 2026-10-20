@@ -825,6 +825,23 @@ unavailable. Authorizes the agreed owning-contract rewrite using the updated `wr
 guidance: positive subject behavior and actual callback consumption, without wider assembly
 guidance or invented interfaces. Product ownership and target decisions remain unchanged.
 
+> I think something more like:
+>
+> fava-events receives incoming events from different sources and reconciles the internal state of events that will flow through the system. It's reponsible for:
+>
+> * replaceable event best-version
+> * deduping
+> * hydrating relays where each event was seen and when
+> * deletiong and expiration
+>
+>
+> if this is accurate and correct; update the readme accordingly
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. The opening uses the requested concise responsibility list. Its duplicate/relay
+wording means same-ID contributions and associations supplied with arrivals; additive storage
+merging remains cache-owned (A41), rather than introducing an internal body store or history read.
+
 ## Assumptions
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**
