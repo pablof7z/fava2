@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::{
-    EventChange, EventChangeCallback, EventRecord, deletes, expired, matches_filter, merge_record,
-    replaces,
+    EventChange, EventChangeCallback, EventRecord, deletes, matches_filter, replaces,
+    select_records,
 };
 use fava_event_store::CacheRead;
 use fava_live::{Changes, Live, Value};
-use nostr::prelude::{EventId, Filter, RelayUrl, Timestamp};
+use nostr::prelude::{EventId, Filter, RelayUrl};
 
 /// What `observe` watches for its filters: either a fixed set that never changes, or the current
 /// snapshot of a `Live<Vec<Filter>>` that `observe` re-reads and refilters against every time it
@@ -571,101 +571,20 @@ fn without_limits(filters: &[Filter]) -> Vec<Filter> {
         .collect()
 }
 
-fn explicit_id(filter: &Filter, id: &EventId) -> bool {
-    filter.ids.as_ref().is_some_and(|ids| ids.contains(id))
-}
-
 fn select(
-    mut seed: CacheRead,
+    seed: CacheRead,
     filters: &[Filter],
     admitted_relays: Option<&BTreeSet<RelayUrl>>,
     replaced: Option<&BTreeSet<EventId>>,
 ) -> Vec<EventRecord> {
-    let mut records = BTreeMap::<EventId, EventRecord>::new();
-    for record in seed.records {
-        records
-            .entry(record.id())
-            .and_modify(|held| merge_record(held, &record))
-            .or_insert(record);
-    }
-    for record in records.values_mut() {
-        if let Some(event) = seed.facts.events.get(&record.id()) {
-            let known = EventRecord::new(
-                Arc::clone(event),
-                seed.facts
-                    .relays
-                    .get(&record.id())
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-            merge_record(record, &known);
-        }
-        if record.event().kind == nostr::prelude::Kind::EventDeletion {
-            seed.facts.deletions.push(Arc::clone(record.event()));
-        }
-        if let Some(coordinate) = record.event().coordinate() {
-            seed.facts
-                .latest_versions
-                .entry(coordinate)
-                .and_modify(|latest| {
-                    if replaces(record.event(), latest) {
-                        *latest = Arc::clone(record.event());
-                    }
-                })
-                .or_insert_with(|| Arc::clone(record.event()));
-        }
-    }
-    let mut records: Vec<_> = records
-        .into_values()
-        .filter(|record| {
-            !expired(record.event(), Timestamp::now())
-                && !seed
-                    .facts
-                    .deletions
-                    .iter()
-                    .any(|deletion| deletes(deletion, record.event()))
-                && admitted_relays
-                    .is_none_or(|relays| record.relays().keys().any(|relay| relays.contains(relay)))
-        })
-        .collect();
-    records.sort_by(|left, right| {
-        right
-            .event()
-            .created_at
-            .cmp(&left.event().created_at)
-            .then_with(|| left.id().cmp(&right.id()))
-    });
-    let mut included = BTreeSet::new();
-    for filter in filters {
-        included.extend(
-            records
-                .iter()
-                .filter(|record| {
-                    matches_filter(record.event(), filter)
-                        && (explicit_id(filter, &record.id())
-                            || (!replaced.is_some_and(|ids| ids.contains(&record.id()))
-                                && !record.event().coordinate().is_some_and(|coordinate| {
-                                    seed.facts
-                                        .latest_versions
-                                        .get(&coordinate)
-                                        .is_some_and(|newer| replaces(newer, record.event()))
-                                })))
-                })
-                .take(filter.limit.unwrap_or(usize::MAX))
-                .map(EventRecord::id),
-        );
-    }
-    records
-        .into_iter()
-        .filter(|record| included.contains(&record.id()))
-        .collect()
+    select_records(seed.records, seed.facts, filters, admitted_relays, replaced)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fava_event_model::Event;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
     use std::sync::atomic::AtomicUsize;
 
     #[derive(Clone, Default)]
@@ -804,6 +723,34 @@ mod tests {
         source.remove(&views, first.id());
         assert_eq!(ids(&ordinary), vec![next.id()]);
         assert!(ids(&pinned).is_empty());
+    }
+
+    #[test]
+    fn relay_admission_precedes_limits_on_coherent_query_results() {
+        let views = Observations::new();
+        let relay = RelayUrl::parse("wss://admitted.example").unwrap();
+        let older = record(&Keys::generate(), Kind::TextNote, 1, None);
+        let older = EventRecord::new(
+            Arc::clone(older.event()),
+            BTreeMap::from([(relay.clone(), None)]),
+        );
+        let newer = record(&Keys::generate(), Kind::TextNote, 2, None);
+        let records = vec![older.clone(), newer];
+        let seed: Seed = Arc::new(move |filters| {
+            assert!(filters.iter().all(|filter| filter.limit.is_none()));
+            CacheRead {
+                records: select_records(records.clone(), Default::default(), filters, None, None),
+                ..Default::default()
+            }
+        });
+        let filter = Filter::new().kind(Kind::TextNote).limit(1);
+        let admitted = BTreeSet::from([relay]);
+        assert_eq!(
+            views.query(std::slice::from_ref(&filter), &seed, Some(&admitted)),
+            vec![older.clone()]
+        );
+        let observation = views.observe(filter, seed, Some(admitted));
+        assert_eq!(observation.records().snapshot().as_ref().as_ref(), &[older]);
     }
 
     #[test]

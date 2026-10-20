@@ -97,11 +97,9 @@ pub struct EventChange {
     /// The admitted record, present for a change produced by handling one input
     /// record; absent for a change produced by expiry alone.
     pub record: Option<EventRecord>,
-    /// Ids that a newer version at the same coordinate replaced. A replaced id
-    /// leaves the latest view for its coordinate, but can stay visible to a view
-    /// that asked for it by explicit id.
+    /// Ids that a newer version at the same coordinate replaced.
     pub replaced: BTreeSet<EventId>,
-    /// Ids that NIP-09 deletion or NIP-40 expiration took out of every view.
+    /// Ids removed by NIP-09 deletion or NIP-40 expiration.
     pub removed: BTreeSet<EventId>,
 }
 
@@ -154,9 +152,9 @@ impl EventRecord {
 /// Identifies ids and coordinates to read.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventLookup {
-    /// Event ids a selection needs resolved.
+    /// Event ids to look up.
     pub ids: BTreeSet<EventId>,
-    /// Replaceable/addressable coordinates a selection needs resolved.
+    /// Replaceable/addressable coordinates to look up.
     pub coordinates: BTreeSet<Coordinate>,
 }
 
@@ -206,6 +204,94 @@ pub fn expired(event: &Event, now: Timestamp) -> bool {
         .tags
         .expiration()
         .is_some_and(|expiration| expiration < now)
+}
+
+/// Combines records with known facts and selects matching current events, newest first.
+/// Explicit ids retain replaced bodies; deletion and expiry still apply. Relay admission
+/// precedes each filter's limit, and matching several filters includes an id only once.
+pub fn select_records(
+    input: Vec<EventRecord>,
+    mut facts: EventFacts,
+    filters: &[Filter],
+    admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    replaced: Option<&BTreeSet<EventId>>,
+) -> Vec<EventRecord> {
+    let mut records = BTreeMap::<EventId, EventRecord>::new();
+    for record in input {
+        records
+            .entry(record.id())
+            .and_modify(|held| merge_record(held, &record))
+            .or_insert(record);
+    }
+    for record in records.values_mut() {
+        if let Some(event) = facts.events.get(&record.id()) {
+            let known = EventRecord::new(
+                Arc::clone(event),
+                facts.relays.get(&record.id()).cloned().unwrap_or_default(),
+            );
+            merge_record(record, &known);
+        }
+        if record.event().kind == Kind::EventDeletion {
+            facts.deletions.push(Arc::clone(record.event()));
+        }
+        if let Some(coordinate) = record.event().coordinate() {
+            facts
+                .latest_versions
+                .entry(coordinate)
+                .and_modify(|latest| {
+                    if replaces(record.event(), latest) {
+                        *latest = Arc::clone(record.event());
+                    }
+                })
+                .or_insert_with(|| Arc::clone(record.event()));
+        }
+    }
+    let mut records: Vec<_> = records
+        .into_values()
+        .filter(|record| {
+            !expired(record.event(), Timestamp::now())
+                && !facts
+                    .deletions
+                    .iter()
+                    .any(|deletion| deletes(deletion, record.event()))
+                && admitted_relays
+                    .is_none_or(|relays| record.relays().keys().any(|relay| relays.contains(relay)))
+        })
+        .collect();
+    records.sort_by(|left, right| {
+        right
+            .event()
+            .created_at
+            .cmp(&left.event().created_at)
+            .then_with(|| left.id().cmp(&right.id()))
+    });
+    let mut included = BTreeSet::new();
+    for filter in filters {
+        included.extend(
+            records
+                .iter()
+                .filter(|record| {
+                    matches_filter(record.event(), filter)
+                        && (filter
+                            .ids
+                            .as_ref()
+                            .is_some_and(|ids| ids.contains(&record.id()))
+                            || (!replaced.is_some_and(|ids| ids.contains(&record.id()))
+                                && !record.event().coordinate().is_some_and(|coordinate| {
+                                    facts
+                                        .latest_versions
+                                        .get(&coordinate)
+                                        .is_some_and(|newer| replaces(newer, record.event()))
+                                })))
+                })
+                .take(filter.limit.unwrap_or(usize::MAX))
+                .map(EventRecord::id),
+        );
+    }
+    records
+        .into_iter()
+        .filter(|record| included.contains(&record.id()))
+        .collect()
 }
 
 /// Returns whether an event matches one NIP-01 filter, ignoring its limit.

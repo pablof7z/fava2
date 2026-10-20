@@ -68,13 +68,15 @@ fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
     started.recv().unwrap();
     assert_eq!(backend.count().unwrap(), 0);
     assert_eq!(
-        store.read(&[Filter::new().id(record.id())]).records,
+        store.query(&[Filter::new().id(record.id())]),
         vec![record.clone()]
     );
-    let found = store.read_facts(&EventLookup {
-        ids: BTreeSet::from([record.id()]),
-        coordinates: BTreeSet::from([coordinate.clone()]),
-    });
+    let found = store
+        .read_facts(&EventLookup {
+            ids: BTreeSet::from([record.id()]),
+            coordinates: BTreeSet::from([coordinate.clone()]),
+        })
+        .unwrap();
     assert_eq!(found.events[&record.id()].id, record.id());
     assert_eq!(found.latest_versions[&coordinate].id, record.id());
     permit.send(()).unwrap();
@@ -104,12 +106,7 @@ fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
         records: vec![ephemeral.clone()],
         ..Default::default()
     });
-    assert!(
-        store
-            .read(&[Filter::new().id(ephemeral.id())])
-            .records
-            .is_empty()
-    );
+    assert!(store.query(&[Filter::new().id(ephemeral.id())]).is_empty());
 
     let ordinary_event: Event = EventBuilder::new(Kind::TextNote, "gm")
         .finalize(&Keys::generate())

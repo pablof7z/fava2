@@ -1278,14 +1278,28 @@ producer outcome and target fava-events worker are recorded in [fava-events](eve
 2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
 unavailable. Target documentation only; durable publication ledger behavior remains with this owner.
 
+> stop fucking calling fava-events "Events" ffs! it's called fucking fava-events! both the event cache and publications should expose an equivalent .query(filters) -- fava-core doesn't know shit about this; fava-events is the thing that makes sense of querying the different sources and providing a coherent list of the known events that match the provided filter.
+
+2026-10-20, current Codex conversation; exact UTC time and session identifier unavailable.
+fava-publications' matching operation is `query(filters)`, equivalent in shape to the cache's.
+Its own retained-publication eligibility remains unchanged. The user authorized the narrowed
+plan with “Implement the plan.”
+
 ## Assumptions
+
+- A35. **Neutral query boundary (2026-10-20), implemented.** `Publications::query(filters)` returns
+  ordinary matching `EventRecord` values with the same eligibility as the former `pending`
+  operation. fava injects this function into fava-events' additional query callback. Publication
+  lifecycle remains private to fava-publications; fava-events receives ordinary records and owns
+  coherent source combination. This updates A34's operation name without changing delivery,
+  durability or terminal-record eligibility.
 
 - A34. **Event-flow producer and read boundary (2026-10-17).** fava-publications emits its ordinary
   full record through the injected fava-events input on admission and later changes. The callback
   invocation remains synchronous; the target hands off processing to fava-events' own worker (fava-events
   A40) and does not wait for its cache reads or observation delivery.
-  It also answers seed filters over unfinished publications, without owning final combined
-  selection or a general event-history index. fava-events interprets changes; fava-observations owns
+  It also answers `query(filters)` over unfinished publications (A35). fava-events combines coherent
+  event results; fava-observations owns
   the resulting view. This replaces A8/A21's fava drain and source-only mechanisms. Durable
   publication intent and its relay answers remain separate from cache retention.
 
@@ -1542,7 +1556,7 @@ completion advances its own publication (A26).
 
 A publication's event enters the ordinary flow through fava-events' quick handoff, unsigned or
 signed; its callback return does not promise that a live view consumed it. Unfinished fava-publications
-also supplies seeds while that processing proceeds (A34). Current Rust processes fava-events inline;
+also answers `query(filters)` while that processing proceeds (A34–A35). Current Rust processes fava-events inline;
 this target documentation changes neither the durable publication store nor delivery. An exclusive read
 requires a matching intended destination or actual relay source. A routed publication with no
 destination yet does not qualify on local provenance alone. Signing replaces it in place:

@@ -747,7 +747,7 @@ mod tests {
             .expect("physical SQLite write completed")
             .expect("write signal remains open");
 
-        let physical = cache.read(&[Filter::new().id(id)]).records;
+        let physical = cache.query(&[Filter::new().id(id)]);
         assert!(matches!(
             physical.as_slice(),
             [record] if record.id() == id && matches!(record.relays().get(&relay), Some(Some(_)))

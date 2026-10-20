@@ -1137,7 +1137,35 @@ unavailable. Crates use their actual names in prose, headings, links, diagrams a
 This applies throughout the repository and explanations, extending the earlier README-only
 interpretation. Actual Rust identifiers and verbatim user quotations retain their spelling.
 
+### Consumer-purpose vocabulary and coherent queries
+
+> THAT IS NOT A FUCKING CONCERN OF FUCKING FAVA-EVENTS!!!! It's like mentioning "purchaser" in the code of a search engine because you assume that the search engine will be used to search for something to buy. It's WRONG! fava-events doesn't know/need to know what the fuck will happen to the output it provides! it provides outputs! YOU UNDERSTAND THE FUCKING PROBLEM>!?!?!??!?!?!?!?!?
+
+> yes, agreed with all the out of scope findings:
+>
+> this needs proper fixing, not just removing the terms.
+
+> you are supposed to fixed nouns and knowledge that leaked into fava-events; why the fuck are you proposing a complete redesign of the boundaries and responsibilities of fucking fava-events?????!!
+
+> stop fucking calling fava-events "Events" ffs! it's called fucking fava-events! both the event cache and publications should expose an equivalent .query(filters) -- fava-core doesn't know shit about this; fava-events is the thing that makes sense of querying the different sources and providing a coherent list of the known events that match the provided filter.
+
+> Implement the plan.
+
+2026-10-20, current Codex conversation; exact UTC times and session identifier unavailable.
+The final instruction authorizes the narrowed correction: fava-events understands its event
+inputs and coherent outputs, not an unknown consumer's future action or a source's lifecycle.
+This preserves existing observation ownership and does not authorize a broader boundary redesign.
+
 ## Assumptions
+
+- A16. **Scoped event query correction (2026-10-20), implemented.** The cache and fava-publications
+  expose equivalent `query(filters) -> Vec<EventRecord>` operations. fava injects the additional
+  query into fava-events; fava-events combines coherent records with retained `EventFacts` and
+  `CacheRead`, using the same pure model selector as fava-observations. Scope admission and live
+  state remain with fava-observations. The cache owns additive storage merging; fava-events
+  submits arrival contributions without stored-history premerge. Cache fact failure is distinct
+  from successful empty facts and drops that call's entire cache contribution, preserving other
+  records. This supersedes A14's seed-only result split; A15's broader target remains future work.
 
 - A15. **Target ingestion boundaries (2026-10-20), not implemented.** fava-events owns Nostr
   interpretation on its worker (fava-events A40); the cache owns additive same-ID storage merging,

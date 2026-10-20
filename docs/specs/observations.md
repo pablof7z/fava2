@@ -55,7 +55,19 @@ limited result after deletion; it does not prevent later matching arrivals from 
 unavailable. Authorizes target documentation, not implementation. A9 distinguishes the agent's
 direct-update mechanism from the user's deletion-only no-refill ruling.
 
+> stop fucking calling fava-events "Events" ffs! it's called fucking fava-events! both the event cache and publications should expose an equivalent .query(filters) -- fava-core doesn't know shit about this; fava-events is the thing that makes sense of querying the different sources and providing a coherent list of the known events that match the provided filter.
+
+2026-10-20, current Codex conversation; exact UTC time and session identifier unavailable.
+This corrects source-query ownership, without moving the registry, relay admission or live
+lifecycle from fava-observations. The user authorized the narrowed plan with “Implement the plan.”
+
 ## Assumptions
+
+- A10. **Coherent source query (2026-10-20), implemented.** The injected `Seed` closure may call
+  `Events::query`, returning coherent records plus existing `EventFacts` in `CacheRead`.
+  fava-observations applies its scope relay admission and live selection with the same pure
+  `fava_event_model::select_records` used by fava-events. Registry ownership and live refresh
+  behavior stay here. A9's direct held updates and targeted metadata remain separate future work.
 
 - A9. **Target live updates, agent design choice (2026-10-20), not implemented.** Apply
   incoming resolved changes directly to held bodies instead of taking a full seed for each
@@ -80,9 +92,9 @@ direct-update mechanism from the user's deletion-only no-refill ruling.
   including ephemeral events, uses this surface. No arrival queue or separate occurrence API is
   introduced. Coalescing work for the same observation belongs here and does not justify fava-events
   batching; no new chunking mechanism is selected by that owner ruling.
-- A5. An observation asks fava-events for seeds, with its filters passed to the cache and unfinished
-  fava-publications. It applies final selection to combined records and candidate-specific resolved
-  metadata; the broad-facts envelope is replaced by A9.
+- A5. An observation obtains records through the supplied `Seed` closure, which delegates to
+  fava-events' coherent query. fava-observations applies scope admission and its own live result
+  selection. Current metadata remains `EventFacts` (A10); A9 describes a separate later target.
   Registration and seeding add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
   fava-subscriptions-owned network demand handle when enabled; passive observations create no route
@@ -122,9 +134,10 @@ direct-update mechanism from the user's deletion-only no-refill ruling.
 
 This is the target; current Rust still reseeds affected views and consumes `EventFacts`.
 The app opens an observation through its scoped operation handle. fava-observations records its
-filters, asks fava-events for matching seeds, performs final selection, and keeps that view live.
-The required cache and unfinished fava-publications each match their own records. fava-events combines
-event knowledge; it does not maintain another large filter matcher.
+filters, queries fava-events through the supplied closure, applies scoped admission and selection,
+and keeps that view live. The cache and fava-publications expose equivalent `query(filters)`
+operations; fava-events combines their event knowledge into coherent records. Both owners call
+the pure model selector. The query correction changes no observation registry or live lifecycle.
 
 fava-events sends ordinary record changes and resolved replacement, deletion and expiry effects.
 fava-observations finds views matching the incoming body and views already holding affected IDs,

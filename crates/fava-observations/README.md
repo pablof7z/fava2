@@ -1,9 +1,8 @@
 # fava-observations
 
-Owns event reads: filters, final selection, limits, live results and the records each observation
-holds. A `Seed` closure supplies candidate records for `observe`, `query` and `count` to select
-over; `Observations` does its own matching, admission, ordering and limiting against whatever that
-closure returns.
+Owns live filtered results and the records each observation holds. A `Seed` closure supplies
+records and supporting event facts for `observe`, `query` and `count`. fava-observations applies
+its filters, relay admission, ordering and limits through `fava_event_model::select_records`.
 
 This README describes the target live-update behavior. Current Rust still uses `EventFacts` and
 reseeds affected views on incoming changes; that path is to be replaced with direct held-record
@@ -25,9 +24,11 @@ that the target cache keeps today's `CacheRead` fields.
 
 `Seed` is `Arc<dyn Fn(&[Filter]) -> fava_event_store::CacheRead + Send + Sync>`: a caller-supplied
 closure that supplies candidates for initial observation seeding, `query`, `count` and live-filter
-changes. fava-events combines the cache and unfinished fava-publications and resolves only the relationship
-metadata those candidates require. The target removes broad `EventFacts` from that path. Limits
-are applied once after candidates from all sources have been combined; count ignores them.
+changes. The supplied function may call `Events::query`, which returns coherent event records
+by querying its cache and a caller-supplied additional query. The same pure selector is used here
+for observation-specific relay admission and live changes. Limits apply after records from all
+sources are combined; count ignores them. `CacheRead` and `EventFacts` remain the implemented
+contract; the separate targeted-metadata design remains future work.
 
 An ordinary incoming event change does not call `Seed` again. fava-observations owns any coalescing
 of work for the same view; this is not a reason to batch fava-events input.

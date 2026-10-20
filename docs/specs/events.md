@@ -878,7 +878,37 @@ explanation of how processing produces those changes. The README continues to de
 design as landed; this does not authorize implementing the processing worker. The general writing
 instruction is also recorded in [Miscellaneous](misc.md#broad-readme-explanations).
 
+### Query responsibility and scope correction
+
+> yes, agreed with all the out of scope findings:
+>
+> this needs proper fixing, not just removing the terms.
+
+> you are supposed to fixed nouns and knowledge that leaked into fava-events; why the fuck are you proposing a complete redesign of the boundaries and responsibilities of fucking fava-events?????!!
+
+> stop fucking calling fava-events "Events" ffs! it's called fucking fava-events! both the event cache and publications should expose an equivalent .query(filters) -- fava-core doesn't know shit about this; fava-events is the thing that makes sense of querying the different sources and providing a coherent list of the known events that match the provided filter.
+
+> Implement the plan.
+
+2026-10-20, current Codex conversation; exact UTC times and session identifier unavailable.
+The last instruction authorizes the narrowed query/knowledge correction, not a new worker,
+metadata exchange or observation boundary. The assembly role called `fava-core` in the quote is
+the existing fava crate. A42 records approved implementation details.
+
 ## Assumptions
+
+- A42. **Scoped query and vocabulary correction (2026-10-20), implemented.** The event cache and
+  fava-publications each expose `query(filters) -> Vec<EventRecord>`. `Events::query` invokes the
+  cache and an injected `additional_query` function with the same filters, combines records and
+  retained `EventFacts`, and returns coherent ordered/limited records in `CacheRead`. Shared pure
+  selection lives in fava-event-model; using it here adds no observation registry or live state.
+  fava only wires callbacks. Same-ID ingestion submits each arrival contribution without loading
+  stored bodies/relays to premerge or suppress duplicates; the cache owns stored-data merging.
+  `EventCache::read_facts` returns `Option<EventFacts>`: `None` discards the whole cache contribution
+  to that query; `Some(empty)` succeeds. Additional-source records survive cache failure. These
+  failure/signature details are approved implementation choices, not verbatim user requirements.
+  This corrects A38's query/merging split. A40–A41's worker and targeted metadata remain separate
+  unimplemented work; this change retains `CacheRead`/`EventFacts` and current inline ingestion.
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**
   Use one fava-events-owned worker for handed-over records and due expirations. The producer only
@@ -911,9 +941,9 @@ instruction is also recorded in [Miscellaneous](misc.md#broad-readme-explanation
   `EventFacts`; no queue, new LRU, shortened key or relay numbering is adopted here.
 
 - A38. **Event-flow owner split (2026-10-17), input/merge mechanism replaced by A40–A41.** fava-events owns same-ID merging and
-  replacement/deletion/expiry facts. It receives a required cache, passes seed filters to that
-  cache and unfinished fava-publications, and sends changes to fava-observations. It owns no observer
-  registrations, membership, filter index, limits or final result selector. Input is synchronous
+  replacement/deletion/expiry facts. Its earlier seed-only/query split and stored-record premerge
+  are corrected by A42: fava-events now returns coherent query results from neutral inputs and
+  submits arrival contributions. It owns no observer registrations or membership. Input is synchronous
   through injected callbacks; fava has no forwarding queue. Named cache support is available
   when cold process-local state cannot decide an incoming event's relationship. Cache visibility
   is independent of disk flush. This replaces the direct-body seed matcher, optional-cache,
@@ -1100,9 +1130,35 @@ instruction is also recorded in [Miscellaneous](misc.md#broad-readme-explanation
 
 ## Design
 
-This is the target design; A40–A41 are agent mechanism choices, and Rust still implements the
-older inline path. fava-events owns which version replaces which, what a deletion targets and when
-an event expires. Input edges own admission checks; fava-events performs no input validation.
+fava-events owns which version replaces which, what a deletion targets, when an event expires,
+and coherent queries of the available event records. Input edges own admission checks.
+Each `Events::new` creates an independent instance; clones share that instance's cache,
+callback and expiration schedule.
+
+### Implemented query and input boundary
+
+`Events::query(filters, additional_query) -> CacheRead` calls the required cache's
+`query(filters) -> Vec<EventRecord>` and the supplied additional query with the same filters.
+It gathers `EventFacts` for those records and combines the ordinary records, preserving signatures
+and relay associations for duplicate IDs. Known deletions and expiry remove records; coordinate
+replacement preserves a record requested by exact ID. Records are sorted by descending creation
+time and ascending ID, with each filter's limit applied after combining sources. The returned
+`CacheRead` retains its existing `records` and `facts` fields.
+
+The cache's fact lookup returns `Some(facts)` on success, including an empty result, and `None`
+on failure. A failure discards all cache records and facts for that call while additional records
+remain queryable. Cache errors remain cache diagnostics.
+
+`accept` processes each ordinary arrival inline, resolves Nostr relationships, writes its input
+contribution and facts to the cache, then invokes the supplied callback. It does not premerge with
+stored same-ID body/relay history or suppress a repeated arrival. The cache performs additive
+stored-data merging. Expirations run on the existing background expiry thread. Both query and
+fava-observations use the same pure `fava_event_model::select_records`; that helper owns no live state.
+
+### Separately planned ingestion and metadata work
+
+A40–A41 describe the further target below. Its input worker, compact metadata and deletion indexes
+remain unimplemented by the scoped query correction.
 
 fava-relay and fava-publications hand over full records and continue. One fava-events-owned worker interprets
 them and due expirations. fava-events neither waits for batches nor works in chunks to serve a
@@ -1129,11 +1185,10 @@ retains sufficient author/coordinate/time information to apply a deletion to a h
 after cache eviction; fava-observations applies that resolved effect to its holders. Deletion of one
 of 20 held results leaves 19, without a refill read. Later matching arrivals remain normal.
 
-For seeds, fava-events passes filters to the cache and unfinished fava-publications and resolves only the
-relationship metadata needed for returned candidates. fava-observations owns matching, relay admission,
-ordering and limits. There is no broad `EventFacts` envelope, second filter engine in fava-events or
-cache-read bypass. Cached matches never suppress requested relay work. Ephemeral events use the
-ordinary live path; the logical cache excludes their bodies/associations before physical writes.
+Queries retain A42's neutral inputs and coherent records. The further metadata target replaces the
+current broad `EventFacts` exchange; it does not undo coherent fava-events query results.
+Cached matches never suppress requested relay work. Ephemeral events use ordinary event changes;
+the logical cache excludes their bodies/associations before physical writes.
 
 ### Shared values (`fava-event-model`)
 
@@ -1149,13 +1204,15 @@ names are replaced by A41, rather than a compatibility surface to preserve.
 
 ### Observation boundary
 
-fava-events emits resolved changes rather than searching every live reader. fava-observations finds affected
+fava-events emits event changes. fava-observations finds affected
 views, retains explicit IDs when replaced, applies final relay admission and limits, and
-publishes record snapshots. It also owns query and count selection. fava-subscriptions manages the
+publishes record snapshots. Its scoped query/count operations apply the shared pure selector to
+fava-events query results. fava-subscriptions manages the
 relay work those views request; neither owner repeats fava-events' replacement/deletion decisions.
 
 ### Requested, not met by master
 
-The Rust path still runs `accept` inline under the global mutation lock, performs broad per-event
-`read_facts` calls and supplies `EventFacts` to cache/seed consumers. Nonblocking handoff, targeted
-metadata and additive cache merging described above are target work, not delivered behavior.
+The Rust path still runs `accept` inline under an instance mutation lock, performs broad
+`read_facts` calls and supplies `EventFacts` in read/write contracts. Nonblocking handoff, targeted
+metadata and indexed pending visibility remain target work. Arrival premerge removal and coherent
+queries are implemented separately by A42.

@@ -4,10 +4,9 @@ Shared event values and pure NIP-09/replaceable-version rules. This crate has no
 own: fava-events interprets events, the cache merges additive storage updates, and fava-observations applies
 resolved changes to held records.
 
-This README describes the target shared model. `EventFacts` and the broad `EventLookup` exchange
-still exist in Rust but are to be removed from cache reads, writes and seeds. Exact replacement
-contract signatures belong to implementation; the stable event values and pure helpers below
-remain useful.
+`EventFacts` and `EventLookup` carry the current cache/read support. A separate targeted-metadata
+design remains documented in [fava-events](../../docs/specs/events.md). The current query correction
+retains these values and shares record selection through the pure `select_records` helper.
 
 ## Event and EventRecord
 
@@ -73,6 +72,11 @@ record means, independent of where the record came from:
 
 ## API
 
+`select_records(records, facts, filters, admitted_relays, replaced)` merges same-ID records,
+applies known replacement/deletion/expiry facts, matches filters and relay admission, and orders
+and limits the result. Exact-ID filters retain a replaced event until deletion or expiry.
+Both fava-events and fava-observations call this pure helper; it owns no registry or live state.
+
 ```text
 pub struct Event {
     pub id: EventId,
@@ -101,6 +105,13 @@ fn deletes(deletion: &Event, target: &Event) -> bool
 fn replaces(candidate: &Event, held: &Event) -> bool
 fn expired(event: &Event, now: Timestamp) -> bool
 fn matches_filter(event: &Event, filter: &Filter) -> bool
+fn select_records(
+    records: Vec<EventRecord>,
+    facts: EventFacts,
+    filters: &[Filter],
+    admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    replaced: Option<&BTreeSet<EventId>>,
+) -> Vec<EventRecord>
 ```
 
 `fava-event-model` re-exports nothing of `nostr`'s own types; a caller names `Coordinate`,

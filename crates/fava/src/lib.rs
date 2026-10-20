@@ -183,9 +183,8 @@ pub struct Scoped {
     scope: ResolvedScope,
 }
 impl Scoped {
-    /// The events matching any of `filters`: unfinished publications are always included;
-    /// stored matches are restricted to this scope's admitted relays when an exclusive relay
-    /// set is supplied.
+    /// The known events matching any of `filters` under this scope's relay admission.
+    /// Requests no relay work.
     pub fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
         self.observations
             .query(filters, &self.seed(), self.scope.admitted_relays().as_ref())
@@ -231,7 +230,7 @@ impl Scoped {
     fn seed(&self) -> Seed {
         let events = self.events.clone();
         let publications = self.publications.clone();
-        Arc::new(move |filters| events.seed(filters, &|filters| publications.pending(filters)))
+        Arc::new(move |filters| events.query(filters, &|filters| publications.query(filters)))
     }
 }
 

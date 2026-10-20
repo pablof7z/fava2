@@ -32,7 +32,7 @@ handoff. fava-publications still saves its own durable state before emitting; it
 fava-events' cache reads or live observation updates. Returning from this callback means the record
 was handed over, not that a view already consumed it. Current fava-events still processes inline;
 the handoff change does not move this crate's durable ledger into the event cache or alter its
-store contract. Unfinished publications remain directly available to the seed path.
+store contract. `query(filters)` reads the retained events eligible below.
 
 `PublicationId` is a stable identity allocated once, at `publish`. Its `Display` is 32 lowercase
 hex characters.
@@ -44,10 +44,10 @@ relay it's supposed to reach), `answers` (what each relay that answered said), `
 (whether a router-discovered target set can still grow) and `stopped` (whether the app ended its
 delivery). `unanswered_relays()` is `targets` minus the keys of `answers`.
 
-`pending(filters)` returns the matching records of every publication that is not yet stopped and
+`query(filters)` returns the matching records of every publication that is not yet stopped and
 still has work outstanding — unsigned, routing unfinished, or some relay still unanswered. A
 stopped or fully finished publication remains inspectable by ID through `publication(id)`, just not
-through `pending`. The caller applies `filters`' own limits after combining this with whatever else
+through `query`. The caller applies `filters`' own limits after combining this with whatever else
 it reads.
 
 `publish` can refuse admission before anything is retained, two ways. `PublishError::NoDeliveryPath`
@@ -207,7 +207,7 @@ impl Publications { // Clone
     fn publish(&self, record: fava_event_model::EventRecord, scope: fava_scope::ResolvedScope)
         -> Result<PublicationId, PublishError>
     fn publication(&self, id: PublicationId) -> Option<PublicationRecord>
-    fn pending(&self, filters: &[nostr::prelude::Filter]) -> Vec<fava_event_model::EventRecord>
+    fn query(&self, filters: &[nostr::prelude::Filter]) -> Vec<fava_event_model::EventRecord>
     fn answer(&self, id: PublicationId, relay: RelayUrl, answer: RelayAnswer)
         -> Result<(), StoreFailure>
     fn stop(&self, id: PublicationId) -> Result<(), StoreFailure>

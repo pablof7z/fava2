@@ -770,6 +770,33 @@ explanations of the other three proposals:
 
 ## fava-events
 
+- On 2026-10-20, the user identified downstream-purpose vocabulary as a responsibility leak:
+
+  > this is why words are so fucking important; because you are saying "candidate" in a comment, which implies that the thing that uses that function will evaluate what comes back.
+  >
+  > THAT IS NOT A FUCKING CONCERN OF FUCKING FAVA-EVENTS!!!! It's like mentioning "purchaser" in the code of a search engine because you assume that the search engine will be used to search for something to buy. It's WRONG! fava-events doesn't know/need to know what the fuck will happen to the output it provides! it provides outputs! YOU UNDERSTAND THE FUCKING PROBLEM>!?!?!??!?!?!?!?!?
+
+  The user then asked to audit every name, comment, function and parameter in fava-events for
+  outside behavior and classified the problem as SRP. After the audit:
+
+  > yes, agreed with all the out of scope findings:
+  >
+  > this needs proper fixing, not just removing the terms.
+
+  They rejected extending that correction into a different owner design:
+
+  > you are supposed to fixed nouns and knowledge that leaked into fava-events; why the fuck are you proposing a complete redesign of the boundaries and responsibilities of fucking fava-events?????!!
+
+  They specified the query responsibility:
+
+  > stop fucking calling fava-events "Events" ffs! it's called fucking fava-events! both the event cache and publications should expose an equivalent .query(filters) -- fava-core doesn't know shit about this; fava-events is the thing that makes sense of querying the different sources and providing a coherent list of the known events that match the provided filter.
+
+  After the narrowed plan was presented, the user said:
+
+  > Implement the plan.
+
+  Current Codex conversation; exact UTC times and current session identifier unavailable.
+
 - On 2026-10-16 08:50 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
   user required exact-ID observations to keep a replaced event: "the one thing we want to make
   sure is that if the observer used a specific filter like ids:[1] because it WANTS the event id 1

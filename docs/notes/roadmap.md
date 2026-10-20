@@ -15,6 +15,13 @@ A39–A40 and [fava-observations](../specs/observations.md) A9. Rust implementat
 by this docs request. The older proposal/order below does not reinstate replaced inline input,
 broad facts, global ingestion locking or deletion-triggered refill.
 
+**Scoped query correction (2026-10-20), implemented separately.** fava-events now combines coherent
+query results from the cache and an injected additional query; both sources expose
+`query(filters) -> Vec<EventRecord>`. fava only wires the callback. Stored-history premerge is
+removed from fava-events, and cache fact failure remains distinct from successful empty facts.
+`CacheRead`/`EventFacts`, current inline input and live ownership remain. This bounded correction
+does not implement the wider worker, metadata, indexing or direct-held-update targets above.
+
 Two facts frame all of it. The user's request behind this note (this session's brief, not a
 stamped message): SRP, simplicity and very clear boundaries are fundamental, and what they
 explained in the earlier repositories must shape the buildup, roadmap and design of fava2. And

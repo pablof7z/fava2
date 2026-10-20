@@ -31,23 +31,23 @@ pub trait StoreBackend {
     fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error>;
 }
 
-/// The logical cache `fava-events` reads and writes through: matching reads, named-fact
+/// The logical event cache: matching queries, named-fact
 /// lookups and writes that are visible immediately, ahead of any physical storage.
 pub trait EventCache: Send + Sync {
-    /// Returns matching records and the supporting facts their coordinates need.
-    fn read(&self, filters: &[Filter]) -> CacheRead;
+    /// Returns records matching any filter, without applying filter limits.
+    fn query(&self, filters: &[Filter]) -> Vec<EventRecord>;
     /// Returns event bodies and relay facts for `lookup`'s named ids, the current
     /// coordinate winner for `lookup`'s named coordinates, and every known NIP-09 deletion
     /// event. Deletions are not filtered to `lookup`: any one of them may apply to a
-    /// candidate the caller hasn't named, so this returns the full known set.
-    fn read_facts(&self, lookup: &EventLookup) -> EventFacts;
+    /// record the caller hasn't named, so this returns the full known set.
+    /// `None` means the read failed; `Some` can contain no known facts.
+    fn read_facts(&self, lookup: &EventLookup) -> Option<EventFacts>;
     /// Makes `update`'s records, facts and removals readable, without waiting for the
     /// physical backend to apply them.
     fn write(&self, update: CacheWrite);
 }
 
-/// The result of `EventCache::read`: matching records together with the facts a caller
-/// needs to resolve their coordinates (deletions, current coordinate winners, relay facts).
+/// Matching records together with known deletion, coordinate and relay facts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheRead {
     /// Records matching the read's filters.
@@ -63,7 +63,7 @@ pub struct CacheWrite {
     pub records: Vec<EventRecord>,
     /// Facts to merge in alongside the records (deletions, coordinate winners, relay facts).
     pub facts: EventFacts,
-    /// Ids to remove from every view, from NIP-09 deletion or NIP-40 expiration.
+    /// Ids removed by NIP-09 deletion or NIP-40 expiration.
     pub removed: BTreeSet<EventId>,
 }
 
@@ -154,10 +154,10 @@ impl<B: Clone> Clone for EventStore<B> {
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
-    fn read(&self, filters: &[Filter]) -> CacheRead {
+    fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
         let Ok(records) = self.backend.read(filters) else {
             self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            return CacheRead::default();
+            return Vec::new();
         };
         let pending = self.pending();
         let mut records: BTreeMap<_, _> = records.into_iter().map(|r| (r.id(), r)).collect();
@@ -175,29 +175,12 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             }
             records.retain(|id, _| !write.removed.contains(id));
         }
-        let lookup = EventLookup {
-            ids: BTreeSet::new(),
-            coordinates: records
-                .values()
-                .filter_map(|r| r.event().coordinate())
-                .collect(),
-        };
-        let Ok(mut facts) = self.backend.read_facts(&lookup) else {
-            self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            return CacheRead::default();
-        };
-        for write in &pending {
-            merge_facts(&mut facts, &write.facts);
-        }
-        CacheRead {
-            records: records.into_values().collect(),
-            facts,
-        }
+        records.into_values().collect()
     }
-    fn read_facts(&self, lookup: &EventLookup) -> EventFacts {
+    fn read_facts(&self, lookup: &EventLookup) -> Option<EventFacts> {
         let Ok(mut facts) = self.backend.read_facts(lookup) else {
             self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            return EventFacts::default();
+            return None;
         };
         for write in self.pending() {
             merge_facts(&mut facts, &write.facts);
@@ -221,7 +204,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             facts.events.retain(|id, _| !write.removed.contains(id));
             facts.relays.retain(|id, _| !write.removed.contains(id));
         }
-        facts
+        Some(facts)
     }
     fn write(&self, mut update: CacheWrite) {
         update

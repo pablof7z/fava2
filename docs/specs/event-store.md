@@ -778,7 +778,22 @@ not settled here. [fava-events](events.md) quotes the adjacent processing-owner 
 2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
 unavailable. Authorizes target documentation, not Rust implementation.
 
+> stop fucking calling fava-events "Events" ffs! it's called fucking fava-events! both the event cache and publications should expose an equivalent .query(filters) -- fava-core doesn't know shit about this; fava-events is the thing that makes sense of querying the different sources and providing a coherent list of the known events that match the provided filter.
+
+2026-10-20, current Codex conversation; exact UTC time and session identifier unavailable.
+The cache supplies matching ordinary records; fava-events combines event meaning. The user then
+authorized the narrowed plan with “Implement the plan.” A41 records its concrete cache contract.
+
 ## Assumptions
+
+- A41. **Scoped query contract (2026-10-20), implemented.** `EventCache::query(filters)` returns
+  `Vec<EventRecord>`, equivalent to fava-publications' matching-record operation. Separate
+  `read_facts(lookup) -> Option<EventFacts>` returns `Some` for a successful lookup, including
+  empty facts, and `None` for failure. fava-events discards that query's complete cache contribution
+  on fact failure while preserving additional-source records. `StoreBackend` methods keep their
+  existing `Result` shapes; `CacheRead`/`EventFacts` remain in use. Storage owns same-ID additive
+  merging, so fava-events submits each arrival without stored-history premerge. This changes
+  A31/A36's method shape, not A39–A40's separate unimplemented metadata/index/storage target.
 
 - A39. **Target cache contract, agent design choice (2026-10-20), not implemented.** Replace
   broad `EventFacts` operations with additive body/association updates, explicit resolved
@@ -813,7 +828,8 @@ unavailable. Authorizes target documentation, not Rust implementation.
   fava-events always receives this cache; there is no absent-cache or scope read-bypass branch. Named
   support supplies the facts needed for cold-cache incoming relationship decisions. An ephemeral
   record is excluded before it reaches the cache (A35) and never participates in a query or count.
-  Final combined ordering, limits and reader membership belong to fava-observations.
+  fava-events combines coherent query results; fava-observations owns scoped admission and live
+  membership. Both use the pure model selector for ordering and limits (A41).
   This replaces A24's cache flag, A30-A31's physical-only visibility and A34's proposal status.
 - A37. **Single memory LRU implementation (2026-10-17).** The memory adapter uses one
   configurable-capacity LRU for retained records and their associated support. Eviction follows
@@ -941,7 +957,7 @@ unavailable. Authorizes target documentation, not Rust implementation.
   command's retirements. The runtime does not forward `count`, expose a physical error through an
   event read, or decide replacement, deletion, visibility or trust. Ephemeral write eligibility
   is owned by this runtime (A35).
-- A31. **Cache-read implementation decision (2026-10-14).** One `EventStore::read` first obtains
+- A31. **Historical cache-read implementation decision (2026-10-14), API replaced by A41.** One `EventStore::read` first obtains
   candidates and then their named support. If either physical call fails, its entire cache
   contribution is empty and only the store status changes. fava-events uses this complete cache read.
   The named support request carries no candidate ids: candidate bodies and relay facts already
@@ -966,6 +982,21 @@ unavailable. Authorizes target documentation, not Rust implementation.
 
 ## Design
 
+### Implemented query boundary
+
+`EventCache::query(&[Filter]) -> Vec<EventRecord>` returns matching records including logical
+pending writes. `EventCache::read_facts(&EventLookup) -> Option<EventFacts>` obtains supporting
+facts separately: `Some` means success and `None` means a backend fact read failed. A successful
+empty lookup remains `Some(EventFacts::default())`. Physical backend read methods retain their
+`Result` contracts and cache diagnostics count their failures.
+
+fava-events performs coherent source combination. If a cache fact lookup fails after records
+were obtained, fava-events drops that call's complete cache contribution. Ordinary additional
+records still participate. The cache receives each same-ID arrival contribution and preserves
+stored signatures and relay information through its existing additive merge.
+
+### Separately planned metadata and storage work
+
 This is the target contract (A39–A40); current Rust still uses `EventFacts` and pending-queue
 scans. The required cache owns received-data visibility and physical storage. fava-events supplies
 additive bodies and event–relay associations without an existence/relay-history read. The cache
@@ -977,7 +1008,7 @@ The app supplies one event cache. Reads return matching records and candidate-sp
 metadata, including accepted updates whose physical writes have not completed. The cache owns that
 visibility; fava-events has no second searchable collection to cover flush delays. Storage scheduling,
 physical errors and status remain inside this boundary. Small races do not require an external
-coordination or replay protocol. Final selection belongs to fava-observations.
+coordination or replay protocol. The coherent query and scoped-view split remains as in A41.
 
 The cache must index pending updates by event ID and coordinate so targeted lookups need not scan the
 write queue. fava-event-store-sqlite owns its write grouping. Relay observation time belongs only to the
@@ -1022,8 +1053,9 @@ to that same review renames `EventCache::persist` to `EventCache::write`, with i
 from `write: CacheWrite` to `update: CacheWrite`. This is the canonical copy of that renamed-symbol
 map.
 
-The target is not implemented: broad-facts reads/writes, pending-queue scans and SQLite JSON
-serialization remain in Rust. Documentation changes neither storage nor runtime behavior.
+The wider target is not implemented: broad-facts reads/writes, pending-queue scans and SQLite JSON
+serialization remain in Rust. A41 implements only the query/fact-failure boundary and removes
+stored-history premerge from fava-events; it changes no storage schema or indexing.
 
 ## Replaced cache-store design (historical)
 

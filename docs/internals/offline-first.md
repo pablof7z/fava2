@@ -45,7 +45,7 @@ contribution:
 |---|---|---|
 | no cache configured at all | the cache's contribution, permanently, for every read | direct records, every other attached source |
 | this read's cache turned off (`sources.cache = Some(false)`) | the cache's contribution, for this one read | the same cache answers a different read with `cache: true` |
-| a configured cache's read failing | that one read's candidates and supporting facts | the same read, tried again later |
+| a configured cache's read failing | that call's cache records and facts; `read_facts: None` is failure, `Some(empty)` succeeds | ordinary records from the additional query still answer; a later call tries the cache again |
 | no relay reachable | new relay-sourced records, new relay confirmation | everything already accepted — direct, cached, or relay-sourced from before the relay went unreachable, provenance included |
 
 An exclusive read (an explicit relay set, naming no routers) applies the same admission rule

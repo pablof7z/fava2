@@ -279,9 +279,9 @@ impl Publications {
     /// // `publish` admits the intent and returns its stable id.
     /// let id = publications.publish(record.clone(), scope).unwrap();
     ///
-    /// // An unsigned, unanswered publication contributes to a matching `pending` seed read...
-    /// assert_eq!(publications.pending(&[Filter::new().id(record.id())]).len(), 1);
-    /// assert!(publications.pending(&[Filter::new().kind(Kind::TextNote)]).is_empty());
+    /// // An unsigned, unanswered publication is included in matching queries...
+    /// assert_eq!(publications.query(&[Filter::new().id(record.id())]).len(), 1);
+    /// assert!(publications.query(&[Filter::new().kind(Kind::TextNote)]).is_empty());
     /// assert!(publications.publication(id).unwrap().unanswered_relays().any(|r| r == &relay));
     ///
     /// // The app owns relay delivery itself here, so it reports what happened.
@@ -293,8 +293,8 @@ impl Publications {
     ///     )
     ///     .unwrap();
     ///
-    /// // ...once answered, it stops contributing to `pending`, but stays inspectable by id.
-    /// assert!(publications.pending(&[Filter::new()]).is_empty());
+    /// // ...once answered, it leaves query results, but stays inspectable by id.
+    /// assert!(publications.query(&[Filter::new()]).is_empty());
     /// assert!(publications.publication(id).is_some());
     /// ```
     pub fn open(
@@ -458,12 +458,10 @@ impl Publications {
 
     /// Returns the current `EventRecord` for every publication matching `filters` that still has
     /// unfinished work: unsigned, or routing not yet finished, or at least one target relay with
-    /// no answer yet — and not `stopped`. The product crate (`fava`) uses this as one contributing
-    /// source when seeding a fresh observation, alongside whatever the event store already holds;
-    /// it applies no result limit of its own (any limit is applied only after combining every
-    /// source). A stopped, or fully signed/routed/answered, publication stays readable through
-    /// [`publication`](Self::publication) but is no longer a `pending` source.
-    pub fn pending(&self, filters: &[nostr::prelude::Filter]) -> Vec<EventRecord> {
+    /// no answer yet — and not `stopped`. Filter limits are ignored. A stopped or fully
+    /// signed/routed/answered publication stays readable through [`publication`](Self::publication)
+    /// but no longer contributes to query results.
+    pub fn query(&self, filters: &[nostr::prelude::Filter]) -> Vec<EventRecord> {
         self.records
             .lock()
             .expect("publication records lock poisoned")
@@ -840,7 +838,7 @@ mod tests {
     }
 
     #[test]
-    fn seed_reads_only_matching_unfinished_intents() {
+    fn query_returns_only_matching_unfinished_intents() {
         let publications = Publications::open(MemoryStore::default(), discarded()).unwrap();
         let event: Event = EventBuilder::new(Kind::Metadata, "profile")
             .finalize(&Keys::generate())
@@ -857,12 +855,12 @@ mod tests {
         };
         let id = publications.publish(record.clone(), scope.into()).unwrap();
         assert_eq!(
-            publications.pending(&[Filter::new().id(record.id())]).len(),
+            publications.query(&[Filter::new().id(record.id())]).len(),
             1
         );
         assert!(
             publications
-                .pending(&[Filter::new().kind(Kind::TextNote)])
+                .query(&[Filter::new().kind(Kind::TextNote)])
                 .is_empty()
         );
         publications
@@ -875,7 +873,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(publications.pending(&[Filter::new()]).is_empty());
+        assert!(publications.query(&[Filter::new()]).is_empty());
         assert!(publications.publication(id).is_some());
     }
     use fava_event_model::Event;

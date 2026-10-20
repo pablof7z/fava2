@@ -351,7 +351,20 @@ and retaining optional storage.
 unavailable. Authorizes documenting the target assembly; the worker mechanism is the agent
 choice in [fava-events](events.md) A40, not a new fava-owned queue or public lifecycle API.
 
+> stop fucking calling fava-events "Events" ffs! it's called fucking fava-events! both the event cache and publications should expose an equivalent .query(filters) -- fava-core doesn't know shit about this; fava-events is the thing that makes sense of querying the different sources and providing a coherent list of the known events that match the provided filter.
+
+2026-10-20, current Codex conversation; exact UTC time and session identifier unavailable.
+The assembly role called `fava-core` in this quote is implemented by fava. fava wires equivalent
+source queries into fava-events without interpreting their records. The user authorized the
+narrowed plan with “Implement the plan.”
+
 ## Assumptions
+
+- A19. **Scoped query wiring (2026-10-20), implemented.** fava supplies an additional query closure
+  delegating to `Publications::query` when calling `Events::query`. The required cache is the
+  other query input. fava-events returns coherent `CacheRead` records with existing `EventFacts`;
+  fava-observations retains scoped admission and live state. fava owns only this wiring; A18's
+  separate future worker/metadata target remains unimplemented.
 
 - A18. **Event-flow assembly (2026-10-17).** fava requires the supplied event cache, assembles
   fava-events, fava-observations, fava-subscriptions, fava-publications, fava-accounts and fava-routing, and injects their
@@ -360,8 +373,8 @@ choice in [fava-events](events.md) A40, not a new fava-owned queue or public lif
   replaces A10/A16's drain, optional cache and read delegation to fava-events. A1/A2 remain historical
   descriptions of replaced constructor proposals; the current constructor keeps direct inputs.
   The target updates the injected input to fava-events' quick handoff (fava-events A40); fava still owns
-  no forwarding queue and no Nostr interpretation. Candidate-specific seed data replaces the
-  broad-facts envelope in the existing owner composition.
+  no forwarding queue and no Nostr interpretation. The future targeted-metadata design is
+  separate from A19's implemented coherent query using the existing fact envelope.
 
 - A1. **Replaced assembly assumption (2026-10-14).** This previously prescribed one
   `Stores { event_cache, publication_store }` value. The user's 2026-09-07 `.stores(...)` sketch
@@ -482,15 +495,16 @@ builds fava-accounts, fava-events, fava-observations, fava-routing, fava-publica
 and fava-publications to fava-events' nonblocking handoff; its callback invocation is synchronous, but
 fava-events processes the record on its own worker before sending resolved changes to fava-observations.
 The producer's return does not signal observation consumption. Observation
-seeds pass through fava-events to the cache and unfinished fava-publications, with no matching in fava.
+queries pass through fava-events, which calls the cache and an injected closure delegating to
+`Publications::query`, and combines coherent results. fava applies no event interpretation.
 Its relay registry creates one
 `Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
 its own connection work. What a policy decides is in [Authentication](authentication.md).
 
 This is the target ingestion assembly. Current Rust still processes fava-events inline and passes
-`EventFacts` through seed/cache contracts. No Rust implementation or new facade API is added by
-the documentation update. Unfinished fava-publications remains a direct seed source while handed-over
-events are being processed; ordinary live observation delivery follows fava-events processing.
+`EventFacts` through query/cache contracts. A19's coherent query wiring is implemented separately;
+the processing worker remains future work. Ordinary live observation delivery follows fava-events
+processing.
 
 The app installs its routers on `fava.routing()` after construction. A router that reads, such as
 `Outbox`, receives `&Fava` and uses the same scoped subscriptions as an app

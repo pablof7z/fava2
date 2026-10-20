@@ -786,7 +786,7 @@ the cache-read choice. Relay work remains independently requestable even when st
   that set but admit matching provenance or retained intent in its union with `on_relays`.
 - A7. Replaced by A20: the former `cache` read flag and its getter are removed. Reads always
   consult the supplied event cache; relay demand remains a separate choice.
-- A8. Unfinished publications contribute matching seeds alongside the cache, subject to A6's
+- A8. fava-publications contributes matching ordinary query records alongside the cache, subject to A6's
   exclusive-relay membership. Later destination, signature and relay changes use the ordinary
   synchronous event input. The former open question about a no-cache query is replaced by A20.
 - A9. `relays` false means no relay work: reads open no REQ and consult no router, whatever

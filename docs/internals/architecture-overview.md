@@ -7,7 +7,9 @@ live changes directly to held observations without deletion-triggered refill. Th
 target is [fava-events](../specs/events.md), [fava-event-store](../specs/event-store.md) and
 [fava-observations](../specs/observations.md), with target crate READMEs. This walkthrough is not a
 promise that returning from `publish` means a view has consumed its record. Physical implementation
-has not changed with the documentation.
+remains separate from the scoped query correction: equivalent source `query(filters)` operations,
+coherent fava-events results, cache-owned stored merging and explicit cache-fact failure are now
+implemented while `CacheRead` and `EventFacts` remain.
 
 fava2 is a Nostr client library an app embeds. The app supplies two different kinds of thing:
 runtime inputs — account keys and their signers, a transport — and the stores that carry data across
@@ -22,8 +24,8 @@ The design rests on four mechanisms:
   queries, counts and live reads are all methods on that handle, and each one takes its account and
   its relays from the scope rather than from the call.
 - **One event level, two owners.** Every read of every shape resolves against the same selection.
-  `fava-events` merges every record and settles replacement, deletion and expiry as shared facts;
-  `fava-observations` is the only owner that turns those facts into a read's final, admitted set.
+  `fava-events` settles replacement, deletion and expiry and returns coherent query results;
+  `fava-observations` owns scoped admission and live results. Both call one pure model selector.
 - **One synchronous callback.** Everything that produces events — a relay connection receiving an
   `EVENT`, a publication being accepted — calls one shared, synchronous callback that `fava` builds
   at assembly time and hands to both. The call runs `Events::accept` inline, on the producer's own
@@ -45,7 +47,7 @@ parts of this design that master does not build yet.
 | `fava-live` | one current value per producer; views and derived values over it | — |
 | `fava-event-model` | the `Event` and `EventRecord` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
 | `fava-scope` | `Scope`/`Sources`, and the resolved context derived from them | — |
-| `fava-events` | shared event facts: merging by id, provenance, and the replacement/deletion/expiry decisions. Makes each accepted record readable to its required cache. Its only notion of a relay is a URL in a record's relay map | fava-event-model, the cache boundary |
+| `fava-events` | event replacement/deletion/expiry decisions and coherent queries over ordinary source records. Submits each arrival contribution to the cache and emits event changes | fava-event-model, the cache boundary |
 | `fava-observations` | live filtered views: final selection, relay admission, ordering, limits, and the records each observation holds. Seeds from fava-events; does not route or retain REQs | fava-event-model, fava-event-store, fava-live |
 | `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | fava-event-model |
 | `fava-accounts` | known accounts, the current account, attached signers, and signing — the one signing door, for publications and relay AUTH events alike | fava-live |
@@ -181,8 +183,8 @@ reaching the app:
 app: scoped.subscribe(request)
   │
   ├─ fava-observations → Observations::observe(request, seed, admitted relays)
-  │      seed asks fava-events for matching records — the required cache plus unfinished
-  │      publications; fava-observations applies final selection, admission and limits and
+  │      supplied closure calls fava-events' query, which combines matching records;
+  │      fava-observations applies scoped admission and selection and
   │      keeps that view live
   │
   └─ fava-subscriptions → Subscriptions::subscribe(the observation's own filters, scope)
@@ -206,7 +208,7 @@ app: scoped.subscribe(request)
                 ▼
     fava-events → Events::accept(record)        (inline, same call, no queue or thread)
                 │
-         body merged by id, relay facts accumulated, cache input made readable,
+         arrival contribution submitted, stored merge owned by cache, cache input made readable,
          a physical cache write queued (asynchronous, on the cache's own worker)
                 │
                 ▼
@@ -229,9 +231,10 @@ anything else, and nothing downstream checks it again.
 
 A one-shot `query` or `count` and a live `subscribe` both go through `fava-observations`, which
 owns the complete admission model: NIP-01 matching, final relay admission, ordering and limits.
-`fava-events` sits beneath it and owns the facts fava-observations selects over: merging by id,
-provenance, and which version is current under replaceable/addressable replacement, NIP-09
-deletion and NIP-40 expiry. A live `subscribe` additionally asks `fava-subscriptions` for the
+`fava-events` sits beneath it and combines coherent query records, interpreting
+replaceable/addressable replacement, NIP-09 deletion and NIP-40 expiry. The cache and held views
+each merge their own same-ID data; fava-events submits incoming contributions without first
+loading stored body/relay history. A live `subscribe` additionally asks `fava-subscriptions` for the
 read's relay demand, its progress and its lifetime — a parallel concern, not a step this selection
 passes through.
 
@@ -240,13 +243,13 @@ one-shot (query / count)          live (subscribe)
         │                                │
         └──────────────┬─────────────────┘
                        ▼
-     fava-observations asks fava-events for a seed:
-       · the required cache's matching records
-       · unfinished publications' matching records
-       (both already carry fava-events' replacement/deletion/expiry facts)
+     supplied closure calls Events::query(filters, additional_query):
+       · EventCache::query(filters) supplies stored records
+       · additional_query delegates to Publications::query(filters)
+       · fava-events resolves a coherent combined event result and facts
                        │
                        ▼
-       fava-observations: NIP-01 match each candidate
+       fava-observations applies the same pure selector to these records
                        │
                        ▼
        admit by the record's relay-fact map, against the resolved scope
@@ -261,9 +264,10 @@ one-shot (query / count)          live (subscribe)
 
 | Rule | Owner |
 |---|---|
-| merging by id, provenance | fava-events |
+| stored same-ID merging, provenance accumulation | fava-event-store |
+| coherent combined event query | fava-events, using the pure fava-event-model selector |
 | replaceable/addressable replacement, NIP-09 deletion, NIP-40 expiry (which version is current) | fava-events |
-| NIP-01 matching | fava-observations |
+| NIP-01 matching and record selection | shared pure fava-event-model helper, called by fava-events and fava-observations |
 | relay admission, driven by the resolved scope | fava-observations |
 | counts | fava-observations — the same selection, limits removed |
 | a live read's demand, progress and lifetime | fava-subscriptions |
@@ -326,14 +330,16 @@ records.
 
 ### The cache as a required contributor
 
-fava-events combines exactly two inputs for a seed read: the app's one required event cache, and
-unfinished publications. There is no absent-cache path and no open-ended set of attached sources —
-a runtime source-registration mechanism existed earlier in the design and was removed as
-unnecessary flexibility; fava-events knows its two sources by name.
+fava-events calls its required cache's `query(filters)` and an injected `additional_query` with
+the same filters. Both return `Vec<EventRecord>`. fava wires the additional query to
+`Publications::query`; fava-events knows the callback contract, not publication lifecycle.
 
-One cache read contributes candidate records and supporting facts about the records in hand —
-stored deletions, and the newest stored version of a replaceable event. If any part of that read
-fails, the whole contribution is dropped and the selection proceeds without it (§7).
+The cache's `read_facts` supplies stored deletions and coordinate winners. `Some(facts)` indicates
+success, even when empty; `None` indicates failure. If a fact lookup fails, fava-events discards
+the call's entire cache contribution and still evaluates additional records (§7). It then returns
+coherent records with retained `EventFacts` in `CacheRead`. The existing pure model selector
+performs same-ID merging, Nostr filtering, replacement/deletion/expiry handling, ordering and
+limits; fava-observations uses it too, with its scope admission and live state.
 
 ## 4. Observing a value
 
@@ -653,13 +659,14 @@ backend: a durable store such as SQLite keeps matching history across a restart;
 in-memory LRU keeps none beyond the running process — the same gap an absent cache would have left.
 Restored publications (§8) answer the same regardless of which backend is in use.
 
-Reading the cache and writing to it fail independently. A cache read normally contributes two
-things to a selection: candidate records, and supporting facts about the records the selection is
+Reading the cache and writing to it fail independently. A cache query normally contributes two
+things to a selection: event records, and supporting facts about the records the selection is
 already working with — which of them a stored deletion covers, and which stored version of a
-replaceable event is the newest. A failed read contributes neither of those. It is all or nothing,
-including when part of the read had already succeeded: if the candidate records came back and the
-supporting read then failed, the whole contribution is dropped rather than passed on in part. The
-caller sees no error, and the cache owner counts the failure. A failed write is counted the same
+replaceable event is the newest. If a supporting `read_facts` returns `None`, the whole cache
+contribution is dropped, including records already obtained. `Some(empty)` remains a successful
+fact lookup. A failed record query returns an empty vector; a subsequent successful fact lookup
+can still supply facts relevant to additional records. The caller sees no error, and the cache
+owner counts the failure. A failed write is counted the same
 way, and each later read still succeeds or fails on its own terms.
 
 What a queued cache write does guarantee, within a running process: fava-events hands the adapter exactly

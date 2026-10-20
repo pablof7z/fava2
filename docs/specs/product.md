@@ -1031,7 +1031,30 @@ unavailable. Crates use their actual names in prose, headings, links, diagrams a
 This applies throughout the repository and explanations, extending the earlier README-only
 interpretation. Actual Rust identifiers and verbatim user quotations retain their spelling.
 
+### Coherent event queries and responsibility wording
+
+> yes, agreed with all the out of scope findings:
+>
+> this needs proper fixing, not just removing the terms.
+
+> you are supposed to fixed nouns and knowledge that leaked into fava-events; why the fuck are you proposing a complete redesign of the boundaries and responsibilities of fucking fava-events?????!!
+
+> stop fucking calling fava-events "Events" ffs! it's called fucking fava-events! both the event cache and publications should expose an equivalent .query(filters) -- fava-core doesn't know shit about this; fava-events is the thing that makes sense of querying the different sources and providing a coherent list of the known events that match the provided filter.
+
+> Implement the plan.
+
+2026-10-20, current Codex conversation; exact UTC times and session identifier unavailable.
+The approved scope corrects leaked consumer/source knowledge and coherent queries while preserving
+the existing owners. [Boundaries](boundaries.md) and [fava-events](events.md) hold the implementation
+decisions; the assembly role called `fava-core` here is the existing fava crate.
+
 ## Assumptions
+
+- A14. **Scoped coherent event queries (2026-10-20), implemented.** fava-events combines cache and
+  caller-supplied query records into coherent event results. Equivalent source queries return
+  ordinary records; their lifecycle stays with their owner. fava-observations keeps scoped
+  admission and live state, sharing the pure model selector. This corrects A13's seed-only query
+  split without implementing the separate future worker/metadata target.
 
 - A13. **Bounded event-flow composition (2026-10-17).** fava-events owns shared event facts;
   fava-observations owns filtered views and final selection; fava-subscriptions owns network demand; the
