@@ -868,6 +868,16 @@ unavailable. Crates use their actual names in prose, headings, links, diagrams a
 This applies throughout the repository and explanations, extending the earlier README-only
 interpretation. Actual Rust identifiers and verbatim user quotations retain their spelling.
 
+### Broad explanation of processing
+
+> ok, update it; and do add the high level explanation of how the internal works to have a very broad understanding -- and update the skill to include this type of explanation
+
+2026-10-20, Codex session `01a158ac-9f41-7da3-9148-3f5aa89e5406`; exact UTC message time
+unavailable. Authorizes the reviewed README clarification of output and new arrivals, plus a broad
+explanation of how processing produces those changes. The README continues to describe the target
+design as landed; this does not authorize implementing the processing worker. The general writing
+instruction is also recorded in [Miscellaneous](misc.md#broad-readme-explanations).
+
 ## Assumptions
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**

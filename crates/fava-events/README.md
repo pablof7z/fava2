@@ -7,6 +7,22 @@
 - Relay associations and observation times.
 - Deletion and expiration.
 
+Callers receive new events and later updates, together with the IDs of replaced or removed events.
+
+## How it works
+
+`fava-events` keeps a queue of incoming records and scheduled expiry deadlines. Its background
+worker processes both:
+
+1. It asks the supplied cache for the information needed to decide replacements or deletions.
+2. It determines what the arrival changes and submits its body, relay information and resolved
+   updates to the cache.
+3. Once those updates are readable, it reports the incoming record and affected IDs through
+   the output callback.
+
+An expiry deadline triggers a removal through the same processing path, even without a new
+arrival.
+
 ## Create a fava-events instance
 
 `Events::new(cache, on_change)` takes two dependencies:
@@ -48,7 +64,8 @@ For replaceable and addressable events, newer `created_at` wins; equal times fav
 
 `on_change` receives `EventChange` values:
 
-- `record`: the incoming record update, absent for expiry-only changes.
+- `record`: the incoming record, for either a new event or an update to a known event; absent
+  for expiry-only changes.
 - `replaced`: IDs replaced at the same coordinate.
 - `removed`: deleted or expired IDs.
 

@@ -1773,6 +1773,16 @@ unavailable. Crates use their actual names in prose, headings, links, diagrams a
 This applies throughout the repository and explanations, extending the earlier README-only
 interpretation. Actual Rust identifiers and verbatim user quotations retain their spelling.
 
+### Broad README explanations
+
+> ok, update it; and do add the high level explanation of how the internal works to have a very broad understanding -- and update the skill to include this type of explanation
+
+2026-10-20, Codex session `01a158ac-9f41-7da3-9148-3f5aa89e5406`; exact UTC message time
+unavailable. The user authorized updating the fava-events README with a broad explanation of how it
+works and updating the write-readme skill to include that kind of explanation. The explanation
+connects the subject's inputs, processing, relevant state and outputs without requiring detailed
+implementation knowledge.
+
 ## Assumptions
 
 - A1. Predecessor messages about how agents work with the user hold for fava2 unless a later

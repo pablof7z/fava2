@@ -1094,6 +1094,15 @@ explanations of the other three proposals:
   message time unavailable. The correction covers the whole artifact, including descriptions of
   direct dependencies' operations that are not `fava-events`' own interface contract.
 
+- The user authorized the reviewed output clarification and a broad explanation of processing:
+
+  > ok, update it; and do add the high level explanation of how the internal works to have a very broad understanding -- and update the skill to include this type of explanation
+
+  2026-10-20, Codex session `01a158ac-9f41-7da3-9148-3f5aa89e5406`; exact UTC
+  message time unavailable. Update the fava-events README and the write-readme skill to include a
+  high-level explanation of how the subject works. The earlier request to describe the target
+  design as already landed still holds.
+
 ## fava-subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
@@ -2397,6 +2406,14 @@ as directions on how agents work with the user.
   (see Product).
 
 ### Documentation and the record of the user's words
+
+- The user required broad explanations of how a subject works in READMEs and in the writing skill:
+
+  > ok, update it; and do add the high level explanation of how the internal works to have a very broad understanding -- and update the skill to include this type of explanation
+
+  2026-10-20, Codex session `01a158ac-9f41-7da3-9148-3f5aa89e5406`; exact UTC
+  message time unavailable. This authorizes the fava-events README update and the corresponding
+  write-readme skill update.
 
 - Record the user's exact words, "Typos and all" (2026-07-13); miss nothing the user taught
   (2026-07-13); keep no document describing an old architecture (2026-07-25).
