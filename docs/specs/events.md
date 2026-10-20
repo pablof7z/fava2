@@ -793,6 +793,22 @@ the provenance of design choices remain in this spec rather than its consumer-fa
 unavailable. README prose names the crate `fava-events`; literal Rust identifiers retain their
 spelling. This correction changes naming in the narrative, not the Rust API or design.
 
+> … does this crate know about the different cache adapters that exist or might exist in the code? if it doesn't know about something in the code then it shouldn't be mentioned in the readme!
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. Rejects concrete-adapter recommendations in the crate README.
+
+> "Connect it to
+>   Observations to drive live views"
+>
+>
+> same bullshit.... why is this readme telling the reader what to do with it and what to connect it to??!?!??!
+
+2026-10-20, same session, next message. The README documents `fava-events`' own inputs, state,
+decisions and outputs; it does not prescribe application wiring or describe unknown consumers.
+The supplied cache, output callback and seed function are described by their direct contracts.
+The ledger records both complete corrections. These change README scope, not product ownership.
+
 ## Assumptions
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**

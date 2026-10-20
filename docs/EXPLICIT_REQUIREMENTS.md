@@ -1021,6 +1021,29 @@ explanations of the other three proposals:
   message time unavailable. Use `fava-events` for the crate/owner in README prose. Actual Rust
   identifiers such as `Events::new` retain their API spelling; this is not an API rename.
 
+- The user required the README to stay within the crate's own knowledge and contract:
+
+  > * use the memory adapter
+  >   when persistence is
+  >   unnecessary
+  >
+  >
+  > why are you saying something so up-to-the-user in the readme???? does this crate know about the different cache adapters that exist or might exist in the code? if it doesn't know about something in the code then it shouldn't be mentioned in the readme!
+
+  The next message rejects the same boundary violation in output-callback guidance:
+
+  > "Connect it to
+  >   Observations to drive live views"
+  >
+  >
+  > same bullshit.... why is this readme telling the reader what to do with it and what to connect it to??!?!??!
+
+  2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
+  message times unavailable. Describe what `fava-events` directly requires, receives and emits.
+  Do not choose cache implementations, name reverse consumers it does not know, or prescribe
+  application assembly in its README. The corrections apply to the complete owning contract,
+  not only the two quoted sentences.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

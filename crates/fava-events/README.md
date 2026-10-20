@@ -1,13 +1,12 @@
 # fava-events
 
 Interprets incoming Nostr events and reports what they change: which version replaces another,
-which events a deletion removes, and when events expire. Relay receivers and local publishers
-use the same input. Submitting a record returns without waiting for cache lookups, persistence
-or live-view updates.
+which events a deletion removes, and when events expire. All producers use the same input.
+Submitting a record returns without waiting for cache lookups, persistence or output callbacks.
 
-`fava-events` owns these event decisions. The supplied cache stores bodies, event–relay associations
-and resolved metadata. `fava-observations` uses its changes to maintain filtered views; `fava-events`
-does not own observation registrations, filter limits, relay requests or network connections.
+`fava-events` owns these event decisions. The supplied cache stores bodies, event–relay
+associations and resolved metadata. The supplied output callback receives the resolved changes.
+`fava-events` owns no observation registrations, filter limits, relay requests or network connections.
 Input producers perform any required validation before submitting a record.
 
 ## Create a fava-events owner
@@ -15,25 +14,24 @@ Input producers perform any required validation before submitting a record.
 `Events::new(cache, on_change)` takes two dependencies:
 
 - An `Arc<dyn fava_event_store::EventCache>`. It supplies matching records and targeted metadata
-  and accepts resolved updates. A cache is required; use the memory adapter when persistence is
-  unnecessary, or an adapter such as SQLite for storage across runs.
-- A `fava_event_model::EventChangeCallback` for consumers of resolved changes. Connect it to
-  `fava-observations` to drive live views, or supply another callback when composing `fava-events` directly.
+  and accepts resolved updates. The contract makes accepted updates readable independently of
+  physical persistence. `fava-events` does not choose or inspect the cache implementation.
+- A `fava_event_model::EventChangeCallback`: an `Arc<dyn Fn(EventChange) + Send + Sync>` invoked
+  with resolved changes. The caller supplies its behavior.
 
 ```rust,ignore
-// `cache` is supplied by the app; `views` is its fava-observations owner.
-let events = fava_events::Events::new(cache, views.change_callback());
+// Both arguments are supplied by the caller.
+let events = fava_events::Events::new(cache, on_change);
 ```
 
-`fava-events` owns its processing worker and expiry scheduling. Each `Events::new` creates an independent
-owner; cloning an `Events` handle shares that owner, its cache and callback. `fava` supplies the
-connections between these owners when using the assembled library.
+`fava-events` owns its processing worker and expiry scheduling. Each `Events::new` creates an
+independent owner; cloning an `Events` handle shares that owner, its cache and callback.
 
 ## Submit a record
 
 `accept(record)` hands over one complete `fava_event_model::EventRecord`: an event body plus the
 relay information contributed by this arrival. `fava-events` processes records on its own worker,
-so `fava-relay` can keep reading frames and `fava-publications` can continue its delivery work.
+allowing the producer to continue independently.
 
 ```rust,ignore
 use std::collections::BTreeMap;
@@ -61,53 +59,50 @@ not become separate events.
 For replaceable and addressable events, `fava-events` obtains the best-known rank for that coordinate
 and compares it with the incoming event. Newer `created_at` wins; equal times favor the lower
 event ID. The cache stores the winner `fava-events` chooses. Its pending updates are already visible
-to subsequent decisions, independently of physical writes. Adapter-local indexes and caches make
-these targeted checks fast without moving Nostr interpretation into storage.
+to subsequent decisions, independently of physical writes. `fava-events` requests the metadata
+needed for the decision rather than loading an unrelated body or relay history.
 
-Returning from `accept` means the record has been handed over. It does not mean a live view has
-consumed the change. Use the view's normal snapshot-and-wake interface to observe its results.
+Returning from `accept` means the record has been handed over. It does not mean the output
+callback has run.
 
 ## Consume resolved changes
 
-The callback supplied to `Events::new` receives `EventChange` values as `fava-events` processes input
-and expirations. A change identifies the incoming record update when present, superseded IDs,
-and deleted or expired IDs. Deletion effects retain the author and target information needed to
-affect bodies that a view still holds after cache eviction.
+The callback supplied to `Events::new` receives `EventChange` values from `fava-events` processing,
+off the submitting producer's call stack. A change identifies:
+
+- The incoming record update, when present. An expiry-only change has no incoming record.
+- Superseded IDs: older versions replaced at the same coordinate, distinct from deletion.
+- Removed IDs: events deleted or expired.
+
+Resolved deletion effects retain author, target and coordinate cutoff information. Their scope
+does not depend on whether the supplied cache still holds every affected body.
 
 For example, after Alice's profile v1, receiving v3 reports v3 and that v1 is superseded. A later
 v2 does not make v3 cease to be current. Another relay reporting v3 adds that relay's information
-to the same event. Consumers merge that information into what they already hold; an arrival does
-not require `fava-events` to reload the complete relay history first.
-
-Supersession differs from removal. An observation following current profiles drops v1, while a
-view explicitly requesting v1's ID can retain it. Deletion and expiry remove a matching body even
-from an exact-ID view. `fava-observations` owns those memberships, matching, relay admission, ordering
-and limits. It applies effects resolved by `fava-events` directly to held records and owns any coalescing
-of work for the same view.
+to the same event. A record update contributes the information from that arrival; it is not a
+replacement for all previously known relay information. `fava-events` does not reload the
+complete relay history first.
 
 `fava-events` makes resolved cache updates logically visible before reporting them. The callback does
-not certify a physical disk write. Cache failures remain cache diagnostics rather than query or
-observer errors.
+not certify a physical disk write. Cache failures remain cache diagnostics.
 
 ## Seed a read
 
 `seed(filters, pending)` obtains initial candidates from the cache and the caller-supplied
-`pending` function. `fava` supplies `Publications::pending`, which returns matching unfinished
-publication records, including records still waiting for a signature or relay delivery. `fava-events`
-does not own that publication state or the function's lifetime.
+`pending` function. This function receives the requested `&[nostr::Filter]` and returns additional
+matching records as a `Vec<EventRecord>`. It is called for that seed operation; its records can
+include unsigned events. The caller owns this additional state and decides how to obtain it.
 
 ```rust,ignore
-let candidates = events.seed(&filters, &|filters| publications.pending(filters));
+// This read has no additional pending records.
+let candidates = events.seed(&filters, &|_| Vec::new());
 ```
 
-`fava-events` resolves the relationship metadata needed for those candidates and schedules their expiry.
-`fava-observations` performs final matching, relay admission, ordering and per-filter limits after
-combining the sources. Its count path ignores those limits. Unfinished publications remain
-available to this read path while submitted records are being processed.
-
-Seeding is for initial views, one-shot reads and changed filters. Incoming changes update held
-views directly. Reading a cached match does not suppress relay work requested by the caller;
-`fava-subscriptions` owns that work separately.
+`fava-events` combines the cache and supplied records, resolves the relationship metadata needed
+for those candidates, and schedules their expiry. The result supplies candidates and resolved
+metadata, not a retained observation or a final limited result set. `seed` neither registers an
+observer nor starts relay work. It does not wait for the processing worker to consume all
+previously submitted records.
 
 ## Delete and expire events
 
@@ -122,12 +117,8 @@ deletion does not remove a version newer than its cutoff.
 
 Deletion checks favor a fast ordinary arrival path. When relevant metadata is cold, an event may
 appear briefly while a targeted check completes, then be retracted if it is deleted. Evicting
-an acceleration entry does not erase retained deletion knowledge in a backing store; the bounded
-memory adapter remains subject to its own retention policy.
-
-Views also apply resolved deletions to their held bodies after cache eviction. Deleting one of
-20 held results leaves 19: deletion does not fetch another event merely to fill the limit.
-Future matching arrivals still update the view normally.
+an acceleration entry does not erase deletion knowledge retained by the supplied cache. The cache
+contract and its retention determine which historical metadata remains available.
 
 NIP-40 expiration is scheduled by `fava-events` for records received through `accept` or returned by
 `seed`. A deadline removes the record and reports that removal without requiring another incoming
@@ -135,8 +126,8 @@ event. Callers do not drive an expiry sweep, and expiry is not a change to `crea
 
 ## Receive ephemeral events
 
-Ephemeral events use the same `accept`, resolved-change and live-view paths as other kinds,
+Ephemeral events use the same `accept` and resolved-change paths as other kinds,
 including same-ID signing updates, deletion and expiry. The logical cache skips their bodies and
 event–relay associations before enqueueing physical writes; no adapter retains or returns them.
-A live view can keep an ephemeral body it already received. There is no separate occurrence API
-or cache-backed ephemeral history.
+`fava-events` still reports their resolved changes through the ordinary callback. There is no
+separate occurrence API or cache-backed ephemeral history.
