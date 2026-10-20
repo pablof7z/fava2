@@ -2,39 +2,34 @@
 
 `fava-events` receives Nostr event records from different sources and reconciles event state. It handles:
 
-- Best-version selection for replaceable and addressable events.
-- Same-ID event updates: repeated IDs refer to the same event.
-- Relay associations and observation times supplied with each arrival.
-- Deletion and expiration, reporting the resulting changes through the supplied callback.
+- Replaceable/addressable best-version selection.
+- Same-ID updates.
+- Relay associations and observation times.
+- Deletion and expiration.
 
-Producers supply records that have passed any required validation and continue while
-`fava-events` processes them in the background.
-
-## Create a fava-events owner
+## Create a fava-events instance
 
 `Events::new(cache, on_change)` takes two dependencies:
 
-- An `Arc<dyn fava_event_store::EventCache>` for obtaining matching records, coordinate ranks
-  and deletion-target information, and submitting the updates `fava-events` decides.
+- An `Arc<dyn fava_event_store::EventCache>` for reading candidates, coordinate ranks and
+  deletion targets, and submitting accepted changes.
 - A `fava_event_model::EventChangeCallback`: an `Arc<dyn Fn(EventChange) + Send + Sync>` invoked
-  with resolved changes. The caller supplies its behavior.
+  with resolved changes.
 
 ```rust,ignore
-// Both arguments are supplied by the caller.
 let events = fava_events::Events::new(cache, on_change);
 ```
 
-`fava-events` owns its processing worker and expiry scheduling. Each `Events::new` creates an
-independent owner; cloning an `Events` handle shares that owner, its cache and callback.
+`Events` clones share processing, expiry scheduling, cache and callback. Each `Events::new`
+creates a separate instance.
 
 ## Submit a record
 
-`accept(record)` hands one `fava_event_model::EventRecord` to the processing worker and returns.
-The record carries the event body and relay information contributed by this arrival. Returning
-marks the handoff; the output callback runs separately as processing resolves changes.
+`accept(record)` queues a `fava_event_model::EventRecord` for background processing without
+waiting for cache work or the output callback. The record contains the event body and relay
+information; producers complete any required validation before submitting it.
 
 ```rust,ignore
-// `event` is an already-admitted fava_event_model::Event.
 events.accept(EventRecord::new(
     Arc::new(event),
     BTreeMap::from([(relay, Some(Timestamp::now()))]),
@@ -45,26 +40,21 @@ In a record's relay map, an absent relay is unknown, `None` marks an intended de
 `Some(timestamp)` records when the event was observed on that relay. This time belongs to the
 event–relay association; the event's `created_at` remains fixed by its ID.
 
-Submit the body and associations from each arrival, including repeated copies. `fava-events`
-treats repeated IDs as updates to one event and passes on the signature and relay information
-contributed by each arrival. An unsigned event can later be supplied with its signature under
-the same ID.
+Submit subsequent arrivals with the same ID, including an unsigned event's later signature.
 
-For replaceable and addressable events, `fava-events` compares the incoming event with the
-best-known coordinate rank: event ID and `created_at`. Newer `created_at` wins; equal times favor
-the lower ID. It submits the chosen winner through `EventCache`.
+For replaceable and addressable events, newer `created_at` wins; equal times favor the lower ID.
 
 ## Consume resolved changes
 
-The callback supplied to `Events::new` receives `EventChange` values from `fava-events` processing,
-off the submitting producer's call stack. A change identifies:
+`on_change` receives `EventChange` values:
 
-- The incoming record update for input processing; expiry-only changes carry removals.
-- Superseded IDs: older versions replaced at the same coordinate, distinct from deletion.
-- Removed IDs: events deleted or expired.
+- `record`: the incoming record update, absent for expiry-only changes.
+- `superseded`: IDs replaced at the same coordinate.
+- `removed`: deleted or expired IDs.
 
-Deletion reports identify the author and targets, with a time cutoff for coordinate deletions.
-They include deletion requests whose target bodies are absent from the supplied cache.
+`record` carries this arrival's contributions, to combine with earlier updates for that ID.
+Deletion reports retain targets qualified by the deleting author and coordinate time cutoffs,
+including targets whose bodies have not arrived.
 
 ```rust,ignore
 let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
@@ -80,44 +70,34 @@ let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
 });
 ```
 
-For example, after Alice's profile v1, receiving v3 reports v3 and that v1 is superseded. A later
-v2 leaves v3 current. Another relay reporting v3 adds that relay's information to the same event.
-Each record update contributes the information from that arrival, to be combined with previously
-received information.
-
 Before invoking the callback, `fava-events` makes its accepted updates readable through the
 supplied `EventCache`. Callback delivery proceeds independently of physical persistence.
 
 ## Seed a read
 
-`seed(filters, pending)` obtains initial candidates from the cache and the caller-supplied
-`pending` function. For that call, the function receives the requested `&[nostr::Filter]` and
-returns additional matching records as a `Vec<EventRecord>`, which may include unsigned events.
-The caller supplies this additional state.
+`seed(filters, pending)` reads cache candidates and calls `pending` with the requested
+`&[nostr::Filter]`. This caller-supplied function returns a `Vec<EventRecord>` of additional
+matches, which may include unsigned events.
 
 ```rust,ignore
-// This read has no additional pending records.
-let candidates = events.seed(&filters, &|_| Vec::new());
+// `pending_record` already matches `filters`.
+let candidates = events.seed(&filters, &|_| vec![pending_record.clone()]);
+for record in candidates.records {
+    println!("candidate: {}", record.id());
+}
 ```
 
-`fava-events` combines these records with the matching cache records, determines which candidates
-are superseded or deleted, and schedules their expiry. The result contains candidates and the
-replacement/deletion decisions needed to interpret them. It reflects records available during
-that call; processing of handed-over records proceeds independently.
+`fava-events` returns candidates with supersession/deletion decisions and schedules their expiry.
+The result reflects records available during that call while input processing continues.
 
 ## Delete and expire events
-
-For a deletion, `fava-events` retrieves the named targets or affected coordinate versions and checks
-authorship and any coordinate time cutoff. It tells the cache which events are deleted and
-submits deletion targets qualified by the deleting author, including targets that have not
-arrived yet.
 
 If Alice requests deletion of Alice's event and Bob's event, only Alice's event is removed.
 This holds whether the target bodies arrive before or after the deletion request. A coordinate
 deletion applies to matching versions at or before its cutoff.
 
 When a deletion check needs more information, `fava-events` may report a record before the check
-completes and later report its removal if it is deleted. This favors a fast ordinary arrival path.
+completes and later report its removal if it is deleted.
 
 NIP-40 expiration is scheduled by `fava-events` for records received through `accept` or returned by
 `seed`. When a deadline becomes due, `fava-events` removes the record and reports its ID through
