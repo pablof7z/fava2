@@ -809,6 +809,15 @@ decisions and outputs; it does not prescribe application wiring or describe unkn
 The supplied cache, output callback and seed function are described by their direct contracts.
 The ledger records both complete corrections. These change README scope, not product ownership.
 
+> your changes still literally include mentioning other crates... "fava-observations  uses its
+>   changes to maintain filtered views"
+>
+>
+> why the fuck is that in this readme??!?!??!!
+
+2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
+unavailable. The same owning-contract correction applies to the README opening.
+
 ## Assumptions
 
 - A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**

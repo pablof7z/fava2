@@ -1044,6 +1044,17 @@ explanations of the other three proposals:
   application assembly in its README. The corrections apply to the complete owning contract,
   not only the two quoted sentences.
 
+  The user also rejected the same violation in the README opening:
+
+  > your changes still literally include mentioning other crates... "fava-observations  uses its
+  >   changes to maintain filtered views"
+  >
+  >
+  > why the fuck is that in this readme??!?!??!!
+
+  2026-10-20, same session. The owning-contract correction includes the opening, not only
+  constructor guidance and examples.
+
 ## Subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
