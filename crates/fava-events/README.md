@@ -122,9 +122,3 @@ completes and later report its removal if it is deleted. This favors a fast ordi
 NIP-40 expiration is scheduled by `fava-events` for records received through `accept` or returned by
 `seed`. When a deadline becomes due, `fava-events` removes the record and reports its ID through
 the callback, even when no further events arrive.
-
-## Receive ephemeral events
-
-Ephemeral events use the same `accept`, interpretation and callback paths as other kinds,
-including same-ID signing updates, deletion and expiry. `fava-events` reports their changes as
-ordinary `EventChange` values.
