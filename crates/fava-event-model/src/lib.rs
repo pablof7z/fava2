@@ -160,7 +160,10 @@ pub struct EventRank {
 
 impl EventRank {
     pub fn of(event: &Event) -> Self {
-        Self { id: event.id, created_at: event.created_at }
+        Self {
+            id: event.id,
+            created_at: event.created_at,
+        }
     }
 
     pub fn newer_than(self, other: Self) -> bool {
@@ -179,26 +182,49 @@ pub struct CoordinateState {
 /// A deletion already interpreted by fava-events; storage does not parse its source event.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DeletionTarget {
-    Id { id: EventId, author: PublicKey },
-    Coordinate { coordinate: Coordinate, before: Timestamp },
+    Id {
+        id: EventId,
+        author: PublicKey,
+    },
+    Coordinate {
+        coordinate: Coordinate,
+        before: Timestamp,
+    },
 }
 
 impl DeletionTarget {
     pub fn applies(&self, event: &Event) -> bool {
         match self {
             Self::Id { id, author } => *id == event.id && *author == event.pubkey,
-            Self::Coordinate { coordinate, before } =>
-                event.created_at <= *before && event.coordinate().as_ref() == Some(coordinate),
+            Self::Coordinate { coordinate, before } => {
+                event.created_at <= *before && event.coordinate().as_ref() == Some(coordinate)
+            }
         }
     }
 }
 
 /// Interprets author-qualified ID targets and valid same-author coordinate targets.
 pub fn deletion_targets(event: &Event) -> Vec<DeletionTarget> {
-    if event.kind != Kind::EventDeletion { return Vec::new(); }
-    event.tags.event_ids().map(|id| DeletionTarget::Id { id, author: event.pubkey })
-        .chain(event.tags.coordinates().filter(|c| c.public_key == event.pubkey)
-            .map(|coordinate| DeletionTarget::Coordinate { coordinate, before: event.created_at }))
+    if event.kind != Kind::EventDeletion {
+        return Vec::new();
+    }
+    event
+        .tags
+        .event_ids()
+        .map(|id| DeletionTarget::Id {
+            id,
+            author: event.pubkey,
+        })
+        .chain(
+            event
+                .tags
+                .coordinates()
+                .filter(|c| c.public_key == event.pubkey)
+                .map(|coordinate| DeletionTarget::Coordinate {
+                    coordinate,
+                    before: event.created_at,
+                }),
+        )
         .collect()
 }
 
@@ -255,9 +281,7 @@ pub fn select_records(
             .or_insert(record);
     }
     let mut latest = BTreeMap::<Coordinate, EventRank>::new();
-    let mut deletions = Vec::new();
     for record in records.values() {
-        deletions.extend(deletion_targets(record.event()));
         if let Some(coordinate) = record.event().coordinate() {
             latest
                 .entry(coordinate)
@@ -274,9 +298,6 @@ pub fn select_records(
         .filter(|record| {
             !expired(record.event(), Timestamp::now())
                 && !removed.contains(&record.id())
-                && !deletions
-                    .iter()
-                    .any(|deletion| deletion.applies(record.event()))
                 && admitted_relays
                     .is_none_or(|relays| record.relays().keys().any(|relay| relays.contains(relay)))
         })
@@ -301,9 +322,9 @@ pub fn select_records(
                             .is_some_and(|ids| ids.contains(&record.id()))
                             || (!replaced.contains(&record.id())
                                 && !record.event().coordinate().is_some_and(|coordinate| {
-                                    latest
-                                        .get(&coordinate)
-                                        .is_some_and(|newer| newer.newer_than(EventRank::of(record.event())))
+                                    latest.get(&coordinate).is_some_and(|newer| {
+                                        newer.newer_than(EventRank::of(record.event()))
+                                    })
                                 })))
                 })
                 .take(filter.limit.unwrap_or(usize::MAX))

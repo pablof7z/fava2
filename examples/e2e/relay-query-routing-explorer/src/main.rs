@@ -661,16 +661,16 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use e2e_support::MemoryPublicationStore;
     use fava::Fava;
-    use fava_event_model::{Event, EventFacts, EventLookup};
-    use fava_event_store::{EventCache, EventStore, StoreBackend};
+    use fava_event_model::{CoordinateState, Event};
+    use fava_event_store::{CacheWrite, EventCache, EventStore, StoreBackend};
     use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl};
+    use nostr::prelude::{Coordinate, EventBuilder, FinalizeEvent, Keys, PublicKey, RelayUrl};
     use tokio::sync::watch;
 
     use super::*;
@@ -684,8 +684,8 @@ mod tests {
     impl StoreBackend for SignalingSqlite {
         type Error = SqliteStoreError;
 
-        fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error> {
-            self.inner.write(records, facts)?;
+        fn write(&self, update: &CacheWrite) -> Result<(), Self::Error> {
+            self.inner.write(update)?;
             self.writes.send_modify(|writes| *writes += 1);
             Ok(())
         }
@@ -694,8 +694,12 @@ mod tests {
             self.inner.read(filters)
         }
 
-        fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error> {
-            self.inner.read_facts(lookup)
+        fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {
+            self.inner.latest(coordinate)
+        }
+
+        fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
+            self.inner.is_deleted(id, author)
         }
 
         fn count(&self) -> Result<u64, Self::Error> {
@@ -704,10 +708,6 @@ mod tests {
 
         fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
             self.inner.contains(id)
-        }
-
-        fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
-            self.inner.remove(ids)
         }
     }
 

@@ -1,8 +1,6 @@
 # fava-event-model
 
-Shared event values and pure NIP-09/replaceable-version rules. This crate has no runtime of its
-own: fava-events interprets events, the cache merges additive storage updates, and fava-observations applies
-resolved changes to held records.
+Shared event values and pure NIP-09, replacement, filtering and record-merging rules.
 
 `EventRank` identifies a coordinate winner by ID and `created_at`. `CoordinateState` carries that
 rank and a deletion cutoff. `DeletionTarget` represents an interpreted ID/author target or
@@ -27,22 +25,18 @@ coordinate/time cutoff. These values contain no event-body or relay-history coll
 to that event–relay association, not to the event body. A same-ID signature upgrade and additional
 relay information do not create another event.
 
-`Event` and `EventRecord` implement `Serialize`/`Deserialize`; that capability does not choose a
-cache's storage format. fava-event-store-sqlite's target stores parsed typed fields and separate event–relay
-associations rather than a serialized record that every read must decode.
+`Event` and `EventRecord` implement `Serialize`/`Deserialize`.
 
 ## Records and resolved changes
 
-`EventRecordCallback` is the neutral full-record callback used by fava-relay and fava-publications. `EventChangeCallback`
+`EventRecordCallback` receives a full record. `EventChangeCallback`
 receives `EventChange { event, replaced, removed, deletions }`. Replaced IDs identify older
 coordinate versions; removed IDs represent deletion/expiry. `deletions` carries interpreted
 author-qualified effects even when the target body is absent. `DeletionTarget::applies` matches
 that effect against a body; `deletion_targets` interprets an incoming NIP-09 event once.
 
-`merge_record` combines optional signatures and monotonic relay facts. The cache owns applying
-that additive storage behavior; fava-observations merges incoming information into its held record.
-fava-events need not read a complete old body or relay history to submit another arrival. Shared pure
-helpers do not create another state owner or repeat input verification.
+`merge_record` combines optional signatures and monotonic relay facts without losing a known
+signature or observed relay time.
 
 ## NIP-09 and versioning rules
 
@@ -72,7 +66,8 @@ record means, independent of where the record came from:
 ## API
 
 `select_records(records, filters, admitted_relays, replaced, removed)` merges same-ID records,
-applies explicit replaced/removed ID decisions and source-record relationships, matches filters and relay admission, and orders
+applies explicit replaced/removed ID decisions and coordinate ranks among the supplied records,
+matches filters and relay admission, and orders
 and limits the result. Exact-ID filters retain a replaced event until deletion or expiry.
 Both fava-events and fava-observations call this pure helper; it owns no registry or live state.
 

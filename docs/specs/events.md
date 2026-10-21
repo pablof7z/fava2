@@ -945,7 +945,7 @@ Authorizes the worker and targeted-metadata replacement, not a new observation f
   retains that processing state alone, preserving producer lifetime without a publication cycle.
   This replaces A42's per-query additional function; no new metadata interface is introduced.
 
-- A42. **Scoped query and vocabulary correction (2026-10-20), implemented.** The event cache and
+- A42. **Scoped query and vocabulary correction (2026-10-20), facts shape replaced by A44.** The event cache and
   fava-publications each expose `query(filters) -> Vec<EventRecord>`. `FavaEvents::query` invokes the
   cache and installed fava-publications dependency (updated by A43), combines records and
   retained `EventFacts`, and returns coherent ordered/limited records in `CacheRead`. Shared pure
@@ -969,7 +969,7 @@ Authorizes the worker and targeted-metadata replacement, not a new observation f
   deadline and ends when producer handles disconnect after queued work. Query remains a direct
   synchronous read, independent of queued arrivals. This replaces A38's inline producer processing
   and A39's open mechanism; the user authorized implementation on 2026-10-21.
-- A41. **Target cache boundary, agent design choice (2026-10-20), not implemented.** Remove
+- A41. **Target cache boundary, agent design choice (2026-10-20), implemented by A44.** Remove
   `EventFacts` and its broad lookup/merge path from admission, cache writes and seeds. Submit
   additive bodies and event–relay associations without a pre-read. The cache owns idempotent
   same-ID storage merges; fava-events owns coordinate ranking, author-scoped deletion and expiry.
@@ -1191,27 +1191,29 @@ callback and expiration schedule.
 `FavaEvents::query(filters) -> CacheRead` calls the required cache's
 `query(filters) -> Vec<EventRecord>` and queries all eligible fava-publications records before
 applying caller filters. Nonmatching deletion/replacement records still affect matching results.
-It gathers `EventFacts` for those records and combines the ordinary records, preserving signatures
+It obtains targeted coordinate state and author-qualified deletion markers for those records and
+combines the ordinary records, preserving signatures
 and relay associations for duplicate IDs. Known deletions and expiry remove records; coordinate
 replacement preserves a record requested by exact ID. Records are sorted by descending creation
 time and ascending ID, with each filter's limit applied after combining sources. The returned
-`CacheRead` retains its existing `records` and `facts` fields.
+`CacheRead` contains `records`, `replaced` and `removed`; its ID decisions also apply when a
+consumer retains an older body independently.
 
-The cache's fact lookup returns `Some(facts)` on success, including an empty result, and `None`
-on failure. A failure discards all cache records and facts for that call while publication records
+The cache's targeted metadata lookups return `Some` on success, including absent state, and `None`
+on failure. A failure discards all cache records and metadata for that call while publication records
 remain queryable. Cache errors remain cache diagnostics.
 
 `accept` queues each ordinary arrival; one worker resolves Nostr relationships, writes its input
-contribution and facts to the cache, then invokes the supplied callback. It does not premerge with
+contribution and resolved metadata to the cache, then invokes the supplied callback. It does not premerge with
 stored same-ID body/relay history or suppress a repeated arrival. The cache performs additive
 stored-data merging. The same worker processes due expirations between arrivals. Callbacks execute
 on that worker after cache visibility; producers return without waiting for them. Query remains
 synchronous and reflects currently readable state rather than waiting for queued arrivals. Both query and
 fava-observations use the same pure `fava_event_model::select_records`; that helper owns no live state.
 
-### Separately planned ingestion and metadata work
+### Targeted ingestion and metadata
 
-A40 implements the input worker. A41's compact metadata and deletion indexes remain separate work.
+A40 implements the input worker; A44 implements A41's compact metadata and deletion indexes.
 
 fava-relay and fava-publications hand over full records and continue. One fava-events-owned worker interprets
 them and due expirations. fava-events neither waits for batches nor works in chunks to serve a
@@ -1238,8 +1240,9 @@ retains sufficient author/coordinate/time information to apply a deletion to a h
 after cache eviction; fava-observations applies that resolved effect to its holders. Deletion of one
 of 20 held results leaves 19, without a refill read. Later matching arrivals remain normal.
 
-Queries retain A42's neutral inputs and coherent records. The further metadata target replaces the
-current broad `EventFacts` exchange; it does not undo coherent fava-events query results.
+Queries retain coherent source combination with targeted metadata instead of the broad facts
+exchange. Only returned, unexpired records register query-derived expiry deadlines, so repeatedly
+querying an expired unfinished publication does not re-enqueue its past deadline.
 Cached matches never suppress requested relay work. Ephemeral events use ordinary event changes;
 the logical cache excludes their bodies/associations before physical writes.
 
@@ -1249,8 +1252,9 @@ the logical cache excludes their bodies/associations before physical writes.
   full event, relay and optional observation time: no time denotes intended publication and a time
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
-- Targeted rank/deletion metadata replaces `EventLookup`/`EventFacts`; no replacement public
-  names or fields are chosen by this document.
+- `EventRank` contains a winner ID and `created_at`; `CoordinateState` adds its deletion cutoff.
+- `DeletionTarget` carries an interpreted author-qualified ID or coordinate cutoff;
+  `EventChange.deletions` lets held bodies receive those effects after cache eviction.
 
 The 2026-10-18 naming review describes the pre-redesign implementation; its broad fact-envelope
 names are replaced by A41, rather than a compatibility surface to preserve.
@@ -1263,9 +1267,6 @@ publishes record snapshots. Its scoped query/count operations apply the shared p
 fava-events query results. fava-subscriptions manages the
 relay work those views request; neither owner repeats fava-events' replacement/deletion decisions.
 
-### Requested, not met by master
-
-The Rust path still performs broad `read_facts` calls and supplies `EventFacts` in read/write
-contracts. Targeted metadata and indexed pending visibility remain target work. Nonblocking
-handoff and worker-owned expiry are implemented by A40; arrival premerge removal and coherent
-queries are implemented separately by A42.
+Nonblocking handoff, worker-owned expiry, targeted metadata and indexed pending visibility are
+implemented by A40/A44. Parsed typed SQLite bodies and separate event–relay storage remain the
+later adapter slice; observation matching optimization remains separate discussion.

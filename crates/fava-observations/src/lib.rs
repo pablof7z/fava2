@@ -6,8 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::{
-    EventChange, EventChangeCallback, EventRecord, matches_filter, replaces,
-    select_records,
+    EventChange, EventChangeCallback, EventRecord, matches_filter, replaces, select_records,
 };
 use fava_event_store::CacheRead;
 use fava_live::{Changes, Live, Value};
@@ -331,7 +330,10 @@ impl FavaObservations {
                             .any(|filter| matches_filter(record.event(), filter))
                             || view.records.live().snapshot().iter().any(|held| {
                                 replaces(record.event(), held.event())
-                                    || change.deletions.iter().any(|target| target.applies(held.event()))
+                                    || change
+                                        .deletions
+                                        .iter()
+                                        .any(|target| target.applies(held.event()))
                             }))
                     {
                         affected.insert(*id);
@@ -471,16 +473,24 @@ impl View {
         let current_filters = self.filters.live().snapshot();
         let filters = requested.unwrap_or(current_filters.as_slice());
         let old = self.records.live().snapshot();
-        let mut seeded = if change.is_some() { CacheRead::default() } else { read(&self.seed, filters) };
+        let mut seeded = if change.is_some() {
+            CacheRead::default()
+        } else {
+            read(&self.seed, filters)
+        };
         // A live result retains its bodies independently of backend eviction.
         seeded.records.extend(old.iter().cloned());
         if let Some(change) = change {
             if let Some(record) = &change.event {
                 seeded.records.push(record.clone());
             }
-            seeded
-                .records
-                .retain(|record| !change.removed.contains(&record.id()) && !change.deletions.iter().any(|target| target.applies(record.event())));
+            seeded.records.retain(|record| {
+                !change.removed.contains(&record.id())
+                    && !change
+                        .deletions
+                        .iter()
+                        .any(|target| target.applies(record.event()))
+            });
         }
         let records = select(
             seeded,
@@ -562,8 +572,16 @@ fn select(
     admitted_relays: Option<&BTreeSet<RelayUrl>>,
     replaced: Option<&BTreeSet<EventId>>,
 ) -> Vec<EventRecord> {
-    if let Some(replaced) = replaced { seed.replaced.extend(replaced); }
-    select_records(seed.records, filters, admitted_relays, &seed.replaced, &seed.removed)
+    if let Some(replaced) = replaced {
+        seed.replaced.extend(replaced);
+    }
+    select_records(
+        seed.records,
+        filters,
+        admitted_relays,
+        &seed.replaced,
+        &seed.removed,
+    )
 }
 
 #[cfg(test)]
@@ -588,9 +606,21 @@ mod tests {
         }
         fn put(&self, observation: &FavaObservations, record: EventRecord) {
             let mut state = self.state.lock().unwrap();
-            let replaced: BTreeSet<_> = state.records.iter().filter(|held| replaces(record.event(), held.event())).map(EventRecord::id).collect();
+            let replaced: BTreeSet<_> = state
+                .records
+                .iter()
+                .filter(|held| replaces(record.event(), held.event()))
+                .map(EventRecord::id)
+                .collect();
             state.replaced.extend(&replaced);
             let deletions = fava_event_model::deletion_targets(record.event());
+            let removed: BTreeSet<_> = state
+                .records
+                .iter()
+                .filter(|held| deletions.iter().any(|target| target.applies(held.event())))
+                .map(EventRecord::id)
+                .collect();
+            state.removed.extend(&removed);
             state.records.retain(|held| held.id() != record.id());
             state.records.push(record.clone());
             drop(state);
@@ -598,6 +628,7 @@ mod tests {
                 event: Some(record),
                 replaced,
                 deletions,
+                removed,
                 ..Default::default()
             });
         }
@@ -724,7 +755,13 @@ mod tests {
         let seed: Seed = Arc::new(move |filters| {
             assert!(filters.iter().all(|filter| filter.limit.is_none()));
             CacheRead {
-                records: select_records(records.clone(), filters, None, &BTreeSet::new(), &BTreeSet::new()),
+                records: select_records(
+                    records.clone(),
+                    filters,
+                    None,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                ),
                 ..Default::default()
             }
         });
@@ -825,5 +862,43 @@ mod tests {
                 .query(&[Filter::new().id(expired.id())], &source.seed(), None)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn interpreted_deletion_reaches_evicted_holders_without_refill() {
+        let views = FavaObservations::new();
+        let source = Source::default();
+        let alice = Keys::generate();
+        let bodies: Vec<_> = (1..=21)
+            .map(|at| record(&alice, Kind::TextNote, at, None))
+            .collect();
+        for body in &bodies {
+            source.put(&views, body.clone());
+        }
+        let view = views.observe(
+            Filter::new().kind(Kind::TextNote).limit(20),
+            source.seed(),
+            None,
+        );
+        let target = bodies.last().unwrap();
+        let exact = views.observe(Filter::new().id(target.id()), source.seed(), None);
+        assert_eq!(ids(&view).len(), 20);
+        let reads = source.reads.load(Ordering::Relaxed);
+        source.state.lock().unwrap().records.clear();
+        // Empty tags deliberately prove the view applies the interpreted effect, not NIP-09 parsing.
+        let deletion = record(&alice, Kind::EventDeletion, 22, None);
+        views.change_callback()(EventChange {
+            event: Some(deletion),
+            deletions: vec![fava_event_model::DeletionTarget::Id {
+                id: target.id(),
+                author: alice.public_key(),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(ids(&view).len(), 19);
+        assert!(ids(&exact).is_empty());
+        assert_eq!(source.reads.load(Ordering::Relaxed), reads);
+        source.put(&views, record(&alice, Kind::TextNote, 23, None));
+        assert_eq!(ids(&view).len(), 20);
     }
 }

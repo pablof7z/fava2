@@ -1,7 +1,9 @@
 use fava_event_model::{CoordinateState, DeletionTarget, Event, EventRank, EventRecord};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
-use nostr::prelude::{Coordinate, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey};
+use nostr::prelude::{
+    Coordinate, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey,
+};
 use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Clone)]
@@ -58,7 +60,10 @@ fn unflushed_body_rank_and_deletion_are_readable_without_waiting_for_writer() {
     store.write(CacheWrite {
         records: vec![record.clone()],
         latest: [(coordinate.clone(), EventRank::of(record.event()))].into(),
-        deletions: vec![DeletionTarget::Id { id: record.id(), author: record.event().pubkey }],
+        deletions: vec![DeletionTarget::Id {
+            id: record.id(),
+            author: record.event().pubkey,
+        }],
         ..Default::default()
     });
     started.recv().unwrap();
@@ -67,8 +72,14 @@ fn unflushed_body_rank_and_deletion_are_readable_without_waiting_for_writer() {
         store.query(&[Filter::new().id(record.id())]),
         vec![record.clone()]
     );
-    assert_eq!(store.latest(&coordinate).unwrap().latest.unwrap().id, record.id());
-    assert_eq!(store.is_deleted(&record.id(), &record.event().pubkey), Some(true));
+    assert_eq!(
+        store.latest(&coordinate).unwrap().latest.unwrap().id,
+        record.id()
+    );
+    assert_eq!(
+        store.is_deleted(&record.id(), &record.event().pubkey),
+        Some(true)
+    );
     permit.send(()).unwrap();
     done.recv().unwrap();
     assert_eq!(backend.count().unwrap(), 1);
@@ -119,4 +130,64 @@ fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
     assert!(!backend.contains(&ephemeral.id()).unwrap());
     assert!(backend.contains(&ordinary.id()).unwrap());
     assert_eq!(backend.count().unwrap(), 1);
+}
+
+#[test]
+fn older_write_completion_keeps_newer_pending_body_rank_and_deletion() {
+    let backend = SqliteStoreBackend::open(":memory:").unwrap();
+    let (entered, started) = mpsc::sync_channel(1);
+    let (permit, release) = mpsc::sync_channel(1);
+    let (applied, done) = mpsc::sync_channel(1);
+    let store = EventStore::new(Gated {
+        backend: backend.clone(),
+        entered,
+        release: Arc::new(Mutex::new(release)),
+        applied,
+    });
+    let keys = Keys::generate();
+    let profile = |at| {
+        let event: Event = EventBuilder::new(Kind::Metadata, "profile")
+            .custom_created_at(nostr::prelude::Timestamp::from_secs(at))
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        EventRecord::new(Arc::new(event), Default::default())
+    };
+    let first = profile(1);
+    let second = profile(2);
+    let coordinate = first.event().coordinate().unwrap();
+    store.write(CacheWrite {
+        records: vec![first.clone()],
+        latest: [(coordinate.clone(), EventRank::of(first.event()))].into(),
+        ..Default::default()
+    });
+    started.recv().unwrap();
+    store.write(CacheWrite {
+        records: vec![second.clone()],
+        latest: [(coordinate.clone(), EventRank::of(second.event()))].into(),
+        deletions: vec![DeletionTarget::Id {
+            id: first.id(),
+            author: keys.public_key(),
+        }],
+        removed: [first.id()].into(),
+    });
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    // Entering the second physical write proves completion of the first logical overlay.
+    started.recv().unwrap();
+    assert_eq!(
+        backend.latest(&coordinate).unwrap().latest.unwrap().id,
+        first.id()
+    );
+    assert_eq!(
+        store.latest(&coordinate).unwrap().latest.unwrap().id,
+        second.id()
+    );
+    assert_eq!(store.query(&[Filter::new()]), vec![second]);
+    assert_eq!(
+        store.is_deleted(&first.id(), &keys.public_key()),
+        Some(true)
+    );
+    permit.send(()).unwrap();
+    done.recv().unwrap();
 }

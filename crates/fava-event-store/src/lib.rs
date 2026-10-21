@@ -1,7 +1,9 @@
 //! Read-visible additive storage and targeted event metadata.
 #![doc = include_str!("../README.md")]
 
-use fava_event_model::{CoordinateState, DeletionTarget, EventRank, EventRecord, matches_filter, merge_record};
+use fava_event_model::{
+    CoordinateState, DeletionTarget, EventRank, EventRecord, matches_filter, merge_record,
+};
 use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -53,7 +55,10 @@ pub struct EventStoreStatus {
 }
 
 #[derive(Default)]
-struct Status { read_failures: AtomicU64, write_failures: AtomicU64 }
+struct Status {
+    read_failures: AtomicU64,
+    write_failures: AtomicU64,
+}
 
 #[derive(Default)]
 struct Pending {
@@ -74,7 +79,9 @@ impl Pending {
             }
             self.records.insert(record.id(), (seq, Some(incoming)));
         }
-        for id in &update.removed { self.records.insert(*id, (seq, None)); }
+        for id in &update.removed {
+            self.records.insert(*id, (seq, None));
+        }
         for (coordinate, rank) in &update.latest {
             let entry = self.coordinates.entry(coordinate.clone()).or_default();
             entry.0 = seq;
@@ -82,11 +89,14 @@ impl Pending {
         }
         for deletion in &update.deletions {
             match deletion {
-                DeletionTarget::Id { id, author } => { self.deletions.insert((*id, *author), seq); }
+                DeletionTarget::Id { id, author } => {
+                    self.deletions.insert((*id, *author), seq);
+                }
                 DeletionTarget::Coordinate { coordinate, before } => {
                     let entry = self.coordinates.entry(coordinate.clone()).or_default();
                     entry.0 = seq;
-                    entry.1.deleted_before = Some(entry.1.deleted_before.map_or(*before, |at| at.max(*before)));
+                    entry.1.deleted_before =
+                        Some(entry.1.deleted_before.map_or(*before, |at| at.max(*before)));
                 }
             }
         }
@@ -94,17 +104,41 @@ impl Pending {
     }
 
     fn complete(&mut self, seq: u64, update: &CacheWrite) {
-        for id in update.records.iter().map(EventRecord::id).chain(update.removed.iter().copied()) {
-            if self.records.get(&id).is_some_and(|(current, _)| *current == seq) { self.records.remove(&id); }
+        for id in update
+            .records
+            .iter()
+            .map(EventRecord::id)
+            .chain(update.removed.iter().copied())
+        {
+            if self
+                .records
+                .get(&id)
+                .is_some_and(|(current, _)| *current == seq)
+            {
+                self.records.remove(&id);
+            }
         }
-        for coordinate in update.latest.keys().chain(update.deletions.iter().filter_map(|target| match target {
-            DeletionTarget::Coordinate { coordinate, .. } => Some(coordinate), _ => None,
-        })) {
-            if self.coordinates.get(coordinate).is_some_and(|(current, _)| *current == seq) { self.coordinates.remove(coordinate); }
+        for coordinate in update
+            .latest
+            .keys()
+            .chain(update.deletions.iter().filter_map(|target| match target {
+                DeletionTarget::Coordinate { coordinate, .. } => Some(coordinate),
+                _ => None,
+            }))
+        {
+            if self
+                .coordinates
+                .get(coordinate)
+                .is_some_and(|(current, _)| *current == seq)
+            {
+                self.coordinates.remove(coordinate);
+            }
         }
         for target in &update.deletions {
             if let DeletionTarget::Id { id, author } = target {
-                if self.deletions.get(&(*id, *author)) == Some(&seq) { self.deletions.remove(&(*id, *author)); }
+                if self.deletions.get(&(*id, *author)) == Some(&seq) {
+                    self.deletions.remove(&(*id, *author));
+                }
             }
         }
     }
@@ -127,12 +161,24 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
             let backend = backend.clone();
             let pending = Arc::clone(&pending);
             let status = Arc::clone(&status);
-            move || for (seq, update) in receiver {
-                if backend.write(&update).is_err() { status.write_failures.fetch_add(1, Ordering::Relaxed); }
-                pending.lock().expect("cache pending lock poisoned").complete(seq, &update);
+            move || {
+                for (seq, update) in receiver {
+                    if backend.write(&update).is_err() {
+                        status.write_failures.fetch_add(1, Ordering::Relaxed);
+                    }
+                    pending
+                        .lock()
+                        .expect("cache pending lock poisoned")
+                        .complete(seq, &update);
+                }
             }
         });
-        Self { backend, sender, pending, status }
+        Self {
+            backend,
+            sender,
+            pending,
+            status,
+        }
     }
 
     pub fn status(&self) -> EventStoreStatus {
@@ -143,27 +189,52 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
     }
 
     fn read<T>(&self, result: Result<T, B::Error>) -> Option<T> {
-        result.map_err(|_| { self.status.read_failures.fetch_add(1, Ordering::Relaxed); }).ok()
+        result
+            .map_err(|_| {
+                self.status.read_failures.fetch_add(1, Ordering::Relaxed);
+            })
+            .ok()
     }
 }
 
 impl<B: Clone> Clone for EventStore<B> {
     fn clone(&self) -> Self {
-        Self { backend: self.backend.clone(), sender: self.sender.clone(), pending: self.pending.clone(), status: self.status.clone() }
+        Self {
+            backend: self.backend.clone(),
+            sender: self.sender.clone(),
+            pending: self.pending.clone(),
+            status: self.status.clone(),
+        }
     }
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
     fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        let pending = self.pending.lock().expect("cache pending lock poisoned").records.clone();
-        let Some(stored) = self.read(self.backend.read(filters)) else { return Vec::new(); };
+        let pending = self
+            .pending
+            .lock()
+            .expect("cache pending lock poisoned")
+            .records
+            .clone();
+        let Some(stored) = self.read(self.backend.read(filters)) else {
+            return Vec::new();
+        };
         let mut records: BTreeMap<_, _> = stored.into_iter().map(|r| (r.id(), r)).collect();
         for (id, (_, record)) in pending {
             match record {
-                Some(record) if filters.iter().any(|filter| matches_filter(record.event(), filter)) => {
-                    records.entry(id).and_modify(|held| merge_record(held, &record)).or_insert(record);
+                Some(record)
+                    if filters
+                        .iter()
+                        .any(|filter| matches_filter(record.event(), filter)) =>
+                {
+                    records
+                        .entry(id)
+                        .and_modify(|held| merge_record(held, &record))
+                        .or_insert(record);
                 }
-                None => { records.remove(&id); }
+                None => {
+                    records.remove(&id);
+                }
                 _ => {}
             }
         }
@@ -171,23 +242,45 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
     }
 
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
-        let pending = self.pending.lock().expect("cache pending lock poisoned").coordinates.get(coordinate).cloned();
+        let pending = self
+            .pending
+            .lock()
+            .expect("cache pending lock poisoned")
+            .coordinates
+            .get(coordinate)
+            .cloned();
         let mut state = self.read(self.backend.latest(coordinate))?;
         if let Some((_, pending)) = pending {
-            if pending.latest.is_some() { state.latest = pending.latest; }
-            if let Some(at) = pending.deleted_before { state.deleted_before = Some(state.deleted_before.map_or(at, |old| old.max(at))); }
+            if let Some(rank) = pending.latest {
+                if state.latest.is_none_or(|known| rank.newer_than(known)) {
+                    state.latest = Some(rank);
+                }
+            }
+            if let Some(at) = pending.deleted_before {
+                state.deleted_before = Some(state.deleted_before.map_or(at, |old| old.max(at)));
+            }
         }
         Some(state)
     }
 
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
-        if self.pending.lock().expect("cache pending lock poisoned").deletions.contains_key(&(*id, *author)) { return Some(true); }
+        if self
+            .pending
+            .lock()
+            .expect("cache pending lock poisoned")
+            .deletions
+            .contains_key(&(*id, *author))
+        {
+            return Some(true);
+        }
         self.read(self.backend.is_deleted(id, author))
     }
 
     fn write(&self, mut update: CacheWrite) {
         update.records.retain(|r| !r.event().kind.is_ephemeral());
-        if update == CacheWrite::default() { return; }
+        if update == CacheWrite::default() {
+            return;
+        }
         let update = Arc::new(update);
         let mut pending = self.pending.lock().expect("cache pending lock poisoned");
         let seq = pending.insert(&update);
