@@ -1,261 +1,196 @@
-//! Cache-local read visibility over physical event storage.
+//! Read-visible additive storage and targeted event metadata.
 #![doc = include_str!("../README.md")]
 
-use fava_event_model::{
-    EventFacts, EventLookup, EventRecord, matches_filter, merge_record, replaces,
-};
-use nostr::prelude::{EventId, Filter};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use fava_event_model::{CoordinateState, DeletionTarget, EventRank, EventRecord, matches_filter, merge_record};
+use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-/// Physical operations; relationship facts are supplied, never inferred from body-write order.
+/// Physical storage of supplied updates; no Nostr interpretation belongs here.
 pub trait StoreBackend {
-    /// The backend's own error type for a failed physical operation.
     type Error: Error + Send + Sync + 'static;
-    /// Persists `records` and their supplied `facts`.
-    fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error>;
-    /// Returns the stored records matching any of `filters`, ignoring each filter's limit.
+    fn write(&self, update: &CacheWrite) -> Result<(), Self::Error>;
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error>;
-    /// Returns stored event bodies and relay facts for `lookup`'s named ids, the current
-    /// coordinate winner for `lookup`'s named coordinates, and every stored NIP-09 deletion
-    /// event. Deletions are not filtered to `lookup`: any one of them may apply to a
-    /// candidate the caller hasn't named, so the backend returns the full known set.
-    fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error>;
-    /// Returns the number of records currently stored.
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error>;
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;
     fn count(&self) -> Result<u64, Self::Error>;
-    /// Returns whether a record with `id` is currently stored.
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error>;
-    /// Removes every stored record named in `ids`.
-    fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error>;
 }
 
-/// The logical event cache: matching queries, named-fact
-/// lookups and writes that are visible immediately, ahead of any physical storage.
+/// Accepted updates are readable independently of physical writes.
 pub trait EventCache: Send + Sync {
-    /// Returns records matching any filter, without applying filter limits.
     fn query(&self, filters: &[Filter]) -> Vec<EventRecord>;
-    /// Returns event bodies and relay facts for `lookup`'s named ids, the current
-    /// coordinate winner for `lookup`'s named coordinates, and every known NIP-09 deletion
-    /// event. Deletions are not filtered to `lookup`: any one of them may apply to a
-    /// record the caller hasn't named, so this returns the full known set.
-    /// `None` means the read failed; `Some` can contain no known facts.
-    fn read_facts(&self, lookup: &EventLookup) -> Option<EventFacts>;
-    /// Makes `update`'s records, facts and removals readable, without waiting for the
-    /// physical backend to apply them.
+    /// `None` is failure; a default state is a successful unknown coordinate.
+    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState>;
+    /// Exact author-qualified ID marker; coordinate cutoffs are read separately.
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool>;
     fn write(&self, update: CacheWrite);
 }
 
-/// Matching records together with known deletion, coordinate and relay facts.
+/// Coherent results and the explicit decisions needed when retaining older bodies.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheRead {
-    /// Records matching the read's filters.
     pub records: Vec<EventRecord>,
-    /// Supporting facts for the coordinates and ids those records touch.
-    pub facts: EventFacts,
-}
-
-/// Replacement updates facts, not removals; backend retention owns body availability.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CacheWrite {
-    /// Full records to make readable.
-    pub records: Vec<EventRecord>,
-    /// Facts to merge in alongside the records (deletions, coordinate winners, relay facts).
-    pub facts: EventFacts,
-    /// Ids removed by NIP-09 deletion or NIP-40 expiration.
+    pub replaced: BTreeSet<EventId>,
     pub removed: BTreeSet<EventId>,
 }
 
-/// Counters for physical backend failures. A failing read or write does not surface as an
-/// error on `EventCache`; it is absorbed and counted here instead.
+/// Additive bodies and fava-events' already-interpreted decisions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CacheWrite {
+    pub records: Vec<EventRecord>,
+    pub latest: BTreeMap<Coordinate, EventRank>,
+    pub deletions: Vec<DeletionTarget>,
+    pub removed: BTreeSet<EventId>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EventStoreStatus {
-    /// Number of `StoreBackend::read`/`read_facts` calls that returned an error.
     pub read_failures: u64,
-    /// Number of `StoreBackend::write`/`remove` calls that returned an error.
     pub write_failures: u64,
 }
 
 #[derive(Default)]
-struct Status {
-    read_failures: AtomicU64,
-    write_failures: AtomicU64,
+struct Status { read_failures: AtomicU64, write_failures: AtomicU64 }
+
+#[derive(Default)]
+struct Pending {
+    next: u64,
+    records: BTreeMap<EventId, (u64, Option<EventRecord>)>,
+    coordinates: BTreeMap<Coordinate, (u64, CoordinateState)>,
+    deletions: BTreeMap<(EventId, PublicKey), u64>,
 }
 
-/// Unflushed inputs are readable inside the cache; physical writes stay off the producer.
+impl Pending {
+    fn insert(&mut self, update: &CacheWrite) -> u64 {
+        self.next += 1;
+        let seq = self.next;
+        for record in &update.records {
+            let mut incoming = record.clone();
+            if let Some((_, Some(previous))) = self.records.get(&record.id()) {
+                merge_record(&mut incoming, previous);
+            }
+            self.records.insert(record.id(), (seq, Some(incoming)));
+        }
+        for id in &update.removed { self.records.insert(*id, (seq, None)); }
+        for (coordinate, rank) in &update.latest {
+            let entry = self.coordinates.entry(coordinate.clone()).or_default();
+            entry.0 = seq;
+            entry.1.latest = Some(*rank);
+        }
+        for deletion in &update.deletions {
+            match deletion {
+                DeletionTarget::Id { id, author } => { self.deletions.insert((*id, *author), seq); }
+                DeletionTarget::Coordinate { coordinate, before } => {
+                    let entry = self.coordinates.entry(coordinate.clone()).or_default();
+                    entry.0 = seq;
+                    entry.1.deleted_before = Some(entry.1.deleted_before.map_or(*before, |at| at.max(*before)));
+                }
+            }
+        }
+        seq
+    }
+
+    fn complete(&mut self, seq: u64, update: &CacheWrite) {
+        for id in update.records.iter().map(EventRecord::id).chain(update.removed.iter().copied()) {
+            if self.records.get(&id).is_some_and(|(current, _)| *current == seq) { self.records.remove(&id); }
+        }
+        for coordinate in update.latest.keys().chain(update.deletions.iter().filter_map(|target| match target {
+            DeletionTarget::Coordinate { coordinate, .. } => Some(coordinate), _ => None,
+        })) {
+            if self.coordinates.get(coordinate).is_some_and(|(current, _)| *current == seq) { self.coordinates.remove(coordinate); }
+        }
+        for target in &update.deletions {
+            if let DeletionTarget::Id { id, author } = target {
+                if self.deletions.get(&(*id, *author)) == Some(&seq) { self.deletions.remove(&(*id, *author)); }
+            }
+        }
+    }
+}
+
+/// One physical writer and indexed unflushed state, shared by clones.
 pub struct EventStore<B> {
     backend: B,
-    sender: mpsc::Sender<Arc<CacheWrite>>,
-    pending: Arc<Mutex<VecDeque<Arc<CacheWrite>>>>,
+    sender: mpsc::Sender<(u64, Arc<CacheWrite>)>,
+    pending: Arc<Mutex<Pending>>,
     status: Arc<Status>,
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
-    /// Wraps `backend` as an `EventCache`, spawning a detached writer thread that
-    /// applies each write to `backend` in the background. A write is readable through
-    /// this cache immediately, before the writer thread has applied it physically.
     pub fn new(backend: B) -> Self {
-        let (sender, receiver) = mpsc::channel::<Arc<CacheWrite>>();
-        let pending = Arc::new(Mutex::new(VecDeque::new()));
+        let (sender, receiver) = mpsc::channel::<(u64, Arc<CacheWrite>)>();
+        let pending = Arc::new(Mutex::new(Pending::default()));
         let status = Arc::new(Status::default());
         std::thread::spawn({
             let backend = backend.clone();
             let pending = Arc::clone(&pending);
             let status = Arc::clone(&status);
-            move || {
-                for write in receiver {
-                    let result = backend
-                        .write(&write.records, &write.facts)
-                        .and_then(|()| backend.remove(&write.removed));
-                    if result.is_err() {
-                        status.write_failures.fetch_add(1, Ordering::Relaxed);
-                    }
-                    pending
-                        .lock()
-                        .expect("cache pending lock poisoned")
-                        .pop_front();
-                }
+            move || for (seq, update) in receiver {
+                if backend.write(&update).is_err() { status.write_failures.fetch_add(1, Ordering::Relaxed); }
+                pending.lock().expect("cache pending lock poisoned").complete(seq, &update);
             }
         });
-        Self {
-            backend,
-            sender,
-            pending,
-            status,
-        }
+        Self { backend, sender, pending, status }
     }
-    /// Current counts of physical read and write failures since this cache was created.
+
     pub fn status(&self) -> EventStoreStatus {
         EventStoreStatus {
             read_failures: self.status.read_failures.load(Ordering::Relaxed),
             write_failures: self.status.write_failures.load(Ordering::Relaxed),
         }
     }
-    fn pending(&self) -> Vec<Arc<CacheWrite>> {
-        self.pending
-            .lock()
-            .expect("cache pending lock poisoned")
-            .iter()
-            .cloned()
-            .collect()
+
+    fn read<T>(&self, result: Result<T, B::Error>) -> Option<T> {
+        result.map_err(|_| { self.status.read_failures.fetch_add(1, Ordering::Relaxed); }).ok()
     }
 }
 
 impl<B: Clone> Clone for EventStore<B> {
     fn clone(&self) -> Self {
-        Self {
-            backend: self.backend.clone(),
-            sender: self.sender.clone(),
-            pending: Arc::clone(&self.pending),
-            status: Arc::clone(&self.status),
-        }
+        Self { backend: self.backend.clone(), sender: self.sender.clone(), pending: self.pending.clone(), status: self.status.clone() }
     }
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
     fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
-        let Ok(records) = self.backend.read(filters) else {
-            self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            return Vec::new();
-        };
-        let pending = self.pending();
-        let mut records: BTreeMap<_, _> = records.into_iter().map(|r| (r.id(), r)).collect();
-        for write in &pending {
-            for record in &write.records {
-                if filters
-                    .iter()
-                    .any(|filter| matches_filter(record.event(), filter))
-                {
-                    records
-                        .entry(record.id())
-                        .and_modify(|held| merge_record(held, record))
-                        .or_insert_with(|| record.clone());
+        let pending = self.pending.lock().expect("cache pending lock poisoned").records.clone();
+        let Some(stored) = self.read(self.backend.read(filters)) else { return Vec::new(); };
+        let mut records: BTreeMap<_, _> = stored.into_iter().map(|r| (r.id(), r)).collect();
+        for (id, (_, record)) in pending {
+            match record {
+                Some(record) if filters.iter().any(|filter| matches_filter(record.event(), filter)) => {
+                    records.entry(id).and_modify(|held| merge_record(held, &record)).or_insert(record);
                 }
+                None => { records.remove(&id); }
+                _ => {}
             }
-            records.retain(|id, _| !write.removed.contains(id));
         }
         records.into_values().collect()
     }
-    fn read_facts(&self, lookup: &EventLookup) -> Option<EventFacts> {
-        let Ok(mut facts) = self.backend.read_facts(lookup) else {
-            self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            return None;
-        };
-        for write in self.pending() {
-            merge_facts(&mut facts, &write.facts);
-            for record in &write.records {
-                if lookup.ids.contains(&record.id()) {
-                    let mut held = facts
-                        .events
-                        .get(&record.id())
-                        .map(|event| {
-                            EventRecord::new(
-                                Arc::clone(event),
-                                facts.relays.get(&record.id()).cloned().unwrap_or_default(),
-                            )
-                        })
-                        .unwrap_or_else(|| record.clone());
-                    merge_record(&mut held, record);
-                    facts.events.insert(record.id(), Arc::clone(held.event()));
-                    facts.relays.insert(record.id(), held.relays().clone());
-                }
-            }
-            facts.events.retain(|id, _| !write.removed.contains(id));
-            facts.relays.retain(|id, _| !write.removed.contains(id));
+
+    fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
+        let pending = self.pending.lock().expect("cache pending lock poisoned").coordinates.get(coordinate).cloned();
+        let mut state = self.read(self.backend.latest(coordinate))?;
+        if let Some((_, pending)) = pending {
+            if pending.latest.is_some() { state.latest = pending.latest; }
+            if let Some(at) = pending.deleted_before { state.deleted_before = Some(state.deleted_before.map_or(at, |old| old.max(at))); }
         }
-        Some(facts)
+        Some(state)
     }
+
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
+        if self.pending.lock().expect("cache pending lock poisoned").deletions.contains_key(&(*id, *author)) { return Some(true); }
+        self.read(self.backend.is_deleted(id, author))
+    }
+
     fn write(&self, mut update: CacheWrite) {
-        update
-            .records
-            .retain(|record| !record.event().kind.is_ephemeral());
-        if update == CacheWrite::default() {
-            return;
-        }
+        update.records.retain(|r| !r.event().kind.is_ephemeral());
+        if update == CacheWrite::default() { return; }
         let update = Arc::new(update);
         let mut pending = self.pending.lock().expect("cache pending lock poisoned");
-        pending.push_back(Arc::clone(&update));
-        let _ = self.sender.send(update);
-    }
-}
-
-/// Merges `incoming` into `held`, field by field: an event body is overwritten by
-/// `incoming`'s own body for the same id (not combined the way `merge_record` preserves a
-/// signature); each relay's timestamp only ever moves forward, never back; deletions are
-/// deduplicated by event id rather than appended again; and a coordinate's current winner
-/// only advances to `incoming`'s body when `replaces` says it should, never regressing to
-/// an older one.
-pub fn merge_facts(held: &mut EventFacts, incoming: &EventFacts) {
-    for (id, event) in &incoming.events {
-        held.events.insert(*id, Arc::clone(event));
-    }
-    for (id, relays) in &incoming.relays {
-        let known = held.relays.entry(*id).or_default();
-        for (relay, at) in relays {
-            known
-                .entry(relay.clone())
-                .and_modify(|old| {
-                    if at > old {
-                        *old = *at;
-                    }
-                })
-                .or_insert(*at);
-        }
-    }
-    for deletion in &incoming.deletions {
-        if !held.deletions.iter().any(|known| known.id == deletion.id) {
-            held.deletions.push(Arc::clone(deletion));
-        }
-    }
-    for (coordinate, event) in &incoming.latest_versions {
-        held.latest_versions
-            .entry(coordinate.clone())
-            .and_modify(|latest| {
-                if replaces(event, latest) {
-                    *latest = Arc::clone(event);
-                }
-            })
-            .or_insert_with(|| Arc::clone(event));
+        let seq = pending.insert(&update);
+        let _ = self.sender.send((seq, update));
     }
 }

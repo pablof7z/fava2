@@ -1,334 +1,179 @@
-//! SQLite physical storage for event records and their facts.
+//! SQLite additive records and targeted coordinate/deletion metadata.
 #![doc = include_str!("../README.md")]
 
+use fava_event_model::{CoordinateState, DeletionTarget, EventRecord, matches_filter, merge_record};
+use fava_event_store::{CacheWrite, StoreBackend};
+use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-
-use fava_event_model::{EventFacts, EventLookup, EventRecord, matches_filter, merge_record};
-use fava_event_store::StoreBackend;
-use nostr::prelude::{EventId, Filter};
-use rusqlite::{Connection, OptionalExtension, params};
+use std::sync::{Arc, Mutex, RwLock};
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS records (id BLOB PRIMARY KEY, record TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS deletion_facts (id BLOB PRIMARY KEY, event TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS coordinate_facts (coordinate TEXT PRIMARY KEY, event TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS coordinates (coordinate TEXT PRIMARY KEY, state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS deleted_ids (target TEXT PRIMARY KEY);
 "#;
 
-/// SQLite's physical-operation failures.
 #[derive(Debug)]
-pub enum SqliteStoreError {
-    Sqlite(rusqlite::Error),
-    Json(serde_json::Error),
-}
-
+pub enum SqliteStoreError { Sqlite(rusqlite::Error), Json(serde_json::Error) }
 impl fmt::Display for SqliteStoreError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Sqlite(error) => error.fmt(formatter),
-            Self::Json(error) => error.fmt(formatter),
-        }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self { Self::Sqlite(error) => error.fmt(f), Self::Json(error) => error.fmt(f) }
     }
 }
-
 impl std::error::Error for SqliteStoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Sqlite(error) => Some(error),
-            Self::Json(error) => Some(error),
-        }
+        match self { Self::Sqlite(error) => Some(error), Self::Json(error) => Some(error) }
     }
 }
+impl From<rusqlite::Error> for SqliteStoreError { fn from(error: rusqlite::Error) -> Self { Self::Sqlite(error) } }
+impl From<serde_json::Error> for SqliteStoreError { fn from(error: serde_json::Error) -> Self { Self::Json(error) } }
 
-impl From<rusqlite::Error> for SqliteStoreError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Sqlite(error)
-    }
-}
-
-impl From<serde_json::Error> for SqliteStoreError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Json(error)
-    }
-}
-
-/// One SQLite database holding physical records and their selection facts.
 #[derive(Clone)]
 pub struct SqliteStoreBackend {
     connection: Arc<Mutex<Connection>>,
+    // Exact compact marker keys, loaded once. Ordinary arrivals never read deletion bodies.
+    deleted: Arc<RwLock<BTreeSet<(EventId, PublicKey)>>>,
 }
 
 impl SqliteStoreBackend {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SqliteStoreError> {
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
-        Ok(Self {
-            connection: Arc::new(Mutex::new(connection)),
-        })
+        let mut deleted = BTreeSet::new();
+        {
+            let mut query = connection.prepare("SELECT target FROM deleted_ids")?;
+            for row in query.query_map([], |row| row.get::<_, String>(0))? {
+                deleted.insert(serde_json::from_str(&row?)?);
+            }
+        }
+        Ok(Self { connection: Arc::new(Mutex::new(connection)), deleted: Arc::new(RwLock::new(deleted)) })
     }
+}
 
-    fn connection(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.connection
-            .lock()
-            .expect("SQLite event store lock poisoned")
-    }
+fn coordinate_state(connection: &Connection, coordinate: &Coordinate) -> Result<CoordinateState, SqliteStoreError> {
+    let value: Option<String> = connection.query_row("SELECT state FROM coordinates WHERE coordinate = ?1", [serde_json::to_string(coordinate)?], |row| row.get(0)).optional()?;
+    Ok(match value { Some(value) => serde_json::from_str(&value)?, None => CoordinateState::default() })
 }
 
 impl StoreBackend for SqliteStoreBackend {
     type Error = SqliteStoreError;
 
-    fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error> {
-        let mut connection = self.connection();
+    fn write(&self, update: &CacheWrite) -> Result<(), Self::Error> {
+        let mut connection = self.connection.lock().expect("SQLite event store lock poisoned");
         let transaction = connection.transaction()?;
-        for record in records {
-            let existing = transaction
-                .query_row(
-                    "SELECT record FROM records WHERE id = ?1",
-                    [record.id().as_bytes().as_slice()],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            let record = match existing {
-                Some(existing) => {
-                    let mut held = serde_json::from_str(&existing)?;
-                    merge_record(&mut held, record);
-                    held
+        for record in &update.records {
+            let existing: Option<String> = transaction.query_row("SELECT record FROM records WHERE id = ?1", [record.id().as_bytes().as_slice()], |row| row.get(0)).optional()?;
+            let mut incoming = record.clone();
+            if let Some(existing) = existing { merge_record(&mut incoming, &serde_json::from_str(&existing)?); }
+            transaction.execute("INSERT INTO records (id, record) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET record = excluded.record", params![record.id().as_bytes().as_slice(), serde_json::to_string(&incoming)?])?;
+        }
+        let mut coordinates = std::collections::BTreeMap::new();
+        for (coordinate, rank) in &update.latest {
+            let mut state = coordinate_state(&transaction, coordinate)?;
+            state.latest = Some(*rank);
+            coordinates.insert(coordinate.clone(), state);
+        }
+        for deletion in &update.deletions {
+            match deletion {
+                DeletionTarget::Id { id, author } => {
+                    transaction.execute("INSERT OR IGNORE INTO deleted_ids (target) VALUES (?1)", [serde_json::to_string(&(*id, *author))?])?;
                 }
-                None => record.clone(),
-            };
-            transaction.execute(
-                "INSERT INTO records (id, record) VALUES (?1, ?2) \
-                 ON CONFLICT(id) DO UPDATE SET record = excluded.record",
-                params![
-                    record.id().as_bytes().as_slice(),
-                    serde_json::to_string(&record)?
-                ],
-            )?;
+                DeletionTarget::Coordinate { coordinate, before } => {
+                    if !coordinates.contains_key(coordinate) { coordinates.insert(coordinate.clone(), coordinate_state(&transaction, coordinate)?); }
+                    let state = coordinates.get_mut(coordinate).unwrap();
+                    state.deleted_before = Some(state.deleted_before.map_or(*before, |old| old.max(*before)));
+                }
+            }
         }
-        for event in &facts.deletions {
-            transaction.execute(
-                "INSERT INTO deletion_facts (id, event) VALUES (?1, ?2) \
-                     ON CONFLICT(id) DO UPDATE SET event = excluded.event",
-                params![
-                    event.id.as_bytes().as_slice(),
-                    serde_json::to_string(event)?
-                ],
-            )?;
+        for (coordinate, state) in coordinates {
+            transaction.execute("INSERT INTO coordinates (coordinate, state) VALUES (?1, ?2) ON CONFLICT(coordinate) DO UPDATE SET state = excluded.state", params![serde_json::to_string(&coordinate)?, serde_json::to_string(&state)?])?;
         }
-        for (coordinate, event) in &facts.latest_versions {
-            transaction.execute(
-                "INSERT INTO coordinate_facts (coordinate, event) VALUES (?1, ?2) \
-                     ON CONFLICT(coordinate) DO UPDATE SET event = excluded.event",
-                params![
-                    serde_json::to_string(&coordinate)?,
-                    serde_json::to_string(event)?
-                ],
-            )?;
-        }
+        for id in &update.removed { transaction.execute("DELETE FROM records WHERE id = ?1", [id.as_bytes().as_slice()])?; }
         transaction.commit()?;
+        let mut deleted = self.deleted.write().expect("SQLite deletion index lock poisoned");
+        for target in &update.deletions {
+            if let DeletionTarget::Id { id, author } = target { deleted.insert((*id, *author)); }
+        }
         Ok(())
     }
 
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
-        let connection = self.connection();
-        let mut statement = connection.prepare("SELECT record FROM records")?;
-        let mut rows = statement.query([])?;
+        let connection = self.connection.lock().expect("SQLite event store lock poisoned");
+        let mut query = connection.prepare("SELECT record FROM records")?;
         let mut records = Vec::new();
-        while let Some(row) = rows.next()? {
-            let record: EventRecord = serde_json::from_str(&row.get::<_, String>(0)?)?;
-            if filters
-                .iter()
-                .any(|filter| matches_filter(record.event(), filter))
-            {
-                records.push(record);
-            }
+        for row in query.query_map([], |row| row.get::<_, String>(0))? {
+            let record: EventRecord = serde_json::from_str(&row?)?;
+            if filters.iter().any(|filter| matches_filter(record.event(), filter)) { records.push(record); }
         }
-        records.sort_by(|left, right| {
-            right
-                .event()
-                .created_at
-                .cmp(&left.event().created_at)
-                .then_with(|| left.id().cmp(&right.id()))
-        });
         Ok(records)
     }
 
-    fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error> {
-        let connection = self.connection();
-        let mut facts = EventFacts::default();
-        for id in &lookup.ids {
-            let record = connection
-                .query_row(
-                    "SELECT record FROM records WHERE id = ?1",
-                    [id.as_bytes().as_slice()],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            if let Some(record) = record {
-                let record: EventRecord = serde_json::from_str(&record)?;
-                facts.events.insert(*id, Arc::clone(record.event()));
-                facts.relays.insert(*id, record.relays().clone());
-            }
-        }
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {
+        coordinate_state(&self.connection.lock().expect("SQLite event store lock poisoned"), coordinate)
+    }
 
-        let mut deletions = connection.prepare("SELECT event FROM deletion_facts")?;
-        let mut rows = deletions.query([])?;
-        while let Some(row) = rows.next()? {
-            facts
-                .deletions
-                .push(Arc::new(serde_json::from_str(&row.get::<_, String>(0)?)?));
-        }
-
-        for coordinate in &lookup.coordinates {
-            let event = connection
-                .query_row(
-                    "SELECT event FROM coordinate_facts WHERE coordinate = ?1",
-                    [serde_json::to_string(coordinate)?],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?;
-            if let Some(event) = event {
-                facts
-                    .latest_versions
-                    .insert(coordinate.clone(), Arc::new(serde_json::from_str(&event)?));
-            }
-        }
-        Ok(facts)
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
+        Ok(self.deleted.read().expect("SQLite deletion index lock poisoned").contains(&(*id, *author)))
     }
 
     fn count(&self) -> Result<u64, Self::Error> {
-        let connection = self.connection();
-        let count: i64 =
-            connection.query_row("SELECT COUNT(*) FROM records", [], |row| row.get(0))?;
-        Ok(count as u64)
+        let connection = self.connection.lock().expect("SQLite event store lock poisoned");
+        Ok(connection.query_row("SELECT COUNT(*) FROM records", [], |row| row.get::<_, i64>(0))? as u64)
     }
 
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-        let connection = self.connection();
-        Ok(connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM records WHERE id = ?1)",
-            [id.as_bytes().as_slice()],
-            |row| row.get(0),
-        )?)
-    }
-
-    fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
-        let mut connection = self.connection();
-        let transaction = connection.transaction()?;
-        for id in ids {
-            transaction.execute(
-                "DELETE FROM records WHERE id = ?1",
-                [id.as_bytes().as_slice()],
-            )?;
-        }
-        transaction.commit()?;
-        Ok(())
+        let connection = self.connection.lock().expect("SQLite event store lock poisoned");
+        Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM records WHERE id = ?1)", [id.as_bytes().as_slice()], |row| row.get(0))?)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_model::Event;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
-    use std::collections::BTreeMap;
-
-    fn record(keys: &Keys, kind: Kind, at: u64) -> EventRecord {
-        let event: Event = EventBuilder::new(kind, "test")
-            .custom_created_at(Timestamp::from_secs(at))
-            .finalize(keys)
-            .unwrap()
-            .into();
+    use fava_event_model::{Event, EventRank};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
+    fn record(keys: &Keys, at: u64) -> EventRecord {
+        let event: Event = EventBuilder::new(Kind::Metadata, "profile").custom_created_at(Timestamp::from_secs(at)).finalize(keys).unwrap().into();
         EventRecord::new(Arc::new(event), Default::default())
     }
 
     #[test]
-    fn historical_body_does_not_change_supplied_coordinate_winner() {
+    fn body_removal_preserves_targeted_rank_and_author_qualified_deletion() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();
-        let old = record(&keys, Kind::Metadata, 1);
-        let new = record(&keys, Kind::Metadata, 2);
+        let old = record(&keys, 1);
+        let new = record(&keys, 2);
         let coordinate = new.event().coordinate().unwrap();
-        let mut facts = EventFacts::default();
-        facts
-            .latest_versions
-            .insert(coordinate.clone(), Arc::clone(new.event()));
-        backend.write(std::slice::from_ref(&new), &facts).unwrap();
-        backend
-            .write(std::slice::from_ref(&old), &EventFacts::default())
-            .unwrap();
-        assert!(backend.contains(&old.id()).unwrap());
-        let found = backend
-            .read_facts(&EventLookup {
-                coordinates: BTreeSet::from([coordinate.clone()]),
-                ..Default::default()
-            })
-            .unwrap();
-        assert_eq!(found.latest_versions[&coordinate].id, new.id());
-        backend.remove(&BTreeSet::from([new.id()])).unwrap();
-        assert_eq!(
-            backend
-                .read_facts(&EventLookup {
-                    coordinates: BTreeSet::from([coordinate.clone()]),
-                    ..Default::default()
-                })
-                .unwrap()
-                .latest_versions[&coordinate]
-                .id,
-            new.id()
-        );
+        backend.write(&CacheWrite { records: vec![new.clone()], latest: [(coordinate.clone(), EventRank::of(new.event()))].into(), ..Default::default() }).unwrap();
+        backend.write(&CacheWrite { records: vec![old], removed: [new.id()].into(), deletions: vec![DeletionTarget::Id { id: new.id(), author: keys.public_key() }], ..Default::default() }).unwrap();
+        assert_eq!(backend.latest(&coordinate).unwrap().latest, Some(EventRank::of(new.event())));
+        assert!(backend.is_deleted(&new.id(), &keys.public_key()).unwrap());
+        assert!(!backend.is_deleted(&new.id(), &Keys::generate().public_key()).unwrap());
+        assert!(!backend.contains(&new.id()).unwrap());
     }
 
     #[test]
-    fn same_id_keeps_signature_and_monotonic_relay_facts() {
+    fn signature_and_relay_updates_are_additive() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let signed = record(&Keys::generate(), Kind::TextNote, 1);
-        let mut event = (**signed.event()).clone();
-        event.sig = None;
+        let signed = record(&Keys::generate(), 1);
+        let mut event = (**signed.event()).clone(); event.sig = None;
         let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
-        let unsigned = EventRecord::new(Arc::new(event), BTreeMap::from([(relay.clone(), None)]));
-        backend
-            .write(std::slice::from_ref(&unsigned), &EventFacts::default())
-            .unwrap();
-        let confirmed = EventRecord::new(
-            Arc::clone(signed.event()),
-            BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(3)))]),
-        );
-        backend
-            .write(std::slice::from_ref(&confirmed), &EventFacts::default())
-            .unwrap();
-        backend.write(&[unsigned], &EventFacts::default()).unwrap();
-        assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![confirmed]);
+        let unsigned = EventRecord::new(Arc::new(event), [(relay.clone(), None)].into());
+        backend.write(&CacheWrite { records: vec![unsigned.clone()], ..Default::default() }).unwrap();
+        let signed = EventRecord::new(Arc::clone(signed.event()), [(relay, Some(Timestamp::from_secs(2)))].into());
+        backend.write(&CacheWrite { records: vec![signed.clone()], ..Default::default() }).unwrap();
+        backend.write(&CacheWrite { records: vec![unsigned], ..Default::default() }).unwrap();
+        assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![signed]);
     }
 
     #[test]
-    fn deleting_body_preserves_supplied_deletion_fact() {
+    fn ordinary_deletion_check_does_not_acquire_the_database_connection() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
-        let target = record(&keys, Kind::TextNote, 1);
-        let event: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags([Tag::event(target.id())])
-            .custom_created_at(Timestamp::from_secs(2))
-            .finalize(&keys)
-            .unwrap()
-            .into();
-        let deletion = EventRecord::new(Arc::new(event), Default::default());
-        let mut facts = EventFacts::default();
-        facts.deletions.push(Arc::clone(deletion.event()));
-        backend
-            .write(&[target.clone(), deletion.clone()], &facts)
-            .unwrap();
-        backend
-            .remove(&BTreeSet::from([target.id(), deletion.id()]))
-            .unwrap();
-        assert_eq!(
-            backend
-                .read_facts(&EventLookup::default())
-                .unwrap()
-                .deletions,
-            facts.deletions
-        );
+        let event = record(&Keys::generate(), 1);
+        let _connection = backend.connection.lock().unwrap();
+        assert!(!backend.is_deleted(&event.id(), &event.event().pubkey).unwrap());
     }
 }

@@ -101,6 +101,8 @@ pub struct EventChange {
     pub replaced: BTreeSet<EventId>,
     /// Ids removed by NIP-09 deletion or NIP-40 expiration.
     pub removed: BTreeSet<EventId>,
+    /// Interpreted deletion effects, including targets whose bodies are not cached.
+    pub deletions: Vec<DeletionTarget>,
 }
 
 /// Receives each `EventChange` as it is produced, so a caller can react to admitted
@@ -149,26 +151,55 @@ impl EventRecord {
     }
 }
 
-/// Identifies ids and coordinates to read.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EventLookup {
-    /// Event ids to look up.
-    pub ids: BTreeSet<EventId>,
-    /// Replaceable/addressable coordinates to look up.
-    pub coordinates: BTreeSet<Coordinate>,
+/// The compact rank chosen for a coordinate, independent of body retention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventRank {
+    pub id: EventId,
+    pub created_at: Timestamp,
 }
 
-/// Known bodies, relay facts, deletions and latest coordinate versions.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct EventFacts {
-    /// Known event bodies, keyed by id.
-    pub events: BTreeMap<EventId, Arc<Event>>,
-    /// Known relay facts per event id.
-    pub relays: BTreeMap<EventId, BTreeMap<RelayUrl, Option<Timestamp>>>,
-    /// Known NIP-09 deletion events.
-    pub deletions: Vec<Arc<Event>>,
-    /// The current winning body per replaceable/addressable coordinate.
-    pub latest_versions: BTreeMap<Coordinate, Arc<Event>>,
+impl EventRank {
+    pub fn of(event: &Event) -> Self {
+        Self { id: event.id, created_at: event.created_at }
+    }
+
+    pub fn newer_than(self, other: Self) -> bool {
+        self.created_at > other.created_at
+            || (self.created_at == other.created_at && self.id < other.id)
+    }
+}
+
+/// Stored coordinate metadata. A missing body does not erase this state.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoordinateState {
+    pub latest: Option<EventRank>,
+    pub deleted_before: Option<Timestamp>,
+}
+
+/// A deletion already interpreted by fava-events; storage does not parse its source event.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DeletionTarget {
+    Id { id: EventId, author: PublicKey },
+    Coordinate { coordinate: Coordinate, before: Timestamp },
+}
+
+impl DeletionTarget {
+    pub fn applies(&self, event: &Event) -> bool {
+        match self {
+            Self::Id { id, author } => *id == event.id && *author == event.pubkey,
+            Self::Coordinate { coordinate, before } =>
+                event.created_at <= *before && event.coordinate().as_ref() == Some(coordinate),
+        }
+    }
+}
+
+/// Interprets author-qualified ID targets and valid same-author coordinate targets.
+pub fn deletion_targets(event: &Event) -> Vec<DeletionTarget> {
+    if event.kind != Kind::EventDeletion { return Vec::new(); }
+    event.tags.event_ids().map(|id| DeletionTarget::Id { id, author: event.pubkey })
+        .chain(event.tags.coordinates().filter(|c| c.public_key == event.pubkey)
+            .map(|coordinate| DeletionTarget::Coordinate { coordinate, before: event.created_at }))
+        .collect()
 }
 
 /// Returns whether a NIP-09 deletion event applies to `target`.
@@ -206,15 +237,15 @@ pub fn expired(event: &Event, now: Timestamp) -> bool {
         .is_some_and(|expiration| expiration < now)
 }
 
-/// Combines records with known facts and selects matching current events, newest first.
+/// Combines records and explicit decisions and selects matching current events, newest first.
 /// Explicit ids retain replaced bodies; deletion and expiry still apply. Relay admission
 /// precedes each filter's limit, and matching several filters includes an id only once.
 pub fn select_records(
     input: Vec<EventRecord>,
-    mut facts: EventFacts,
     filters: &[Filter],
     admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    replaced: Option<&BTreeSet<EventId>>,
+    replaced: &BTreeSet<EventId>,
+    removed: &BTreeSet<EventId>,
 ) -> Vec<EventRecord> {
     let mut records = BTreeMap::<EventId, EventRecord>::new();
     for record in input {
@@ -223,37 +254,29 @@ pub fn select_records(
             .and_modify(|held| merge_record(held, &record))
             .or_insert(record);
     }
-    for record in records.values_mut() {
-        if let Some(event) = facts.events.get(&record.id()) {
-            let known = EventRecord::new(
-                Arc::clone(event),
-                facts.relays.get(&record.id()).cloned().unwrap_or_default(),
-            );
-            merge_record(record, &known);
-        }
-        if record.event().kind == Kind::EventDeletion {
-            facts.deletions.push(Arc::clone(record.event()));
-        }
+    let mut latest = BTreeMap::<Coordinate, EventRank>::new();
+    let mut deletions = Vec::new();
+    for record in records.values() {
+        deletions.extend(deletion_targets(record.event()));
         if let Some(coordinate) = record.event().coordinate() {
-            facts
-                .latest_versions
+            latest
                 .entry(coordinate)
                 .and_modify(|latest| {
-                    if replaces(record.event(), latest) {
-                        *latest = Arc::clone(record.event());
+                    if EventRank::of(record.event()).newer_than(*latest) {
+                        *latest = EventRank::of(record.event());
                     }
                 })
-                .or_insert_with(|| Arc::clone(record.event()));
+                .or_insert_with(|| EventRank::of(record.event()));
         }
     }
     let mut records: Vec<_> = records
         .into_values()
         .filter(|record| {
             !expired(record.event(), Timestamp::now())
-                && !facts
-                    .deletions
+                && !removed.contains(&record.id())
+                && !deletions
                     .iter()
-                    .any(|deletion| deletes(deletion, record.event()))
+                    .any(|deletion| deletion.applies(record.event()))
                 && admitted_relays
                     .is_none_or(|relays| record.relays().keys().any(|relay| relays.contains(relay)))
         })
@@ -276,12 +299,11 @@ pub fn select_records(
                             .ids
                             .as_ref()
                             .is_some_and(|ids| ids.contains(&record.id()))
-                            || (!replaced.is_some_and(|ids| ids.contains(&record.id()))
+                            || (!replaced.contains(&record.id())
                                 && !record.event().coordinate().is_some_and(|coordinate| {
-                                    facts
-                                        .latest_versions
+                                    latest
                                         .get(&coordinate)
-                                        .is_some_and(|newer| replaces(newer, record.event()))
+                                        .is_some_and(|newer| newer.newer_than(EventRank::of(record.event())))
                                 })))
                 })
                 .take(filter.limit.unwrap_or(usize::MAX))

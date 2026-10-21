@@ -919,7 +919,22 @@ unchanged.
 Publication records participate in relationship resolution before caller filtering; loading is
 not a new event arrival.
 
+> go ahead, both nonblock fava-events worker and replacing event facts -- do this via subagents; don't poll them, let them complete once they are done, I want to refine with you how fava-observations matches events with active observation filters; we need to ensure this is heavily optimized as this codepath will be hammered so we need some good clever optimizations, not just naively match what can be potential thousands of events per second (at bursts) coming in on the wire from relays with potentially hundreds/thousands of observers with different filters
+
+2026-10-21, current Codex conversation; exact UTC time and session attribution unavailable.
+Authorizes the worker and targeted-metadata replacement, not a new observation filter index.
+
 ## Assumptions
+
+- A44. **Targeted event state (2026-10-21), implemented with the worker slice.**
+  Compact `EventRank` and `CoordinateState` replace full winning bodies. `DeletionTarget`
+  describes author-qualified IDs or same-author coordinate cutoffs interpreted by fava-events.
+  `EventChange.deletions` carries those effects to held bodies absent from the cache. Storage
+  exposes `latest(coordinate)` and `is_deleted(id, author)`; no broad event-facts lookup remains.
+  `CacheRead` carries coherent records plus explicit replaced/removed ID sets. Queries still
+  gather all unfinished-publication context before filtering, and restoration remains silent.
+  The observer adaptation applies these decisions to its existing held bodies without a cache
+  refill on deletion. Active-filter matching/index optimization is outside this implementation.
 
 - A43. **Fixed read dependencies and silent loading (2026-10-21), implemented.**
   `FavaEvents::new` installs fava-publications, the cache and the change callback once.

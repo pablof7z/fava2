@@ -784,7 +784,26 @@ unavailable. Authorizes target documentation, not Rust implementation.
 The cache supplies matching ordinary records; fava-events combines event meaning. The user then
 authorized the narrowed plan with “Implement the plan.” A41 records its concrete cache contract.
 
+> go ahead, both nonblock fava-events worker and replacing event facts -- do this via subagents; don't poll them, let them complete once they are done, I want to refine with you how fava-observations matches events with active observation filters; we need to ensure this is heavily optimized as this codepath will be hammered so we need some good clever optimizations, not just naively match what can be potential thousands of events per second (at bursts) coming in on the wire from relays with potentially hundreds/thousands of observers with different filters
+
+2026-10-21, current Codex conversation; exact UTC time and session attribution unavailable.
+Authorizes targeted event metadata and indexed pending visibility. Observation filter matching
+remains a separate design discussion; typed SQLite body storage remains the later adapter slice.
+
 ## Assumptions
+
+- A42. **Targeted metadata and pending visibility (2026-10-21), implemented.**
+  `StoreBackend::write(&CacheWrite)` stores additive records, supplied ranks, interpreted
+  `DeletionTarget`s and explicit removals in one update. `latest` returns compact coordinate
+  state; `is_deleted` resolves an exact ID/author marker. Logical reads return `None` only for
+  failure; default coordinate state/false marker are successful absent results. Pending bodies,
+  removals, coordinate state and ID-deletion keys are directly indexed. Per-update sequences
+  ensure completion of an older physical write cannot erase newer pending state. Ordinary ID
+  checks use exact in-memory keys; SQLite loads retained keys at opening. The memory adapter
+  retains one capacity-bounded LRU across body, coordinate and deletion entries. SQLite still
+  encodes full body records as JSON; parsed typed body/association storage remains A40's later
+  implementation slice. This replaces A41's broad-facts method shape without changing its
+  coherent-source query outcome or failure isolation.
 
 - A41. **Scoped query contract (2026-10-20), implemented.** `EventCache::query(filters)` returns
   `Vec<EventRecord>`, equivalent to fava-publications' matching-record operation. Separate

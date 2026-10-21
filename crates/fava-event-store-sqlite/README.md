@@ -3,19 +3,16 @@
 SQLite storage for event bodies, event–relay associations and fava-events-resolved metadata.
 Construct `SqliteStoreBackend::open(path)` and wrap it in `fava_event_store::EventStore`.
 
-This README describes the target. The current Rust adapter serializes complete records and
-relationship facts as JSON, decodes them for reads/merges, and implements the broad `read_facts`
-contract. That storage path is to be replaced; no schema change is implemented by this document.
+The adapter stores additive body records, compact coordinate state and exact author-qualified
+ID-deletion markers. `latest` reads one coordinate; `is_deleted` checks the in-memory marker
+index loaded at opening, without a database read or decoding deletion events.
 
-Store already-parsed event fields in typed storage rather than a JSON record that must be
-decoded each time it is read. IDs and public keys use their binary values. Keep event–relay
-associations in a separate table; the time an event was observed on a relay belongs there,
-never in the event's immutable `created_at`. Table names, column layouts and tag encoding are
-implementation decisions, not a new public schema.
+Body records still use JSON. Parsed typed event storage and a separate event–relay association
+table remain a later storage change. The record's relay observation time is separate from the
+event's immutable `created_at`.
 
-Body insertion and association addition are idempotent. Adding a relay need not load and decode
-the old event or rewrite its full relay collection. Preserve signed bodies over unsigned copies,
-allow same-ID signing upgrades, and never replace an observed relay time with an intention.
+Body updates preserve signed bodies over unsigned copies, permit same-ID signing upgrades and
+merge relay associations. An intention never replaces an observed relay time.
 
 Maintain targeted access to the coordinate rank, author-scoped deletion targets and coordinate
 deletion cutoffs supplied by fava-events. The adapter stores the chosen rank and resolved deletion

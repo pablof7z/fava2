@@ -4,9 +4,9 @@ One configurable LRU of event records and their associated fava-events-resolved 
 share it; eviction forgets retained entries without creating an unbounded history store.
 Construct `MemoryStoreBackend::new(NonZeroUsize)` and wrap it in `fava_event_store::EventStore`.
 
-This README describes the target. The current adapter still stores `EventFacts` and scans entries
-to retrieve deletion facts and coordinate winners. The target removes that broad exchange; Rust
-implementation and exact internal index layout remain to be changed.
+Records, coordinate state and author-qualified deletion markers have direct LRU keys. Each
+retained entry counts against the same configured capacity. `latest` and `is_deleted` retrieve
+only the requested metadata; they do not walk retained deletion events.
 
 Apply additive body and event–relay updates idempotently. Preserve known signatures, permit a
 same-ID unsigned-to-signed upgrade, union relays, and keep observed times over intentions. fava-events
