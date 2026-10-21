@@ -232,15 +232,19 @@ assert!(!replaces(&v1, &v2));
 
 ### Check NIP-40 expiration and a NIP-01 filter match
 
+For repeated matching, `PreparedEvent::new(&event)` borrows the event and prepares its
+single-letter tag values once. Its `matches(&Filter)` uses the same rules as `matches_filter`;
+`tag_values()` yields distinct tag names and first values for candidate lookup.
+
 ```rust
 use std::collections::BTreeSet;
 
-use fava_event_model::{Event, expired, matches_filter};
+use fava_event_model::{Event, PreparedEvent, expired, matches_filter};
 use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, SingleLetterTag, Tag, Timestamp};
 
 let keys = Keys::generate();
 let event: Event = EventBuilder::new(Kind::TextNote, "ephemeral note")
-    .tags([Tag::expiration(Timestamp::from_secs(1_000))])
+    .tags([Tag::expiration(Timestamp::from_secs(1_000)), Tag::hashtag("nostr")])
     .custom_created_at(Timestamp::from_secs(500))
     .finalize(&keys)
     .unwrap()
@@ -261,4 +265,11 @@ assert!(matches_filter(&event, &unconstrained));
 // A generic-tag entry with an empty value list is different: it can never be satisfied.
 let impossible = Filter::new().custom_tags(SingleLetterTag::LOWERCASE_T, Vec::<String>::new());
 assert!(!matches_filter(&event, &impossible));
+
+let prepared = PreparedEvent::new(&event);
+assert!(prepared.matches(&filter));
+assert!(prepared.matches(&Filter::new().hashtag("nostr")));
+assert!(prepared.tag_values().any(|(letter, value)| {
+    letter == SingleLetterTag::LOWERCASE_T && value == "nostr"
+}));
 ```
