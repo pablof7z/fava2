@@ -28,8 +28,8 @@ trait PublicationStore: Send + Sync + 'static {
 
 - **`load`** reads every `*.json` file in the directory and deserializes each into a
   `PublicationRecord`. A missing directory is not a failure: `load` returns an empty `Vec` the same
-  as an empty one. Any other filesystem or decoding error becomes `StoreFailure` (its `Display` is
-  the underlying error's message; there is no further classification).
+  as an empty one. Errors opening the directory, reading a file or decoding its contents become
+  `StoreFailure`; unreadable directory entries are skipped.
 - **`save`** creates the directory if needed (`create_dir_all`), then writes the publication's
   current, complete state to `<directory>/<id>.json`, overwriting whatever was there. `FavaPublications`
   calls `save` on admission and on every later transition of that publication, including terminal
@@ -100,8 +100,7 @@ let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "offline")
     .unwrap();
 let event: Event = signed.into();
 
-// `emitted` is where FavaPublications hands retained records to the rest of fava2 (ordinarily
-// `fava-events`, through `Fava`'s drain); a closure is enough for this example.
+// The caller supplies the callback for new events and later record updates.
 let emitted = Arc::new(|_record: EventRecord| {});
 let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
 publications.on_event(emitted.clone());

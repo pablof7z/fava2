@@ -27,13 +27,6 @@ without emitting arrivals. `on_event(callback)` attaches event delivery after lo
 
 ## The durable record
 
-The target fava assembly connects the synchronous record callback to fava-events' nonblocking
-handoff. fava-publications still saves its own durable state before emitting; it does not wait for
-fava-events' cache reads or live observation updates. Returning from this callback means the record
-was handed over, not that a view already consumed it. Current fava-events still processes inline;
-the handoff change does not move this crate's durable ledger into the event cache or alter its
-store contract. `query(filters)` reads the retained events eligible below.
-
 `PublicationId` is a stable identity allocated once, at `publish`. Its `Display` is 32 lowercase
 hex characters.
 
@@ -238,7 +231,7 @@ use fava_publications::{
     PublicationId, PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
 };
 use fava_scope::{ResolvedScope, Scope, Sources};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
 #[derive(Clone, Default)]
 struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -285,6 +278,8 @@ let id = publications
     .publish(EventRecord::new(Arc::new(event), BTreeMap::new()), scope)
     .unwrap();
 assert_eq!(emitted_count.load(Ordering::SeqCst), 1); // the admitted draft
+let matching = publications.query(&[Filter::new().kind(Kind::TextNote)]);
+assert_eq!(matching.len(), 1); // the publication still has delivery work
 assert!(
     publications
         .publication(id)

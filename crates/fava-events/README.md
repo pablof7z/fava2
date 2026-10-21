@@ -32,7 +32,7 @@ One `fava-events` worker processes incoming records and scheduled expiry deadlin
   with resolved changes.
 
 ```rust,ignore
-let events = fava_events::FavaEvents::new(publications, cache, on_change);
+let events = fava_events::FavaEvents::new(publications.clone(), cache, on_change);
 ```
 
 `FavaEvents` clones share processing, expiry scheduling, cache and callback. Each `FavaEvents::new`

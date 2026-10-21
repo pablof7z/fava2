@@ -7,8 +7,8 @@ on its own worker, makes resolved cache inputs readable and notifies fava-observ
 per-record queue or worker.
 
 This is the target ingestion design. Current Rust still runs fava-events processing inline and uses
-the broad `EventFacts` cache contract. The implementation change will adapt this assembly and
-its input integration. Current construction installs the cache and fava-publications once in
+the broad `EventFacts` cache contract. The worker and nonblocking input handoff remain pending.
+Current construction installs the cache and fava-publications once in
 `FavaEvents`; reads call `FavaEvents::query(filters)`. fava-events combines those records; fava forwards the result
 to fava-observations for scope admission and live ownership.
 
