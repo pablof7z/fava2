@@ -778,6 +778,12 @@ explanations of the other three proposals:
 
   2026-10-19, current conversation.
 
+## fava-observations
+
+- On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user corrected observation output:
+
+  > 3. why are the relay-association map cloned? all each observation wants to know is the list of events that are relevant to it; if observation A has a scoped "give me events only from relay A" the relay<>event association including relay A is relevant to the fact that the event needs to be provided to the observation, but the relay where it's seen doesn't need to enter the observation list; if the app wants to show a "this event was seen on relays 1, 2, 3, and 4" a different mechanism should be used for this kind of thing
+
 ## fava-events
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required

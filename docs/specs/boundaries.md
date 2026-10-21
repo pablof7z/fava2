@@ -1156,7 +1156,24 @@ The final instruction authorizes the narrowed correction: fava-events understand
 inputs and coherent outputs, not an unknown consumer's future action or a source's lifecycle.
 This preserves existing observation ownership and does not authorize a broader boundary redesign.
 
+### Observation results and relay knowledge
+
+> 3. why are the relay-association map cloned? all each observation wants to know is the list of events that are relevant to it; if observation A has a scoped "give me events only from relay A" the relay<>event association including relay A is relevant to the fact that the event needs to be provided to the observation, but the relay where it's seen doesn't need to enter the observation list; if the app wants to show a "this event was seen on relays 1, 2, 3, and 4" a different mechanism should be used for this kind of thing
+
+2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
+unavailable.
+Relay associations belong to event knowledge and scoped admission. They are not part of the
+observation result list; provenance consumers use a separate mechanism whose API is not selected.
+
 ## Assumptions
+
+- A17. **Event-only observation output (2026-10-21 user correction; implementation outstanding).**
+  The cache owns event–relay associations. fava-observations uses them for admission and publishes
+  relevant event bodies. Relay-only changes that preserve membership, order and event bodies
+  do not mutate the result list. A separate relay-information API remains undecided. The prior
+  `EventRecord`-bearing implementation is recorded in [fava-observations](observations.md) A12;
+  it does not constrain the corrected boundary. Held event bodies retain resolved replacement,
+  deletion and expiry behavior independently of cache retention.
 
 - A16. **Scoped event query correction (2026-10-20, metadata updated 2026-10-21), implemented.** The cache and fava-publications
   expose equivalent `query(filters) -> Vec<EventRecord>` operations. fava installs both sources
@@ -1272,8 +1289,10 @@ kinds.
 
 The implementation splits additive storage merging from Nostr interpretation: the cache merges same-ID
 signatures and event–relay associations; fava-events chooses coordinate winners and deletion/expiry
-effects. The worker belongs to fava-events, pending visibility to the cache, and view-oriented
-coalescing to fava-observations. fava connects them. The owner map's dependency inventory describes
+effects. fava-observations uses relay associations for admission and exposes event-only result
+lists; relay provenance has a separate, not-yet-selected API (A17). The worker belongs to
+fava-events, pending visibility to the cache, and view-oriented coalescing to fava-observations.
+fava connects them. The owner map's dependency inventory describes
 current Rust; A15 distinguishes implemented worker/metadata from later typed SQLite storage.
 
 - `fava-live`, `fava-event-model` and `fava-scope` depend on no other fava crate; `fava-accounts`

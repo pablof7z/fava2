@@ -89,7 +89,31 @@ measurements warrant them. The user authorized that work:
 unavailable. The desired outcomes and existing ownership boundaries govern the design; preserving
 the prior scan is not a design constraint. A11 records the implementation choices.
 
+### Event lists and relay associations
+
+> 3. why are the relay-association map cloned? all each observation wants to know is the list of events that are relevant to it; if observation A has a scoped "give me events only from relay A" the relay<>event association including relay A is relevant to the fact that the event needs to be provided to the observation, but the relay where it's seen doesn't need to enter the observation list; if the app wants to show a "this event was seen on relays 1, 2, 3, and 4" a different mechanism should be used for this kind of thing
+
+2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
+unavailable.
+This corrects the observation result contract: relay associations determine admission rather than
+being part of the published event list. A separate relay-information mechanism is required when
+a consumer wants provenance; its API is not selected by this correction.
+
 ## Assumptions
+
+- A13. **Continuous live limits (open).** Whether an explicit filter limit caps only the seed
+  or also later live membership remains undecided in the latest discussion. A11's implemented
+  trimming does not settle that choice. The deletion ruling establishes no refill, not a
+  continuous cap or a default of 20.
+
+- A12. **Event-only observation results (2026-10-21 user correction; implementation outstanding).**
+  Observation results contain relevant event bodies. Relay associations remain cache-owned
+  knowledge used for scoped admission. A relay contribution that changes neither selected events,
+  their order nor their bodies does not change the published list. Same-ID signature updates and
+  resolved replacement/deletion/expiry effects still update held events, including bodies held
+  after cache eviction. The relay-information API and exact Rust result type remain unselected.
+  Master `2f8d932` still exposes `Live<Arc<[EventRecord]>>` with relay maps; that implemented
+  carrier is the shape this correction replaces, not authority for keeping it.
 
 - A11. **Indexed routing and incremental membership (2026-10-21), implemented.** Registration
   anchors each prepared filter under one required constraint, using all its alternative values.
@@ -99,10 +123,11 @@ the prior scan is not a design constraint. A11 records the implementation choice
   effects independently of incoming-body matches. Each filter owns its ordered selected IDs;
   the view publishes their union. Insertions trim only that filter, while removal leaves its
   vacancy unfilled. Held version disposition survives unrelated arrivals and refilters, so an
-  exact-ID-held replaced body cannot become current after source eviction. The view shares one
-  immutable record snapshot with its public live value and overlays only changed records during
-  a transition. Interning, cross-arrival memoization and sharding remain deferred. Work counts,
-  latency and allocation measurements are recorded in [Verification](verification.md).
+  exact-ID-held replaced body cannot become current after source eviction. The implemented view
+  shares one immutable `EventRecord` snapshot with its public live value; A12 replaces that
+  relay-bearing output carrier. Continuous live-limit policy is open (A13). Interning,
+  cross-arrival memoization and sharding remain deferred. Work counts, latency and allocation
+  measurements are recorded in [Verification](verification.md).
   Each registration carries the view's private filter generation. A refilter installs its new
   routing before reading its seed while retaining the view transition; arrivals routed against
   an earlier generation recheck the current predicates under that transition, reusing the
@@ -120,7 +145,7 @@ the prior scan is not a design constraint. A11 records the implementation choice
   change. Initial seeds, one-shot reads and filter changes remain candidate-read paths;
   candidate-specific decisions replace broad `EventFacts`. fava-events-resolved author/target/
   coordinate effects must reach bodies retained after cache eviction. fava-observations applies
-  those effects without interpreting NIP-09 input again. View-local additive merging and
+  those effects without interpreting NIP-09 input again. View-local event updates, admission and
   coalescing remain here. Explicit expiry removals use the same direct held-update mechanism;
   this is an agent mechanism choice, not an extension of the user's deletion-only ruling or
   a new product guarantee about expiry refill.
@@ -180,7 +205,9 @@ the prior scan is not a design constraint. A11 records the implementation choice
 
 The app opens an observation through its scoped operation handle. fava-observations records its
 filters, queries fava-events through the supplied closure, applies scoped admission and selection,
-and keeps that view live. The cache and fava-publications expose equivalent `query(filters)`
+and keeps that view live. Its published result is a list of relevant event bodies; relay
+associations are admission inputs, with provenance obtained through a separate mechanism whose
+API remains unspecified (A12). The cache and fava-publications expose equivalent `query(filters)`
 operations; fava-events combines their event knowledge into coherent records. One-shot queries
 use the shared model selector; live views apply the same predicates and per-filter selection
 rules incrementally. Registration indexes one required constraint per filter and every alternative
@@ -191,8 +218,10 @@ fava-events sends ordinary record changes and resolved replacement, deletion and
 fava-observations finds views matching the incoming body and views already holding affected IDs,
 then updates that set once. A view which follows current versions removes an older body even
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
-when replaced. Same-ID signing and relay facts update the held record rather than adding a
-second event. Limits apply after candidates are combined.
+when replaced. Same-ID signing updates the held event body rather than adding a second event.
+Relay contributions update admission; they change the event list only when selection changes.
+One-shot limits apply after candidates are combined; continuous live-limit policy remains open
+(A13).
 
 Held event-ID and coordinate indexes route relationship effects even when the new body matches
 no filter. Live changes apply directly to held records without a full seed read per arrival. fava-observations
