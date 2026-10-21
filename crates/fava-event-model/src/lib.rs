@@ -339,6 +339,50 @@ pub fn select_records(
 
 /// Returns whether an event matches one NIP-01 filter, ignoring its limit.
 pub fn matches_filter(event: &Event, filter: &Filter) -> bool {
+    if filter.generic_tags.is_empty() {
+        matches_fields(event, filter)
+    } else {
+        PreparedEvent::new(event).matches(filter)
+    }
+}
+
+/// Borrows an event and prepares its searchable tag values once for repeated filter matching.
+pub struct PreparedEvent<'a> {
+    event: &'a Event,
+    tags: BTreeMap<SingleLetterTag, BTreeSet<&'a str>>,
+}
+
+impl<'a> PreparedEvent<'a> {
+    /// Prepares the event's single-letter tag names and first values.
+    pub fn new(event: &'a Event) -> Self {
+        let mut tags = BTreeMap::<SingleLetterTag, BTreeSet<&str>>::new();
+        for tag in event.tags.iter() {
+            if let (Some(letter), Some(content)) = (tag.single_letter_tag(), tag.content()) {
+                tags.entry(letter).or_default().insert(content);
+            }
+        }
+        Self { event, tags }
+    }
+
+    /// Returns searchable tag names and values for candidate lookup.
+    pub fn tag_values(&self) -> impl Iterator<Item = (SingleLetterTag, &'a str)> + '_ {
+        self.tags
+            .iter()
+            .flat_map(|(letter, values)| values.iter().map(move |value| (*letter, *value)))
+    }
+
+    /// Matches one NIP-01 filter using the prepared tags, ignoring the filter's limit.
+    pub fn matches(&self, filter: &Filter) -> bool {
+        matches_fields(self.event, filter)
+            && filter.generic_tags.iter().all(|(letter, values)| {
+                self.tags.get(letter).is_some_and(|contents| {
+                    values.iter().any(|value| contents.contains(value.as_str()))
+                })
+            })
+    }
+}
+
+fn matches_fields(event: &Event, filter: &Filter) -> bool {
     filter
         .ids
         .as_ref()
@@ -353,23 +397,6 @@ pub fn matches_filter(event: &Event, filter: &Filter) -> bool {
             .is_none_or(|kinds| kinds.is_empty() || kinds.contains(&event.kind))
         && filter.since.is_none_or(|since| event.created_at >= since)
         && filter.until.is_none_or(|until| event.created_at <= until)
-        && tags_match(event, filter)
-}
-
-fn tags_match(event: &Event, filter: &Filter) -> bool {
-    if filter.generic_tags.is_empty() {
-        return true;
-    }
-    let mut tags = BTreeMap::<SingleLetterTag, BTreeSet<&str>>::new();
-    for tag in event.tags.iter() {
-        if let (Some(letter), Some(content)) = (tag.single_letter_tag(), tag.content()) {
-            tags.entry(letter).or_default().insert(content);
-        }
-    }
-    filter.generic_tags.iter().all(|(letter, values)| {
-        tags.get(letter)
-            .is_some_and(|contents| values.iter().any(|value| contents.contains(value.as_str())))
-    })
 }
 
 #[cfg(test)]
@@ -434,5 +461,45 @@ mod tests {
 
         assert_eq!(old.coordinate(), new.coordinate());
         assert!(replaces(&new, &old));
+    }
+
+    #[test]
+    fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
+        let keys = Keys::generate();
+        let body = event(
+            &keys,
+            Kind::TextNote,
+            10,
+            [
+                Tag::hashtag("rust"),
+                Tag::hashtag("nostr"),
+                Tag::hashtag("rust"),
+            ],
+        );
+        let prepared = PreparedEvent::new(&body);
+        assert!(
+            prepared.matches(
+                &Filter::new()
+                    .author(keys.public_key())
+                    .hashtags(["other", "rust"])
+            )
+        );
+        assert!(
+            prepared.matches(
+                &Filter::new()
+                    .since(Timestamp::from_secs(10))
+                    .until(Timestamp::from_secs(10))
+                    .limit(0)
+            )
+        );
+        assert!(!prepared.matches(&Filter::new().since(Timestamp::from_secs(11))));
+        assert!(!prepared.matches(&Filter::new().hashtag("missing")));
+        assert_eq!(
+            prepared
+                .tag_values()
+                .map(|(_, value)| value)
+                .collect::<Vec<_>>(),
+            vec!["nostr", "rust"]
+        );
     }
 }

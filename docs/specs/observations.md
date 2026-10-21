@@ -72,13 +72,48 @@ An agent proposed renaming five owner types the way `Events` became `FavaEvents`
 `fava_observations::Observations` is now `fava_observations::FavaObservations`. This renames the
 type only; behavior is unchanged.
 
+### Optimized observation matching
+
+> go ahead, both nonblock fava-events worker and replacing event facts -- do this via subagents; don't poll them, let them complete once they are done, I want to refine with you how fava-observations matches events with active observation filters; we need to ensure this is heavily optimized as this codepath will be hammered so we need some good clever optimizations, not just naively match what can be potential thousands of events per second (at bursts) coming in on the wire from relays with potentially hundreds/thousands of observers with different filters
+
+> "against its current state"? how is the current state of fava-observations relevant to what we want to design?
+
+An agent proposed updating this crate's README/spec, implementing indexed candidate routing,
+prepared predicates and incremental views, measuring hundreds/thousands of observers with overlapping
+and broad filters and duplicate relay arrivals, and deferring interning/memoization/sharding until
+measurements warrant them. The user authorized that work:
+
+> go ahead
+
+2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message times
+unavailable. The desired outcomes and existing ownership boundaries govern the design; preserving
+the prior scan is not a design constraint. A11 records the implementation choices.
+
 ## Assumptions
+
+- A11. **Indexed routing and incremental membership (2026-10-21), implemented.** Registration
+  anchors each prepared filter under one required constraint, using all its alternative values.
+  IDs precede authors, then the smallest tag-value set, then kinds; unconstrained filters occupy
+  the broad bucket. An arrival prepares tag values once, deduplicates candidate filter keys, and
+  checks complete predicates with the shared model matcher. Held-ID/coordinate indexes route
+  effects independently of incoming-body matches. Each filter owns its ordered selected IDs;
+  the view publishes their union. Insertions trim only that filter, while removal leaves its
+  vacancy unfilled. Held version disposition survives unrelated arrivals and refilters, so an
+  exact-ID-held replaced body cannot become current after source eviction. The view shares one
+  immutable record snapshot with its public live value and overlays only changed records during
+  a transition. Interning, cross-arrival memoization and sharding remain deferred. Work counts,
+  latency and allocation measurements are recorded in [Verification](verification.md).
+  Each registration carries the view's private filter generation. A refilter installs its new
+  routing before reading its seed while retaining the view transition; arrivals routed against
+  an earlier generation recheck the current predicates under that transition, reusing the
+  arrival's prepared tags. This keeps initial seed capture and concurrent refiltering coherent.
 
 - A10. **Coherent source query (2026-10-20, metadata updated 2026-10-21), implemented.** The injected `Seed` closure may call
   `FavaEvents::query`, returning coherent records plus resolved replaced/removed IDs in `CacheRead`.
-  fava-observations applies its scope relay admission and live selection with the same pure
-  `fava_event_model::select_records` used by fava-events. Registry ownership and live refresh
-  behavior stay here. A9's direct held updates are implemented with the targeted metadata slice.
+  fava-observations applies scope relay admission and one-shot selection with the same pure
+  `fava_event_model::select_records` used by fava-events. A11 applies the matching, ordering and
+  per-filter rules incrementally to live membership. A9's direct held updates are implemented
+  with the targeted metadata slice.
 
 - A9. **Direct live updates, agent design choice (2026-10-20), implemented 2026-10-21.** Apply
   incoming resolved changes directly to held bodies instead of taking a full seed for each
@@ -92,8 +127,7 @@ type only; behavior is unchanged.
 
 - A1. fava-observations owns filters, held membership, final relay admission, ordering, limits and
   notification. Queries and counts use that same final selector; count ignores filter limits.
-- A2. Incoming records are matched against registered predicates with the existing model matcher;
-  no new filter-index framework is introduced. Replacement, deletion and expiry also find actual
+- A2. Incoming records use A11's indexed registrations and prepared model matcher. Replacement, deletion and expiry also find actual
   holders by event ID. Only affected views are reselected or notified. Deletion removes the held
   result without fetching another event to refill a limit. The prior permission to reseed a
   limited result after deletion is replaced by the user's 2026-10-19 ruling.
@@ -147,8 +181,11 @@ type only; behavior is unchanged.
 The app opens an observation through its scoped operation handle. fava-observations records its
 filters, queries fava-events through the supplied closure, applies scoped admission and selection,
 and keeps that view live. The cache and fava-publications expose equivalent `query(filters)`
-operations; fava-events combines their event knowledge into coherent records. Both owners call
-the pure model selector. The query correction changes no observation registry or live lifecycle.
+operations; fava-events combines their event knowledge into coherent records. One-shot queries
+use the shared model selector; live views apply the same predicates and per-filter selection
+rules incrementally. Registration indexes one required constraint per filter and every alternative
+value for that constraint. Matching index entries are deduplicated before the full predicate check.
+An event's searchable tags are prepared once for all those checks.
 
 fava-events sends ordinary record changes and resolved replacement, deletion and expiry effects.
 fava-observations finds views matching the incoming body and views already holding affected IDs,
@@ -157,7 +194,8 @@ when its replacement no longer matches. A view explicitly selecting that older I
 when replaced. Same-ID signing and relay facts update the held record rather than adding a
 second event. Limits apply after candidates are combined.
 
-Live changes apply directly to held records without a full seed read per arrival. fava-observations
+Held event-ID and coordinate indexes route relationship effects even when the new body matches
+no filter. Live changes apply directly to held records without a full seed read per arrival. fava-observations
 may coalesce its own work. It matches fava-events-resolved deletion effects against held bodies even
 after cache eviction; it does not load and reinterpret every deletion event. Explicit expiry
 removals follow that same held-update mechanism (A9).
@@ -176,6 +214,8 @@ The view owns its held records. The facade's subscription holds that view and it
 network demand handle; releasing the final retaining subscription handle releases both.
 Exact-ID retention requires no global archive or storage pin API.
 
-The 2026-10-21 implementation applies live changes to held records without reseeding. This
-preserves the deletion-only no-refill ruling and ordinary future arrivals. Active-filter matching
-still uses the existing registry matcher; its performance redesign remains separate discussion.
+Each filter retains its own ordered membership. Removing one event does not reuse an event
+that another filter happens to retain to fill that vacancy. A held replaced body keeps that
+disposition through refiltering; the exact-ID exception belongs to the active filter, not to the
+body forever. The implementation and [burst measurements](../measurements/observation-burst.md)
+cover indexed routing, broad-filter fanout, duplicate relay contributions and this retained state.

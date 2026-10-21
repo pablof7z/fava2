@@ -780,6 +780,14 @@ explanations of the other three proposals:
 
 ## fava-events
 
+- On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required
+  optimized event-to-observation matching:
+
+  > I want to refine with you how fava-observations matches events with active observation filters; we need to ensure this is heavily optimized as this codepath will be hammered so we need some good clever optimizations, not just naively match what can be potential thousands of events per second (at bursts) coming in on the wire from relays with potentially hundreds/thousands of observers with different filters
+
+  After the agent proposed indexed routing, prepared matching and incremental views, updated owning
+  documentation and before/after burst measurements, the user said: "go ahead".
+
 - On 2026-10-21, the user authorized implementation: "go ahead, both nonblock fava-events worker
   and replacing event facts -- do this via subagents; don't poll them, let them complete once they
   are done".

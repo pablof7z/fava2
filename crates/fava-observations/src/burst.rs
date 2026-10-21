@@ -86,7 +86,10 @@ fn observation_burst() {
         .map(|index| {
             EventBuilder::new(Kind::TextNote, index.to_string())
                 .custom_created_at(Timestamp::from_secs(index + 1))
-                .tags([Tag::hashtag(format!("topic-{}", index % 64)), Tag::hashtag("shared")])
+                .tags([
+                    Tag::hashtag(format!("topic-{}", index % 64)),
+                    Tag::hashtag("shared"),
+                ])
                 .finalize(&keys[index as usize % keys.len()])
                 .unwrap()
                 .into()
@@ -95,7 +98,9 @@ fn observation_burst() {
     let relay_a = RelayUrl::parse("wss://a.example").unwrap();
     let relay_b = RelayUrl::parse("wss://b.example").unwrap();
     let seed: Seed = Arc::new(|_| CacheRead::default());
-    println!("scenario,observers,arrivals,candidates,predicates,held_checks,view_updates,elapsed_ms,p50_us,p95_us,p99_us,observer_bytes,peak_burst_bytes");
+    println!(
+        "scenario,observers,arrivals,candidates,predicates,held_checks,view_updates,elapsed_ms,p50_us,p95_us,p99_us,observer_bytes,peak_burst_bytes"
+    );
     for observers in [128, 1024, 4096] {
         for scenario in ["partitioned", "overlap_broad"] {
             let before = LIVE_BYTES.load(Ordering::Relaxed);
@@ -109,7 +114,11 @@ fn observation_burst() {
                             .limit(20),
                     ];
                     if scenario == "overlap_broad" {
-                        filters.push(Filter::new().hashtag(format!("topic-{}", index % 64)).limit(20));
+                        filters.push(
+                            Filter::new()
+                                .hashtag(format!("topic-{}", index % 64))
+                                .limit(20),
+                        );
                         if index % 16 == 0 {
                             filters.push(Filter::new().limit(20));
                         }
@@ -131,20 +140,58 @@ fn observation_burst() {
                         [(relay.clone(), Some(Timestamp::from_secs(2000)))].into(),
                     );
                     let at = Instant::now();
-                    registry.update(EventChange { event: Some(record), ..Default::default() });
+                    registry.update(EventChange {
+                        event: Some(record),
+                        ..Default::default()
+                    });
                     latencies.push(at.elapsed().as_nanos() as u64);
                 }
             }
             let elapsed = start.elapsed();
-            let peak = PEAK_BYTES.load(Ordering::Relaxed).saturating_sub(burst_base);
+            let peak = PEAK_BYTES
+                .load(Ordering::Relaxed)
+                .saturating_sub(burst_base);
+            // Derive phase details after timing and peak capture so measurement work is unchanged.
+            let steady = latencies[640 * 3..].to_vec();
             latencies.sort_unstable();
-            let percentile = |percent: usize| latencies[latencies.len() * percent / 100] as f64 / 1000.0;
+            let percentile =
+                |percent: usize| latencies[latencies.len() * percent / 100] as f64 / 1000.0;
             let work = WORK.with(Cell::get);
-            println!("{scenario},{observers},{},{},{},{},{},{:.3},{:.3},{:.3},{:.3},{},{}",
-                latencies.len(), work.candidates, work.predicates, work.held_checks, work.updates,
-                elapsed.as_secs_f64() * 1000.0, percentile(50), percentile(95), percentile(99),
-                registered.saturating_sub(before), peak);
-            assert!(views.iter().all(|view| view.records().snapshot().len() <= 60));
+            println!(
+                "{scenario},{observers},{},{},{},{},{},{:.3},{:.3},{:.3},{:.3},{},{}",
+                latencies.len(),
+                work.candidates,
+                work.predicates,
+                work.held_checks,
+                work.updates,
+                elapsed.as_secs_f64() * 1000.0,
+                percentile(50),
+                percentile(95),
+                percentile(99),
+                registered.saturating_sub(before),
+                peak
+            );
+            for (phase, name) in ["new_event", "new_relay", "unchanged_duplicate"]
+                .into_iter()
+                .enumerate()
+            {
+                let mut samples: Vec<_> = steady.iter().skip(phase).step_by(3).copied().collect();
+                samples.sort_unstable();
+                let percentile =
+                    |percent: usize| samples[samples.len() * percent / 100] as f64 / 1000.0;
+                println!(
+                    "steady,{scenario},{observers},{name},{},{:.3},{:.3},{:.3}",
+                    samples.len(),
+                    percentile(50),
+                    percentile(95),
+                    percentile(99)
+                );
+            }
+            assert!(
+                views
+                    .iter()
+                    .all(|view| view.records().snapshot().len() <= 60)
+            );
         }
     }
 }

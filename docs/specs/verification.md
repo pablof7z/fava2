@@ -573,6 +573,15 @@ named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md)
 
 ## Assumptions
 
+- A28. **Indexed observation burst evidence (2026-10-21).** The release-only
+  `fava-observations` diagnostic compares the same 1,024-event/3,072-arrival workload before and
+  after indexed routing and incremental selection, at 128, 1,024 and 4,096 observers. It measures
+  predicate/candidate work separately from view fanout, synchronous arrival latency, steady-state
+  new-body/relay/duplicate phases, and requested live allocation bytes. The
+  [report](../measurements/observation-burst.md) preserves exact baseline revision, workload,
+  commands, machine, raw CSVs and limitations. These measurements establish this bounded
+  optimization; they do not restore the historical end-to-end multiplexing threshold benchmark.
+
 - A27. **macOS compiler/SDK selection (2026-10-21).** The canonical Bazel configuration
   resolves the compiler and SDK together through the C/C++ toolchain's repository inputs.
   The wrapper honors explicit developer/compiler/SDK choices; otherwise it prefers installed
@@ -798,24 +807,16 @@ the reference for each profile. Test keys are generated per run (A7). What each 
 
 ### Benchmarks
 
-Performance runs are release-only and outside the gates (A8). `examples/crates/event-samples`
-produces the data — `fetch-events` collects real verified events from Damus and Primal, and
-`sign-events` signs a million-event corpus from them — and this generator/fetcher is currently
-usable (A20). The consumer runs it was written for are not: as of this check, none of
-`crates/fava/tests/multiplexing.rs`, `fava-events`'s `matcher` module, `crates/fava-events/
-tests/ingest_bench.rs` or `crates/fava-subscriptions/tests/sync_bench.rs` exist in the tree, and
-`crates/fava-event-store` has no `tests/` directory at all. Restoring them is separate, unrelated
-work. The runs, in order, as last documented here:
+Performance runs are release-only and outside the gates (A8). The current self-contained
+`fava-observations` diagnostic is `burst::observation_burst`; its supported command is in
+[testing](../testing.md), and its measured before/after conditions and results are in
+[the burst report](../measurements/observation-burst.md) (A28).
 
-- `crates/fava/tests/multiplexing.rs`: events arriving on many relay REQs, often the same event from
-  several relays, verified once and delivered to many subscriptions and observers: `fan_in`,
-  `fan_out`, `observer_latency`, `slow_observer`, `memory` and `accept_baseline` (A9).
-- `crates/fava-events`: the matcher's linear baseline (`matcher::tests::bench`) and `ingest_bench`.
-- `crates/fava-subscriptions/tests/sync_bench.rs`.
-- `crates/fava-event-store/tests/bench.rs`: SQLite fill, save, query and count at 10k, 100k and 1M
-  events (A10).
-
-Each run is recorded with the conditions it ran under (A11).
+`examples/crates/event-samples` separately supplies `fetch-events` and `sign-events` for
+corpus-driven experiments (A20). The historical end-to-end multiplexing, `fava-events` matcher/
+ingestion, `fava-subscriptions` synchronization and event-store scale benchmark targets are
+absent. Their A9/A10 thresholds remain unverified by the current burst diagnostic. Each actual
+run records its conditions (A11).
 
 #### Historical event-ingest matching measurements (2026-09-24)
 

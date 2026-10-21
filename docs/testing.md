@@ -58,7 +58,22 @@ Bazel gives each test target its own timeout. The batch-head latency test in
 ## performance
 
 Performance runs are release-only diagnostics, not part of the gates above.
-Generate or refresh the corpora with network access (`event-samples` is currently usable):
+Run the self-contained `fava-observations` burst diagnostic in an otherwise idle
+checkout:
+
+```sh
+tools/cargow test -p fava-observations --release observation_burst -- \
+  --ignored --nocapture --test-threads=1
+```
+
+It generates 1,024 signed events and delivers each from two relays, followed by
+an unchanged duplicate, to 128, 1,024 and 4,096 observers. Partitioned and overlapping
+filters exercise routing, output fanout and independent limits. The output records
+candidate/predicate work, held-record checks, arrival latency, steady-state phase
+latency and requested live allocation bytes. Conditions, before/after results and
+metric definitions are in [the measurement report](measurements/observation-burst.md).
+
+For separate corpus-driven experiments, generate or refresh the corpora with network access:
 
 ```sh
 mkdir -p tmp/bench
@@ -67,30 +82,6 @@ tools/cargow run -p event-samples --release --bin fetch-events -- \
 tools/cargow run -p event-samples --release --bin sign-events -- \
   --count 1000000 --out tmp/bench/signed-1m.jsonl \
   --from tmp/bench/real.jsonl
-```
-
-As of this check, none of the consumer commands below have a target to run: `crates/fava/tests/
-multiplexing.rs`, `fava-events`'s `matcher` module, `crates/fava-events/tests/ingest_bench.rs` and
-`crates/fava-subscriptions/tests/sync_bench.rs` are not present in the tree. Restoring them is
-separate, unrelated work; the commands are kept here as the last-documented intent. Run
-multiplexing first, then its secondary measures, from an otherwise idle
-checkout. `FAVA_BENCH_EVENTS` may point at either corpus; threshold-scale runs
-need at least the requested number of removal-safe distinct events.
-
-```sh
-FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
-  tools/cargow test -p fava --release --test multiplexing --locked --offline -- \
-  --ignored --nocapture
-
-FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
-  tools/cargow test -p fava-events --release --lib matcher::tests::bench \
-  --locked --offline -- --ignored --nocapture
-FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
-  tools/cargow test -p fava-events --release --test ingest_bench \
-  --locked --offline -- --ignored --nocapture
-FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
-  tools/cargow test -p fava-subscriptions --release --test sync_bench \
-  --locked --offline -- --ignored --nocapture
 ```
 
 Record commands, corpus size, machine core count, every threshold result, and
