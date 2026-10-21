@@ -1,13 +1,8 @@
 # fava-observations
 
 Owns live filtered results and the records each observation holds. A `Seed` closure supplies
-records and supporting event facts for `observe`, `query` and `count`. fava-observations applies
+records and resolved replacement/removal IDs for `observe`, `query` and `count`. fava-observations applies
 its filters, relay admission, ordering and limits through `fava_event_model::select_records`.
-
-This README describes the target live-update behavior. Current Rust still uses `EventFacts` and
-reseeds affected views on incoming changes; that path is to be replaced with direct held-record
-updates. The existing entry-point examples below illustrate matching and retention, not a promise
-that the target cache keeps today's `CacheRead` fields.
 
 ## State and ownership
 
@@ -24,11 +19,10 @@ that the target cache keeps today's `CacheRead` fields.
 
 `Seed` is `Arc<dyn Fn(&[Filter]) -> fava_event_store::CacheRead + Send + Sync>`: a caller-supplied
 closure that supplies candidates for initial observation seeding, `query`, `count` and live-filter
-changes. The supplied function may call `FavaEvents::query`, which returns coherent event records
-by querying its cache and a caller-supplied additional query. The same pure selector is used here
-for observation-specific relay admission and live changes. Limits apply after records from all
-sources are combined; count ignores them. `CacheRead` and `EventFacts` remain the implemented
-contract; the separate targeted-metadata design remains future work.
+changes. It returns `CacheRead { records, replaced, removed }`; replacement and removal IDs
+also apply to bodies the view already holds. The same pure selector is used here for
+observation-specific relay admission and live changes. Limits apply after records are combined;
+count ignores them.
 
 An ordinary incoming event change does not call `Seed` again. fava-observations owns any coalescing
 of work for the same view; this is not a reason to batch fava-events input.
@@ -143,8 +137,8 @@ refill or full cache reread hides inside an ordinary live update.
 An incoming `EventChange`, delivered through `change_callback()`, refreshes only the views it can
 actually affect: views already holding the incoming record's own id (regardless of whether their
 filters would currently match it), views already holding an id the change replaced or removed,
-views whose live filters match the incoming record, and views holding a record the incoming event
-replaces or deletes. A view's `Live` revision advances only when its records or filters actually
+views whose live filters match the incoming record, and views holding a record matched by an
+interpreted `EventChange.deletions` target. A view's `Live` revision advances only when its records or filters actually
 changed.
 
 ## Closing an observation

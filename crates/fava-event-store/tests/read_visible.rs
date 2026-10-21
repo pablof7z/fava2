@@ -1,8 +1,9 @@
-use fava_event_model::{Event, EventFacts, EventLookup, EventRecord};
+use fava_event_model::{CoordinateState, DeletionTarget, Event, EventRank, EventRecord};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
-use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind};
-use std::collections::BTreeSet;
+use nostr::prelude::{
+    Coordinate, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey,
+};
 use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Clone)]
@@ -14,18 +15,21 @@ struct Gated {
 }
 impl StoreBackend for Gated {
     type Error = fava_event_store_sqlite::SqliteStoreError;
-    fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Self::Error> {
+    fn write(&self, update: &CacheWrite) -> Result<(), Self::Error> {
         self.entered.send(()).unwrap();
         self.release.lock().unwrap().recv().unwrap();
-        self.backend.write(records, facts)?;
+        self.backend.write(update)?;
         self.applied.send(()).unwrap();
         Ok(())
     }
     fn read(&self, f: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
         self.backend.read(f)
     }
-    fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Self::Error> {
-        self.backend.read_facts(lookup)
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {
+        self.backend.latest(coordinate)
+    }
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
+        self.backend.is_deleted(id, author)
     }
     fn count(&self) -> Result<u64, Self::Error> {
         self.backend.count()
@@ -33,13 +37,10 @@ impl StoreBackend for Gated {
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
         self.backend.contains(id)
     }
-    fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Self::Error> {
-        self.backend.remove(ids)
-    }
 }
 
 #[test]
-fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
+fn unflushed_body_rank_and_deletion_are_readable_without_waiting_for_writer() {
     let backend = SqliteStoreBackend::open(":memory:").unwrap();
     let (entered, started) = mpsc::sync_channel(1);
     let (permit, release) = mpsc::sync_channel(1);
@@ -56,13 +57,13 @@ fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
         .into();
     let record = EventRecord::new(Arc::new(event), Default::default());
     let coordinate = record.event().coordinate().unwrap();
-    let mut facts = EventFacts::default();
-    facts
-        .latest_versions
-        .insert(coordinate.clone(), Arc::clone(record.event()));
     store.write(CacheWrite {
         records: vec![record.clone()],
-        facts,
+        latest: [(coordinate.clone(), EventRank::of(record.event()))].into(),
+        deletions: vec![DeletionTarget::Id {
+            id: record.id(),
+            author: record.event().pubkey,
+        }],
         ..Default::default()
     });
     started.recv().unwrap();
@@ -71,14 +72,14 @@ fn unflushed_body_and_facts_are_readable_without_waiting_for_writer() {
         store.query(&[Filter::new().id(record.id())]),
         vec![record.clone()]
     );
-    let found = store
-        .read_facts(&EventLookup {
-            ids: BTreeSet::from([record.id()]),
-            coordinates: BTreeSet::from([coordinate.clone()]),
-        })
-        .unwrap();
-    assert_eq!(found.events[&record.id()].id, record.id());
-    assert_eq!(found.latest_versions[&coordinate].id, record.id());
+    assert_eq!(
+        store.latest(&coordinate).unwrap().latest.unwrap().id,
+        record.id()
+    );
+    assert_eq!(
+        store.is_deleted(&record.id(), &record.event().pubkey),
+        Some(true)
+    );
     permit.send(()).unwrap();
     done.recv().unwrap();
     assert_eq!(backend.count().unwrap(), 1);
@@ -129,4 +130,64 @@ fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
     assert!(!backend.contains(&ephemeral.id()).unwrap());
     assert!(backend.contains(&ordinary.id()).unwrap());
     assert_eq!(backend.count().unwrap(), 1);
+}
+
+#[test]
+fn older_write_completion_keeps_newer_pending_body_rank_and_deletion() {
+    let backend = SqliteStoreBackend::open(":memory:").unwrap();
+    let (entered, started) = mpsc::sync_channel(1);
+    let (permit, release) = mpsc::sync_channel(1);
+    let (applied, done) = mpsc::sync_channel(1);
+    let store = EventStore::new(Gated {
+        backend: backend.clone(),
+        entered,
+        release: Arc::new(Mutex::new(release)),
+        applied,
+    });
+    let keys = Keys::generate();
+    let profile = |at| {
+        let event: Event = EventBuilder::new(Kind::Metadata, "profile")
+            .custom_created_at(nostr::prelude::Timestamp::from_secs(at))
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        EventRecord::new(Arc::new(event), Default::default())
+    };
+    let first = profile(1);
+    let second = profile(2);
+    let coordinate = first.event().coordinate().unwrap();
+    store.write(CacheWrite {
+        records: vec![first.clone()],
+        latest: [(coordinate.clone(), EventRank::of(first.event()))].into(),
+        ..Default::default()
+    });
+    started.recv().unwrap();
+    store.write(CacheWrite {
+        records: vec![second.clone()],
+        latest: [(coordinate.clone(), EventRank::of(second.event()))].into(),
+        deletions: vec![DeletionTarget::Id {
+            id: first.id(),
+            author: keys.public_key(),
+        }],
+        removed: [first.id()].into(),
+    });
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    // Entering the second physical write proves completion of the first logical overlay.
+    started.recv().unwrap();
+    assert_eq!(
+        backend.latest(&coordinate).unwrap().latest.unwrap().id,
+        first.id()
+    );
+    assert_eq!(
+        store.latest(&coordinate).unwrap().latest.unwrap().id,
+        second.id()
+    );
+    assert_eq!(store.query(&[Filter::new()]), vec![second]);
+    assert_eq!(
+        store.is_deleted(&first.id(), &keys.public_key()),
+        Some(true)
+    );
+    permit.send(()).unwrap();
+    done.recv().unwrap();
 }

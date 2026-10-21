@@ -1158,6 +1158,14 @@ explanations of the other three proposals:
   `fava_events::Events` is now `fava_events::FavaEvents`. This renames the type only; behavior is
   unchanged. It supersedes the earlier note above that `Events::new` retains its API spelling.
 
+- The user authorized both ingestion implementation slices:
+
+  > go ahead, both nonblock fava-events worker and replacing event facts -- do this via subagents; don't poll them, let them complete once they are done, I want to refine with you how fava-observations matches events with active observation filters; we need to ensure this is heavily optimized as this codepath will be hammered so we need some good clever optimizations, not just naively match what can be potential thousands of events per second (at bursts) coming in on the wire from relays with potentially hundreds/thousands of observers with different filters
+
+  2026-10-21, current Codex conversation; exact UTC time and session attribution unavailable.
+  Authorizes the nonblocking fava-events worker and replacing the broad event-facts exchange.
+  Optimizing active-observation filter matching remains a separate design discussion.
+
 ## fava-subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

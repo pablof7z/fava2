@@ -6,8 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::{
-    EventChange, EventChangeCallback, EventRecord, deletes, matches_filter, replaces,
-    select_records,
+    EventChange, EventChangeCallback, EventRecord, matches_filter, replaces, select_records,
 };
 use fava_event_store::CacheRead;
 use fava_live::{Changes, Live, Value};
@@ -331,7 +330,10 @@ impl FavaObservations {
                             .any(|filter| matches_filter(record.event(), filter))
                             || view.records.live().snapshot().iter().any(|held| {
                                 replaces(record.event(), held.event())
-                                    || deletes(record.event(), held.event())
+                                    || change
+                                        .deletions
+                                        .iter()
+                                        .any(|target| target.applies(held.event()))
                             }))
                     {
                         affected.insert(*id);
@@ -471,31 +473,24 @@ impl View {
         let current_filters = self.filters.live().snapshot();
         let filters = requested.unwrap_or(current_filters.as_slice());
         let old = self.records.live().snapshot();
-        let mut seeded = read(&self.seed, filters);
+        let mut seeded = if change.is_some() {
+            CacheRead::default()
+        } else {
+            read(&self.seed, filters)
+        };
         // A live result retains its bodies independently of backend eviction.
         seeded.records.extend(old.iter().cloned());
         if let Some(change) = change {
             if let Some(record) = &change.event {
                 seeded.records.push(record.clone());
-                if record.event().kind == nostr::prelude::Kind::EventDeletion {
-                    seeded.facts.deletions.push(Arc::clone(record.event()));
-                }
-                if let Some(coordinate) = record.event().coordinate() {
-                    seeded
-                        .facts
-                        .latest_versions
-                        .entry(coordinate)
-                        .and_modify(|latest| {
-                            if replaces(record.event(), latest) {
-                                *latest = Arc::clone(record.event());
-                            }
-                        })
-                        .or_insert_with(|| Arc::clone(record.event()));
-                }
             }
-            seeded
-                .records
-                .retain(|record| !change.removed.contains(&record.id()));
+            seeded.records.retain(|record| {
+                !change.removed.contains(&record.id())
+                    && !change
+                        .deletions
+                        .iter()
+                        .any(|target| target.applies(record.event()))
+            });
         }
         let records = select(
             seeded,
@@ -572,12 +567,21 @@ fn without_limits(filters: &[Filter]) -> Vec<Filter> {
 }
 
 fn select(
-    seed: CacheRead,
+    mut seed: CacheRead,
     filters: &[Filter],
     admitted_relays: Option<&BTreeSet<RelayUrl>>,
     replaced: Option<&BTreeSet<EventId>>,
 ) -> Vec<EventRecord> {
-    select_records(seed.records, seed.facts, filters, admitted_relays, replaced)
+    if let Some(replaced) = replaced {
+        seed.replaced.extend(replaced);
+    }
+    select_records(
+        seed.records,
+        filters,
+        admitted_relays,
+        &seed.replaced,
+        &seed.removed,
+    )
 }
 
 #[cfg(test)]
@@ -602,18 +606,29 @@ mod tests {
         }
         fn put(&self, observation: &FavaObservations, record: EventRecord) {
             let mut state = self.state.lock().unwrap();
+            let replaced: BTreeSet<_> = state
+                .records
+                .iter()
+                .filter(|held| replaces(record.event(), held.event()))
+                .map(EventRecord::id)
+                .collect();
+            state.replaced.extend(&replaced);
+            let deletions = fava_event_model::deletion_targets(record.event());
+            let removed: BTreeSet<_> = state
+                .records
+                .iter()
+                .filter(|held| deletions.iter().any(|target| target.applies(held.event())))
+                .map(EventRecord::id)
+                .collect();
+            state.removed.extend(&removed);
             state.records.retain(|held| held.id() != record.id());
             state.records.push(record.clone());
-            if let Some(coordinate) = record.event().coordinate() {
-                state
-                    .facts
-                    .latest_versions
-                    .insert(coordinate, Arc::clone(record.event()));
-            }
             drop(state);
             observation.update(EventChange {
                 event: Some(record),
-                ..Default::default()
+                replaced,
+                deletions,
+                removed,
             });
         }
         fn remove(&self, observations: &FavaObservations, id: EventId) {
@@ -688,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    fn removal_refills_limit_and_unrelated_input_does_not_reseed() {
+    fn removal_keeps_limit_unfilled_and_unrelated_input_does_not_reseed() {
         let views = FavaObservations::new();
         let source = Source::default();
         let author = Keys::generate();
@@ -704,7 +719,7 @@ mod tests {
         source.put(&views, record(&author, Kind::Metadata, 3, None));
         assert_eq!(source.reads.load(Ordering::Relaxed), reads);
         source.remove(&views, second.id());
-        assert_eq!(ids(&view), vec![first.id()]);
+        assert!(ids(&view).is_empty());
     }
 
     #[test]
@@ -739,7 +754,13 @@ mod tests {
         let seed: Seed = Arc::new(move |filters| {
             assert!(filters.iter().all(|filter| filter.limit.is_none()));
             CacheRead {
-                records: select_records(records.clone(), Default::default(), filters, None, None),
+                records: select_records(
+                    records.clone(),
+                    filters,
+                    None,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                ),
                 ..Default::default()
             }
         });
@@ -840,5 +861,43 @@ mod tests {
                 .query(&[Filter::new().id(expired.id())], &source.seed(), None)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn interpreted_deletion_reaches_evicted_holders_without_refill() {
+        let views = FavaObservations::new();
+        let source = Source::default();
+        let alice = Keys::generate();
+        let bodies: Vec<_> = (1..=21)
+            .map(|at| record(&alice, Kind::TextNote, at, None))
+            .collect();
+        for body in &bodies {
+            source.put(&views, body.clone());
+        }
+        let view = views.observe(
+            Filter::new().kind(Kind::TextNote).limit(20),
+            source.seed(),
+            None,
+        );
+        let target = bodies.last().unwrap();
+        let exact = views.observe(Filter::new().id(target.id()), source.seed(), None);
+        assert_eq!(ids(&view).len(), 20);
+        let reads = source.reads.load(Ordering::Relaxed);
+        source.state.lock().unwrap().records.clear();
+        // Empty tags deliberately prove the view applies the interpreted effect, not NIP-09 parsing.
+        let deletion = record(&alice, Kind::EventDeletion, 22, None);
+        views.change_callback()(EventChange {
+            event: Some(deletion),
+            deletions: vec![fava_event_model::DeletionTarget::Id {
+                id: target.id(),
+                author: alice.public_key(),
+            }],
+            ..Default::default()
+        });
+        assert_eq!(ids(&view).len(), 19);
+        assert!(ids(&exact).is_empty());
+        assert_eq!(source.reads.load(Ordering::Relaxed), reads);
+        source.put(&views, record(&alice, Kind::TextNote, 23, None));
+        assert_eq!(ids(&view).len(), 20);
     }
 }

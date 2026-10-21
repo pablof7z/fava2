@@ -74,13 +74,13 @@ type only; behavior is unchanged.
 
 ## Assumptions
 
-- A10. **Coherent source query (2026-10-20), implemented.** The injected `Seed` closure may call
-  `FavaEvents::query`, returning coherent records plus existing `EventFacts` in `CacheRead`.
+- A10. **Coherent source query (2026-10-20, metadata updated 2026-10-21), implemented.** The injected `Seed` closure may call
+  `FavaEvents::query`, returning coherent records plus resolved replaced/removed IDs in `CacheRead`.
   fava-observations applies its scope relay admission and live selection with the same pure
   `fava_event_model::select_records` used by fava-events. Registry ownership and live refresh
-  behavior stay here. A9's direct held updates and targeted metadata remain separate future work.
+  behavior stay here. A9's direct held updates are implemented with the targeted metadata slice.
 
-- A9. **Target live updates, agent design choice (2026-10-20), not implemented.** Apply
+- A9. **Direct live updates, agent design choice (2026-10-20), implemented 2026-10-21.** Apply
   incoming resolved changes directly to held bodies instead of taking a full seed for each
   change. Initial seeds, one-shot reads and filter changes remain candidate-read paths;
   candidate-specific decisions replace broad `EventFacts`. fava-events-resolved author/target/
@@ -105,7 +105,8 @@ type only; behavior is unchanged.
   batching; no new chunking mechanism is selected by that owner ruling.
 - A5. An observation obtains records through the supplied `Seed` closure, which delegates to
   fava-events' coherent query. fava-observations applies scope admission and its own live result
-  selection. Current metadata remains `EventFacts` (A10); A9 describes a separate later target.
+  selection. `CacheRead` supplies explicit replaced/removed decisions; live `EventChange.deletions`
+  carries interpreted author-qualified targets and coordinate cutoffs (A9–A10).
   Registration and seeding add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
   fava-subscriptions-owned network demand handle when enabled; passive observations create no route
@@ -143,7 +144,6 @@ type only; behavior is unchanged.
 
 ## Design
 
-This is the target; current Rust still reseeds affected views and consumes `EventFacts`.
 The app opens an observation through its scoped operation handle. fava-observations records its
 filters, queries fava-events through the supplied closure, applies scoped admission and selection,
 and keeps that view live. The cache and fava-publications expose equivalent `query(filters)`
@@ -176,8 +176,6 @@ The view owns its held records. The facade's subscription holds that view and it
 network demand handle; releasing the final retaining subscription handle releases both.
 Exact-ID retention requires no global archive or storage pin API.
 
-### Requested, not met by master
-
-The implementation still reseeds affected views through `View::refresh`, including after a
-deletion, and can refill a limited result. Direct held updates, candidate-specific metadata and
-deletion-only no-refill remain target work. This documentation implements none of them.
+The 2026-10-21 implementation applies live changes to held records without reseeding. This
+preserves the deletion-only no-refill ruling and ordinary future arrivals. Active-filter matching
+still uses the existing registry matcher; its performance redesign remains separate discussion.

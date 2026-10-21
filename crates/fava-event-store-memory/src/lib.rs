@@ -1,24 +1,32 @@
-//! A single configurable LRU of records and their supplied facts.
+//! One bounded LRU of records and supplied metadata, with direct key lookups.
 #![doc = include_str!("../README.md")]
 
-use fava_event_model::{EventFacts, EventLookup, EventRecord, matches_filter, merge_record};
-use fava_event_store::StoreBackend;
+use fava_event_model::{
+    CoordinateState, DeletionTarget, EventRecord, matches_filter, merge_record,
+};
+use fava_event_store::{CacheWrite, StoreBackend};
 use lru::LruCache;
-use nostr::prelude::{EventId, Filter};
-use std::collections::BTreeSet;
+use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-struct Entry {
-    record: Option<EventRecord>,
-    facts: EventFacts,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Record(EventId),
+    Coordinate(Coordinate),
+    Deleted(EventId, PublicKey),
+}
+enum Entry {
+    Record(EventRecord),
+    Coordinate(CoordinateState),
+    Deleted,
 }
 
-/// Evicting an entry forgets both its body and its facts. There is no side store.
+/// All retained bodies and metadata count against this one LRU's capacity.
 #[derive(Clone)]
 pub struct MemoryStoreBackend {
-    entries: Arc<Mutex<LruCache<EventId, Entry>>>,
+    entries: Arc<Mutex<LruCache<Key, Entry>>>,
 }
 
 impl MemoryStoreBackend {
@@ -31,147 +39,159 @@ impl MemoryStoreBackend {
 
 impl StoreBackend for MemoryStoreBackend {
     type Error = Infallible;
-    fn write(&self, records: &[EventRecord], facts: &EventFacts) -> Result<(), Infallible> {
+
+    fn write(&self, update: &CacheWrite) -> Result<(), Infallible> {
         let mut entries = self.entries.lock().expect("memory cache lock poisoned");
-        for record in records {
-            if let Some(entry) = entries.get_mut(&record.id()) {
-                if let Some(held) = &mut entry.record {
-                    merge_record(held, record);
-                } else {
-                    entry.record = Some(record.clone());
+        for record in &update.records {
+            match entries.get_mut(&Key::Record(record.id())) {
+                Some(Entry::Record(held)) => merge_record(held, record),
+                _ => {
+                    entries.put(Key::Record(record.id()), Entry::Record(record.clone()));
                 }
-            } else {
-                entries.put(
-                    record.id(),
-                    Entry {
-                        record: Some(record.clone()),
-                        facts: EventFacts::default(),
-                    },
-                );
             }
         }
-        for (coordinate, event) in &facts.latest_versions {
-            for (_, entry) in entries.iter_mut() {
-                entry.facts.latest_versions.remove(coordinate);
+        for (coordinate, rank) in &update.latest {
+            let key = Key::Coordinate(coordinate.clone());
+            match entries.get_mut(&key) {
+                Some(Entry::Coordinate(state)) => state.latest = Some(*rank),
+                _ => {
+                    entries.put(
+                        key,
+                        Entry::Coordinate(CoordinateState {
+                            latest: Some(*rank),
+                            ..Default::default()
+                        }),
+                    );
+                }
             }
-            if !entries.contains(&event.id) {
-                entries.put(
-                    event.id,
-                    Entry {
-                        record: None,
-                        facts: EventFacts::default(),
-                    },
-                );
-            }
-            entries
-                .get_mut(&event.id)
-                .unwrap()
-                .facts
-                .latest_versions
-                .insert(coordinate.clone(), Arc::clone(event));
         }
-        for event in &facts.deletions {
-            if !entries.contains(&event.id) {
-                entries.put(
-                    event.id,
-                    Entry {
-                        record: None,
-                        facts: EventFacts::default(),
-                    },
-                );
+        for target in &update.deletions {
+            match target {
+                DeletionTarget::Id { id, author } => {
+                    entries.put(Key::Deleted(*id, *author), Entry::Deleted);
+                }
+                DeletionTarget::Coordinate { coordinate, before } => {
+                    let key = Key::Coordinate(coordinate.clone());
+                    match entries.get_mut(&key) {
+                        Some(Entry::Coordinate(state)) => {
+                            state.deleted_before =
+                                Some(state.deleted_before.map_or(*before, |old| old.max(*before)))
+                        }
+                        _ => {
+                            entries.put(
+                                key,
+                                Entry::Coordinate(CoordinateState {
+                                    deleted_before: Some(*before),
+                                    ..Default::default()
+                                }),
+                            );
+                        }
+                    }
+                }
             }
-            let deletions = &mut entries.get_mut(&event.id).unwrap().facts.deletions;
-            if !deletions.iter().any(|known| known.id == event.id) {
-                deletions.push(Arc::clone(event));
-            }
+        }
+        for id in &update.removed {
+            entries.pop(&Key::Record(*id));
         }
         Ok(())
     }
+
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Infallible> {
         let mut entries = self.entries.lock().expect("memory cache lock poisoned");
-        let ids: Vec<_> = entries
+        if filters
             .iter()
-            .filter_map(|(id, entry)| {
-                entry
-                    .record
-                    .as_ref()
-                    .filter(|record| {
-                        filters
+            .all(|filter| filter.ids.as_ref().is_some_and(|ids| !ids.is_empty()))
+        {
+            let ids: std::collections::BTreeSet<_> = filters
+                .iter()
+                .flat_map(|filter| filter.ids.iter().flatten().copied())
+                .collect();
+            return Ok(ids
+                .into_iter()
+                .filter_map(|id| match entries.get(&Key::Record(id)) {
+                    Some(Entry::Record(record))
+                        if filters
                             .iter()
-                            .any(|filter| matches_filter(record.event(), filter))
-                    })
-                    .map(|_| *id)
+                            .any(|filter| matches_filter(record.event(), filter)) =>
+                    {
+                        Some(record.clone())
+                    }
+                    _ => None,
+                })
+                .collect());
+        }
+        let keys: Vec<_> = entries
+            .iter()
+            .filter_map(|(key, value)| match value {
+                Entry::Record(record)
+                    if filters
+                        .iter()
+                        .any(|filter| matches_filter(record.event(), filter)) =>
+                {
+                    Some(key.clone())
+                }
+                _ => None,
             })
             .collect();
-        Ok(ids
+        Ok(keys
             .into_iter()
-            .filter_map(|id| entries.get(&id).and_then(|entry| entry.record.clone()))
+            .filter_map(|key| match entries.get(&key) {
+                Some(Entry::Record(record)) => Some(record.clone()),
+                _ => None,
+            })
             .collect())
     }
-    fn read_facts(&self, lookup: &EventLookup) -> Result<EventFacts, Infallible> {
-        let mut entries = self.entries.lock().expect("memory cache lock poisoned");
-        let mut facts = EventFacts::default();
-        for id in &lookup.ids {
-            if let Some(record) = entries.get(id).and_then(|entry| entry.record.as_ref()) {
-                facts.events.insert(*id, Arc::clone(record.event()));
-                facts.relays.insert(*id, record.relays().clone());
-            }
-        }
-        for (_, entry) in entries.iter() {
-            facts
-                .deletions
-                .extend(entry.facts.deletions.iter().cloned());
-            for (coordinate, event) in &entry.facts.latest_versions {
-                if lookup.coordinates.contains(coordinate) {
-                    facts
-                        .latest_versions
-                        .insert(coordinate.clone(), Arc::clone(event));
-                }
-            }
-        }
-        Ok(facts)
+
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Infallible> {
+        Ok(
+            match self
+                .entries
+                .lock()
+                .expect("memory cache lock poisoned")
+                .get(&Key::Coordinate(coordinate.clone()))
+            {
+                Some(Entry::Coordinate(state)) => state.clone(),
+                _ => CoordinateState::default(),
+            },
+        )
     }
+
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Infallible> {
+        Ok(self
+            .entries
+            .lock()
+            .expect("memory cache lock poisoned")
+            .get(&Key::Deleted(*id, *author))
+            .is_some())
+    }
+
     fn count(&self) -> Result<u64, Infallible> {
         Ok(self
             .entries
             .lock()
             .expect("memory cache lock poisoned")
             .iter()
-            .filter(|(_, e)| e.record.is_some())
+            .filter(|(_, value)| matches!(value, Entry::Record(_)))
             .count() as u64)
     }
+
     fn contains(&self, id: &EventId) -> Result<bool, Infallible> {
         Ok(self
             .entries
             .lock()
             .expect("memory cache lock poisoned")
-            .peek(id)
-            .is_some_and(|entry| entry.record.is_some()))
-    }
-    fn remove(&self, ids: &BTreeSet<EventId>) -> Result<(), Infallible> {
-        let mut entries = self.entries.lock().expect("memory cache lock poisoned");
-        for id in ids {
-            if let Some(entry) = entries.peek_mut(id) {
-                entry.record = None;
-            }
-            if entries
-                .peek(id)
-                .is_some_and(|e| e.facts.latest_versions.is_empty() && e.facts.deletions.is_empty())
-            {
-                entries.pop(id);
-            }
-        }
-        Ok(())
+            .contains(&Key::Record(*id)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_model::Event;
+    use fava_event_model::{Event, EventRank};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
-    fn record(keys: &Keys, kind: Kind, at: u64) -> EventRecord {
-        let event: Event = EventBuilder::new(kind, "x")
+
+    fn record(keys: &Keys, at: u64) -> EventRecord {
+        let event: Event = EventBuilder::new(Kind::Metadata, "profile")
             .custom_created_at(Timestamp::from_secs(at))
             .finalize(keys)
             .unwrap()
@@ -180,73 +200,64 @@ mod tests {
     }
 
     #[test]
-    fn single_lru_eviction_forgets_body_and_its_fact() {
-        let backend = MemoryStoreBackend::new(NonZeroUsize::new(1).unwrap());
-        let winner = record(&Keys::generate(), Kind::Metadata, 1);
-        let coordinate = winner.event().coordinate().unwrap();
-        let mut facts = EventFacts::default();
-        facts
-            .latest_versions
-            .insert(coordinate.clone(), Arc::clone(winner.event()));
+    fn supplied_rank_survives_old_body_write_and_body_removal() {
+        let backend = MemoryStoreBackend::new(NonZeroUsize::new(8).unwrap());
+        let keys = Keys::generate();
+        let old = record(&keys, 1);
+        let new = record(&keys, 2);
+        let coordinate = new.event().coordinate().unwrap();
         backend
-            .write(std::slice::from_ref(&winner), &facts)
+            .write(&CacheWrite {
+                records: vec![new.clone()],
+                latest: [(coordinate.clone(), EventRank::of(new.event()))].into(),
+                ..Default::default()
+            })
             .unwrap();
-        backend.remove(&BTreeSet::from([winner.id()])).unwrap();
-        assert_eq!(backend.count().unwrap(), 0);
+        backend
+            .write(&CacheWrite {
+                records: vec![old],
+                removed: [new.id()].into(),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(
-            backend
-                .read_facts(&EventLookup {
-                    coordinates: BTreeSet::from([coordinate.clone()]),
-                    ..Default::default()
-                })
-                .unwrap()
-                .latest_versions
-                .len(),
-            1
+            backend.latest(&coordinate).unwrap().latest,
+            Some(EventRank::of(new.event()))
         );
-        let ephemeral = record(&Keys::generate(), Kind::Custom(20001), 2);
-        backend
-            .write(std::slice::from_ref(&ephemeral), &EventFacts::default())
-            .unwrap();
-        assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![ephemeral]);
-        assert!(
-            backend
-                .read_facts(&EventLookup {
-                    coordinates: BTreeSet::from([coordinate]),
-                    ..Default::default()
-                })
-                .unwrap()
-                .latest_versions
-                .is_empty()
-        );
+        assert!(!backend.contains(&new.id()).unwrap());
     }
 
     #[test]
-    fn old_body_write_preserves_explicit_winner_without_independent_ranking() {
-        let backend = MemoryStoreBackend::new(NonZeroUsize::new(3).unwrap());
-        let keys = Keys::generate();
-        let old = record(&keys, Kind::Metadata, 1);
-        let new = record(&keys, Kind::Metadata, 2);
-        let coordinate = new.event().coordinate().unwrap();
-        let mut facts = EventFacts::default();
-        facts
-            .latest_versions
-            .insert(coordinate.clone(), Arc::clone(new.event()));
-        backend.write(std::slice::from_ref(&new), &facts).unwrap();
+    fn author_qualified_markers_share_the_single_eviction_budget() {
+        let backend = MemoryStoreBackend::new(NonZeroUsize::new(1).unwrap());
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let target = record(&alice, 1);
         backend
-            .write(std::slice::from_ref(&old), &EventFacts::default())
+            .write(&CacheWrite {
+                deletions: vec![DeletionTarget::Id {
+                    id: target.id(),
+                    author: alice.public_key(),
+                }],
+                ..Default::default()
+            })
             .unwrap();
-        assert!(backend.contains(&old.id()).unwrap());
-        assert_eq!(
+        assert!(
             backend
-                .read_facts(&EventLookup {
-                    coordinates: BTreeSet::from([coordinate.clone()]),
-                    ..Default::default()
-                })
+                .is_deleted(&target.id(), &alice.public_key())
                 .unwrap()
-                .latest_versions[&coordinate]
-                .id,
-            new.id()
+        );
+        assert!(!backend.is_deleted(&target.id(), &bob.public_key()).unwrap());
+        backend
+            .write(&CacheWrite {
+                records: vec![target.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            !backend
+                .is_deleted(&target.id(), &alice.public_key())
+                .unwrap()
         );
     }
 }

@@ -6,9 +6,7 @@ same fava-events handoff. fava-events processes records
 on its own worker, makes resolved cache inputs readable and notifies fava-observations; fava owns no
 per-record queue or worker.
 
-This is the target ingestion design. Current Rust still runs fava-events processing inline and uses
-the broad `EventFacts` cache contract. The worker and nonblocking input handoff remain pending.
-Current construction installs the cache and fava-publications once in
+Construction installs the cache and fava-publications once in
 `FavaEvents`; reads call `FavaEvents::query(filters)`. fava-events combines those records; fava forwards the result
 to fava-observations for scope admission and live ownership.
 

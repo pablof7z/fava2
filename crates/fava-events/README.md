@@ -75,10 +75,10 @@ publications.on_event(on_record.clone());
   for expiry-only changes.
 - `replaced`: IDs replaced at the same coordinate.
 - `removed`: deleted or expired IDs.
+- `deletions`: interpreted ID/author targets and coordinate cutoffs, including targets whose
+  bodies have not arrived.
 
 `event` carries this arrival's contributions, to combine with earlier updates for that ID.
-Deletion reports retain targets qualified by the deleting author and coordinate time cutoffs,
-including targets whose bodies have not arrived.
 
 ```rust,ignore
 let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
@@ -90,6 +90,9 @@ let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
     }
     for id in change.removed {
         println!("removed: {id}");
+    }
+    for target in change.deletions {
+        println!("deletion target: {target:?}");
     }
 });
 ```

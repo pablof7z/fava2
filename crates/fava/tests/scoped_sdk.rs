@@ -4,15 +4,17 @@ use std::time::Duration;
 
 use fava::{Fava, Scope, Sources, Update};
 use fava_accounts::Signer;
-use fava_event_model::{Event, EventFacts, EventLookup, EventRecord, matches_filter};
-use fava_event_store::{EventStore, StoreBackend};
+use fava_event_model::{CoordinateState, Event, EventRecord, matches_filter};
+use fava_event_store::{CacheWrite, EventStore, StoreBackend};
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
     TransportWriter,
 };
 use fava_signer_local::LocalSigner;
-use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, RelayUrl};
+use nostr::prelude::{
+    Coordinate, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
+};
 use tokio::sync::{mpsc, oneshot};
 
 #[derive(Clone, Default)]
@@ -37,10 +39,13 @@ struct MemoryCache(Arc<Mutex<BTreeMap<EventId, EventRecord>>>);
 impl StoreBackend for MemoryCache {
     type Error = std::convert::Infallible;
 
-    fn write(&self, records: &[EventRecord], _: &EventFacts) -> Result<(), Self::Error> {
+    fn write(&self, update: &CacheWrite) -> Result<(), Self::Error> {
         let mut held = self.0.lock().unwrap();
-        for record in records {
+        for record in &update.records {
             held.insert(record.id(), record.clone());
+        }
+        for id in &update.removed {
+            held.remove(id);
         }
         Ok(())
     }
@@ -60,8 +65,11 @@ impl StoreBackend for MemoryCache {
             .collect())
     }
 
-    fn read_facts(&self, _: &EventLookup) -> Result<EventFacts, Self::Error> {
-        Ok(EventFacts::default())
+    fn latest(&self, _: &Coordinate) -> Result<CoordinateState, Self::Error> {
+        Ok(CoordinateState::default())
+    }
+    fn is_deleted(&self, _: &EventId, _: &PublicKey) -> Result<bool, Self::Error> {
+        Ok(false)
     }
 
     fn count(&self) -> Result<u64, Self::Error> {
@@ -70,14 +78,6 @@ impl StoreBackend for MemoryCache {
 
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
         Ok(self.0.lock().unwrap().contains_key(id))
-    }
-
-    fn remove(&self, ids: &std::collections::BTreeSet<EventId>) -> Result<(), Self::Error> {
-        let mut held = self.0.lock().unwrap();
-        for id in ids {
-            held.remove(id);
-        }
-        Ok(())
     }
 }
 
@@ -150,7 +150,10 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         .into();
     let cached = EventRecord::new(Arc::new(cached), BTreeMap::new());
     cache_backend
-        .write(std::slice::from_ref(&cached), &EventFacts::default())
+        .write(&CacheWrite {
+            records: vec![cached.clone()],
+            ..Default::default()
+        })
         .unwrap();
     let subscription = fava.default().subscribe(filter.clone());
     let records = subscription.records();

@@ -4,23 +4,23 @@
 Everything under "Proposed order of work" is a proposal (an assumption), not the user's decision.
 The ledger is `docs/EXPLICIT_REQUIREMENTS.md`; the product as designed is `docs/specs/`.
 
-**Ingestion target update (2026-10-20).** The current bounded work is documentation of the
-fava-events/cache/fava-observations redesign, authorized by the user's request to update affected crate
-READMEs to the target. fava-events handoff frees producers; fava-events owns Nostr interpretation, the
+**Ingestion implementation (2026-10-21).** The user authorized the nonblocking worker and
+replacement of broad event facts. fava-events handoff frees producers; fava-events owns Nostr interpretation, the
 cache owns additive storage and targeted indexed metadata, fava-observations owns direct held updates
-and deletion-only no-refill, and fava-event-store-sqlite owns transactions/typed storage. The single fava-events worker
+and deletion-only no-refill, and fava-event-store-sqlite owns transactions. Parsed typed SQLite body
+storage and separate event–relay tables remain a later slice. The single fava-events worker
 and exact deletion-index representation are numbered agent target choices, not quoted user
-requirements. See [fava-events](../specs/events.md) A40–A41, [fava-event-store](../specs/event-store.md)
-A39–A40 and [fava-observations](../specs/observations.md) A9. Rust implementation is not authorized
-by this docs request. The older proposal/order below does not reinstate replaced inline input,
+requirements. See [fava-events](../specs/events.md) A40/A44, [fava-event-store](../specs/event-store.md)
+A42 and [fava-observations](../specs/observations.md) A9. Active-filter matching optimization
+remains separate discussion. The older proposal/order below does not reinstate replaced inline input,
 broad facts, global ingestion locking or deletion-triggered refill.
 
 **Scoped query correction (2026-10-20), implemented separately.** fava-events now combines coherent
-query results from the cache and an injected additional query; both sources expose
+query results from the cache and installed fava-publications; both sources expose
 `query(filters) -> Vec<EventRecord>`. fava only wires the callback. Stored-history premerge is
-removed from fava-events, and cache fact failure remains distinct from successful empty facts.
-`CacheRead`/`EventFacts`, current inline input and live ownership remain. This bounded correction
-does not implement the wider worker, metadata, indexing or direct-held-update targets above.
+removed from fava-events. The 2026-10-21 slice replaces the broad metadata envelope with targeted
+reads and explicit replaced/removed IDs, preserving cache-failure isolation and all unfinished
+publication relationship context before filtering. Loading publication intent remains silent.
 
 Two facts frame all of it. The user's request behind this note (this session's brief, not a
 stamped message): SRP, simplicity and very clear boundaries are fundamental, and what they
