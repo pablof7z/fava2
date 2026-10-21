@@ -7,10 +7,6 @@ The adapter stores additive body records, compact coordinate state and exact aut
 ID-deletion markers. `latest` reads one coordinate; `is_deleted` checks the in-memory marker
 index loaded at opening, without a database read or decoding deletion events.
 
-Body records still use JSON. Parsed typed event storage and a separate event–relay association
-table remain a later storage change. The record's relay observation time is separate from the
-event's immutable `created_at`.
-
 Body updates preserve signed bodies over unsigned copies, permit same-ID signing upgrades and
 merge relay associations. An intention never replaces an observed relay time.
 

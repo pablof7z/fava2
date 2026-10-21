@@ -4,7 +4,7 @@ Shared event values and pure NIP-09, replacement, filtering and record-merging r
 
 `EventRank` identifies a coordinate winner by ID and `created_at`. `CoordinateState` carries that
 rank and a deletion cutoff. `DeletionTarget` represents an interpreted ID/author target or
-coordinate/time cutoff. These values contain no event-body or relay-history collections.
+coordinate/time cutoff.
 
 ## Event and EventRecord
 

@@ -780,6 +780,10 @@ explanations of the other three proposals:
 
 ## fava-events
 
+- On 2026-10-21, the user authorized implementation: "go ahead, both nonblock fava-events worker
+  and replacing event facts -- do this via subagents; don't poll them, let them complete once they
+  are done".
+
 - On 2026-10-21, while requiring unfinished publication state to remain queryable without replay:
   "don't try to fucking add YAGNI bullshit, if there's an unpublished deletion deleting something and the query received doesn't query for the deletion then the deletion doesn't load and the \"deleted event\" still shows up. Don't fucking optimize so early!"
 
