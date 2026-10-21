@@ -1,4 +1,4 @@
-//! Shared event facts and synchronous producer input.
+//! Shared event interpretation with background input processing.
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
@@ -9,65 +9,63 @@ use fava_event_store::{CacheRead, CacheWrite, EventCache, merge_facts};
 use fava_publications::FavaPublications;
 use nostr::prelude::{EventId, Filter, Kind, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 /// Decides which body is current for a coordinate and reports NIP-09 deletion and
 /// NIP-40 expiration. `FavaEvents` is cheap to `Clone`: every clone shares the
-/// same cache, output callback and background expiry thread.
+/// same cache, output callback and background processing worker.
 #[derive(Clone)]
 pub struct FavaEvents {
     inner: Arc<Inner>,
     publications: FavaPublications,
 }
 struct Inner {
-    changes: Mutex<()>,
+    cache: Arc<dyn EventCache>,
+    input: mpsc::Sender<Input>,
+}
+enum Input {
+    Record(EventRecord),
+    Expirations(Vec<(EventId, Timestamp)>),
+}
+struct Worker {
     cache: Arc<dyn EventCache>,
     output: EventChangeCallback,
-    expiry: Arc<Expiry>,
-}
-#[derive(Default)]
-struct Expiry {
-    deadlines: Mutex<BTreeMap<EventId, Timestamp>>,
-    changed: Condvar,
+    deadlines: BTreeMap<Timestamp, BTreeSet<EventId>>,
 }
 
 impl FavaEvents {
     /// Installs publication and cache reads and the output callback once, then starts
-    /// the background expiry thread.
+    /// one worker for incoming records and expiry deadlines.
     pub fn new(
         publications: FavaPublications,
         cache: Arc<dyn EventCache>,
         on_change: EventChangeCallback,
     ) -> Self {
-        let expiry = Arc::new(Expiry::default());
-        let inner = Arc::new(Inner {
-            changes: Mutex::new(()),
-            cache,
+        let (input, receiver) = mpsc::channel();
+        let worker = Worker {
+            cache: Arc::clone(&cache),
             output: on_change,
-            expiry: Arc::clone(&expiry),
-        });
-        std::thread::spawn({
-            let owner = Arc::downgrade(&inner);
-            move || expiry_worker(expiry, owner)
-        });
+            deadlines: BTreeMap::new(),
+        };
+        let inner = Arc::new(Inner { cache, input });
+        std::thread::spawn(move || worker.run(receiver));
         Self {
             inner,
             publications,
         }
     }
 
-    /// Applies an arrival's event facts and announces its record and relationship changes.
-    /// Cache updates precede the output callback; no fava-events lock spans that callback.
+    /// Queues an arrival without waiting for cache work or the output callback.
     pub fn accept(&self, record: EventRecord) {
-        self.inner.accept(record);
+        self.inner.send(Input::Record(record));
     }
 
     /// Supplies the same record input to every producer. The callback retains processing
     /// state without retaining this handle's publication read dependency.
     pub fn event_callback(&self) -> EventRecordCallback {
         let inner = Arc::clone(&self.inner);
-        Arc::new(move |record| inner.accept(record))
+        Arc::new(move |record| inner.send(Input::Record(record)))
     }
 
     /// Queries the installed cache and publications, resolves event relationships,
@@ -106,16 +104,44 @@ impl FavaEvents {
             }
         }
         records.extend(additional);
-        self.inner.schedule(&records);
+        let expirations = expirations(&records);
+        if !expirations.is_empty() {
+            self.inner.send(Input::Expirations(expirations));
+        }
         let records = select_records(records, facts.clone(), filters, None, None);
         CacheRead { records, facts }
     }
 }
 
 impl Inner {
-    fn accept(&self, record: EventRecord) {
+    fn send(&self, input: Input) {
+        self.input.send(input).expect("fava-events worker stopped");
+    }
+}
+
+impl Worker {
+    fn run(mut self, receiver: mpsc::Receiver<Input>) {
+        loop {
+            self.expire(Timestamp::now());
+            let input = match self.deadlines.first_key_value().map(|(at, _)| *at) {
+                Some(at) => receiver.recv_timeout(Duration::from_secs(
+                    at.as_secs().saturating_sub(Timestamp::now().as_secs()),
+                )),
+                None => receiver
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            };
+            match input {
+                Ok(Input::Record(record)) => self.accept(record),
+                Ok(Input::Expirations(expirations)) => self.schedule(expirations),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+
+    fn accept(&mut self, record: EventRecord) {
         let change = {
-            let _change = self.changes.lock().expect("event changes lock poisoned");
             let event = record.event();
             let mut lookup = EventLookup {
                 ids: BTreeSet::new(),
@@ -176,7 +202,7 @@ impl Inner {
             {
                 removed.insert(record.id());
             }
-            self.schedule(std::slice::from_ref(&record));
+            self.schedule(expirations(std::slice::from_ref(&record)));
             self.cache.write(CacheWrite {
                 records: vec![record.clone()],
                 facts,
@@ -192,47 +218,27 @@ impl Inner {
         (self.output)(change);
     }
 
-    fn schedule(&self, records: &[EventRecord]) {
-        let mut deadlines = self
-            .expiry
-            .deadlines
-            .lock()
-            .expect("event expiry lock poisoned");
-        for record in records {
-            if let Some(at) = record.event().tags.expiration() {
-                deadlines.insert(
-                    record.id(),
-                    Timestamp::from_secs(at.as_secs().saturating_add(1)),
-                );
-            }
+    fn schedule(&mut self, expirations: Vec<(EventId, Timestamp)>) {
+        for (id, at) in expirations {
+            self.deadlines.entry(at).or_default().insert(id);
         }
-        self.expiry.changed.notify_one();
     }
 
-    fn expire(&self) {
-        let removed = {
-            let _change = self.changes.lock().expect("event changes lock poisoned");
-            let now = Timestamp::now();
-            let mut deadlines = self
-                .expiry
-                .deadlines
-                .lock()
-                .expect("event expiry lock poisoned");
-            let removed: BTreeSet<_> = deadlines
-                .iter()
-                .filter(|(_, at)| **at <= now)
-                .map(|(id, _)| *id)
-                .collect();
-            deadlines.retain(|id, _| !removed.contains(id));
-            if !removed.is_empty() {
-                self.cache.write(CacheWrite {
-                    removed: removed.clone(),
-                    ..Default::default()
-                });
-            }
-            removed
-        };
+    fn expire(&mut self, now: Timestamp) {
+        let mut removed = BTreeSet::new();
+        while self
+            .deadlines
+            .first_key_value()
+            .is_some_and(|(at, _)| *at <= now)
+        {
+            let (_, ids) = self.deadlines.pop_first().unwrap();
+            removed.extend(ids);
+        }
         if !removed.is_empty() {
+            self.cache.write(CacheWrite {
+                removed: removed.clone(),
+                ..Default::default()
+            });
             (self.output)(EventChange {
                 removed,
                 ..Default::default()
@@ -241,54 +247,18 @@ impl Inner {
     }
 }
 
-impl Drop for Inner {
-    fn drop(&mut self) {
-        let _deadlines = self
-            .expiry
-            .deadlines
-            .lock()
-            .expect("event expiry lock poisoned");
-        self.expiry.changed.notify_one();
-    }
-}
-
-fn expiry_worker(expiry: Arc<Expiry>, owner: Weak<Inner>) {
-    loop {
-        let deadlines = expiry.deadlines.lock().expect("event expiry lock poisoned");
-        if owner.strong_count() == 0 {
-            return;
-        }
-        match deadlines.values().min().copied() {
-            None => {
-                drop(
-                    expiry
-                        .changed
-                        .wait(deadlines)
-                        .expect("event expiry lock poisoned"),
-                );
-            }
-            Some(at) => {
-                let now = Timestamp::now();
-                if at > now {
-                    drop(
-                        expiry
-                            .changed
-                            .wait_timeout(
-                                deadlines,
-                                Duration::from_secs(at.as_secs() - now.as_secs()),
-                            )
-                            .expect("event expiry lock poisoned"),
-                    );
-                } else {
-                    drop(deadlines);
-                    let Some(inner) = owner.upgrade() else {
-                        return;
-                    };
-                    inner.expire();
-                }
-            }
-        }
-    }
+fn expirations(records: &[EventRecord]) -> Vec<(EventId, Timestamp)> {
+    records
+        .iter()
+        .filter_map(|record| {
+            record.event().tags.expiration().map(|at| {
+                (
+                    record.id(),
+                    Timestamp::from_secs(at.as_secs().saturating_add(1)),
+                )
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -299,7 +269,7 @@ mod tests {
     use fava_event_store_sqlite::SqliteStoreBackend;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl, Tag};
-    use std::sync::mpsc;
+    use std::sync::Mutex;
 
     #[derive(Clone, Default)]
     struct MemoryPublications(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -345,6 +315,154 @@ mod tests {
             ),
             receiver,
         )
+    }
+
+    struct GatedCache {
+        cache: Arc<dyn EventCache>,
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl EventCache for GatedCache {
+        fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
+            self.cache.query(filters)
+        }
+
+        fn read_facts(&self, lookup: &EventLookup) -> Option<EventFacts> {
+            self.entered.send(()).unwrap();
+            self.release.lock().unwrap().recv().unwrap();
+            self.cache.read_facts(lookup)
+        }
+
+        fn write(&self, update: CacheWrite) {
+            self.cache.write(update);
+        }
+    }
+
+    #[test]
+    fn producers_return_while_cache_work_is_blocked_and_arrivals_stay_ordered() {
+        let (entered, reading) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (output, changes) = mpsc::channel();
+        let events = FavaEvents::new(
+            publications(&[]),
+            Arc::new(GatedCache {
+                cache: Arc::new(EventStore::new(
+                    SqliteStoreBackend::open(":memory:").unwrap(),
+                )),
+                entered,
+                release: Mutex::new(gate),
+            }),
+            Arc::new(move |change| output.send(change).unwrap()),
+        );
+        let keys = Keys::generate();
+        let first = record(&keys, 1, vec![]);
+        let second = record(&keys, 2, vec![]);
+        let (returned, finished) = mpsc::channel();
+        let producer = std::thread::spawn({
+            let events = events.clone();
+            let first = first.clone();
+            let second = second.clone();
+            move || {
+                events.accept(first);
+                events.event_callback()(second);
+                returned.send(()).unwrap();
+            }
+        });
+        reading.recv_timeout(Duration::from_secs(3)).unwrap();
+        let result = finished.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        result.unwrap();
+        let first_change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(first_change.event, Some(first.clone()));
+        reading.recv_timeout(Duration::from_secs(3)).unwrap();
+        release.send(()).unwrap();
+        let second_change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(second_change.event, Some(second));
+        assert_eq!(second_change.replaced, BTreeSet::from([first.id()]));
+        producer.join().unwrap();
+    }
+
+    #[test]
+    fn blocked_output_does_not_block_producers_or_synchronous_queries() {
+        let (output, changes) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let gate = Mutex::new(gate);
+        let events = FavaEvents::new(
+            publications(&[]),
+            Arc::new(EventStore::new(
+                SqliteStoreBackend::open(":memory:").unwrap(),
+            )),
+            Arc::new(move |change| {
+                output.send(change).unwrap();
+                gate.lock().unwrap().recv().unwrap();
+            }),
+        );
+        let keys = Keys::generate();
+        let first = record(&keys, 1, vec![]);
+        let second = record(&keys, 2, vec![]);
+        events.accept(first.clone());
+        assert_eq!(
+            changes.recv_timeout(Duration::from_secs(3)).unwrap().event,
+            Some(first.clone())
+        );
+        let (returned, finished) = mpsc::channel();
+        let producer = std::thread::spawn({
+            let events = events.clone();
+            let second = second.clone();
+            move || {
+                events.accept(second);
+                returned.send(events.query(&[Filter::new()])).unwrap();
+            }
+        });
+        let result = finished.recv_timeout(Duration::from_secs(3));
+        release.send(()).unwrap();
+        assert_eq!(result.unwrap().records, vec![first]);
+        assert_eq!(
+            changes.recv_timeout(Duration::from_secs(3)).unwrap().event,
+            Some(second)
+        );
+        release.send(()).unwrap();
+        producer.join().unwrap();
+        drop(events);
+        assert!(matches!(
+            changes.recv_timeout(Duration::from_secs(3)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ));
+    }
+
+    #[test]
+    fn due_expiry_runs_before_next_queued_arrival_and_disconnect_drains_input() {
+        let cache = Arc::new(EventStore::new(
+            SqliteStoreBackend::open(":memory:").unwrap(),
+        ));
+        let (output, changes) = mpsc::channel();
+        let (input, receiver) = mpsc::channel();
+        let first = record(&Keys::generate(), 1, vec![]);
+        let second = record(&Keys::generate(), 2, vec![]);
+        input.send(Input::Record(first.clone())).unwrap();
+        input
+            .send(Input::Expirations(vec![(
+                first.id(),
+                Timestamp::from_secs(0),
+            )]))
+            .unwrap();
+        input.send(Input::Record(second.clone())).unwrap();
+        drop(input);
+        Worker {
+            cache: cache.clone(),
+            output: Arc::new(move |change| output.send(change).unwrap()),
+            deadlines: BTreeMap::new(),
+        }
+        .run(receiver);
+        assert_eq!(changes.recv().unwrap().event, Some(first.clone()));
+        let expiry = changes.recv().unwrap();
+        assert!(expiry.event.is_none());
+        assert_eq!(expiry.removed, BTreeSet::from([first.id()]));
+        assert_eq!(changes.recv().unwrap().event, Some(second.clone()));
+        assert!(changes.recv().is_err());
+        assert!(cache.query(&[Filter::new().id(first.id())]).is_empty());
+        assert_eq!(cache.query(&[Filter::new().id(second.id())]), vec![second]);
     }
 
     #[derive(Clone)]
@@ -488,7 +606,7 @@ mod tests {
 
     #[test]
     fn query_combines_matching_records_and_applies_replacement_and_limits() {
-        let (events, _changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let keys = Keys::generate();
         let old = record(&keys, 1, vec![Tag::hashtag("rust")]);
         let new = record(&keys, 2, vec![Tag::hashtag("other")]);
@@ -496,6 +614,9 @@ mod tests {
         events.accept(old.clone());
         events.accept(new.clone());
         events.accept(newest.clone());
+        for _ in 0..3 {
+            changes.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
         assert!(
             events
                 .query(&[Filter::new().hashtag("rust")])
@@ -518,6 +639,7 @@ mod tests {
             .unwrap()
             .into();
         events.accept(EventRecord::new(Arc::new(deletion), Default::default()));
+        changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(
             events
                 .query(&[Filter::new().id(old.id())])
