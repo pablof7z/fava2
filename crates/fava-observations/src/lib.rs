@@ -321,14 +321,22 @@ impl FavaObservations {
                     affected.extend(holders);
                 }
                 for (id, view) in &registry.views {
+                    #[cfg(test)]
+                    burst::work(|work| work.candidates += 1);
                     if let Some(view) = view.upgrade()
                         && (view
                             .filters
                             .live()
                             .snapshot()
                             .iter()
-                            .any(|filter| matches_filter(record.event(), filter))
+                            .any(|filter| {
+                                #[cfg(test)]
+                                burst::work(|work| work.predicates += 1);
+                                matches_filter(record.event(), filter)
+                            })
                             || view.records.live().snapshot().iter().any(|held| {
+                                #[cfg(test)]
+                                burst::work(|work| work.held_checks += 1);
                                 replaces(record.event(), held.event())
                                     || change
                                         .deletions
@@ -346,6 +354,8 @@ impl FavaObservations {
                 .collect::<Vec<_>>()
         };
         for view in views {
+            #[cfg(test)]
+            burst::work(|work| work.updates += 1);
             view.refresh(None, Some(&change));
         }
     }
@@ -583,6 +593,9 @@ fn select(
         &seed.removed,
     )
 }
+
+#[cfg(test)]
+mod burst;
 
 #[cfg(test)]
 mod tests {
