@@ -62,7 +62,7 @@ not preserve a now-wrong abstraction to keep the diff small, and delete replaced
   "invariant".
 - Refer to each crate by its actual name everywhere: `fava-events`, `fava-observations`,
   `fava-publications`, and so on. This applies to prose, headings, links, diagrams, reports and
-  agent briefs. Preserve literal Rust identifiers such as `Events::new` when discussing that API,
+  agent briefs. Preserve literal Rust identifiers such as `FavaEvents::new` when discussing that API,
   and preserve verbatim user quotations; neither is a shorthand name for the crate.
 - Read the code and the documents, not only grep hits, before claiming anything, and check whether
   it was already decided or built. Search before saying something is missing.

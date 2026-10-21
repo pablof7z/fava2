@@ -106,7 +106,7 @@ impl Observations {
     }
 
     /// Returns the `EventChangeCallback` that feeds this registry's observations: the host wires
-    /// it straight into `fava_events::Events::new` so every accepted record reaches whichever
+    /// it straight into `fava_events::FavaEvents::new` so every accepted record reaches whichever
     /// live views it affects.
     ///
     /// Holds the registry only weakly: a view's own `Arc` into the registry, not this

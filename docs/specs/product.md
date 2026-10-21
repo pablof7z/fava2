@@ -1138,7 +1138,7 @@ connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 | Rust type or storage role | Crate | Owns |
 |---|---|---|
 | `Accounts` | `fava-accounts` | Known accounts, the current account, their signers ([fava-accounts](accounts.md)) |
-| `Events` | `fava-events` over the required event cache | Shared knowledge, merging, replacement, deletion and expiry ([fava-events](events.md)) |
+| `FavaEvents` | `fava-events` over the required event cache | Shared knowledge, merging, replacement, deletion and expiry ([fava-events](events.md)) |
 | `Observations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([fava-observations](observations.md)) |
 | `Publications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
 | Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([fava-publications](publications.md) A18, A19) |

@@ -1130,6 +1130,14 @@ explanations of the other three proposals:
   high-level explanation of how the subject works. The earlier request to describe the target
   design as already landed still holds.
 
+- The user asked to rename the Rust type:
+
+  > rename "Events" to FavaEvents -- commit the change
+
+  2026-10-21, current Codex conversation; exact session and time unavailable. The Rust type
+  `fava_events::Events` is now `fava_events::FavaEvents`. This renames the type only; behavior is
+  unchanged. It supersedes the earlier note above that `Events::new` retains its API spelling.
+
 ## fava-subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

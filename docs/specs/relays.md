@@ -959,7 +959,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   `eosed` false, then `Active`, then `eosed` again. `Pending` and `Active` are the user's words
   (2026-09-10 18:52); the phase names are otherwise the agent's. See A29.
 - A12. A `Req` yields no events. Each event the relay sends on a relay subscription goes through
-  that subscription's ordered pipeline to `Events::accept(events, Source::Relay(url))`, once per
+  that subscription's ordered pipeline to `FavaEvents::accept(events, Source::Relay(url))`, once per
   relay subscription however many REQs hold it, in batches of up to 30 events already queued. An
   `EOSE` or `CLOSED` is handled only after the events before it were accepted. `fava-relay`
   depends on `fava-events` and reads no store. The relay-facing receiver is responsible for any
@@ -1059,7 +1059,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   demands and sharing, and says nothing of the registry. A1 and A2 put connection demand on each
   `Relay`; `Fava::relay` only returns the matching identity.
 - A36. A relay that sends an event whose id or signature fails verification is counted, not
-  dropped: `Events::accept` returns `BadId` or `BadSignature` for it, the relay adds each to one
+  dropped: `FavaEvents::accept` returns `BadId` or `BadSignature` for it, the relay adds each to one
   per-`Relay` total, and `Relay::invalid_events()` is that total as a `Live<u64>`. The subscription
   observes it once for that `Relay` and reports it as `RelayReply::invalid_events`
   ([fava-subscriptions](subscriptions.md) A7). The total stays with that `Relay` identity across its
@@ -1118,7 +1118,7 @@ connection, and one more per author whose send must authenticate as that author 
   last REQ drops and it is `CLOSE`d (A7, A9). It is written again, unchanged, on a new
   connection or after AUTH (A5, A20).
 
-A REQ yields no events: what the relay sends goes to `Events::accept` with the relay as its
+A REQ yields no events: what the relay sends goes to `FavaEvents::accept` with the relay as its
 source, and everything that shows events reads them from [fava-events](events.md) (A12). The REQ
 reports the relay's answer as `Req::state()`, a live `ReqState` (A11). Replies from a dropped
 connection do not change it (A13). Subscription ids are the relay's own (A10).

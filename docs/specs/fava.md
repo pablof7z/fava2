@@ -361,7 +361,7 @@ narrowed plan with “Implement the plan.”
 ## Assumptions
 
 - A19. **Scoped query wiring (2026-10-20), implemented.** fava supplies an additional query closure
-  delegating to `Publications::query` when calling `Events::query`. The required cache is the
+  delegating to `Publications::query` when calling `FavaEvents::query`. The required cache is the
   other query input. fava-events returns coherent `CacheRead` records with existing `EventFacts`;
   fava-observations retains scoped admission and live state. fava owns only this wiring; A18's
   separate future worker/metadata target remains unimplemented.
@@ -438,7 +438,7 @@ narrowed plan with “Implement the plan.”
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
 - A16. **Optional cache assembly decision (2026-10-14).** `Fava::new(publication_store,
   event_cache, transport)` receives `Option<Arc<dyn EventCache>>` and passes it unchanged to
-  `Events::new`. `Events` alone selects that cache for reads and submits its already-selected
+  `FavaEvents::new`. `FavaEvents` alone selects that cache for reads and submits its already-selected
   updates for asynchronous persistence. `None` means there is no physical cache. `Fava` neither
   selects cache data nor supplies a separate read-only assembly: all reads use the ordinary
   `Scoped` handle. A scope with cache off excludes only cache reads; it does not suppress the

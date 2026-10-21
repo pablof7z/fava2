@@ -25,7 +25,7 @@ worker is tracked in [fava-events](../../docs/specs/events.md).
 
 ## Create a fava-events instance
 
-`Events::new(cache, on_change)` takes two dependencies:
+`FavaEvents::new(cache, on_change)` takes two dependencies:
 
 - An `Arc<dyn fava_event_store::EventCache>` for querying records, reading event facts and
   submitting accepted changes.
@@ -33,10 +33,10 @@ worker is tracked in [fava-events](../../docs/specs/events.md).
   with resolved changes.
 
 ```rust,ignore
-let events = fava_events::Events::new(cache, on_change);
+let events = fava_events::FavaEvents::new(cache, on_change);
 ```
 
-`Events` clones share processing, expiry scheduling, cache and callback. Each `Events::new`
+`FavaEvents` clones share processing, expiry scheduling, cache and callback. Each `FavaEvents::new`
 creates a separate instance.
 
 ## Submit a record

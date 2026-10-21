@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use fava_accounts::Accounts;
 use fava_event_model::{EventRecord, EventRecordCallback};
 use fava_event_store::EventCache;
-use fava_events::Events;
+use fava_events::FavaEvents;
 use fava_live::{Capture, Live};
 pub use fava_observations::FilterInput;
 use fava_observations::{Observation, Observations, Seed};
@@ -34,7 +34,7 @@ struct RelayRegistry {
 
 struct Inner {
     accounts: Accounts,
-    events: Events,
+    events: FavaEvents,
     observations: Observations,
     routing: Routing,
     registry: Arc<RelayRegistry>,
@@ -57,7 +57,7 @@ impl Fava {
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
         let observations = Observations::new();
-        let events = Events::new(event_cache, observations.change_callback());
+        let events = FavaEvents::new(event_cache, observations.change_callback());
         let records: EventRecordCallback = {
             let events = events.clone();
             Arc::new(move |record| events.accept(record))
@@ -176,7 +176,7 @@ fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) ->
 #[derive(Clone)]
 pub struct Scoped {
     subscriptions: Subscriptions,
-    events: Events,
+    events: FavaEvents,
     observations: Observations,
     accounts: Accounts,
     publications: Publications,

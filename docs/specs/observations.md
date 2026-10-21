@@ -64,7 +64,7 @@ lifecycle from fava-observations. The user authorized the narrowed plan with “
 ## Assumptions
 
 - A10. **Coherent source query (2026-10-20), implemented.** The injected `Seed` closure may call
-  `Events::query`, returning coherent records plus existing `EventFacts` in `CacheRead`.
+  `FavaEvents::query`, returning coherent records plus existing `EventFacts` in `CacheRead`.
   fava-observations applies its scope relay admission and live selection with the same pure
   `fava_event_model::select_records` used by fava-events. Registry ownership and live refresh
   behavior stay here. A9's direct held updates and targeted metadata remain separate future work.

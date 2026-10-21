@@ -895,10 +895,18 @@ The last instruction authorizes the narrowed query/knowledge correction, not a n
 metadata exchange or observation boundary. The assembly role called `fava-core` in the quote is
 the existing fava crate. A42 records approved implementation details.
 
+### Type rename
+
+> rename "Events" to FavaEvents -- commit the change
+
+2026-10-21, current Codex conversation; exact session and time unavailable. The Rust type
+`fava_events::Events` is now `fava_events::FavaEvents`. This renames the type only; behavior is
+unchanged.
+
 ## Assumptions
 
 - A42. **Scoped query and vocabulary correction (2026-10-20), implemented.** The event cache and
-  fava-publications each expose `query(filters) -> Vec<EventRecord>`. `Events::query` invokes the
+  fava-publications each expose `query(filters) -> Vec<EventRecord>`. `FavaEvents::query` invokes the
   cache and an injected `additional_query` function with the same filters, combines records and
   retained `EventFacts`, and returns coherent ordered/limited records in `CacheRead`. Shared pure
   selection lives in fava-event-model; using it here adds no observation registry or live state.
@@ -989,7 +997,7 @@ the existing fava crate. A42 records approved implementation details.
   Direct and cached visible records therefore use the same expiry refresh. Repeated full
   record updates replace that deadline; they do not create another sleeping worker.
 
-- A31. **Cache-runtime assembly decision (2026-10-14).** `Events::new(cache)` receives
+- A31. **Cache-runtime assembly decision (2026-10-14).** `FavaEvents::new(cache)` receives
   `Option<Arc<dyn EventCache>>`; the existing `fava_event_store::EventCache` is the only cache
   boundary. After fava-events merges an admitted record, it decides the full record and ids
   retired by its own deletion/replacement rules, queues them to that cache, and immediately refreshes
@@ -1024,7 +1032,7 @@ the existing fava crate. A42 records approved implementation details.
   to the optional cache. This is the ordinary `update` path; it does not retain the expired body,
   reread SQLite, or wait for a cache write.
 
-- A1. `Events::new(store)` takes exactly one `EventStore`; there is no fava-events without a store.
+- A1. `FavaEvents::new(store)` takes exactly one `EventStore`; there is no fava-events without a store.
 - A2. fava-events receives events that their input already admitted. Its entrypoint neither checks an id
   or signature nor exposes a validation/trust result. The batch shape and non-validation errors are
   interface choices still to be reconciled without adding an admission type.
@@ -1074,7 +1082,7 @@ the existing fava crate. A42 records approved implementation details.
   objection to source-restricted reads besides the scope and his 2026-09-11 rule that no API is
   kept because of a test. Folding `watch` and `watch_with_options` into one `watch(filters,
   include_history)` is still to do.
-- A13. `Events` has no `query` or `count`: `new`, `accept`, `watch` and
+- A13. `FavaEvents` has no `query` or `count`: `new`, `accept`, `watch` and
   `watch_with_options` are its operations. A test that needs the current records opens a watch and reads its
   opening records. A `Watch` has no `current()` either: `drain().current` returns the same map.
 - A14. A watch registers before it reads the store, so nothing accepted in between is lost, and its
@@ -1097,7 +1105,7 @@ the existing fava crate. A42 records approved implementation details.
 - A18. The relay-facing receiver hands fava-events its admitted relay events in arrival order and ignores
   the results; the batch size and precise handoff are not settled by the input-edge ruling (see
   [fava-relay and fava-relay-pools](relays.md)).
-- A19. The app's signed publication event is accepted through `Events::accept` with `Source::Local`.
+- A19. The app's signed publication event is accepted through `FavaEvents::accept` with `Source::Local`.
   The Event a publication shows before it is signed never enters `fava-events`; the one event level in
   [fava-subscriptions](subscriptions.md) merges it. This differs from the user's 2026-09-15 words that
   fava-publications sends it to `fava-events` before its signature arrives and accepts it again once
@@ -1132,12 +1140,12 @@ the existing fava crate. A42 records approved implementation details.
 
 fava-events owns which version replaces which, what a deletion targets, when an event expires,
 and coherent queries of the available event records. Input edges own admission checks.
-Each `Events::new` creates an independent instance; clones share that instance's cache,
+Each `FavaEvents::new` creates an independent instance; clones share that instance's cache,
 callback and expiration schedule.
 
 ### Implemented query and input boundary
 
-`Events::query(filters, additional_query) -> CacheRead` calls the required cache's
+`FavaEvents::query(filters, additional_query) -> CacheRead` calls the required cache's
 `query(filters) -> Vec<EventRecord>` and the supplied additional query with the same filters.
 It gathers `EventFacts` for those records and combines the ordinary records, preserving signatures
 and relay associations for duplicate IDs. Known deletions and expiry remove records; coordinate

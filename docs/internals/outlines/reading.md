@@ -25,7 +25,7 @@ local, no-REQ read, fed by whatever other reads bring into that same selection.
 ## 1. Three operations
 
 Teaches `Scoped::query`, `Scoped::count` and `Scoped::subscribe` as the whole read surface:
-`query` and `count` both call straight into `Events::query`/`Events::count` under the scope's
+`query` and `count` both call straight into `FavaEvents::query`/`FavaEvents::count` under the scope's
 `cache` flag and admitted-relays set and return at once; `count` strips each filter's `limit`
 first and reports the size of the same combined selection `query` would return. `subscribe` is
 the only one that can add relay demand, and only when the scope's `uses_relays()` is true and the
@@ -111,7 +111,7 @@ value) pair, all under the same lock the background refresh takes to publish a t
 progress cursor is armed — its `Live<ReqProgress>` handle taken — *before* its captured value is
 read, so a caller that later waits on that cursor cannot miss a change that happened in between.
 This keeps `sample()`'s three parts from straddling one of this subscription's own
-refilter/demand-publication transitions; it says nothing about unrelated `Events` updates
+refilter/demand-publication transitions; it says nothing about unrelated `FavaEvents` updates
 elsewhere or any global relay state.
 
 A `RelayRequest`'s progress, `Live<ReqProgress>` — `ReqProgress { state: ReqState, eose: bool }`
@@ -131,9 +131,9 @@ subscriptions with identical requests are two independent registrations, not one
 has no retention of its own by default, but `fava-subscriptions` attaches it explicitly in two
 places. `records()` and `requests()` each attach the subscription's own
 registration this way, so taking any one of them and dropping the `Subscription` value right
-after leaves that registration's background refresh task, held `Req`s and `Events` observation
+after leaves that registration's background refresh task, held `Req`s and `FavaEvents` observation
 running until the last such view also drops — at which point the task ends, the subscription
-releases its own held `Req` references, and the `Events` observation closes. A released `Req`
+releases its own held `Req` references, and the `FavaEvents` observation closes. A released `Req`
 then detaches its demand at the relay; the relay's own connection loop writes the actual CLOSE
 later, only while a session happens to be open, not synchronously at that moment.
 

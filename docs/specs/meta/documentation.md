@@ -42,7 +42,7 @@ some.
 
 - Name crates by their actual names in prose, headings, navigation, diagrams and dependency
   descriptions, as requested in [Miscellaneous](../misc.md#actual-crate-names). A Rust type name
-  such as `Events` names that type; it is not a prose alias for `fava-events`. Preserve literal
+  such as `FavaEvents` names that type; it is not a prose alias for `fava-events`. Preserve literal
   Rust identifiers and verbatim user quotations.
 - Specs state what fava2 is and does. Keep exclusions brief.
 - A design decision that fills a gap the ledger leaves is allowed. It must not add product surface

@@ -687,7 +687,7 @@ The user decided these; master does not do them.
 
 - Stores and routers are passed as calls when fava is built, and crate folders are grouped by
   purpose (2026-09-07 08:34, settled 08:58). Firm on the shape; the syntax is illustrative.
-  Master takes a prebuilt `Events` built from a store, and keeps crates flat under `crates/`
+  Master takes a prebuilt `FavaEvents` built from a store, and keeps crates flat under `crates/`
   ([fava](fava.md#requested-not-met-by-master)).
 
 ### Event-flow decisions
@@ -1065,7 +1065,7 @@ It is historical and does not constrain the current `StoreBackend` slice above.
 ### The contract
 
 `fava-event-store` holds the `EventStore` trait and `EventStoreError`, and nothing that runs.
-An app constructs a store and hands it to `Fava` as `event_cache`, which builds `Events` over it;
+An app constructs a store and hands it to `Fava` as `event_cache`, which builds `FavaEvents` over it;
 fava-events always has one, and only `fava-events` calls it ([fava-events](events.md)). Relays, subscriptions, publications and the `fava`
 facade never see the store's type.
 

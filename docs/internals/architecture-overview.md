@@ -28,7 +28,7 @@ The design rests on four mechanisms:
   `fava-observations` owns scoped admission and live results. Both call one pure model selector.
 - **One synchronous callback.** Everything that produces events — a relay connection receiving an
   `EVENT`, a publication being accepted — calls one shared, synchronous callback that `fava` builds
-  at assembly time and hands to both. The call runs `Events::accept` inline, on the producer's own
+  at assembly time and hands to both. The call runs `FavaEvents::accept` inline, on the producer's own
   call stack; there is no queue and nothing to drain.
 - **One way to observe a value.** A subscription's results, a connection's state, a route's
   destinations: each is a live value read with the same two calls, `snapshot()` for the current
@@ -98,9 +98,9 @@ this pair rather than beneath it.
 ### What `Fava::new` does, in order
 
 1. Build `Observations`, empty.
-2. Build `Events` over the app's required event cache, with its change output wired straight to
+2. Build `FavaEvents` over the app's required event cache, with its change output wired straight to
    fava-observations' change callback.
-3. Wrap `Events::accept` in one synchronous callback — the single call any producer uses to hand a
+3. Wrap `FavaEvents::accept` in one synchronous callback — the single call any producer uses to hand a
    full event record to fava-events. The call runs inline, on the producer's own call stack; there is no
    channel and no background thread.
 4. Build `Accounts` and `Routing`, both empty: accounts and routers are added afterwards.
@@ -206,7 +206,7 @@ app: scoped.subscribe(request)
             the connection calls the shared synchronous callback
                 │
                 ▼
-    fava-events → Events::accept(record)        (inline, same call, no queue or thread)
+    fava-events → FavaEvents::accept(record)    (inline, same call, no queue or thread)
                 │
          arrival contribution submitted, stored merge owned by cache, cache input made readable,
          a physical cache write queued (asynchronous, on the cache's own worker)
@@ -243,7 +243,7 @@ one-shot (query / count)          live (subscribe)
         │                                │
         └──────────────┬─────────────────┘
                        ▼
-     supplied closure calls Events::query(filters, additional_query):
+     supplied closure calls FavaEvents::query(filters, additional_query):
        · EventCache::query(filters) supplies stored records
        · additional_query delegates to Publications::query(filters)
        · fava-events resolves a coherent combined event result and facts
@@ -497,7 +497,7 @@ of this app's ever targeted.
 Relay connections and fava-publications both reach fava-events only through the one shared callback, by
 calling it with a full record. A connection calls it with a verified inbound event; fava-publications
 calls it on acceptance and again on every later change — a signature arriving, a destination's
-answer landing. Each call runs `Events::accept` inline, on the producer's own call stack; there is
+answer landing. Each call runs `FavaEvents::accept` inline, on the producer's own call stack; there is
 no queue and nothing drains it.
 
 That hand-off is synchronous: by the time `publish` returns, or a relay connection's `EVENT`

@@ -12,10 +12,10 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
 /// Decides which body is current for a coordinate and reports NIP-09 deletion and
-/// NIP-40 expiration. `Events` is cheap to `Clone`: every clone shares the
+/// NIP-40 expiration. `FavaEvents` is cheap to `Clone`: every clone shares the
 /// same cache, output callback and background expiry thread.
 #[derive(Clone)]
-pub struct Events {
+pub struct FavaEvents {
     inner: Arc<Inner>,
 }
 struct Inner {
@@ -30,8 +30,8 @@ struct Expiry {
     changed: Condvar,
 }
 
-impl Events {
-    /// Creates `Events` over a required cache and a required output callback, both
+impl FavaEvents {
+    /// Creates `FavaEvents` over a required cache and a required output callback, both
     /// fixed for the life of this instance, and starts its background expiry thread.
     pub fn new(cache: Arc<dyn EventCache>, on_change: EventChangeCallback) -> Self {
         let expiry = Arc::new(Expiry::default());
@@ -277,7 +277,7 @@ fn expiry_worker(expiry: Arc<Expiry>, owner: Weak<Inner>) {
                     let Some(inner) = owner.upgrade() else {
                         return;
                     };
-                    Events { inner }.expire();
+                    FavaEvents { inner }.expire();
                 }
             }
         }
@@ -301,11 +301,11 @@ mod tests {
             .into();
         EventRecord::new(Arc::new(event), Default::default())
     }
-    fn owner(backend: SqliteStoreBackend) -> (Events, mpsc::Receiver<EventChange>) {
+    fn owner(backend: SqliteStoreBackend) -> (FavaEvents, mpsc::Receiver<EventChange>) {
         let cache = Arc::new(EventStore::new(backend));
         let (sender, receiver) = mpsc::channel();
         (
-            Events::new(
+            FavaEvents::new(
                 cache,
                 Arc::new(move |change| {
                     sender.send(change).unwrap();
@@ -362,7 +362,7 @@ mod tests {
             gate: Arc::new(Mutex::new(gate)),
             fail_facts,
         }));
-        let events = Events::new(cache.clone(), Arc::new(|_| {}));
+        let events = FavaEvents::new(cache.clone(), Arc::new(|_| {}));
         let cached = record(&Keys::generate(), 1, vec![]);
         cache.write(CacheWrite {
             records: vec![cached.clone()],
@@ -424,7 +424,7 @@ mod tests {
             gate: Arc::new(Mutex::new(gate)),
             fail_facts: true,
         }));
-        let events = Events::new(cache.clone(), Arc::new(|_| {}));
+        let events = FavaEvents::new(cache.clone(), Arc::new(|_| {}));
         let signed = record(&Keys::generate(), 1, vec![]);
         let mut unsigned = (**signed.event()).clone();
         unsigned.sig = None;

@@ -24,7 +24,7 @@ that the target cache keeps today's `CacheRead` fields.
 
 `Seed` is `Arc<dyn Fn(&[Filter]) -> fava_event_store::CacheRead + Send + Sync>`: a caller-supplied
 closure that supplies candidates for initial observation seeding, `query`, `count` and live-filter
-changes. The supplied function may call `Events::query`, which returns coherent event records
+changes. The supplied function may call `FavaEvents::query`, which returns coherent event records
 by querying its cache and a caller-supplied additional query. The same pure selector is used here
 for observation-specific relay admission and live changes. Limits apply after records from all
 sources are combined; count ignores them. `CacheRead` and `EventFacts` remain the implemented
