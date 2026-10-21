@@ -592,6 +592,8 @@ named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md)
   E0463 for its dependent crate. Selecting the compiler alone lost the SDK's system libraries;
   selecting both clears that bootstrap failure. Gates, lint strictness and shared caching
   remain unchanged. This is repository build configuration, not an application surface.
+  The sysroot goes through the language-specific compile inputs used by builtin-header probes,
+  so compiler discovery and compilation generate a system module map for the same SDK headers.
   With the default wrapper on base `3bc419b`, all 20 affected test targets pass with cached
   test results disabled; `fmt-check` and strict Clippy pass over their 30-target graph.
 

@@ -6,6 +6,8 @@ common --experimental_disk_cache_gc_max_size=50G
 build --enable_platform_specific_config
 build:macos --repo_env=CC
 build:macos --repo_env=BAZEL_COPTS
+build:macos --repo_env=BAZEL_CONLYOPTS
+build:macos --repo_env=BAZEL_CXXOPTS
 build:macos --repo_env=BAZEL_LINKOPTS
 
 # The SDK/default configuration remains on Rust 1.90. The Verse fixture opts

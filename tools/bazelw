@@ -13,7 +13,9 @@ if [ "$(uname -s)" = Darwin ]; then
   fi
   export CC="${CC:-$(/usr/bin/xcrun --find clang)}"
   fava_macos_sdk="${SDKROOT:-$(/usr/bin/xcrun --sdk macosx --show-sdk-path)}"
-  export BAZEL_COPTS="-isysroot:$fava_macos_sdk${BAZEL_COPTS:+:$BAZEL_COPTS}"
+  export BAZEL_CONLYOPTS="-isysroot:$fava_macos_sdk${BAZEL_CONLYOPTS:+:$BAZEL_CONLYOPTS}"
+  fava_macos_cxxopts="${BAZEL_CXXOPTS--std=c++17}"
+  export BAZEL_CXXOPTS="-isysroot:$fava_macos_sdk${fava_macos_cxxopts:+:$fava_macos_cxxopts}"
   export BAZEL_LINKOPTS="-isysroot:$fava_macos_sdk${BAZEL_LINKOPTS:+:$BAZEL_LINKOPTS}"
 fi
 
