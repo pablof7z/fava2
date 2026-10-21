@@ -1137,14 +1137,14 @@ connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 
 | Rust type or storage role | Crate | Owns |
 |---|---|---|
-| `Accounts` | `fava-accounts` | Known accounts, the current account, their signers ([fava-accounts](accounts.md)) |
+| `FavaAccounts` | `fava-accounts` | Known accounts, the current account, their signers ([fava-accounts](accounts.md)) |
 | `FavaEvents` | `fava-events` over the required event cache | Shared knowledge, merging, replacement, deletion and expiry ([fava-events](events.md)) |
-| `Observations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([fava-observations](observations.md)) |
-| `Publications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
+| `FavaObservations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([fava-observations](observations.md)) |
+| `FavaPublications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
 | Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([fava-publications](publications.md) A18, A19) |
 | `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, counts, AUTH, NIP-11 ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) |
-| `Routing` | `fava-routing` | The installed routers and each request's route ([fava-routing](routing.md)) |
-| `Subscriptions` | `fava-subscriptions` | Relay routing and per-relay demand and progress ([fava-subscriptions](subscriptions.md)) |
+| `FavaRouting` | `fava-routing` | The installed routers and each request's route ([fava-routing](routing.md)) |
+| `FavaSubscriptions` | `fava-subscriptions` | Relay routing and per-relay demand and progress ([fava-subscriptions](subscriptions.md)) |
 | `Scope` | `fava-scope` | The defaults an operation runs under ([fava-scope](scope.md)) |
 
 The `fava` crate creates these owners, connects them and gives the app one entry point; it holds

@@ -158,7 +158,7 @@ impl Router for Include {
 
 #[test]
 fn routers_without_changes_need_no_runtime() {
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(Routers::new().with(Include(relay("app"))));
     let route = engine.route(read([Keys::generate().public_key()]));
     assert_eq!(relays(&route), vec![relay("app")]);
@@ -170,7 +170,7 @@ async fn each_router_sees_what_earlier_routers_picked_in_this_pass() {
     let bob = Keys::generate().public_key();
     let first = Controlled::default();
     let second = Controlled::default();
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(Routers::new().with(first.clone()).with(second.clone()));
     let route = engine.route(read([alice, bob]));
     first
@@ -189,7 +189,7 @@ async fn the_last_router_covers_only_what_nothing_earlier_covers_and_its_picks_s
     let alice = Keys::generate().public_key();
     let bob = Keys::generate().public_key();
     let outbox = Controlled::default();
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(
         Routers::new()
             .with(outbox.clone())
@@ -229,7 +229,7 @@ async fn the_last_router_covers_only_what_nothing_earlier_covers_and_its_picks_s
 #[tokio::test]
 async fn an_included_relay_that_covers_no_one_does_not_stop_the_last_router() {
     let alice = Keys::generate().public_key();
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(
         Routers::new()
             .with(Include(relay("app")))
@@ -257,7 +257,7 @@ async fn reads_and_publications_follow_the_same_rules() {
         BTreeSet::from([bob])
     );
     let router = Controlled::default();
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(Routers::new().with(router.clone()));
     let route = engine.route(request);
     router
@@ -276,7 +276,7 @@ async fn reads_and_publications_follow_the_same_rules() {
 
 #[tokio::test]
 async fn routes_opened_before_installation_stay_empty_until_routers_arrive() {
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     let route = engine.route(read([Keys::generate().public_key()]));
     assert!(route.snapshot().destinations().is_empty());
     engine.install(Routers::new().with(CoverRest(relay("fallback"))));
@@ -315,7 +315,7 @@ fn publication_recipients_keep_tolerant_public_key_parsing() {
 #[test]
 #[should_panic(expected = "routers installed twice")]
 fn installing_twice_panics() {
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(Routers::new());
     engine.install(Routers::new());
 }
@@ -351,7 +351,7 @@ impl Router for Finishing {
 #[tokio::test]
 async fn a_route_is_finished_only_after_routers_are_installed_and_all_say_so() {
     let alice = Keys::generate().public_key();
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     let route = engine.route(read([alice]));
     assert!(!route.snapshot().finished(), "no routers installed yet");
     let finishing = Finishing::default();
@@ -384,7 +384,7 @@ async fn a_route_is_finished_only_after_routers_are_installed_and_all_say_so() {
 
 #[tokio::test]
 async fn an_installed_empty_router_list_is_finished_at_once() {
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(Routers::new());
     let route = engine.route(read([Keys::generate().public_key()]));
     assert!(route.snapshot().finished());
@@ -428,7 +428,7 @@ impl Router for Retaining {
 async fn final_route_release_drops_only_its_work_and_obsolete_updates_cannot_restore_it() {
     let router = Controlled::default();
     let dropped = Arc::new(AtomicUsize::new(0));
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(Routers::new().with(Retaining {
         inner: router.clone(),
         dropped: dropped.clone(),
@@ -472,7 +472,7 @@ async fn coalesced_router_updates_are_reread_and_route_notifications_allow_reent
     let alice = Keys::generate().public_key();
     let bob = Keys::generate().public_key();
     let router = Controlled::default();
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(Routers::new().with(router.clone()));
     let route = engine.route(read([alice, bob]));
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -502,7 +502,7 @@ async fn coalesced_router_updates_are_reread_and_route_notifications_allow_reent
 async fn router_signals_trigger_a_new_pass_without_manual_refresh() {
     let alice = Keys::generate().public_key();
     let router = Controlled::default();
-    let engine = Routing::new();
+    let engine = FavaRouting::new();
     engine.install(Routers::new().with(router.clone()));
     let route = engine.route(read([alice]));
     let mut live = route.live();

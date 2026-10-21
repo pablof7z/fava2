@@ -9,7 +9,7 @@ per-record queue or worker.
 This is the target ingestion design. Current Rust still runs fava-events processing inline and uses
 the broad `EventFacts` cache contract. The implementation change will adapt this assembly and
 its input integration. Current query wiring calls `FavaEvents::query` with the cache and a closure
-delegating to `Publications::query`. fava-events combines those records; fava forwards the result
+delegating to `FavaPublications::query`. fava-events combines those records; fava forwards the result
 to fava-observations for scope admission and live ownership.
 
 `Fava::new(publication_store, event_cache, transport)` requires an event cache. Choose a physical

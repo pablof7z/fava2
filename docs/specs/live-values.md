@@ -491,7 +491,7 @@ closes when all its inputs have (A8).
   `Subscription::flat_map` derives a live set from the matches, and `LiveFilter` takes live sets for
   `ids`, `authors`, `kinds` and single-letter tags. A changed live input changes the running
   subscription.
-- [fava-accounts](accounts.md): `Accounts::live()`, and `SigningRequest::live()`.
+- [fava-accounts](accounts.md): `FavaAccounts::live()`, and `SigningRequest::live()`.
 - [fava-relay and fava-relay-pools](relays.md): `Relay::connected()`, `Relay::nip11()` and `Req::state()`.
 - [fava-routing](routing.md): `Route::live()`. [fava-events](events.md): `Observation::records()`.
 - [Protocols](protocols.md): `fava_follows::follows` and `fava_simple_groups::saved_by` take a live

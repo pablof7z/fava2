@@ -294,7 +294,7 @@ asking for it.
 2026-09-24 19:55, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. An agent had dropped
 the e2e REPL's `/account log-in` command, because it "would call the `Fava::log_in` passthrough, a
 second door, or need a two-step command", and recommended keeping it dropped until the library
-gets `Accounts::log_in`. The other passthroughs went by the one-way rule (A7). *Adjacent* (e2e-apps, accounts).
+gets `FavaAccounts::log_in`. The other passthroughs went by the one-way rule (A7). *Adjacent* (e2e-apps, accounts).
 
 > let's start high level in terms of requirements of what fava should provide as public facing UX, the goal is not to create a completely separate product but rather for fava2 to align itself more with providing a robust set of primitives that are so composable that even a relay can be created without rearchitecting things explicitly to support that goal but rather to make fava less coupled with the intent of creating clients exclusively
 
@@ -361,7 +361,7 @@ narrowed plan with “Implement the plan.”
 ## Assumptions
 
 - A19. **Scoped query wiring (2026-10-20), implemented.** fava supplies an additional query closure
-  delegating to `Publications::query` when calling `FavaEvents::query`. The required cache is the
+  delegating to `FavaPublications::query` when calling `FavaEvents::query`. The required cache is the
   other query input. fava-events returns coherent `CacheRead` records with existing `EventFacts`;
   fava-observations retains scoped admission and live state. fava owns only this wiring; A18's
   separate future worker/metadata target remains unimplemented.
@@ -389,7 +389,7 @@ narrowed plan with “Implement the plan.”
   user's policy-chain sketch remains historical Requested context, not a current builder API.
 - A3. After `Fava::new(..)`, an app installs routers once through
   `fava.routing().install(Routers::new().with(..))`. A router is built with the same ordinary
-  `Fava` an app uses. `Routing::install` panics on a second call. No fava wrapper or special
+  `Fava` an app uses. `FavaRouting::install` panics on a second call. No fava wrapper or special
   router construction boundary exists.
 - A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
   challenge; `transport` and `auth_policy` replace them. `fava-relay` builds the AUTH event; an adapter inside
@@ -404,7 +404,7 @@ narrowed plan with “Implement the plan.”
   eleven passthroughs (`switch_account`, `log_out`, `current_account`, `account_state`,
   `add_account`, `add_signer`, `replace_signer`, `remove_account`, `select_account`,
   `clear_current_account`, `can_sign_as`) were second doors by the same rule (one way of doing a
-  thing), so all twelve were deleted, and `Accounts::replace_signer` and `Accounts::can_sign_as`
+  thing), so all twelve were deleted, and `FavaAccounts::replace_signer` and `FavaAccounts::can_sign_as`
   went with them (`add_signer` reattaches; a snapshot's `Account::can_sign()` answers availability). Callers use `fava.accounts()`; what `log_in` did is
   `add_signer` then `select_account` ([fava-accounts](accounts.md) A18).
 - A8. `Fava` exposes no direct `sign`, `publish`, `query`, `count`, `watch` or `subscribe` methods.
@@ -496,7 +496,7 @@ and fava-publications to fava-events' nonblocking handoff; its callback invocati
 fava-events processes the record on its own worker before sending resolved changes to fava-observations.
 The producer's return does not signal observation consumption. Observation
 queries pass through fava-events, which calls the cache and an injected closure delegating to
-`Publications::query`, and combines coherent results. fava applies no event interpretation.
+`FavaPublications::query`, and combines coherent results. fava applies no event interpretation.
 Its relay registry creates one
 `Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
 its own connection work. What a policy decides is in [Authentication](authentication.md).

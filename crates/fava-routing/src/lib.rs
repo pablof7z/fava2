@@ -423,7 +423,7 @@ struct Owner {
 /// use std::collections::BTreeSet;
 ///
 /// use fava_routing::{
-///     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+///     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 /// };
 /// use nostr::prelude::{Filter, RelayUrl};
 ///
@@ -451,7 +451,7 @@ struct Owner {
 /// }
 ///
 /// let relay: RelayUrl = "wss://app.example".parse().unwrap();
-/// let routing = Routing::new();
+/// let routing = FavaRouting::new();
 ///
 /// // Opened before `install`, this route retains its registration but starts empty.
 /// let route = routing.route(RouteRequest::read([Filter::new()], []));
@@ -462,15 +462,15 @@ struct Owner {
 /// assert_eq!(route.snapshot().destinations()[0].relay(), &relay);
 /// ```
 #[derive(Clone)]
-pub struct Routing {
+pub struct FavaRouting {
     owner: Arc<Owner>,
 }
-impl Default for Routing {
+impl Default for FavaRouting {
     fn default() -> Self {
         Self::new()
     }
 }
-impl Routing {
+impl FavaRouting {
     /// A routing owner with no routers installed yet.
     pub fn new() -> Self {
         Self {

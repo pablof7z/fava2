@@ -706,6 +706,17 @@ hint at index 2 and marker at index 3. The lookup result is retained for that ro
 default and optional author write-relay maximum are settled. The connected-candidate preference is
 deferred: no existing passive connected-relay view is available to fava-router-outbox (A13, A24).
 
+### Type rename
+
+An agent proposed renaming five owner types the way `Events` became `FavaEvents`, among them
+`Routing` → `FavaRouting`. The user agreed:
+
+> fix them via subagents
+
+2026-10-21, current Codex conversation; exact session and time unavailable. The Rust type
+`fava_routing::Routing` is now `fava_routing::FavaRouting`. This renames the type only; behavior
+is unchanged.
+
 ## Assumptions
 
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
@@ -714,7 +725,7 @@ deferred: no existing passive connected-relay view is available to fava-router-o
   crate and type names are agent choices.
 - A2. An app installs its routers once, after `Fava::new(..)`, through
   `fava.routing().install(Routers::new().with(..))`. A router that needs fava is built from that
-  same ordinary `Fava` handle. `Routing::install` panics when routers are already installed.
+  same ordinary `Fava` handle. `FavaRouting::install` panics when routers are already installed.
   The direct call is the current public boundary; no fava router-installation
   wrapper exists.
 - A3. A `Fava` built without routers routes nothing. A route opened before the routers are
@@ -746,7 +757,7 @@ deferred: no existing passive connected-relay view is available to fava-router-o
   Each pass exposes the destinations found so far even while some router or pubkey is still
   waiting. Read demands and publication sends use those destinations without a routing-completion
   barrier; later discoveries add work without delaying earlier work.
-- A8. `Routing::route(RouteRequest)` returns a retained `Route`; dropping its last handle drops every
+- A8. `FavaRouting::route(RouteRequest)` returns a retained `Route`; dropping its last handle drops every
   router's work for it, which releases the lookups that work opened. `WeakRoute` refers to a route
   without retaining it.
 - A9. Consumers see only `RouteState { revision, destinations, finished }`, each destination a
@@ -840,7 +851,7 @@ deferred: no existing passive connected-relay view is available to fava-router-o
 
 A read or publication is routed when relay work is enabled and no exclusive set is supplied
 ([fava-scope](scope.md)). Explicit `on_relays` supplement incremental router destinations.
-An exclusive set is the entire work set and consults no routers. fava-subscriptions ask `Routing`
+An exclusive set is the entire work set and consults no routers. fava-subscriptions ask `FavaRouting`
 for a route per request and send each routed relay its
 filters ([fava-subscriptions](subscriptions.md)); fava-publications ask for a route per implicit publication
 and send to each relay it holds ([fava-publications](publications.md)). Neither knows which routers
@@ -878,7 +889,7 @@ the answer may differ.
 
 ### The route
 
-`Routing::route(RouteRequest)` returns a `Route` (A8). On opening, and whenever any router's
+`FavaRouting::route(RouteRequest)` returns a `Route` (A8). On opening, and whenever any router's
 `changes()` fires, the engine runs one pass in the app's order (A7):
 
 ```rust
@@ -893,7 +904,7 @@ route.selected.add(earlier); // relay -> filters; nothing removed
 // Publish accumulated destinations and `finished` together.
 ```
 
-The first pass runs inside `Routing::route`, so a new route already holds every relay the routers
+The first pass runs inside `FavaRouting::route`, so a new route already holds every relay the routers
 know from memory. Results stream in: when a router learns something (a relay list arrives, a
 referenced event is seen), its `changes()` fires and the route grows. A route only grows while
 held; a relay added once stays until the route is dropped. Dropping the last `Route` handle drops

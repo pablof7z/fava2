@@ -4,26 +4,27 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use fava_accounts::Accounts;
+use fava_accounts::FavaAccounts;
 use fava_event_model::{EventRecord, EventRecordCallback};
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Capture, Live};
 pub use fava_observations::FilterInput;
-use fava_observations::{Observation, Observations, Seed};
+use fava_observations::{FavaObservations, Observation, Seed};
 use fava_publications::{
-    PublicationId, PublicationRecord, PublicationStore, Publications, PublishError, StoreFailure,
+    FavaPublications, PublicationId, PublicationRecord, PublicationStore, PublishError,
+    StoreFailure,
 };
 use fava_relay::{Relay, ReqProgress, Transport};
-use fava_routing::Routing;
+use fava_routing::FavaRouting;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
+use fava_subscriptions::FavaSubscriptions;
 pub use fava_subscriptions::RelayRequest;
-use fava_subscriptions::Subscriptions;
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
 
 /// The relay registry, transport and record sink relay creation needs.
 /// Held on its own, separate from the rest of `Inner`, so a `relay_for`
-/// closure handed to `Subscriptions`/`Publications` can own exactly this and
+/// closure handed to `FavaSubscriptions`/`FavaPublications` can own exactly this and
 /// nothing more: an infallible factory with no dependency on `Fava` itself
 /// surviving.
 struct RelayRegistry {
@@ -33,10 +34,10 @@ struct RelayRegistry {
 }
 
 struct Inner {
-    accounts: Accounts,
+    accounts: FavaAccounts,
     events: FavaEvents,
-    observations: Observations,
-    routing: Routing,
+    observations: FavaObservations,
+    routing: FavaRouting,
     registry: Arc<RelayRegistry>,
     defaults: Mutex<ResolvedScope>,
 }
@@ -45,8 +46,8 @@ struct Inner {
 #[derive(Clone)]
 pub struct Fava {
     inner: Arc<Inner>,
-    subscriptions: Subscriptions,
-    publications: Publications,
+    subscriptions: FavaSubscriptions,
+    publications: FavaPublications,
 }
 
 impl Fava {
@@ -56,7 +57,7 @@ impl Fava {
         event_cache: Arc<dyn EventCache>,
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
-        let observations = Observations::new();
+        let observations = FavaObservations::new();
         let events = FavaEvents::new(event_cache, observations.change_callback());
         let records: EventRecordCallback = {
             let events = events.clone();
@@ -68,10 +69,10 @@ impl Fava {
             records: Arc::clone(&records),
         });
         let inner = Arc::new(Inner {
-            accounts: Accounts::new(),
+            accounts: FavaAccounts::new(),
             events: events.clone(),
             observations,
-            routing: Routing::new(),
+            routing: FavaRouting::new(),
             registry: Arc::clone(&registry),
             defaults: Mutex::new(ResolvedScope::default()),
         });
@@ -79,12 +80,12 @@ impl Fava {
             let registry = Arc::clone(&registry);
             Arc::new(move |url: &RelayUrl, account| relay(&registry, url.clone(), account))
         };
-        let subscriptions = Subscriptions::new(inner.routing.clone(), relay_for);
+        let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for);
         let relay_for = {
             let registry = Arc::clone(&registry);
             move |url, account| relay(&registry, url, account)
         };
-        let publications = Publications::open_with_delivery(
+        let publications = FavaPublications::open_with_delivery(
             publication_store,
             inner.accounts.clone(),
             inner.routing.clone(),
@@ -99,11 +100,11 @@ impl Fava {
     }
 
     /// The shared accounts owner: add signers, select the active account, or inspect either.
-    pub fn accounts(&self) -> Accounts {
+    pub fn accounts(&self) -> FavaAccounts {
         self.inner.accounts.clone()
     }
     /// The shared routing owner. Install the app's routers on it once, after construction.
-    pub fn routing(&self) -> Routing {
+    pub fn routing(&self) -> FavaRouting {
         self.inner.routing.clone()
     }
     /// The relay identified by this exact URL and required account.
@@ -175,11 +176,11 @@ fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) ->
 /// and `publication` used together in one flow.
 #[derive(Clone)]
 pub struct Scoped {
-    subscriptions: Subscriptions,
+    subscriptions: FavaSubscriptions,
     events: FavaEvents,
-    observations: Observations,
-    accounts: Accounts,
-    publications: Publications,
+    observations: FavaObservations,
+    accounts: FavaAccounts,
+    publications: FavaPublications,
     scope: ResolvedScope,
 }
 impl Scoped {

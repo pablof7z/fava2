@@ -249,7 +249,7 @@ because of DoS.
 
 **Q5 (low priority, blocks nothing). "account" or "session"?** On Sep 7 you said "Keys are NOT accounts" and agreed
 to converge on "sessions". On Sep 17 you said not to rename things just because you used the name loosely, and to keep
-that change minimal. Should `Accounts` / `account` become `Sessions` / `session`?
+that change minimal. Should `FavaAccounts` / `account` become `Sessions` / `session`?
 
 ```rust
 fava.accounts().select_account(alice)?;   // today

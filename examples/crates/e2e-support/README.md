@@ -27,13 +27,13 @@ use std::sync::Arc;
 
 use e2e_support::MemoryPublicationStore;
 use fava_event_model::EventRecord;
-use fava_publications::{PublicationStore, Publications};
+use fava_publications::{FavaPublications, PublicationStore};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
 
 let store = MemoryPublicationStore::new();
 let signed = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate())?;
-let publications = Publications::open(store.clone(), Arc::new(|_| {}))?;
+let publications = FavaPublications::open(store.clone(), Arc::new(|_| {}))?;
 let id = publications.publish(
     EventRecord::new(Arc::new(signed.into()), BTreeMap::new()),
     ResolvedScope::default(),

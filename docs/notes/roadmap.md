@@ -340,7 +340,7 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 
 **P2. One door per thing (M; after P1).**
 1. Acting account recorded on a publication and passed to `Relay::send`; unscoped reads resolve to the current account; send-connection choice by acting account; delete `Conn::Author` (authentication review, items 4 and 5). Basis: "Eliminate ALL other ways of specifying an account other than fava.with_account(bob)" (2026-09-03 06:11).
-2. One signing door: one `Accounts` operation returning a `SigningRequest`, immediate `sign` deleted (fava-accounts review; run the design review first). Basis: "one way of signing" (2026-08-19). Master: both `sign` and `wait_and_sign` are present in `crates/fava-accounts/src/lib.rs`.
+2. One signing door: one `FavaAccounts` operation returning a `SigningRequest`, immediate `sign` deleted (fava-accounts review; run the design review first). Basis: "one way of signing" (2026-08-19). Master: both `sign` and `wait_and_sign` are present in `crates/fava-accounts/src/lib.rs`.
 3. Done: `Fava::builder(Stores { event_cache, unpublished_queue }).transport(..).auth_policy(..).build()` is the one constructor; `Fava` has no store type parameter; `Fava::publications()` returns the snapshot. Left for item 5: `auth_policy` takes one policy; the ordered list (asked one by one, first decision wins) needs the chain there, and item 5 must walk it inside `fava-relay` and give `Relay::with_authentication` the ordered policies, not add a public chain type beside the builder.
 4. Protocol helpers take the scoped handle, so a scope reaches nested reads (protocols, scope, fava-subscriptions reviews). Basis: 2026-09-10 08:57. The mechanism is open (section 4, item 8).
 5. Shipped auth policies and the policy chain (authentication review, item 7; independent, any time). Master: only `Decline` exists.
@@ -365,7 +365,7 @@ review before building: events (`Watch::current`, `WatchOptions.sources`, O(1) L
 `published()` with a default rule, persist only unpublished;
 `resolution-reviews/publications.md` steps 3-8); relays (NIP-11 cap, backoff cap, `is_same`,
 `with_reply_timeout`, `ReqState` rework; `resolution-reviews/relays.md` steps 2-7); routing deletions S1-S5 and
-the 1000-entry LRU; e2e-apps (`Publications::new` takes the runtime once); misc (AGENTS.md edits,
+the 1000-entry LRU; e2e-apps (`FavaPublications::new` takes the runtime once); misc (AGENTS.md edits,
 `.symbol-gate/policy.toml` roots, replace `notes-*.md`); product (nextest fail-on-leak,
 `pad-19a` file splits); verification (`//:all`, build-parity script).
 

@@ -315,7 +315,7 @@ newer list remain separate from the chosen-record edit demonstrated by `replacea
 
 **Applies to fava2:** yes, through the event builder and live queries.
 
-**On master today:** `fava-publications` builds replies and reposts: `reply(&EventTarget)` (NIP-10 markers for kind 1, kind 1111 comment tags otherwise), `repost(&RepostTarget)`, `EventTarget::from_record`; an ordinary `EventBuilder` comes back, published through `Publications` (crate README, "Build a reply from an event record"). Reading replies is a plain live query through `fava-subscriptions`. No per-kind resolver crate; a general tagging helper (`e`/`a`/`p` plus relay hints) beyond these builders: not found (searched `pub fn` in `fava-publications/src/lib.rs` for tag helpers: only `reply`, `repost`, `EventTarget`, thread markers).
+**On master today:** `fava-publications` builds replies and reposts: `reply(&EventTarget)` (NIP-10 markers for kind 1, kind 1111 comment tags otherwise), `repost(&RepostTarget)`, `EventTarget::from_record`; an ordinary `EventBuilder` comes back, published through `FavaPublications` (crate README, "Build a reply from an event record"). Reading replies is a plain live query through `fava-subscriptions`. No per-kind resolver crate; a general tagging helper (`e`/`a`/`p` plus relay hints) beyond these builders: not found (searched `pub fn` in `fava-publications/src/lib.rs` for tag helpers: only `reply`, `repost`, `EventTarget`, thread markers).
 
 ## Feeds and timelines
 

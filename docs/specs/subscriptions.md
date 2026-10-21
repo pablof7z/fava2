@@ -842,25 +842,36 @@ go to fava-observations, not fava-subscriptions, and fava-observations owns fina
 2026-10-18, current conversation. `fava-subscriptions` ("subsc") is named explicitly; it is the
 pilot for giving every public symbol its own Rustdoc and real doctest (A34).
 
+### Type rename
+
+An agent proposed renaming five owner types the way `Events` became `FavaEvents`, among them
+`Subscriptions` → `FavaSubscriptions`. The user agreed:
+
+> fix them via subagents
+
+2026-10-21, current Codex conversation; exact session and time unavailable. The Rust type
+`fava_subscriptions::Subscriptions` is now `fava_subscriptions::FavaSubscriptions`. This renames
+the type only; behavior is unchanged.
+
 ## Assumptions
 
 - A34. **Per-symbol Rustdoc pilot (2026-10-18).** Every public item this crate exports — `Demand`
-  and its three fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`,
+  and its three fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subscribe`,
   `Subscription` and `Subscription::demands` — carries its own `///` Rustdoc: a non-circular first
   paragraph that stands alone and, where a real call site exists to adapt one from, a `#
   Examples` doctest. One mock `Transport`/`Offline` scaffold is built once, on
-  `Subscriptions::subscribe` (the entry point that actually creates relay demand and refilters
+  `FavaSubscriptions::subscribe` (the entry point that actually creates relay demand and refilters
   it), demonstrating both an initial `Demand` and a refiltered one in that one example. `Demand`,
-  `Subscriptions::new` and `Subscription::demands` carry no example of their own; each points to
-  `Subscriptions::subscribe`'s example instead, since none can be meaningfully constructed or
+  `FavaSubscriptions::new` and `Subscription::demands` carry no example of their own; each points to
+  `FavaSubscriptions::subscribe`'s example instead, since none can be meaningfully constructed or
   exercised without that same setup. Every doctest is adapted from this crate's own README samples
   and this crate's own `#[cfg(test)] mod tests`
   (`local_only_filters_need_neither_relay_nor_tokio_runtime`,
   `refilter_replaces_and_empty_filters_release_demand`); none is invented; the three resulting
   doctests pass under `cargo test --doc -p
   fava-subscriptions`. Every example uses only this crate's own public API
-  (`fava_subscriptions::{Subscriptions, Subscription, Demand}`) plus the test doubles
-  (`Transport`, `Routing`, `ResolvedScope`) its own signatures take; none adapts anything from
+  (`fava_subscriptions::{FavaSubscriptions, Subscription, Demand}`) plus the test doubles
+  (`Transport`, `FavaRouting`, `ResolvedScope`) its own signatures take; none adapts anything from
   `fava`'s assembly. See [Verification](verification.md) A24 for the scope this satisfies, A25 for
   the rollout order (subscriptions → observations → fava → rest) and
   [fava-observations](observations.md) A8 for the pilot's second half.
@@ -900,7 +911,7 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   path is restored.
 
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
-  (both through `Subscriptions`). `query` and `count` take fixed `&[Filter]` and return at once;
+  (both through `FavaSubscriptions`). `query` and `count` take fixed `&[Filter]` and return at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
 - A2. Every result is an `EventRecord`: one `Event` body and a relay map — `None` for an
   intended relay, `Some(timestamp)` for one that observed it ([fava-events](events.md)). There is no
@@ -985,7 +996,7 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
   publications included; an expired record leaves every open read. Ephemeral records use this same
   current-state path (A32).
 - A19. A filter's NIP-50 `search` field is silently set to `None` when any of the four reads
-  opens (`Subscriptions::open`), so no app read searches and none is refused. This is the one
+  opens (`FavaSubscriptions::open`), so no app read searches and none is refused. This is the one
   place it is cleared, because `nostr::Filter` carries the field. The store's suite and benchmark
   have no `search` case ([fava-event-store](event-store.md) A21).
 - A20. `subscribe` and `watch` return with the current records already readable, for every
@@ -993,11 +1004,11 @@ pilot for giving every public symbol its own Rustdoc and real doctest (A34).
 - A21. Dropping the last holder of a subscription, and of every value derived from it, releases
   its REQs and route at once, not through a task or timer.
 - A22. All four reads (`subscribe`, `watch`, `query`, `count`) fail only with `EventStoreError`;
-  there is no `SubscribeError`. `Subscriptions::subscribe` and `watch` always take
+  there is no `SubscribeError`. `FavaSubscriptions::subscribe` and `watch` always take
   the canonical `ResolvedScope` (no copied options), and the crate exports no timing probe.
 - A23. `watch` is `subscribe` with relay work disabled, whatever the scope; `query`
   and `count` open the same level without relay work and drop it. All four run through one
-  `Subscriptions::open` path.
+  `FavaSubscriptions::open` path.
 - A24. The scope's account is used only to take relay connections that answer AUTH as that
   account ([Authentication](authentication.md)); it never filters results.
 - A25. A live input is an ordinary value built by its own call (for example

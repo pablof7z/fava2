@@ -62,7 +62,7 @@ mod tests {
 
     use fava_event_model::EventRecordCallback;
     use fava_event_model::{Event, EventRecord};
-    use fava_publications::Publications;
+    use fava_publications::FavaPublications;
     use fava_scope::{ResolvedScope, Scope, Sources};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
@@ -90,7 +90,7 @@ mod tests {
             .unwrap()
             .into();
         let publications =
-            Publications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
+            FavaPublications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
         let id = publications
             .publish(
                 EventRecord::new(Arc::new(event), BTreeMap::new()),
@@ -100,7 +100,7 @@ mod tests {
         drop(publications);
 
         let reopened =
-            Publications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
+            FavaPublications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
         let publication = reopened.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
         assert_eq!(publication.event_record.relays().get(&relay), Some(&None));

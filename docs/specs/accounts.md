@@ -452,7 +452,7 @@ recommended letting a `Session` govern both signing and NIP-42 authentication. T
 
 2026-09-24 19:55, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. The agent had dropped
 the account app's `log-in` command because it would call `Fava::log_in`, "a second door" beside
-`Accounts`, and recommended keeping it dropped. The only thing the agent called a second door is
+`FavaAccounts`, and recommended keeping it dropped. The only thing the agent called a second door is
 `Fava::log_in`; the message does not say whether the other account passthroughs on `Fava` go.
 See A18 and [fava](fava.md).
 
@@ -496,6 +496,17 @@ for where such a check would otherwise sit).
 > it doesn't need to compare anything! that's not the role of accounts! doesnt need to verify the returned body, verify id nor signature! simply get the fucking signature and put it in the fucking event.
 
 2026-10-14T09:29:59.200Z, Pad `c-720f36`. This corrects the return-body checks in fava-accounts.
+
+### Type rename
+
+An agent proposed renaming five owner types the way `Events` became `FavaEvents`, among them
+`Accounts` → `FavaAccounts`. The user agreed:
+
+> fix them via subagents
+
+2026-10-21, current Codex conversation; exact session and time unavailable. The Rust type
+`fava_accounts::Accounts` is now `fava_accounts::FavaAccounts`. This renames the type only;
+behavior is unchanged.
 
 ## Assumptions
 
@@ -549,7 +560,7 @@ for where such a check would otherwise sit).
   `std::error::Error` like `SignError`; `SignError::{NoCurrentAccount, UnknownAccount,
   SignerUnavailable, Signer}`. `SignerError` carries the signer's message, including an unparseable
   signature string when fava-accounts cannot represent it in the existing typed event field.
-- A13. `Accounts::sign` with no explicit account falls back to the current one; with neither, it
+- A13. `FavaAccounts::sign` with no explicit account falls back to the current one; with neither, it
   fails with `NoCurrentAccount`. `wait_and_sign` takes an explicit author and has no such
   fallback. Publishing's own author fallback is narrower still and applies only to unsigned
   input: an unsigned event signs as the scope's account, else the event's own `pubkey`
@@ -561,7 +572,7 @@ for where such a check would otherwise sit).
   user said the scope's account "should be a signer or a session"; at 08:36 the user asked for minimal
   changes and not to change anything because the user used a wrong name like "Signer" or "Account", which
   keeps the key ([fava-scope](scope.md) A1).
-- A15. Names say "account" (`Accounts`, `Account`, current account). The 2026-10-14 choice to keep
+- A15. Names say "account" (`FavaAccounts`, `Account`, current account). The 2026-10-14 choice to keep
   "account" settles the earlier account/session question: there is no session rename.
 - A16. There is no signer capability beyond signing. Open, and waiting on the parked signer work:
   the user asked for per-capability checks such as encryption (".can_<x>?", 2026-09-07). The
@@ -587,14 +598,14 @@ for where such a check would otherwise sit).
 
 ### The accounts owner
 
-`fava-accounts` has one owner, `Accounts`, of every known account, the current account, and the
+`fava-accounts` has one owner, `FavaAccounts`, of every known account, the current account, and the
 signer attached to each (A1). An `Account` is a public key with its signer's last reported
 availability, `None` when no signer is attached (A2). Several accounts are known at once, and at
 most one is current.
 
-fava-accounts is live process state only (A3). `Accounts::snapshot()` returns the complete
+fava-accounts is live process state only (A3). `FavaAccounts::snapshot()` returns the complete
 `Arc<AccountsSnapshot>`: its `revision()`, `current()` and `accounts()`, plus `account(key)` to
-find one (A11). `Accounts::live()` returns a `Live<AccountsSnapshot>` whose change signal means
+find one (A11). `FavaAccounts::live()` returns a `Live<AccountsSnapshot>` whose change signal means
 "reread" ([fava-live](live-values.md)). `current_account()` reads the same snapshot, and
 `Account::can_sign()` on a snapshot's account answers whether its signer is available now.
 
@@ -649,19 +660,19 @@ signs its AUTH event the same way ([Authentication](authentication.md)).
 
 An operation names its account only through `Fava::scoped` with `Scope::account`
 ([fava-scope](scope.md), A14); naming none leaves it empty, and what follows is each operation's own
-rule — `Accounts::sign`'s is A13 above, publishing's is [fava-publications](publications.md) A2, and a
+rule — `FavaAccounts::sign`'s is A13 above, publishing's is [fava-publications](publications.md) A2, and a
 read's or an AUTH challenge's are [Authentication](authentication.md)'s. A scoped account never
 changes which account is current. The account signs and answers relay authentication; a read has no
 account of its own. Publishing does not gate on whether a signer is attached or available: a
-builder or unsigned event admits either way, and `fava-publications` asks `Accounts::wait_and_sign`
+builder or unsigned event admits either way, and `fava-publications` asks `FavaAccounts::wait_and_sign`
 for the resolved author and keeps waiting until one answers ([fava-publications](publications.md) A6).
 
-Values that depend on the current account follow it by mapping `Accounts::live()` into a live
+Values that depend on the current account follow it by mapping `FavaAccounts::live()` into a live
 input, for example the current account as a live author set for
 [`fava-follows`](protocols.md). When no account is current the set is empty, and a filter whose
 live author set is empty matches nothing ([fava-subscriptions](subscriptions.md)).
 
 ### From `Fava`
 
-`Fava::accounts()` returns the `Accounts` owner. A scoped/default handle signs through
-`Accounts::sign` with its account. `Fava` forwards no other account call (A18).
+`Fava::accounts()` returns the `FavaAccounts` owner. A scoped/default handle signs through
+`FavaAccounts::sign` with its account. `Fava` forwards no other account call (A18).

@@ -911,7 +911,7 @@ architecture. Unsure; changed by the messages below.
 - An agent then proposed revisions including that waiting for a signer and signing belong to
   fava-accounts rather than a new crate; the user answered "update the spec" (2026-09-10 09:21, Codex
   session `01a084f9-a50f-7081-bf8f-e82609065468`). This changes the `fava-sign` crate idea: master
-  has `Accounts::wait_and_sign` (A6).
+  has `FavaAccounts::wait_and_sign` (A6).
 
 > unsigned publications need to be included (i.e. I should be able to publish something while offline and see it as an unsigned event because my signer is not available right now) …
 
@@ -1285,9 +1285,20 @@ fava-publications' matching operation is `query(filters)`, equivalent in shape t
 Its own retained-publication eligibility remains unchanged. The user authorized the narrowed
 plan with “Implement the plan.”
 
+### Type rename
+
+An agent proposed renaming five owner types the way `Events` became `FavaEvents`, among them
+`Publications` → `FavaPublications`. The user agreed:
+
+> fix them via subagents
+
+2026-10-21, current Codex conversation; exact session and time unavailable. The Rust type
+`fava_publications::Publications` is now `fava_publications::FavaPublications`. This renames the
+type only; behavior is unchanged.
+
 ## Assumptions
 
-- A35. **Neutral query boundary (2026-10-20), implemented.** `Publications::query(filters)` returns
+- A35. **Neutral query boundary (2026-10-20), implemented.** `FavaPublications::query(filters)` returns
   ordinary matching `EventRecord` values with the same eligibility as the former `pending`
   operation. fava injects this function into fava-events' additional query callback. Publication
   lifecycle remains private to fava-publications; fava-events receives ordinary records and owns
@@ -1321,7 +1332,7 @@ plan with “Implement the plan.”
   input `Event` goes straight to fava-events acceptance and is never signed again; its signature is not
   checked at admission; the source trust boundary is open in A8.
 - A6. A builder or unsigned `Event` admits whether or not its author has any signer attached yet;
-  `fava-publications` asks `Accounts::wait_and_sign`, which waits — signer available or not — until
+  `fava-publications` asks `FavaAccounts::wait_and_sign`, which waits — signer available or not — until
   one answers. A publication exposes no signing state of its own: waiting shows as an absent
   signature (`sig: None`), and whether the signer is available is read from [fava-accounts](accounts.md).
   An older ledger quote agrees that publishing through a read-only session fails immediately (an
@@ -1388,7 +1399,7 @@ plan with “Implement the plan.”
   releases its owned route, signing and send handles; an app-retained route clone has its own lifetime.
 - A13a. `PublicationState::published()` is the app's "done". The app supplies one function,
   `Fn(&PublicationState) -> bool`, when it constructs `Fava` (`FavaBuilder::done_when`, passed to
-  `Publications::new`), for every publication, recovered ones included. The default,
+  `FavaPublications::new`), for every publication, recovered ones included. The default,
   `default_done_when`, is public so an app can compose it: not while `routing()` (the routers are
   still looking), then the number of `Accepted` answers is at least the number of destinations
   capped to 2, and at least 1. So one found relay does not finish a routed publication before its
@@ -1407,7 +1418,7 @@ plan with “Implement the plan.”
   reported its last change. Dropping a handle changes nothing durable.
 - A16. An app lists publications through `Fava::publications()`, a revisioned
   `PublicationsSnapshot` (the owner's `current()`), and wakes on one publication's `changed()`;
-  `Publications::subscribe_changes()` wakes on any change but `Fava` does not hand out the owner.
+  `FavaPublications::subscribe_changes()` wakes on any change but `Fava` does not hand out the owner.
   There is no separate pending list. The event input (`EventInput`) carries only the event; relays and account come from
   the scope ([fava-scope](scope.md)).
 - A17. A publish needs relay work enabled and either a non-empty exclusive set or no exclusive
@@ -1442,7 +1453,7 @@ plan with “Implement the plan.”
   deletion is the chosen initial JSON-adapter policy because it needs no timer; this is an agent
   implementation decision within the alternatives the user authorized.
   If an adapter retains terminal records, they must not resurrect unfinished work on restart.
-- A20. On restart, `Publications::new` loads the saved event and publication progress and resumes
+- A20. On restart, `FavaPublications::new` loads the saved event and publication progress and resumes
   missing work. A missing signature is requested from fava-accounts; unfinished routing is requested
   again while keeping recorded destinations; events are sent again to unsettled destinations.
   A saved settled result prevents another send to that destination; an unsaved result leaves it
@@ -1488,7 +1499,7 @@ plan with “Implement the plan.”
   history-wide progress scan on every change, generic scheduler, or app-facing progress-driving
   operation. The old public `advance_signing()` and `advance_event_acceptance()` design is
   replaced by the 2026-10-01 answer.
-- A27. `Publications::new` takes the relay pool and the shared routing engine and resumes recovered
+- A27. `FavaPublications::new` takes the relay pool and the shared routing engine and resumes recovered
   publications there: their waiting sends start and their routes open. There is no install step and
   no state without a pool or routing engine. It also takes the app's `done_when` (A13a).
   `Fava::builder(..).build()` passes all three.
@@ -1518,7 +1529,7 @@ plan with “Implement the plan.”
 An app publishes through a scoped/default `FavaHandle`, giving an `EventInput`: an
 `EventBuilder` (the usual case) or a complete `Event`. The handle's resolved scope becomes
 the canonical `ResolvedScope` ([fava-scope](scope.md)), and the call goes
-to `Publications::publish` in `fava-publications`. Publishing checks the delivery path (A17) and
+to `FavaPublications::publish` in `fava-publications`. Publishing checks the delivery path (A17) and
 the author's signer (A2, A6), fixes the event (A3, A4, A5), commits it (A17), and returns a
 `Publication` handle at once. Nothing on the network is needed for that: publishing works offline.
 
@@ -1546,7 +1557,7 @@ the runtime observation exposes the deliberate getters above rather than mutable
 
 ### Signing and acceptance
 
-For a builder or unsigned event, fava-publications asks `Accounts::wait_and_sign` and keeps waiting
+For a builder or unsigned event, fava-publications asks `FavaAccounts::wait_and_sign` and keeps waiting
 while the signer is unavailable (A6). Its signature completes the fixed payload (A7). The
 retained full record is updated in fava-publications; relay delivery and any fava-events composition consume
 that producer independently. An event already signed at admission skips signing (A5). Each
@@ -1566,7 +1577,7 @@ same id, new signature. The event level and how reads combine it with stored eve
 ### Destinations and answers
 
 With exclusivity, destinations are exactly the exclusive set. Otherwise fava-publications asks the
-shared `Routing` for a `Route` and adds each relay the route names, keeping any relay it has taken
+shared `FavaRouting` for a `Route` and adds each relay the route names, keeping any relay it has taken
 (A10, A23). It passes its retained event as the fixed route-opening snapshot, including while
 unsigned; `author()` reads `event.pubkey`. The acting account does not replace a supplied event's
 author. fava-publications knows neither how many routers there are nor which chose a relay. When

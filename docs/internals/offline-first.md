@@ -161,7 +161,7 @@ overview §6).
 Building `Fava` again — after a crash, a restart, or just the app choosing to shut down —
 assembles fresh owners every time; `Fava` itself holds no state between runs. The app supplies a
 required publication-store adapter and an optional cache adapter, re-adds its accounts and
-signers, and reinstalls its routers; `Publications` persists its durable intent — which record
+signers, and reinstalls its routers; `FavaPublications` persists its durable intent — which record
 exists, its destinations, its answers — through whichever store the app handed it (architecture
 overview §8). Two things follow from that for offline-first specifically.
 
@@ -174,7 +174,7 @@ reached yet simply arrives through an ordinary update instead, the same way any 
 does (§2).
 
 **A publication resumes from what its store actually saved**, not from what might really have
-happened on a relay in the meantime. `Publications` loads every retained record and enqueues each
+happened on a relay in the meantime. `FavaPublications` loads every retained record and enqueues each
 one on the shared sink, in order, before starting any of their resumed signing, routing or sends —
 so a later signature or route update can't get ahead of a still-queued restored record. What
 resumes after that is only the work still outstanding by the saved record's own account: a missing
@@ -228,7 +228,7 @@ repeated here, split out, because they bear directly on offline-first:
 
 **Settled design, not built yet:**
 
-- **One asynchronous, scope-respecting signing door.** `Accounts::wait_and_sign` already exists
+- **One asynchronous, scope-respecting signing door.** `FavaAccounts::wait_and_sign` already exists
   and is what fava-publications uses for its own delivery; it isn't reachable through a scoped handle,
   and it takes an explicit author instead of resolving the scope's account. A scoped `sign` call
   exists today, but it's the immediate-fail one.

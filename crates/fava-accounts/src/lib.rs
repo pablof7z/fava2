@@ -142,9 +142,9 @@ impl AccountsRevision {
 /// Failure of an account change: the account is unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountError {
-    /// Returned by [`Accounts::remove_account`], [`Accounts::select_account`], and
-    /// [`Accounts::refresh_signer_availability`] when the given public key was never added via
-    /// [`Accounts::add_account`] or [`Accounts::add_signer`] (or has since been removed).
+    /// Returned by [`FavaAccounts::remove_account`], [`FavaAccounts::select_account`], and
+    /// [`FavaAccounts::refresh_signer_availability`] when the given public key was never added via
+    /// [`FavaAccounts::add_account`] or [`FavaAccounts::add_signer`] (or has since been removed).
     UnknownAccount(PublicKey),
 }
 
@@ -159,7 +159,7 @@ impl fmt::Display for AccountError {
 impl std::error::Error for AccountError {}
 
 /// Failure while selecting a signer or attaching its signature. Returned only by
-/// [`Accounts::sign`], the immediate signing call. [`Accounts::wait_and_sign`] can only ever fail
+/// [`FavaAccounts::sign`], the immediate signing call. [`FavaAccounts::wait_and_sign`] can only ever fail
 /// with the `Signer` variant — a missing, unattached, or unavailable signer is not an error there;
 /// it just keeps the request waiting. A [`SigningRequest`] that is still pending, or was released
 /// before it finished, reads as `None`, not as one of these variants (see that method's docs).
@@ -167,12 +167,12 @@ impl std::error::Error for AccountError {}
 pub enum SignError {
     /// No account is selected, and `sign` was called with `account: None`.
     NoCurrentAccount,
-    /// The requested (or currently selected) public key has no entry in `Accounts` at all.
+    /// The requested (or currently selected) public key has no entry in `FavaAccounts` at all.
     UnknownAccount(PublicKey),
     /// The account is known, but it has no signer attached, or its attached signer's last
     /// reported [`SignerAvailability`] is `Unavailable`.
     SignerUnavailable(PublicKey),
-    /// The signer's own `sign` call failed, or `Accounts` could not parse the string it returned
+    /// The signer's own `sign` call failed, or `FavaAccounts` could not parse the string it returned
     /// as a valid Nostr signature.
     Signer(SignerError),
 }
@@ -228,7 +228,7 @@ struct Inner {
 }
 
 impl Drop for Inner {
-    /// The last `Accounts` handle is gone (this `Arc<Inner>`'s strong count
+    /// The last `FavaAccounts` handle is gone (this `Arc<Inner>`'s strong count
     /// just reached zero). Wake the scheduler so it notices the next time it
     /// checks its own `Weak<Inner>` upgrade, instead of waiting for an
     /// unrelated mutation to wake it.
@@ -317,7 +317,7 @@ impl Runtime {
         let mut generation = self
             .wake_generation
             .lock()
-            .expect("Accounts worker wake poisoned");
+            .expect("FavaAccounts worker wake poisoned");
         *generation = generation.wrapping_add(1);
         self.wake.notify_all();
     }
@@ -330,25 +330,25 @@ struct Owner {
 
 /// The sole owner of known accounts, current selection and signer attachments.
 #[derive(Clone)]
-pub struct Accounts {
+pub struct FavaAccounts {
     owner: Arc<Owner>,
 }
 
-impl Default for Accounts {
+impl Default for FavaAccounts {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Accounts {
+impl FavaAccounts {
     /// Creates an empty account owner with no selected account.
     ///
     /// # Examples
     ///
     /// ```
-    /// use fava_accounts::Accounts;
+    /// use fava_accounts::FavaAccounts;
     ///
-    /// let accounts = Accounts::new();
+    /// let accounts = FavaAccounts::new();
     /// assert!(accounts.current_account().is_none());
     /// ```
     pub fn new() -> Self {
@@ -486,7 +486,7 @@ impl Accounts {
                 .inner
                 .state
                 .lock()
-                .expect("Accounts lock poisoned");
+                .expect("FavaAccounts lock poisoned");
             let Some(account) = state.accounts.get_mut(&public_key) else {
                 return Err(AccountError::UnknownAccount(public_key));
             };
@@ -537,7 +537,7 @@ impl Accounts {
                 .inner
                 .state
                 .lock()
-                .expect("Accounts lock poisoned");
+                .expect("FavaAccounts lock poisoned");
             let public_key = account
                 .or(state.current)
                 .ok_or(SignError::NoCurrentAccount)?;
@@ -595,7 +595,7 @@ impl Accounts {
             .runtime
             .controls
             .lock()
-            .expect("Accounts controls poisoned")
+            .expect("FavaAccounts controls poisoned")
             .insert(id, Arc::clone(&control));
         let observation = control.value.live();
         let view = control
@@ -617,7 +617,7 @@ impl Accounts {
         Ok(Event::new(
             unsigned
                 .id
-                .expect("Accounts only sends finalized events to signers"),
+                .expect("FavaAccounts only sends finalized events to signers"),
             unsigned.pubkey,
             unsigned.created_at,
             unsigned.kind,
@@ -627,8 +627,8 @@ impl Accounts {
         ))
     }
 
-    /// Runs for as long as the owning `Accounts`'s `Inner` is alive. Holds
-    /// only a `Weak<Inner>`, so once the last `Accounts` handle drops
+    /// Runs for as long as the owning `FavaAccounts`'s `Inner` is alive. Holds
+    /// only a `Weak<Inner>`, so once the last `FavaAccounts` handle drops
     /// (`Inner`'s strong count reaches zero), the next wake finds the
     /// upgrade failing and the thread returns — ordinary last-handle
     /// cleanup, mirroring `fava-relay`'s `run()`.
@@ -642,7 +642,7 @@ impl Accounts {
                     let mut generation = scheduler_runtime
                         .wake_generation
                         .lock()
-                        .expect("Accounts worker wake poisoned");
+                        .expect("FavaAccounts worker wake poisoned");
                     // `inner.upgrade()` would do here too, but it creates a
                     // strong `Arc<Inner>`: if that upgrade is itself what
                     // takes the strong count to zero on drop, `Drop for
@@ -655,7 +655,7 @@ impl Accounts {
                         generation = scheduler_runtime
                             .wake
                             .wait(generation)
-                            .expect("Accounts worker wake poisoned");
+                            .expect("FavaAccounts worker wake poisoned");
                     }
                     observed_generation = *generation;
                     drop(generation);
@@ -667,7 +667,7 @@ impl Accounts {
                     let controls: Vec<_> = scheduler_runtime
                         .controls
                         .lock()
-                        .expect("Accounts controls poisoned")
+                        .expect("FavaAccounts controls poisoned")
                         .values()
                         .cloned()
                         .collect();
@@ -683,7 +683,10 @@ impl Accounts {
                             continue;
                         }
                         let signer = {
-                            let state = strong_inner.state.lock().expect("Accounts lock poisoned");
+                            let state = strong_inner
+                                .state
+                                .lock()
+                                .expect("FavaAccounts lock poisoned");
                             state.accounts.get(&control.author).and_then(|account| {
                                 (account.availability == Some(SignerAvailability::Available))
                                     .then(|| account.signer.as_ref().map(Arc::clone))
@@ -706,11 +709,11 @@ impl Accounts {
                             .spawn(move || {
                                 Self::run_signing_request(signing_runtime, control, signer);
                             })
-                            .expect("failed to start Accounts signing worker");
+                            .expect("failed to start FavaAccounts signing worker");
                     }
                 }
             })
-            .expect("failed to start Accounts signing scheduler");
+            .expect("failed to start FavaAccounts signing scheduler");
     }
 
     fn run_signing_request(
@@ -732,7 +735,7 @@ impl Accounts {
         runtime
             .controls
             .lock()
-            .expect("Accounts controls poisoned")
+            .expect("FavaAccounts controls poisoned")
             .remove(&control.id);
         if let Some(result) = result
             && let Ok(notification) = control.value.set_notify_later(Some(result))
@@ -749,7 +752,7 @@ impl Accounts {
                 .inner
                 .state
                 .lock()
-                .expect("Accounts lock poisoned");
+                .expect("FavaAccounts lock poisoned");
             let (changed, result) = mutate(&mut state);
             let notification = changed.then(|| Self::commit(&self.owner.inner, &mut state));
             (notification, result)
@@ -766,7 +769,7 @@ impl Accounts {
         inner
             .value
             .set_notify_later(state.snapshot())
-            .expect("Accounts live value remains open while its owner exists")
+            .expect("FavaAccounts live value remains open while its owner exists")
     }
 }
 
@@ -797,7 +800,7 @@ mod tests {
     #[test]
     fn attaches_a_returned_signature_without_verifying_it() {
         let account_key = Keys::generate();
-        let accounts = Accounts::new();
+        let accounts = FavaAccounts::new();
         let account = account_key.public_key();
         let signature = "00".repeat(64);
         accounts.add_signer(Arc::new(SignatureOnlySigner {
@@ -817,7 +820,7 @@ mod tests {
 
     #[tokio::test]
     async fn unstarted_signing_request_closes_after_the_last_accounts_handle_drops() {
-        let accounts = Accounts::new();
+        let accounts = FavaAccounts::new();
         // No account is known for this author, so the scheduler never finds
         // a signer for it and the request stays unstarted.
         let request = accounts.wait_and_sign(
@@ -834,7 +837,9 @@ mod tests {
             while changes.changed().await.is_ok() {}
         })
         .await
-        .expect("unstarted signing request did not close after the last Accounts handle dropped");
+        .expect(
+            "unstarted signing request did not close after the last FavaAccounts handle dropped",
+        );
         assert!(live.is_closed());
     }
 }

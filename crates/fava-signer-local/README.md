@@ -1,7 +1,7 @@
 # fava-signer-local
 
 `LocalSigner` adapts an in-memory `nostr::Keys` key pair to `fava_accounts::Signer`, so an
-application that deliberately holds a local key can attach it to `Accounts` like any other signer.
+application that deliberately holds a local key can attach it to `FavaAccounts` like any other signer.
 
 ## State
 
@@ -12,12 +12,12 @@ clones); every clone signs with the same key.
 
 ## Implementing `Signer`
 
-- `public_key()` returns the wrapped keys' public key — the account identity `Accounts` uses for
+- `public_key()` returns the wrapped keys' public key — the account identity `FavaAccounts` uses for
   this signer.
 - `availability()` always returns `Available`.
 - `sign(event)` returns the wrapped key's Schnorr signature over `event.id`, as a hex `String`; it
   never returns `Err`, but it panics if `event.id` is `None` — it expects an already-finalized
-  event, exactly what `Accounts` always supplies (see [Calling `Signer` directly](#calling-signer-directly)
+  event, exactly what `FavaAccounts` always supplies (see [Calling `Signer` directly](#calling-signer-directly)
   below for what finalizing means for a direct call).
 
 ## Using it
@@ -27,11 +27,11 @@ clones); every clone signs with the same key.
 ```rust
 use std::sync::Arc;
 
-use fava_accounts::Accounts;
+use fava_accounts::FavaAccounts;
 use fava_signer_local::LocalSigner;
 use nostr::prelude::{EventBuilder, Keys, Kind};
 
-let accounts = Accounts::new();
+let accounts = FavaAccounts::new();
 let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
 accounts.select_account(account).expect("attached account is known");
 
@@ -41,7 +41,7 @@ let event = accounts
 assert_eq!(event.pubkey, account);
 ```
 
-Attach the value as `Arc<dyn Signer>` to `Accounts` and sign through it; application code has no
+Attach the value as `Arc<dyn Signer>` to `FavaAccounts` and sign through it; application code has no
 reason to call `LocalSigner::sign` directly outside of a custom `Signer` implementation.
 
 ### Calling `Signer` directly
@@ -61,7 +61,7 @@ assert_eq!(signer.availability(), SignerAvailability::Available);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Signer::sign` expects a finalized event (an id already set); `Accounts` always does this
+`Signer::sign` expects a finalized event (an id already set); `FavaAccounts` always does this
 finalization before calling any signer, including `LocalSigner`.
 
 ## Boundary

@@ -84,10 +84,10 @@ pub type Seed = Arc<dyn Fn(&[Filter]) -> CacheRead + Send + Sync>;
 /// that holds no filters or records of its own, only the registry every `observe`'d view
 /// registers itself in and every incoming change is matched against.
 ///
-/// Cloning an existing `Observations` shares that one registry; `Observations::new()` (and the
+/// Cloning an existing `FavaObservations` shares that one registry; `FavaObservations::new()` (and the
 /// equivalent `Default`) always starts a fresh, independent, empty one.
 #[derive(Clone, Default)]
-pub struct Observations {
+pub struct FavaObservations {
     inner: Arc<Mutex<Registry>>,
 }
 
@@ -98,9 +98,9 @@ struct Registry {
     holders: BTreeMap<EventId, BTreeSet<usize>>,
 }
 
-impl Observations {
+impl FavaObservations {
     /// Creates a fresh, independent, empty registry of observations, holding no views yet.
-    /// Equivalent to `Observations::default()`.
+    /// Equivalent to `FavaObservations::default()`.
     pub fn new() -> Self {
         Self::default()
     }
@@ -110,8 +110,8 @@ impl Observations {
     /// live views it affects.
     ///
     /// Holds the registry only weakly: a view's own `Arc` into the registry, not this
-    /// callback, is what keeps it alive after the last `Observations` clone drops. See
-    /// [`Observations::observe`]'s example, which calls the callback it returns to deliver two
+    /// callback, is what keeps it alive after the last `FavaObservations` clone drops. See
+    /// [`FavaObservations::observe`]'s example, which calls the callback it returns to deliver two
     /// changes to open observations.
     pub fn change_callback(&self) -> EventChangeCallback {
         let inner = Arc::downgrade(&self.inner);
@@ -139,7 +139,7 @@ impl Observations {
     /// use std::sync::Arc;
     /// use fava_event_model::{EventChange, EventRecord};
     /// use fava_event_store::CacheRead;
-    /// use fava_observations::{Observations, Seed};
+    /// use fava_observations::{FavaObservations, Seed};
     /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
     ///
     /// let keys = Keys::generate();
@@ -152,7 +152,7 @@ impl Observations {
     /// };
     /// let first = profile(1);
     /// let second = profile(2);
-    /// let views = Observations::new();
+    /// let views = FavaObservations::new();
     /// // This host has no stored seeds; incoming changes still update its live views.
     /// let seed: Seed = Arc::new(|_| CacheRead::default());
     /// let latest = views.observe(Filter::new().kind(Kind::Metadata), seed.clone(), None);
@@ -230,7 +230,7 @@ impl Observations {
     /// use std::sync::Arc;
     /// use fava_event_model::EventRecord;
     /// use fava_event_store::CacheRead;
-    /// use fava_observations::{Observations, Seed};
+    /// use fava_observations::{FavaObservations, Seed};
     /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
     ///
     /// let keys = Keys::generate();
@@ -240,7 +240,7 @@ impl Observations {
     ///     .unwrap();
     /// let record = EventRecord::new(Arc::new(event.into()), Default::default());
     ///
-    /// let views = Observations::new();
+    /// let views = FavaObservations::new();
     /// let seeded = record.clone();
     /// let seed: Seed = Arc::new(move |_| CacheRead {
     ///     records: vec![seeded.clone()],
@@ -270,7 +270,7 @@ impl Observations {
     /// use std::sync::Arc;
     /// use fava_event_model::EventRecord;
     /// use fava_event_store::CacheRead;
-    /// use fava_observations::{Observations, Seed};
+    /// use fava_observations::{FavaObservations, Seed};
     /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
     ///
     /// let keys = Keys::generate();
@@ -283,7 +283,7 @@ impl Observations {
     /// };
     /// let records = vec![record(1), record(2)];
     ///
-    /// let views = Observations::new();
+    /// let views = FavaObservations::new();
     /// let seeded = records.clone();
     /// let seed: Seed = Arc::new(move |_| CacheRead {
     ///     records: seeded.clone(),
@@ -361,7 +361,7 @@ impl Observation {
     /// change this view is affected by, and, for a `FilterInput::Live` request, on every filter
     /// change too.
     ///
-    /// See [`Observations::observe`]'s example, which reads this after delivering two changes
+    /// See [`FavaObservations::observe`]'s example, which reads this after delivering two changes
     /// through `change_callback()`.
     pub fn records(&self) -> Live<Arc<[EventRecord]>> {
         self.inner.records.live()
@@ -389,7 +389,7 @@ impl Observation {
     /// use fava_event_model::EventRecord;
     /// use fava_event_store::CacheRead;
     /// use fava_live::Value;
-    /// use fava_observations::{FilterInput, Observations, Seed};
+    /// use fava_observations::{FilterInput, FavaObservations, Seed};
     /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
     ///
     /// let keys = Keys::generate();
@@ -414,7 +414,7 @@ impl Observation {
     ///     Default::default(),
     /// );
     ///
-    /// let views = Observations::new();
+    /// let views = FavaObservations::new();
     /// let (seeded_note, seeded_profile) = (note.clone(), profile.clone());
     /// let seed: Seed = Arc::new(move |_| CacheRead {
     ///     records: vec![seeded_note.clone(), seeded_profile.clone()],
@@ -600,7 +600,7 @@ mod tests {
                 source.state.lock().unwrap().clone()
             })
         }
-        fn put(&self, observation: &Observations, record: EventRecord) {
+        fn put(&self, observation: &FavaObservations, record: EventRecord) {
             let mut state = self.state.lock().unwrap();
             state.records.retain(|held| held.id() != record.id());
             state.records.push(record.clone());
@@ -616,7 +616,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        fn remove(&self, observations: &Observations, id: EventId) {
+        fn remove(&self, observations: &FavaObservations, id: EventId) {
             self.state
                 .lock()
                 .unwrap()
@@ -649,7 +649,7 @@ mod tests {
 
     #[test]
     fn replacement_moves_tag_views_but_preserves_explicit_ids_per_filter() {
-        let views = Observations::new();
+        let views = FavaObservations::new();
         let source = Source::default();
         let author = Keys::generate();
         let first = record(&author, Kind::from(30000), 1, Some("rust"));
@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn removal_refills_limit_and_unrelated_input_does_not_reseed() {
-        let views = Observations::new();
+        let views = FavaObservations::new();
         let source = Source::default();
         let author = Keys::generate();
         let first = record(&author, Kind::TextNote, 1, None);
@@ -709,7 +709,7 @@ mod tests {
 
     #[test]
     fn live_results_survive_eviction_until_removed_including_pinned_ids() {
-        let views = Observations::new();
+        let views = FavaObservations::new();
         let source = Source::default();
         let keys = Keys::generate();
         let first = record(&keys, Kind::TextNote, 1, None);
@@ -727,7 +727,7 @@ mod tests {
 
     #[test]
     fn relay_admission_precedes_limits_on_coherent_query_results() {
-        let views = Observations::new();
+        let views = FavaObservations::new();
         let relay = RelayUrl::parse("wss://admitted.example").unwrap();
         let older = record(&Keys::generate(), Kind::TextNote, 1, None);
         let older = EventRecord::new(
@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn intended_relay_facts_unsigned_updates_and_ephemeral_records_use_normal_results() {
-        let views = Observations::new();
+        let views = FavaObservations::new();
         let source = Source::default();
         let relay = RelayUrl::parse("wss://one.example").unwrap();
         let keys = Keys::generate();
@@ -790,7 +790,7 @@ mod tests {
 
     #[tokio::test]
     async fn live_filters_refilter_same_view_and_close_ends_signals() {
-        let views = Observations::new();
+        let views = FavaObservations::new();
         let source = Source::default();
         let keys = Keys::generate();
         let note = record(&keys, Kind::TextNote, 1, None);
@@ -811,7 +811,7 @@ mod tests {
 
     #[test]
     fn explicit_id_does_not_bypass_expiry_or_deletion() {
-        let views = Observations::new();
+        let views = FavaObservations::new();
         let source = Source::default();
         let keys = Keys::generate();
         let event = record(&keys, Kind::TextNote, 1, None);

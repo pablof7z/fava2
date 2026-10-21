@@ -176,6 +176,16 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   be exquisite before higher-level work builds on it (2026-09-09).
 - The user's ideas are turned into idiomatic Rust and one cohesive design (2026-09-03, 2026-09-07);
   examples and sketches are illustrations (see Miscellaneous).
+- An agent proposed renaming five owner types in the same way as `Events` → `FavaEvents`:
+  `Accounts` → `FavaAccounts`, `Observations` → `FavaObservations`, `Publications` →
+  `FavaPublications`, `Subscriptions` → `FavaSubscriptions` and `Routing` → `FavaRouting`. The user
+  agreed:
+
+  > fix them via subagents
+
+  2026-10-21, current Codex conversation; exact session and time unavailable. The user's words
+  authorize precisely those five mappings. They rename the Rust types only; behavior is unchanged
+  and no alias keeps an old name.
 
 ## fava-live
 

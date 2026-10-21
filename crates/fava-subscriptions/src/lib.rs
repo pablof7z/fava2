@@ -3,7 +3,7 @@
 
 use fava_live::{Live, Value};
 use fava_relay::{Relay, Req, ReqProgress};
-use fava_routing::{Route, RouteRequest, Routing};
+use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{Filter, PublicKey, RelayUrl};
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 /// relay's underlying `fava_relay::Req` until the last such view is dropped or the producer
 /// closes it, even after the subscription that created this `RelayRequest` is itself dropped.
 ///
-/// See [`Subscriptions::subscribe`]'s example, which reads a `RelayRequest` out of the
+/// See [`FavaSubscriptions::subscribe`]'s example, which reads a `RelayRequest` out of the
 /// `RelayRequests` it returns.
 #[derive(Clone)]
 pub struct RelayRequest {
@@ -40,27 +40,27 @@ struct Requests {
 
 /// The owner of relay demand for every subscription an app opens.
 ///
-/// A cheap, `Clone` handle onto a shared `fava_routing::Routing` and a relay factory callback
+/// A cheap, `Clone` handle onto a shared `fava_routing::FavaRouting` and a relay factory callback
 /// supplied at construction, called to get or create a relay for one `(relay, account)` pair
 /// whenever demand needs it — whether that factory pools relays or builds a fresh one each time
 /// is entirely its own choice, not this crate's.
 ///
-/// `Subscriptions` holds no subscription state itself: each call to `subscribe` creates and owns
+/// `FavaSubscriptions` holds no subscription state itself: each call to `subscribe` creates and owns
 /// its own demand.
 #[derive(Clone)]
-pub struct Subscriptions {
-    routing: Routing,
+pub struct FavaSubscriptions {
+    routing: FavaRouting,
     relay_for: Arc<RelayFor>,
 }
 
-impl Subscriptions {
+impl FavaSubscriptions {
     /// Creates a subscription owner over `routing` (shared across every subscription it opens)
     /// and `relay_for`, called to get or create the `fava_relay::Relay` for one `(relay,
     /// account)` pair whenever a subscription actually needs to ask that relay for something.
     ///
-    /// See [`Subscriptions::subscribe`]'s example, which constructs a `Subscriptions` this way
+    /// See [`FavaSubscriptions::subscribe`]'s example, which constructs a `FavaSubscriptions` this way
     /// before using it.
-    pub fn new(routing: Routing, relay_for: Arc<RelayFor>) -> Self {
+    pub fn new(routing: FavaRouting, relay_for: Arc<RelayFor>) -> Self {
         Self { routing, relay_for }
     }
 
@@ -81,9 +81,9 @@ impl Subscriptions {
     /// # use std::sync::Arc;
     /// # use fava_live::Value;
     /// # use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
-    /// # use fava_routing::Routing;
+    /// # use fava_routing::FavaRouting;
     /// # use fava_scope::{ResolvedScope, Scope, Sources, Update};
-    /// # use fava_subscriptions::Subscriptions;
+    /// # use fava_subscriptions::FavaSubscriptions;
     /// # use nostr::prelude::{Filter, Kind, RelayUrl};
     /// #
     /// # struct Offline;
@@ -97,8 +97,8 @@ impl Subscriptions {
     /// # }
     /// #
     /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
-    /// let subscriptions = Subscriptions::new(
-    ///     Routing::new(),
+    /// let subscriptions = FavaSubscriptions::new(
+    ///     FavaRouting::new(),
     ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
     /// );
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
@@ -267,7 +267,7 @@ impl RelayRequests {
     /// The returned `Live` value retains this `RelayRequests`'s whole owner for as long as it (or
     /// any clone of it) is kept, even after the `RelayRequests` value itself is dropped. Changing
     /// this subscription's live filters updates it once refiltering completes. See
-    /// [`Subscriptions::subscribe`]'s example, which obtains a `RelayRequests` and reads both an
+    /// [`FavaSubscriptions::subscribe`]'s example, which obtains a `RelayRequests` and reads both an
     /// initial and a refiltered `RelayRequest` through this method.
     pub fn requests(&self) -> Live<Arc<[RelayRequest]>> {
         self.owner
@@ -300,8 +300,8 @@ mod tests {
 
     #[test]
     fn local_only_filters_need_neither_relay_nor_tokio_runtime() {
-        let owner = Subscriptions::new(
-            Routing::new(),
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
             Arc::new(|_, _| panic!("local read created relay")),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
@@ -324,8 +324,8 @@ mod tests {
     #[tokio::test]
     async fn refilter_replaces_and_empty_filters_release_demand() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let owner = Subscriptions::new(
-            Routing::new(),
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
             Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);

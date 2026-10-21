@@ -8,7 +8,7 @@ about NIP-65, indexers or fallback policy, and imports no router crate — `fava
 Two audiences use this crate differently:
 
 - **An app** installs `Routers` built from router crates (or its own) and reads the resulting
-  `Route` for each `Subscriptions`/`Publications` request. Most apps never implement `Router`
+  `Route` for each `FavaSubscriptions`/`FavaPublications` request. Most apps never implement `Router`
   themselves.
 - **A router implementor** — including `fava-router-outbox`, `fava-router-fallback`, or an app's own
   router — implements `Router`/`RouterWork` against the contract below.
@@ -56,7 +56,7 @@ the destinations every earlier router has picked so far in that pass.
 use std::collections::BTreeSet;
 
 use fava_routing::{
-    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
 use nostr::prelude::{Filter, RelayUrl};
 
@@ -96,7 +96,7 @@ impl RouterWork for FixedRelayWork {
 }
 
 let primary: RelayUrl = "wss://app.example".parse().expect("valid relay URL");
-let routing = Routing::new();
+let routing = FavaRouting::new();
 routing.install(Routers::new().with(FixedRelay(primary.clone())));
 
 let route = routing.route(RouteRequest::read([Filter::new()], []));
@@ -136,7 +136,7 @@ use std::collections::BTreeSet;
 
 use fava_live::{Changes, Live, Value};
 use fava_routing::{
-    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
 use nostr::prelude::{Filter, RelayUrl};
 
@@ -191,7 +191,7 @@ impl RouterWork for DiscoveredWork {
 # async fn main() {
 let fixed: RelayUrl = "wss://fixed.example".parse().unwrap();
 let found = Value::new(None);
-let routing = Routing::new();
+let routing = FavaRouting::new();
 routing.install(Routers::new().with(Fixed(fixed.clone())).with(Discovered(found.clone())));
 
 let route = routing.route(RouteRequest::read([Filter::new()], []));
@@ -221,7 +221,7 @@ assert_eq!(relays, BTreeSet::from([fixed.clone(), discovered.clone()]));
 
 ## The route
 
-`Routing::route(request)` returns a `Route` at once: the first pass already ran, inside `route()`,
+`FavaRouting::route(request)` returns a `Route` at once: the first pass already ran, inside `route()`,
 against every currently installed router's in-memory state. `Route` is a cheap `Clone` handle (all
 clones share the same underlying registration and router work); read it with:
 
@@ -254,10 +254,10 @@ Dropping the last `Route`/`Live` handle that retains a route's registration drop
 router work (and aborts its background wake task, if it has one); a REQ another route or
 subscription still holds open stays open — routing does not own relay connections.
 
-An app normally gets its one shared `Routing` from `Fava::routing()` rather than constructing one
-directly with `Routing::new()` (used standalone in this README's examples, and by `Fava` itself).
+An app normally gets its one shared `FavaRouting` from `Fava::routing()` rather than constructing one
+directly with `FavaRouting::new()` (used standalone in this README's examples, and by `Fava` itself).
 
-`Routing::install(routers)` installs the app's routers exactly once; it **panics** if called twice.
+`FavaRouting::install(routers)` installs the app's routers exactly once; it **panics** if called twice.
 Install it right after building `Fava`, before opening any route whose correctness depends on
 routers being present (routes opened earlier simply stay unrouted until install runs).
 
@@ -322,7 +322,7 @@ impl WeakRoute { // Clone
     fn upgrade(&self) -> Option<Route>
 }
 
-impl Routing { // Clone; all clones share one engine
+impl FavaRouting { // Clone; all clones share one engine
     fn new() -> Self
     fn install(&self, routers: Routers) // panics if called twice
     fn route(&self, request: RouteRequest) -> Route

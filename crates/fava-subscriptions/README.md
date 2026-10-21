@@ -6,7 +6,7 @@ handle drops, deciding which relay gets asked for a filter and with what.
 
 ## State and ownership
 
-- `Subscriptions::new(routing, relay_for)` takes a `fava_routing::Routing` and a relay factory,
+- `FavaSubscriptions::new(routing, relay_for)` takes a `fava_routing::FavaRouting` and a relay factory,
   `Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>`, that supplies the
   `fava_relay::Relay` for one `(relay, account)` pair.
 - `subscribe(filters, scope)` returns one `RelayRequests`, whose `requests()` exposes the live
@@ -35,9 +35,9 @@ subscription's own bookkeeping (see Lifetime below).
 ## `subscribe(filters, scope)`
 
 ```text
-impl Subscriptions { // Clone
+impl FavaSubscriptions { // Clone
     fn new(
-        routing: Routing,
+        routing: FavaRouting,
         relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
     ) -> Self
     fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> RelayRequests
@@ -53,7 +53,7 @@ On the calling thread, `subscribe`:
 
 1. If the scope uses routers (`scope.uses_routers()`, i.e. relay work is enabled and no exclusive
    relay set is in play) and the current filters are non-empty, opens one fresh
-   `fava_routing::Route` for this subscription alone via `Routing::route`.
+   `fava_routing::Route` for this subscription alone via `FavaRouting::route`.
 2. Computes the initial demand synchronously (see Routing below), on the calling thread; if the
    factory constructs a new `Relay` here with `Relay::new`, that call needs a Tokio runtime
    available already, since `Relay::new` always spawns its own connection task.
@@ -110,15 +110,15 @@ clone, too, is dropped.
 ```rust
 use std::sync::Arc;
 use fava_live::Value;
-use fava_routing::Routing;
+use fava_routing::FavaRouting;
 use fava_scope::{ResolvedScope, Scope, Sources};
-use fava_subscriptions::Subscriptions;
+use fava_subscriptions::FavaSubscriptions;
 use nostr::prelude::Filter;
 use nostr::prelude::Kind;
 
 // A local-only scope never calls the relay factory.
-let subscriptions = Subscriptions::new(
-    Routing::new(),
+let subscriptions = FavaSubscriptions::new(
+    FavaRouting::new(),
     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
@@ -142,9 +142,9 @@ filters release demand entirely:
 use std::sync::Arc;
 use fava_live::Value;
 use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
-use fava_routing::Routing;
+use fava_routing::FavaRouting;
 use fava_scope::{ResolvedScope, Scope, Sources, Update};
-use fava_subscriptions::Subscriptions;
+use fava_subscriptions::FavaSubscriptions;
 use nostr::prelude::{Filter, Kind, RelayUrl};
 
 struct Offline;
@@ -158,8 +158,8 @@ impl Transport for Offline {
 }
 
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let owner = Subscriptions::new(
-    Routing::new(),
+let owner = FavaSubscriptions::new(
+    FavaRouting::new(),
     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);

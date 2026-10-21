@@ -3,7 +3,7 @@ use std::sync::Arc;
 use fava_live::{Changes, Value};
 use fava_router_fallback::Fallback;
 use fava_routing::{
-    Destination, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+    Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
 };
 use nostr::prelude::{
     EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Tags,
@@ -83,7 +83,7 @@ async fn later_coverage_refines_fallback_without_a_special_engine_path() {
     let alice = Keys::generate().public_key();
     let bob = Keys::generate().public_key();
     let earlier = Arc::new(Value::new(Vec::new()));
-    let routing = Routing::new();
+    let routing = FavaRouting::new();
     routing.install(
         Routers::new()
             .with(Earlier(Arc::clone(&earlier)))
@@ -124,12 +124,12 @@ async fn later_coverage_refines_fallback_without_a_special_engine_path() {
 #[test]
 fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them() {
     let filter = Filter::new().kind(Kind::TextNote);
-    let routing = Routing::new();
+    let routing = FavaRouting::new();
     routing.install(Routers::new().with(Fallback::new([relay("fallback")])));
     let route = routing.route(RouteRequest::read([filter.clone()], []));
     assert_eq!(filters_on(&route, &relay("fallback")), vec![filter.clone()]);
 
-    let carried = Routing::new();
+    let carried = FavaRouting::new();
     carried.install(
         Routers::new()
             .with(FixedEarlier(vec![Destination {
@@ -154,7 +154,7 @@ fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
     let alice = Keys::generate().public_key();
     let bob = Keys::generate().public_key();
     let limited = filter([alice, bob]).limit(5);
-    let routing = Routing::new();
+    let routing = FavaRouting::new();
     routing.install(
         Routers::new()
             .with(FixedEarlier(vec![destination("alice", [alice])]))
@@ -177,7 +177,7 @@ fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
         .finalize(&author_keys)
         .unwrap();
 
-    let partially_covered = Routing::new();
+    let partially_covered = FavaRouting::new();
     partially_covered.install(
         Routers::new()
             .with(FixedEarlier(vec![destination("recipient", [recipient])]))
@@ -192,7 +192,7 @@ fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
             .any(|destination| destination.relay() == &relay("fallback"))
     );
 
-    let fully_covered = Routing::new();
+    let fully_covered = FavaRouting::new();
     fully_covered.install(
         Routers::new()
             .with(FixedEarlier(vec![destination(

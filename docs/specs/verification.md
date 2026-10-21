@@ -847,17 +847,17 @@ refused (A16).
 Beyond the README-level sample a crate root doc-includes, each public symbol gets its own
 Rustdoc with a real doctest where the repository has a real call site to adapt one from (A24).
 `fava-subscriptions` has this done for all nine of its public items (`Demand` and its three
-fields, `Subscriptions`, `Subscriptions::new`, `Subscriptions::subscribe`, `Subscription` and
-`Subscription::demands`); one Transport-mock setup is built once, on `Subscriptions::subscribe`
-(the entry point that actually creates relay demand) — `Demand`, `Subscriptions::new` and
+fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subscribe`, `Subscription` and
+`Subscription::demands`); one Transport-mock setup is built once, on `FavaSubscriptions::subscribe`
+(the entry point that actually creates relay demand) — `Demand`, `FavaSubscriptions::new` and
 `Subscription::demands` point to that example instead of each re-deriving their own copy of it
 (see [fava-subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
 --doc -p fava-subscriptions`. `fava-observations` has the same treatment for its thirteen public
 items
-(`Request` and its two variants, `Request::live`, `Seed`, `Observations` and its `new`,
+(`Request` and its two variants, `Request::live`, `Seed`, `FavaObservations` and its `new`,
 `receiver`, `observe`, `query` and `count`, and `Observation` and its `records`, `filters` and
 `close`, plus doc comments on its three `From<_> for Request` conversions); its `CacheRead`/`Seed`
-mock setup is built on `Observations::observe` (the entry point that opens a live view) and once
+mock setup is built on `FavaObservations::observe` (the entry point that opens a live view) and once
 more, independently, on `Observation::close` (the real call site that also exercises
 `Request::live`'s refiltering and a live observation's end-of-life signal), with `query` and
 `count` each getting their own small one-shot setup since neither returns an `Observation` to

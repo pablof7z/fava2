@@ -145,9 +145,9 @@ by compatibility concerns. These are recommendations, not user-approved vocabula
 ## Deliberately retained and rejected changes
 
 Keep names that already expose a stable domain concept: `Fava`, `FavaHandle`, `Scope`,
-`ResolvedScope`, `Sources`, `Update`, `Routing`, `Router`, `RouterWork`, `RouteRequest`,
-`Relay`, `RelayPool`, `Req`, `EOSE`, `WebSocketTransport`, `Accounts`, `Signer`, `LocalSigner`,
-`Publications`, `PublicationId`, `EventRecord`, `VerifiedEvent`, `Source`, `EventStore`, `Clock`,
+`ResolvedScope`, `Sources`, `Update`, `FavaRouting`, `Router`, `RouterWork`, `RouteRequest`,
+`Relay`, `RelayPool`, `Req`, `EOSE`, `WebSocketTransport`, `FavaAccounts`, `Signer`, `LocalSigner`,
+`FavaPublications`, `PublicationId`, `EventRecord`, `VerifiedEvent`, `Source`, `EventStore`, `Clock`,
 `LiveFilter`, `Value`, `Live`, `Input`, `follow_lists` and the
 protocol builders. Crate names generally state their owner clearly; a repo-wide crate rename
 is not supported by this review.

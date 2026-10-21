@@ -97,18 +97,18 @@ this pair rather than beneath it.
 
 ### What `Fava::new` does, in order
 
-1. Build `Observations`, empty.
+1. Build `FavaObservations`, empty.
 2. Build `FavaEvents` over the app's required event cache, with its change output wired straight to
    fava-observations' change callback.
 3. Wrap `FavaEvents::accept` in one synchronous callback — the single call any producer uses to hand a
    full event record to fava-events. The call runs inline, on the producer's own call stack; there is no
    channel and no background thread.
-4. Build `Accounts` and `Routing`, both empty: accounts and routers are added afterwards.
+4. Build `FavaAccounts` and `FavaRouting`, both empty: accounts and routers are added afterwards.
 5. Build the relay registry — a map keyed by `(relay URL, required account)` — and a closure that
    creates a `Relay` on first use and hands it that same callback.
-6. Build `Subscriptions` with fava-routing and that relay-creating closure. fava-subscriptions never touches
+6. Build `FavaSubscriptions` with fava-routing and that relay-creating closure. fava-subscriptions never touches
    fava-events or a record; it only ever sees filters and routes.
-7. Build `Publications` with fava-accounts, fava-routing, the same relay-creating closure, and the same
+7. Build `FavaPublications` with fava-accounts, fava-routing, the same relay-creating closure, and the same
    callback.
 
 The app then installs its routers on `fava.routing()` and starts operating.
@@ -182,14 +182,14 @@ reaching the app:
 ```
 app: scoped.subscribe(request)
   │
-  ├─ fava-observations → Observations::observe(request, seed, admitted relays)
+  ├─ fava-observations → FavaObservations::observe(request, seed, admitted relays)
   │      supplied closure calls fava-events' query, which combines matching records;
   │      fava-observations applies scoped admission and selection and
   │      keeps that view live
   │
-  └─ fava-subscriptions → Subscriptions::subscribe(the observation's own filters, scope)
+  └─ fava-subscriptions → FavaSubscriptions::subscribe(the observation's own filters, scope)
          relay demand for those same filters. When the scope leaves routers on, this calls
-         Routing::route(read request) for its destinations — answered from memory, growing
+         FavaRouting::route(read request) for its destinations — answered from memory, growing
          later as routers learn more
               │
               ▼  for each relay in the scope's work set and each routed destination:
@@ -245,7 +245,7 @@ one-shot (query / count)          live (subscribe)
                        ▼
      supplied closure calls FavaEvents::query(filters, additional_query):
        · EventCache::query(filters) supplies stored records
-       · additional_query delegates to Publications::query(filters)
+       · additional_query delegates to FavaPublications::query(filters)
        · fava-events resolves a coherent combined event result and facts
                        │
                        ▼
@@ -332,7 +332,7 @@ records.
 
 fava-events calls its required cache's `query(filters)` and an injected `additional_query` with
 the same filters. Both return `Vec<EventRecord>`. fava wires the additional query to
-`Publications::query`; fava-events knows the callback contract, not publication lifecycle.
+`FavaPublications::query`; fava-events knows the callback contract, not publication lifecycle.
 
 The cache's `read_facts` supplies stored deletions and coordinate winners. `Some(facts)` indicates
 success, even when empty; `None` indicates failure. If a fact lookup fails, fava-events discards
@@ -453,7 +453,7 @@ A signer is asked for a signature over an already-fixed payload and returns a si
 which fava-accounts attaches to the event as it stands. A locally produced signature is not verified;
 verification happens on a relay connection, over events arriving from that relay (§3).
 
-`Accounts::wait_and_sign` exposes the attempt's outcome as `Live<Option<Result<Event, SignError>>>`
+`FavaAccounts::wait_and_sign` exposes the attempt's outcome as `Live<Option<Result<Event, SignError>>>`
 — a live value any caller could watch. fava-publications is today's one consumer, for its own delivery,
 and it does not keep an `Err`: its signing step discards it and that delivery run ends, leaving the
 publication waiting exactly as if no attempt had happened. There is no retry policy, and, today, no
@@ -466,7 +466,7 @@ not a built one (§9).
 | not yet asked | the publication has not needed a signature yet (unusual — acceptance asks immediately) | an unsigned event, visible |
 | asked, waiting | the attached signer is not available right now | an unsigned event, visible, no error |
 | asked, answered with an error | the signer declined, or a remote signer could not be reached | discarded today; the publication is left waiting as if nothing had happened (§9) |
-| stopped, cancelling delivery | the app called `Publications::stop` — no `Scoped`/`Fava` facade exposes this yet (§9) | waiting signing ends and destinations stop growing, but a relay answer already in flight can still land and update its destination: stop does not freeze every answer |
+| stopped, cancelling delivery | the app called `FavaPublications::stop` — no `Scoped`/`Fava` facade exposes this yet (§9) | waiting signing ends and destinations stop growing, but a relay answer already in flight can still land and update its destination: stop does not freeze every answer |
 | signed, then refused | the event has a signature and one relay said no | that one destination's answer is `Refused{message}` |
 
 An app reads a publication's current facts with `Scoped::publication(id)`, a copied one-shot
@@ -750,7 +750,7 @@ publication intent is the one thing restart is built around.
 - **One asynchronous, scope-respecting signing door for app operations.** A signer can take real
   time or be temporarily unavailable, and an app operation should be able to wait for one. Today
   `Scoped::sign` fails immediately when no signer is available. The waiting mechanism itself already
-  exists and is public — `Accounts::wait_and_sign` — with fava-publications as its one current consumer,
+  exists and is public — `FavaAccounts::wait_and_sign` — with fava-publications as its one current consumer,
   for its own delivery; what is missing is a scope-respecting operation on `Scoped` built on it.
 - **The ordered, asynchronous AUTH policy chain (§6).** Master has no authentication handling at
   all: no challenge handling, no policy, nothing for it in the wire protocol.
@@ -764,7 +764,7 @@ publication intent is the one thing restart is built around.
   intent and from any relay answer, not itself a persistence guarantee. `Scoped::publication(id)`
   already gives a one-shot snapshot of targets, answers, `routing_finished` and `stopped`; a live,
   wake-driven view over the same facts has not landed, and neither has an app-facing door for
-  `Publications::stop`.
+  `FavaPublications::stop`.
 
 **Undecided:**
 

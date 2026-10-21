@@ -33,7 +33,7 @@ produced the `earlier` destinations `Fallback` reacts to:
 use std::collections::BTreeSet;
 
 use fava_routing::{
-    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, Routing,
+    Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
 use nostr::prelude::{Filter, Keys, Kind, RelayUrl};
 
@@ -58,7 +58,7 @@ let fallback_relay: RelayUrl = "wss://fallback.example".parse().unwrap();
 // Covers subtraction: an earlier destination already covers alice. Fallback narrows the filter
 // it sends to bob alone -- not the whole {alice, bob} author set the request named.
 let filter = Filter::new().kind(Kind::TextNote).authors([alice.public_key(), bob.public_key()]);
-let routing = Routing::new();
+let routing = FavaRouting::new();
 routing.install(
     Routers::new()
         .with(Stub(RouterObservation {
@@ -79,7 +79,7 @@ assert_eq!(picked.filters()[0].authors, Some(BTreeSet::from([bob.public_key()]))
 // Authorless suppression, case 1: an earlier destination already carries this exact filter --
 // Fallback adds nothing for it.
 let authorless = Filter::new().kind(Kind::TextNote);
-let routing = Routing::new();
+let routing = FavaRouting::new();
 routing.install(
     Routers::new()
         .with(Stub(RouterObservation {
@@ -94,7 +94,7 @@ assert!(route.snapshot().destinations().iter().all(|d| d.relay() != &fallback_re
 // Case 2: an earlier destination carries a different (narrowed) filter for the same relay -- not
 // an exact match, so Fallback still sends the whole authorless filter, unnarrowed.
 let narrowed = authorless.clone().limit(10);
-let routing = Routing::new();
+let routing = FavaRouting::new();
 routing.install(
     Routers::new()
         .with(Stub(RouterObservation {

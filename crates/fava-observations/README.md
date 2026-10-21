@@ -11,8 +11,8 @@ that the target cache keeps today's `CacheRead` fields.
 
 ## State and ownership
 
-- `Observations` is a cheap `Clone` handle onto a shared registry of views. `Observations::new()`
-  (and the equivalent `Default`) creates independent state; cloning an existing `Observations` is
+- `FavaObservations` is a cheap `Clone` handle onto a shared registry of views. `FavaObservations::new()`
+  (and the equivalent `Default`) creates independent state; cloning an existing `FavaObservations` is
   what shares one registry.
 - `observe` returns the `Observation` that owns its view: dropping it, or calling its `close()`
   explicitly (see Closing an observation below), ends that view.
@@ -59,10 +59,10 @@ an explicit `FilterInput::live(filters)` wrapping a `Live<Vec<Filter>>` the call
 ```text
 pub type Seed = Arc<dyn Fn(&[nostr::Filter]) -> fava_event_store::CacheRead + Send + Sync>;
 
-impl Observations { // Clone, Default
+impl FavaObservations { // Clone, Default
     fn new() -> Self
     /// Holds the registry only weakly: a view's own `Arc` into the registry, not this
-    /// callback, is what keeps it alive after the last `Observations` clone drops.
+    /// callback, is what keeps it alive after the last `FavaObservations` clone drops.
     fn change_callback(&self) -> fava_event_model::EventChangeCallback
     fn observe(
         &self,
@@ -95,7 +95,7 @@ impl Drop for Observation // calls close()
 
 `change_callback()` returns a `fava_event_model::EventChangeCallback`: a plain function any producer of
 `EventChange`s can call directly to update this registry's active views. It closes over a weak
-reference to the shared registry, so it keeps updating views for as long as any `Observations`
+reference to the shared registry, so it keeps updating views for as long as any `FavaObservations`
 clone or any outstanding `Observation` keeps that registry alive; once none do, a change arriving
 afterward is simply ignored.
 
@@ -160,7 +160,7 @@ needing the same filters again calls `observe` to open a fresh one.
 use std::sync::Arc;
 use fava_event_model::{EventChange, EventRecord};
 use fava_event_store::CacheRead;
-use fava_observations::{Observations, Seed};
+use fava_observations::{FavaObservations, Seed};
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
 
 let keys = Keys::generate();
@@ -172,7 +172,7 @@ let profile = |at: u64| {
 };
 let first = profile(1);
 let second = profile(2);
-let views = Observations::new();
+let views = FavaObservations::new();
 // An empty seed; incoming changes alone drive these live views.
 let seed: Seed = Arc::new(|_| CacheRead::default());
 let latest = views.observe(Filter::new().kind(Kind::Metadata), seed.clone(), None);
@@ -199,7 +199,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use fava_event_model::{EventChange, EventRecord};
 use fava_event_store::CacheRead;
-use fava_observations::{Observations, Seed};
+use fava_observations::{FavaObservations, Seed};
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
 let keys = Keys::generate();
@@ -214,7 +214,7 @@ let record = EventRecord::new(
     [(other_relay, Some(Timestamp::now()))].into(),
 );
 
-let views = Observations::new();
+let views = FavaObservations::new();
 let seed: Seed = Arc::new(|_| CacheRead::default());
 let unrestricted = views.observe(Filter::new().kind(Kind::TextNote), seed.clone(), None);
 let scoped = views.observe(

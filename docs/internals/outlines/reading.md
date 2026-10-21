@@ -56,7 +56,7 @@ rather than opening a second one.
 
 Teaches `ResolvedScope::account()` as a plain, fixed `Option<PublicKey>` — a scoped read does not
 itself follow an account switch. An app that wants that builds its own live request off
-`Accounts::live()`, the same way `follows` builds one off a live author set (§2); the scope itself
+`FavaAccounts::live()`, the same way `follows` builds one off a live author set (§2); the scope itself
 is not where that liveness comes from. The read-relevant fields: `use_relays` (off is the
 opening's local-only case), `on_relays` (adds demand), `exclusive_relays` (the whole network
 demand, and together with `on_relays` the only provenance a read admits), `cache` (this read's own
