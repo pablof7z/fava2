@@ -151,7 +151,10 @@ impl Commands for AccountApp {
                     .find(|record| record.id() == event)
                     .unwrap();
                 Ok(event_output(
-                    &record.event().to_signed_event().expect("relay read is signed"),
+                    &record
+                        .event()
+                        .to_signed_event()
+                        .expect("relay read is signed"),
                 ))
             }
             Self::Follow { kind, relay } => {
