@@ -25,11 +25,11 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
             ]
         }
     });
-    let records = scope.subscribe(FilterInput::live(filters)).records();
+    let records = scope.subscribe(FilterInput::live(filters)).events();
     records.map(|records| {
         records
             .iter()
-            .flat_map(|record| followed_keys(record.event()))
+            .flat_map(|record| followed_keys(record))
             .collect()
     })
 }

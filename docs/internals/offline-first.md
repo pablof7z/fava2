@@ -23,7 +23,7 @@ let offline = fava.scoped(Scope {
     ..Default::default()
 });
 let drafts = offline.subscribe(Filter::new().kind(Kind::TextNote).author(me));
-let current = drafts.records().snapshot();   // whatever's already accepted, cache included
+let current = drafts.events().snapshot();   // whatever's already accepted, cache included
 ```
 
 `query` and `count` take the same scope and answer once, synchronously, with no REQ either:

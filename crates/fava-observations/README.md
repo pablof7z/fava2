@@ -1,43 +1,49 @@
 # fava-observations
 
-`fava-observations` maintains live filtered views of Nostr events. Callers supply current records
-through `Seed` and later changes through `change_callback()`. Each observation exposes its selected
-records and active filters as live values.
+`fava-observations` maintains live filtered lists of Nostr event bodies. Callers supply stored
+records through `Seed` and later changes through `change_callback()`.
 
 It owns:
 
 - Filter matching and affected-observation routing.
-- Per-filter limits, ordering and combined results.
-- Held event bodies, relay associations and replacement disposition.
+- Scoped relay admission.
+- Seed limits, event ordering and deduplication.
+- Held event bodies and replacement disposition.
 - Observation changes and lifetime.
 
 ## How it works
 
 Registration indexes one required constraint from each filter: event ID, author, tag or kind.
-An arrival looks up matching index entries, prepares its searchable tag values once, and checks
-each candidate filter in full. Filters with no indexable constraint participate in every arrival.
-Held-ID and coordinate indexes route replacement, deletion and expiry effects to existing results.
+An arrival prepares its searchable tags once, looks up candidate filters and checks each in full.
+Filters with no indexable constraint participate in every arrival. Held-ID and coordinate indexes
+route replacement, deletion and expiry effects to existing results.
 
-Each filter maintains its own ordered membership. An affected observation merges the incoming
-record, applies the supplied effects, and updates those memberships directly. It publishes a new
-snapshot only when the combined records change.
+An arrival can add an event body, upgrade its signature or remove an affected body.
+Relay associations decide admission; the result contains event bodies. A snapshot changes only
+when those bodies, their membership or their order change.
+
+Results use descending `created_at` order and ascending event ID on ties.
 
 ## Open an observation
 
 `FavaObservations::new()` creates a registry. Cloning it shares that registry; another constructor
 creates an independent registry. `observe(filters, seed, admitted_relays)` returns an `Observation`
-with `records() -> Live<Arc<[EventRecord]>>` and `filters() -> Live<Vec<Filter>>`.
+with `events() -> Live<Arc<[Arc<Event>]>>` and `filters() -> Live<Vec<Filter>>`.
 
 `filters` accepts a single `nostr::Filter`, a vector or array of filters, or
 `FilterInput::live(Live<Vec<Filter>>)`.
 
-`Seed` is an `Arc<dyn Fn(&[Filter]) -> CacheRead + Send + Sync>`. It supplies initial records and
-resolved `replaced`/`removed` IDs. `fava-observations` calls it with filter limits removed, then
-applies each filter's limit to the combined records.
+`Seed` is an `Arc<dyn Fn(&[Filter]) -> CacheRead + Send + Sync>`. It supplies stored records and
+resolved `replaced`/`removed` IDs. `fava-observations` requests candidates with filter limits removed,
+applies admission, selects each filter's limited seed, then combines the results by event ID.
+
+**Limits cap the seed.** Every later matching arrival can join the observation, including events
+older than its seed and observations opened with `limit(0)`. The list can grow past the limit.
 
 `admitted_relays` fixes admission for the observation's lifetime. `None` accepts any matching
-record. `Some(set)` requires at least one relay association in that set; an intended relay with
-no observation timestamp also qualifies.
+record. `Some(set)` requires an association with a relay in that set; an intended relay with
+no observation timestamp also qualifies. Once admitted, a held body remains eligible when another
+relay contributes the same event.
 
 ```rust
 use std::sync::Arc;
@@ -46,35 +52,38 @@ use fava_event_store::CacheRead;
 use fava_observations::{FavaObservations, Seed};
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
-let signed = EventBuilder::new(Kind::TextNote, "hello")
-    .finalize(&Keys::generate()).unwrap();
-let event = EventRecord::new(Arc::new(signed.into()), Default::default());
-let initial = event.clone();
+let keys = Keys::generate();
+let body = |at: u64| {
+    let signed = EventBuilder::new(Kind::TextNote, at.to_string())
+        .custom_created_at(Timestamp::from_secs(at))
+        .finalize(&keys).unwrap();
+    EventRecord::new(Arc::new(signed.into()), Default::default())
+};
+let stored = body(10);
+let initial = stored.clone();
 let seed: Seed = Arc::new(move |_| CacheRead {
     records: vec![initial.clone()],
     ..Default::default()
 });
 let observations = FavaObservations::new();
-let view = observations.observe(Filter::new().kind(Kind::TextNote), seed.clone(), None);
-assert_eq!(view.records().snapshot()[0].id(), event.id());
+let view = observations.observe(Filter::new().kind(Kind::TextNote).limit(1), seed, None);
+assert_eq!(view.events().snapshot()[0].id, stored.id());
 
-// A later arrival adds a relay association to the held event.
-let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let receive = observations.change_callback();
+receive(EventChange { event: Some(body(1)), ..Default::default() });
+assert_eq!(view.events().snapshot().len(), 2); // The older live arrival joins too.
+
+// A relay-only contribution preserves the event-list revision.
+let revision = view.events().revision();
+let relay = RelayUrl::parse("wss://relay.example").unwrap();
 receive(EventChange {
     event: Some(EventRecord::new(
-        Arc::clone(event.event()),
-        [(relay.clone(), Some(Timestamp::now()))].into(),
+        Arc::clone(stored.event()),
+        [(relay, Some(Timestamp::now()))].into(),
     )),
     ..Default::default()
 });
-assert_eq!(view.records().snapshot().len(), 1);
-assert!(view.records().snapshot()[0].relays().contains_key(&relay));
-
-// One-shot reads use the supplied source independently of the live view.
-let filters = [Filter::new().kind(Kind::TextNote).limit(0)];
-assert!(observations.query(&filters, &seed, None).is_empty());
-assert_eq!(observations.count(&filters, &seed, None), 1);
+assert_eq!(view.events().revision(), revision);
 ```
 
 ## Apply event changes
@@ -86,27 +95,26 @@ assert_eq!(observations.count(&filters, &seed, None), 1);
 - `removed`: deleted or expired event IDs.
 - `deletions`: interpreted author-qualified ID targets and coordinate cutoffs.
 
-Same-ID contributions merge signatures and relay associations into held records. Relay admission
-uses the accumulated associations, so an arrival from another relay preserves an earlier admitted
-association.
+A same-ID signature upgrade updates the held body. Additional relay associations and timestamps
+preserve the event-list revision when admission and selected bodies stay unchanged.
 
 An exact-ID filter retains its named version through replacement. Other filters stop selecting
 that version, even when the newer body does not match their predicates. A held version keeps its
 replacement disposition across later updates and filter changes. Deletion and expiry remove it
 from every filter.
 
-Deleting one of 20 selected events leaves 19. Each filter's vacant place stays vacant until a
-matching arrival or a filter change supplies a new selection, even if another filter holds a
-matching body. Ordinary event changes apply to held state without calling `Seed` again.
+Deleting one of 20 events leaves 19. Later matching arrivals can grow the list again. Ordinary
+event changes apply directly to held state.
 
-`records()` provides immutable snapshots and change wakes through `Live`. Several updates can
-coalesce into one wake; readers take the latest snapshot after waking. Duplicate contributions
-that leave the records unchanged preserve the live revision.
+`events()` provides immutable snapshots and change wakes through `Live`. Several changes can
+coalesce into one wake; readers take the latest snapshot after waking.
 
 ## Change filters
 
 `FilterInput::live` follows a caller-supplied `Live<Vec<Filter>>` through a Tokio task. A filter
-change replaces that observation's routing entries, reads a new seed, and reselects its records.
+change replaces routing entries, rematches held bodies, and reads a new limited seed. Still-matching
+held bodies remain, even when their count exceeds the new seed limit.
+Resolved replacement/removal IDs supplied with the seed also constrain those held bodies.
 
 ```rust
 # #[tokio::main]
@@ -130,15 +138,11 @@ assert!(changed.changed().await.is_err());
 # }
 ```
 
-## Query or count records
+## Query or count events
 
-`query(filters, &seed, admitted_relays) -> Vec<EventRecord>` performs a one-shot read and selection.
+`query(filters, &seed, admitted_relays) -> Vec<Arc<Event>>` performs a one-shot read. Each filter
+selects independently up to its own limit; the result is their deduplicated union.
 `count` returns the distinct matching-event count as `u64` and ignores filter limits.
-
-Results use descending `created_at` order and ascending event ID on ties. Each filter selects
-independently up to its own limit; the result is their deduplicated union. Relay admission happens
-before limits. Resolved replacement/removal IDs supplied with the seed also constrain held bodies
-during a live refilter.
 
 ## Close an observation
 

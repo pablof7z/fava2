@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
 use fava::{Fava, Scope, Sources, Subscription, Update};
-use fava_event_model::EventRecord;
+use fava_event_model::Event;
 use fava_live::{Changes, Live, Value};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use futures_util::future::join_all;
@@ -112,10 +112,12 @@ impl Outbox {
                     lookup: Arc::downgrade(&lookup),
                 },
             );
-            let records = held.records();
-            if let Some(record) = records.snapshot().iter().find(|record| {
-                record.event().kind == Kind::RelayList && record.event().pubkey == *key
-            }) && let Some(entry) = entries.get_mut(key)
+            let records = held.events();
+            if let Some(record) = records
+                .snapshot()
+                .iter()
+                .find(|record| record.kind == Kind::RelayList && record.pubkey == *key)
+                && let Some(entry) = entries.get_mut(key)
             {
                 entry.state = State::List(Arc::new(RelayList::parse(record)));
             }
@@ -312,7 +314,7 @@ enum State {
 /// would keep that engine alive forever. `Shared`'s own `Drop` aborts this
 /// task via its tracked `AbortHandle`; the `Weak` upgrade below only guards
 /// against the brief window where that abort race loses.
-async fn run_held(shared: Weak<Shared>, key: PublicKey, mut records: Live<Arc<[EventRecord]>>) {
+async fn run_held(shared: Weak<Shared>, key: PublicKey, mut records: Live<Arc<[Arc<Event>]>>) {
     let mut current = None;
     loop {
         let Some(shared) = shared.upgrade() else {
@@ -321,8 +323,8 @@ async fn run_held(shared: Weak<Shared>, key: PublicKey, mut records: Live<Arc<[E
         let next = records
             .snapshot()
             .iter()
-            .find(|record| record.event().kind == Kind::RelayList && record.event().pubkey == key)
-            .map(RelayList::parse);
+            .find(|record| record.kind == Kind::RelayList && record.pubkey == key)
+            .map(|event| RelayList::parse(event));
         let next_id = next.as_ref().map(|list| list.id);
         if next_id != current {
             if let Some(list) = next {
@@ -556,13 +558,13 @@ struct RelayList {
     write: Vec<RelayUrl>,
 }
 impl RelayList {
-    fn parse(record: &EventRecord) -> Self {
+    fn parse(record: &Event) -> Self {
         let mut list = Self {
-            id: record.event().id,
+            id: record.id,
             read: Vec::new(),
             write: Vec::new(),
         };
-        for (relay, metadata) in record.event().tags.iter().filter_map(|tag| {
+        for (relay, metadata) in record.tags.iter().filter_map(|tag| {
             let Nip65Tag::RelayMetadata {
                 relay_url,
                 metadata,

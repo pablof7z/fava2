@@ -85,11 +85,11 @@ missing or unknown flag; both recognize `--help`/`-h` the same way — this is w
 ### Fetching real events
 
 `fetch_events` takes a `Transport` (`fava_transport_websocket::WebSocketTransport` for a real
-connection), the relay list, an output path, an event `limit`, and a `timeout`. It opens one
-subscription spanning every relay given — each event is already verified by the time it reaches
-this crate, since a relay is the edge that checks a signature before its event becomes a record —
-and appends every newly admitted record, deduplicated by event id, up to `limit` across all of
-them. This needs a real relay, so it's `no_run` here, not executed by the doc test:
+connection), the relay list, an output path, an event `limit`, and a `timeout`. It opens a
+subscription scoped to each relay and appends admitted event bodies, deduplicated by event id,
+up to `limit` across all relays. Each event is verified at the receiving edge. Separate relay
+scopes provide the source of each admission even after the cache evicts the event. This needs a
+real relay, so it's `no_run` here, not executed by the doc test:
 
 ```rust,no_run
 use std::sync::Arc;
@@ -128,12 +128,10 @@ that relay's read stopped — `"eose"` (it caught up; it may still be open), `"c
 (the relay itself ended the subscription — the one per-relay signal this crate treats as final),
 `"limit reached"`, `"timed out"`, or `"connection ended"`.
 
-A relay's `events` count is the number of written events that had it among their sources **at the
-moment each event was first written**, not a final tally of everywhere an event was ever seen: once
-an event's id has been written once, a later relay fact for that same event (one relay confirming
-what another relay already delivered) doesn't add to any relay's count, including the one that
-confirmed it late. `total` and the file's contents are unaffected by this — every admitted event is
-written exactly once, in full, regardless of which relay gets credited.
+A relay's `events` count is the number of written event IDs admitted by its scoped subscription
+before collection ends. Repeated snapshots count an ID once per relay; the same event admitted by
+two relays counts once for each while occupying one JSONL line. The report covers admissions
+observed during collection, including its final sample.
 
 ## Errors
 

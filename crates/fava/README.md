@@ -72,7 +72,7 @@ fava.apply(Scope {
 });
 let filter = Filter::new().kind(Kind::TextNote);
 let subscription = fava.default().subscribe(filter.clone());
-let records = subscription.records();
+let records = subscription.events();
 let mut changes = records.changes();
 let signed = fava.default().sign(EventBuilder::new(Kind::TextNote, "hello"))?;
 let publication = fava.default().publish(EventRecord::new(Arc::new(signed.into()), Default::default()))?;
@@ -89,8 +89,13 @@ assert_eq!(records.snapshot().len(), 1);
 
 `Scoped::query`, `count` and `subscribe` use fava-observations' one selection implementation. Seeding
 asks fava-events to combine the cache with unfinished publications. Count ignores filter limits. A
-subscription combines an Observation handle with a relay-demand handle; its `records()` and
+subscription combines an Observation handle with a relay-demand handle; its `events()` and
 `requests()` retain that composition independently of the original `Fava` handle.
+
+`Scoped::query` returns `Vec<Arc<Event>>`; `Subscription::events()` exposes
+`Live<Arc<[Arc<Event>]>>`. Filter limits bound stored seeds, including seeds fetched on refilter;
+still-matching held bodies remain, and later matches can grow the live list beyond those limits. Relay association changes alone
+do not change the event-body list.
 
 `Subscription::sample()` samples results, demands and each relay's progress from independent
 owners. It is not an atomic snapshot across them. Live values carry wake signals: arm a changes

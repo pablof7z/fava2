@@ -1175,19 +1175,19 @@ fava-subscriptions' EOSE progress neither gates delivery nor closes the observat
 
 ## Assumptions
 
-- A18. **Seed-only observation limits (2026-10-21 user correction; implementation outstanding).**
+- A18. **Seed-only observation limits (2026-10-21 user correction; implemented).**
   fava-observations applies each supplied limit to stored seed candidates and accepts later
   matching arrivals beyond that count. Refiltering preserves still-matching held bodies rather
   than capping them to a new seed limit ([fava-observations](observations.md) A13–A14). Ordinary
   one-shot query limits and limit-free counts are unchanged. No owner turns EOSE into an event
   delivery barrier, and deletion does not request a replacement to refill the seed count.
 
-- A17. **Event-only observation output (2026-10-21 user correction; implementation outstanding).**
+- A17. **Event-only observation output (2026-10-21 user correction; implemented).**
   The cache owns event–relay associations. fava-observations uses them for admission and publishes
   relevant event bodies. Relay-only changes that preserve membership, order and event bodies
-  do not mutate the result list. A separate relay-information API remains undecided. The prior
-  `EventRecord`-bearing implementation is recorded in [fava-observations](observations.md) A12;
-  it does not constrain the corrected boundary. Held event bodies retain resolved replacement,
+  do not mutate the result list. Body-only `events()`/query carriers are described in
+  [fava-observations](observations.md) A12. A separate relay-information API remains undecided.
+  Held event bodies retain resolved replacement,
   deletion and expiry behavior independently of cache retention.
 
 - A16. **Scoped event query correction (2026-10-20, metadata updated 2026-10-21), implemented.** The cache and fava-publications
@@ -1197,7 +1197,7 @@ fava-subscriptions' EOSE progress neither gates delivery nor closes the observat
   state remain with fava-observations. The cache owns additive storage merging; fava-events
   submits arrival contributions without stored-history premerge. Cache metadata failure is distinct
   from successful absent state and drops that call's entire cache contribution, preserving other
-  records. This supersedes A14's seed-only result split.
+  records. This replaces A14's seed-only result split.
 
 - A15. **Ingestion boundaries (2026-10-20), worker/metadata implemented 2026-10-21.** fava-events owns Nostr
   interpretation on its worker (fava-events A40); the cache owns additive same-ID storage merging,

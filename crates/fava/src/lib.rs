@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::FavaAccounts;
-use fava_event_model::{EventRecord, EventRecordCallback};
+use fava_event_model::{Event, EventRecord, EventRecordCallback};
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Capture, Live};
@@ -183,7 +183,7 @@ pub struct Scoped {
 impl Scoped {
     /// The known events matching any of `filters` under this scope's relay admission.
     /// Requests no relay work.
-    pub fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
+    pub fn query(&self, filters: &[Filter]) -> Vec<Arc<Event>> {
         self.observations
             .query(filters, &self.seed(), self.scope.admitted_relays().as_ref())
     }
@@ -236,10 +236,10 @@ struct SubscriptionOwner {
     demand: fava_subscriptions::RelayRequests,
 }
 
-/// One `Subscription::sample()` sample: result records, each relay's demand, and each
+/// One `Subscription::sample()` sample: event bodies, each relay's demand, and each
 /// demand's progress as a live cursor paired with its current capture.
 type SubscriptionSample = (
-    Capture<Arc<[EventRecord]>>,
+    Capture<Arc<[Arc<Event>]>>,
     Arc<[RelayRequest]>,
     Vec<(Live<ReqProgress>, Capture<ReqProgress>)>,
 );
@@ -250,12 +250,12 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    /// The observation's matching records, live. Keeping this handle keeps the observation
+    /// The observation's matching event bodies, live. Keeping this handle keeps the observation
     /// open independently of the `Scoped` or `Fava` handle that opened it.
-    pub fn records(&self) -> Live<Arc<[EventRecord]>> {
+    pub fn events(&self) -> Live<Arc<[Arc<Event>]>> {
         self.owner
             .observation
-            .records()
+            .events()
             .keep_alive(Arc::clone(&self.owner))
     }
     /// The relay demand this subscription opened, live. Keeping this handle keeps the demand
@@ -268,7 +268,7 @@ impl Subscription {
     }
     /// Samples observation results and relay progress from their independent owners.
     pub fn sample(&self) -> SubscriptionSample {
-        let records = self.owner.observation.records().capture();
+        let records = self.owner.observation.events().capture();
         let requests = (*self.owner.demand.requests().snapshot()).clone();
         let progress = requests
             .iter()
@@ -409,7 +409,7 @@ mod tests {
             })
             .subscribe(Filter::new().kind(Kind::TextNote));
         let input = Arc::clone(&fava.inner.registry.records);
-        let mut records = subscription.records();
+        let mut records = subscription.events();
         drop(fava);
         let event: Event = EventBuilder::new(Kind::TextNote, "still observed")
             .finalize(&Keys::generate())
@@ -421,7 +421,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(records.snapshot()[0].id(), id);
+        assert_eq!(records.snapshot()[0].id, id);
     }
 
     #[tokio::test]

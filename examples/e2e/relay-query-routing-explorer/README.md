@@ -27,7 +27,8 @@ published to it.
 {"relay":"ws://127.0.0.1:…","count":1,"events":[{"id":"…","created_at":…,"occurrence_count":1,"occurrences":["ws://127.0.0.1:…"]}]}
 ```
 
-`occurrences` are the relays the cache saw that event on. A live query keeps its notes right as
+`occurrences` are the observed relay associations still available in the supplied cache; an empty
+list does not exclude a body from the result. A live query keeps its notes right as
 its authors change:
 
 ```text
@@ -73,15 +74,16 @@ let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
 let subscription = scope.subscribe(live_author_filters(Kind::TextNote, authors));
-let mut records = subscription.records();
-let records = wait_for_records(&subscription, &mut records, |records, _demands| {
-    /* every current demand reached EOSE and these records are expected */
+let mut records = subscription.events();
+let records = wait_for_events(&subscription, &mut records, |records, _demands| {
+    /* every current demand reached EOSE and these event bodies are expected */
 }).await?;
 ```
 
-`Subscription` owns the records and the current relay demands. The REPL reports an event only when
-its `EventRecord` records an observed relay timestamp; EOSE is relay progress, not a record
-completion boundary. fava-routing is installed once when the session's `Fava` is built
+`Subscription` exposes event bodies and the current relay demands. `/event publish` and `/seed`
+wait for the relay's acceptance in their publication records. Read commands fulfill body membership;
+their occurrence fields show whatever observed associations the supplied `EventCache` retains.
+EOSE is relay progress, not an event completion boundary. fava-routing is installed once when the session's `Fava` is built
 (`Commands::configure`):
 
 ```rust
@@ -92,5 +94,5 @@ fava.routing().install(Routers::new().with(outbox).with(Fallback::new([fallback]
 Public surface exercised includes `Fava::{new, relay, routing, scoped, default}`, `Scoped::{sign,
 publish, subscribe}`, `Scope`, `Sources`, `EventCache`, `EventStore`, `SqliteStoreBackend`,
 `Routers::{new, with}`, `Outbox::new`, `Fallback::new`, `Relay::nip11`, `fava_follows::follows`,
-`Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::{records, requests, sample}`,
+`Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::{events, requests, sample}`,
 `RelayRequest::progress`, and `EventRecord::{event, relays}`.

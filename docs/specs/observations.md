@@ -117,33 +117,35 @@ barrier before live delivery. The earlier rejection of deletion-triggered refill
   surviving held bodies does not trim the union back to the seed limit. No refill is triggered
   by deletion.
 
-- A13. **Seed-only limits (2026-10-21 user correction; implementation outstanding).** Each
+- A13. **Seed-only limits (2026-10-21 user correction; implemented).** Each
   supplied filter limit bounds that filter's stored seed results. Matching live arrivals add
   beyond that count; they are neither rejected nor used to evict an older match merely because
   the seed limit was reached. Delivery is live before, at and after EOSE. Ordinary one-shot
-  queries still apply each filter's limit; count ignores limits. A11's implemented continuous
-  trimming is replaced by this correction.
+  queries still apply each filter's limit; count ignores limits.
 
-- A12. **Event-only observation results (2026-10-21 user correction; implementation outstanding).**
+- A12. **Event-only observation results (2026-10-21 user correction; implemented).**
   Observation results contain relevant event bodies. Relay associations remain cache-owned
   knowledge used for scoped admission. A relay contribution that changes neither selected events,
   their order nor their bodies does not change the published list. Same-ID signature updates and
   resolved replacement/deletion/expiry effects still update held events, including bodies held
-  after cache eviction. The relay-information API and exact Rust result type remain unselected.
-  Master `2f8d932` still exposes `Live<Arc<[EventRecord]>>` with relay maps; that implemented
-  carrier is the shape this correction replaces, not authority for keeping it.
+  after cache eviction. The Rust implementation exposes `Observation::events()` and
+  `Subscription::events()` as `Live<Arc<[Arc<fava_event_model::Event>]>>`; observation/facade
+  one-shot queries return `Vec<Arc<Event>>`. These carrier choices are agent decisions. Held
+  state retains body Arcs, filter memberships and replacement disposition, using prior admission
+  under the observation's fixed scope; input relay maps are consumed and discarded. The
+  relay-information API remains unselected.
 
 - A11. **Indexed routing and incremental membership (2026-10-21), implemented.** Registration
   anchors each prepared filter under one required constraint, using all its alternative values.
   IDs precede authors, then the smallest tag-value set, then kinds; unconstrained filters occupy
   the broad bucket. An arrival prepares tag values once, deduplicates candidate filter keys, and
   checks complete predicates with the shared model matcher. Held-ID/coordinate indexes route
-  effects independently of incoming-body matches. Each filter owns its ordered selected IDs;
-  the view publishes their union. Its implemented per-filter live trimming is replaced by A13;
-  removal leaves its vacancy unfilled. Held version disposition survives unrelated arrivals and
+  effects independently of incoming-body matches. Each held body tracks its matching filters;
+  the view orders their union. Seed selection applies each filter's limit, while live additions
+  grow without trimming. Removal leaves its vacancy unfilled. Held version disposition survives unrelated arrivals and
   refilters, so an exact-ID-held replaced body cannot become current after source eviction.
-  The implemented view shares one immutable `EventRecord` snapshot with its public live value; A12 replaces that
-  relay-bearing output carrier. A14 preserves matching held bodies during refiltering. Interning,
+  The view shares one immutable body-Arc snapshot with its public live value. A14 preserves
+  matching held bodies during refiltering. Interning,
   cross-arrival memoization and sharding remain deferred. Work counts, latency and allocation
   measurements are recorded in [Verification](verification.md).
   Each registration carries the view's private filter generation. A refilter installs its new
@@ -193,32 +195,13 @@ barrier before live delivery. The earlier rejection of deletion-triggered refill
 - A7. The facade assembles callbacks between owners. fava-events receives its fava-publications
   dependency at construction and has no dependency on fava-observations. The facade composes an observation with fava-subscriptions'
   network demand; neither lower owner imports the other.
-- A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18).** Every public item this crate
-  exports — `Request` and its two variants, `Request::live`, `Seed`, `FavaObservations` and its `new`,
-  `receiver`, `observe`, `query` and `count`, and `Observation` and its `records`, `filters` and
-  `close` (plus a one-line doc on each of `Request`'s three `From<_>` conversions) — carries its
-  own `///` Rustdoc: a non-circular first paragraph that stands alone and, where a real call site
-  exists to adapt one from, a `# Examples` doctest. `FavaObservations::observe`'s doctest is adapted
-  from this crate's own README "Using it" example (`crates/fava-observations/README.md:165-194`);
-  `FavaObservations::count`'s is adapted from the limit-ignoring assertion in
-  `removal_refills_limit_and_unrelated_input_does_not_reseed`; `Observation::close`'s is adapted
-  from `live_filters_refilter_same_view_and_close_ends_signals`, which also exercises
-  `Request::live`'s refiltering; `FavaObservations::query`'s is a simplified new scenario inspired by
-  that method's use in `replacement_moves_tag_views_but_preserves_explicit_ids_per_filter` and in
-  `removal_refills_limit_and_unrelated_input_does_not_reseed`, rewritten because both call sites
-  thread a private `Source` test helper a doctest cannot import. Every item with no example of its
-  own points to whichever of these four already exercises it — a given mock setup is built once,
-  at its real entry point, not once per getter (see [fava-subscriptions](subscriptions.md) A34). Every
-  example uses only this
-  crate's own public API (`fava_observations::{FavaObservations, Observation, Request, Seed}`) plus
-  the test doubles its own signatures take; none adapts anything from `fava`'s assembly
-  (`crates/fava/src/lib.rs`), which is confirmed to construct `FavaObservations` and call
-  `observe`/`query`/`count` in the same shape these examples use. See
-  [Verification](verification.md) A24 for the scope this satisfies, A25 for the rollout order
-  (subscriptions → observations → fava → rest) and A26
-  for the `fava` README gap this pilot does not repeat.
-  The cited refill test names record the pilot's original example provenance, not a continuing
-  refill requirement; deletion-triggered refill was rejected on 2026-10-19 (A2).
+- A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18; interfaces updated 2026-10-21).**
+  Public `FilterInput`, `Seed`, `FavaObservations` and `Observation` interfaces carry standalone
+  Rustdoc. Examples exercise opening, resolved changes, body-only `events()` output, one-shot
+  query/count, live filter changes and close through this crate's own interfaces and injected
+  `CacheRead`/`Seed` test doubles. Getters and constructors refer to the relevant entry-point
+  example instead of repeating setup. README samples and those doctests compile through the
+  crate's Bazel `doc` target. [Verification](verification.md) A24–A26 govern the broader rollout.
 
 ## Design
 
@@ -228,8 +211,8 @@ and keeps that view live. Its published result is a list of relevant event bodie
 associations are admission inputs, with provenance obtained through a separate mechanism whose
 API remains unspecified (A12). The cache and fava-publications expose equivalent `query(filters)`
 operations; fava-events combines their event knowledge into coherent records. One-shot queries
-use the shared model selector; live views apply the same predicates and per-filter selection
-rules incrementally. Registration indexes one required constraint per filter and every alternative
+use the shared model selector; live views apply the same predicates and resolved effects
+incrementally, with limits confined to seed reads. Registration indexes one required constraint per filter and every alternative
 value for that constraint. Matching index entries are deduplicated before the full predicate check.
 An event's searchable tags are prepared once for all those checks.
 
@@ -266,8 +249,7 @@ The view owns its held records. The facade's subscription holds that view and it
 network demand handle; releasing the final retaining subscription handle releases both.
 Exact-ID retention requires no global archive or storage pin API.
 
-Each filter retains its own ordered membership. Removing one event does not reuse an event
-that another filter happens to retain to fill that vacancy. A held replaced body keeps that
-disposition through refiltering; the exact-ID exception belongs to the active filter, not to the
-body forever. The implementation and [burst measurements](../measurements/observation-burst.md)
+A held replaced body keeps that disposition through refiltering; the exact-ID exception belongs
+to the active filter, not to the body forever. The implementation and
+[burst measurements](../measurements/observation-burst.md)
 cover indexed routing, broad-filter fanout, duplicate relay contributions and this retained state.

@@ -160,11 +160,14 @@ struct Follows {
 
 impl Follows {
     /// The one list shown for `author`, if any.
-    fn selected(&self, author: PublicKey) -> Result<Option<EventRecord>, CommandError> {
+    fn selected(
+        &self,
+        author: PublicKey,
+    ) -> Result<Option<Arc<fava_event_model::Event>>, CommandError> {
         let lists = self.lists.get(&author).ok_or_else(|| {
             CommandError::new("that author's list is not followed: run /follow winner first")
         })?;
-        let results = lists.records().snapshot();
+        let results = lists.events().snapshot();
         let mut shown = results.iter();
         match (shown.next(), shown.next()) {
             (None, _) => Ok(None),
@@ -197,14 +200,13 @@ impl FollowCommand {
                         .subscribe(Filter::new().kind(Kind::ContactList).author(author));
                     slot.insert(lists);
                 }
-                let mut live = follows.lists[&author].records();
+                let mut live = follows.lists[&author].events();
                 let level = wait_until(&mut live, |results| {
-                    match results.iter().find(|record| record.id() == event) {
+                    match results.iter().find(|record| record.id == event) {
                         Some(_) if results.len() != 1 => Err(CommandError::new(
                             "the follow-list subscription shows several winners",
                         )),
-                        Some(record) => Ok(record.event().sig.is_some()
-                            && record.relays().values().any(Option::is_some)),
+                        Some(record) => Ok(record.sig.is_some()),
                         None => Ok(false),
                     }
                 })
@@ -212,29 +214,23 @@ impl FollowCommand {
                 let record = level
                     .value()
                     .iter()
-                    .find(|record| record.id() == event)
+                    .find(|record| record.id == event)
                     .unwrap();
                 Ok(event_output(
-                    &record
-                        .event()
-                        .to_signed_event()
-                        .expect("observed event is signed"),
+                    &record.to_signed_event().expect("observed event is signed"),
                 ))
             }
             Self::Add { author, keys } => {
                 let follows = session.state::<Follows>();
                 let selected = follows.selected(author)?;
-                Ok(follows.keep(follow(
-                    selected.as_ref().map(|record| record.event().as_ref()),
-                    keys,
-                )))
+                Ok(follows.keep(follow(selected.as_deref(), keys)))
             }
             Self::Remove { author, keys } => {
                 let follows = session.state::<Follows>();
                 let selected = follows
                     .selected(author)?
                     .ok_or_else(|| CommandError::new("no list is shown to remove from"))?;
-                Ok(follows.keep(unfollow(selected.event(), keys)))
+                Ok(follows.keep(unfollow(&selected, keys)))
             }
             Self::Publish { edit, publish } => {
                 let built = session

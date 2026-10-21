@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::{Fava, Scope, Sources, Update};
 use fava_accounts::Signer;
-use fava_event_model::EventRecord;
+use fava_event_model::Event as ObservedEvent;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{ReqState, Transport};
 use fava_signer_local::LocalSigner;
@@ -387,12 +387,12 @@ struct AppendState {
     total: usize,
     ids: BTreeSet<EventId>,
     counts: BTreeMap<RelayUrl, usize>,
+    counted: BTreeSet<(EventId, RelayUrl)>,
     error: Option<String>,
 }
 
-/// Appends relay-verified records to a capped, deduplicated JSONL file.
-/// Events arrive already verified: `Relay` is the receiving edge that checks
-/// each signature before an event becomes a record.
+/// Appends admitted event bodies from relay-scoped subscriptions to a capped,
+/// globally deduplicated JSONL file and counts each relay's admitted IDs once.
 struct VerifiedAppender {
     limit: usize,
     state: Mutex<AppendState>,
@@ -408,6 +408,7 @@ impl VerifiedAppender {
                 total: 0,
                 ids: BTreeSet::new(),
                 counts: relays.iter().cloned().map(|relay| (relay, 0)).collect(),
+                counted: BTreeSet::new(),
                 error: None,
             }),
         })
@@ -417,22 +418,26 @@ impl VerifiedAppender {
         self.state.lock().expect("event output poisoned").total
     }
 
-    fn append(&self, record: &EventRecord) {
+    fn append(&self, event: &ObservedEvent, relay: &RelayUrl) {
         let mut state = self.state.lock().expect("event output poisoned");
-        if state.total >= self.limit || !state.ids.insert(record.event().id) {
+        if state.ids.contains(&event.id) {
+            if state.counted.insert((event.id, relay.clone())) {
+                *state.counts.entry(relay.clone()).or_default() += 1;
+            }
             return;
         }
-        let write = serde_json::to_writer(&mut state.writer, record.event())
+        if state.total >= self.limit {
+            return;
+        }
+        let write = serde_json::to_writer(&mut state.writer, event)
             .map_err(io::Error::other)
             .and_then(|()| state.writer.write_all(b"\n"));
         match write {
             Ok(()) => {
                 state.total += 1;
-                for (relay, observed) in record.relays() {
-                    if observed.is_some() {
-                        *state.counts.entry(relay.clone()).or_default() += 1;
-                    }
-                }
+                state.ids.insert(event.id);
+                state.counted.insert((event.id, relay.clone()));
+                *state.counts.entry(relay.clone()).or_default() += 1;
             }
             Err(error) => state.error = Some(error.to_string()),
         }
@@ -544,61 +549,56 @@ async fn fetch_until_done(
     limit: usize,
     timeout: Duration,
 ) -> (bool, BTreeMap<RelayUrl, String>) {
-    let scoped = fava.scoped(Scope {
-        sources: Sources {
-            on_relays: Some(BTreeSet::new()),
-            exclusive_relays: Update::set(Some(relays.iter().cloned().collect())),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
-    let subscription = scoped.subscribe(filter);
-    let mut records_live = subscription.records();
-    let mut demands_live = subscription.requests();
+    let subscriptions: Vec<_> = relays
+        .iter()
+        .map(|relay| {
+            let scoped = fava.scoped(Scope {
+                sources: Sources {
+                    on_relays: Some(BTreeSet::new()),
+                    exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            (relay, scoped.subscribe(filter.clone()))
+        })
+        .collect();
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
     let timed_out = loop {
-        let (level, current_demands, current_progress) = subscription.sample();
-        for record in level.value().iter() {
-            appender.append(record);
-        }
-        if appender.total() >= limit {
-            break false;
-        }
-        let mut complete = !current_demands.is_empty();
-        let mut progress_changes = FuturesUnordered::new();
-        for (_demand, (mut progress, current)) in
-            current_demands.iter().zip(current_progress.into_iter())
-        {
-            if !matches!(current.value().state, ReqState::Closed(_)) {
-                complete = false;
+        let mut complete = true;
+        let mut changes: FuturesUnordered<fava_relay::BoxFuture<()>> = FuturesUnordered::new();
+        for (relay, subscription) in &subscriptions {
+            let mut events = subscription.events();
+            let mut demands = subscription.requests();
+            let (level, current_demands, current_progress) = subscription.sample();
+            for event in level.value().iter() {
+                appender.append(event, relay);
             }
-            progress_changes.push(async move { progress.changed().await });
+            complete &= !current_demands.is_empty();
+            for (_, (mut progress, current)) in current_demands.iter().zip(current_progress) {
+                complete &= matches!(current.value().state, ReqState::Closed(_));
+                changes.push(Box::pin(async move {
+                    let _ = progress.changed().await;
+                }));
+            }
+            changes.push(Box::pin(async move {
+                let _ = events.changed().await;
+            }));
+            changes.push(Box::pin(async move {
+                let _ = demands.changed().await;
+            }));
         }
-        if complete {
+        if appender.total() >= limit || complete {
             break false;
         }
         tokio::select! {
-            changed = records_live.changed() => {
-                if changed.is_err() {
-                    break false;
-                }
-            }
-            changed = demands_live.changed() => {
-                if changed.is_err() {
-                    break false;
-                }
-            }
-            _ = progress_changes.next(), if !progress_changes.is_empty() => {}
+            _ = changes.next() => {}
             () = &mut deadline => break true,
         }
     };
 
-    let (level, final_demands, final_progress) = subscription.sample();
-    for record in level.value().iter() {
-        appender.append(record);
-    }
     let default_outcome = if timed_out {
         "timed out"
     } else if appender.total() >= limit {
@@ -611,13 +611,19 @@ async fn fetch_until_done(
         .cloned()
         .map(|relay| (relay, default_outcome.to_owned()))
         .collect();
-    for (demand, (_, progress)) in final_demands.iter().zip(final_progress) {
-        let outcome = match &progress.value().state {
-            ReqState::Closed(message) => format!("closed: {message}"),
-            _ if progress.value().eose => "eose".to_owned(),
-            _ => default_outcome.to_owned(),
-        };
-        outcomes.insert(demand.relay.clone(), outcome);
+    for (relay, subscription) in &subscriptions {
+        let (level, final_demands, final_progress) = subscription.sample();
+        for event in level.value().iter() {
+            appender.append(event, relay);
+        }
+        for (demand, (_, progress)) in final_demands.iter().zip(final_progress) {
+            let outcome = match &progress.value().state {
+                ReqState::Closed(message) => format!("closed: {message}"),
+                _ if progress.value().eose => "eose".to_owned(),
+                _ => default_outcome.to_owned(),
+            };
+            outcomes.insert(demand.relay.clone(), outcome);
+        }
     }
     (timed_out, outcomes)
 }
@@ -635,6 +641,27 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
 
     use super::*;
+
+    #[test]
+    fn relay_counts_deduplicate_independently_of_jsonl() {
+        let path = temp_path("relay-counts");
+        let a: RelayUrl = "wss://a.example".parse().unwrap();
+        let b: RelayUrl = "wss://b.example".parse().unwrap();
+        let signed = EventBuilder::new(Kind::TextNote, "shared")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let event: ObservedEvent = signed.clone().into();
+        let appender = VerifiedAppender::create(&path, 1, &[a.clone(), b.clone()]).unwrap();
+        appender.append(&event, &a);
+        appender.append(&event, &a);
+        appender.append(&event, &b);
+        appender.append(&event, &b);
+        let (total, counts) = appender.finish().unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(counts, BTreeMap::from([(a, 1), (b, 1)]));
+        assert_eq!(read_events(&path), [signed]);
+        fs::remove_file(path).unwrap();
+    }
 
     #[derive(Clone)]
     struct TestTransport {

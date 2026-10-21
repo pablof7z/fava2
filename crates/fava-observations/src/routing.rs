@@ -19,7 +19,7 @@ enum Anchor {
 
 impl Anchor {
     fn of(filter: &Filter) -> Self {
-        if filter.limit == Some(0) || filter.generic_tags.values().any(BTreeSet::is_empty) {
+        if filter.generic_tags.values().any(BTreeSet::is_empty) {
             return Self::Empty;
         }
         if let Some(ids) = &filter.ids

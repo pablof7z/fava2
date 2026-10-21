@@ -74,6 +74,7 @@ impl States {
 /// One REPL session: the app's `Fava` and its own state.
 pub struct Session {
     fava: Fava,
+    event_cache: std::sync::Arc<dyn EventCache>,
     /// One value per type, made on first use.
     state: States,
 }
@@ -90,6 +91,7 @@ impl Session {
         let fava = C::configure(fava)?;
         Ok(Self {
             fava,
+            event_cache,
             state: States::default(),
         })
     }
@@ -97,6 +99,11 @@ impl Session {
     /// The app's `Fava`.
     pub fn fava(&self) -> &Fava {
         &self.fava
+    }
+
+    /// The event cache supplied when this session was assembled.
+    pub fn event_cache(&self) -> &std::sync::Arc<dyn EventCache> {
+        &self.event_cache
     }
 
     /// The app's own state of type `T`, kept across lines and made with

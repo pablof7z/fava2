@@ -220,7 +220,7 @@ app: scoped.subscribe(request)
          re-selects and wakes
                 │
                 ▼
-app: let mut records = subscription.records();   bind the view once, then
+app: let mut records = subscription.events();   bind the view once, then
          records.snapshot()                       read the current value
          records.changed().await                  wait for the next wake on this view
 ```
@@ -371,7 +371,7 @@ view A     view B     view C      (each has its own cursor)
 A view is also a cursor, which is why a reader binds one and keeps it. `snapshot()` reads the
 current value and consumes no wake; `changed()` advances that view's own cursor. Creating a view, or
 a bare `Changes` cursor from it, starts from the value current at creation, so asking an owner for a
-fresh view each time — `subscription.records().changed()` in a loop — arms a new cursor each round
+fresh view each time — `subscription.events().changed()` in a loop — arms a new cursor each round
 and can step over a wake that landed in between. Bind the view once, then alternate `snapshot()` and
 `changed()` on it.
 

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::{
-    DeletionTarget, EventChange, EventChangeCallback, EventRecord, PreparedEvent, select_records,
+    DeletionTarget, Event, EventChange, EventChangeCallback, PreparedEvent, select_records,
 };
 use fava_event_store::CacheRead;
 use fava_live::{Changes, Live, Value};
@@ -76,10 +76,9 @@ impl<const N: usize> From<[Filter; N]> for FilterInput {
 
 /// Supplies current records and resolved replacement/removal IDs for a filter set.
 ///
-/// Every call into this crate that needs candidates — `observe`, `query`, `count` and a live
-/// filter change — strips each filter's `limit` before calling this closure and
-/// reapplies limits only after combining every candidate source, so a limited filter is never
-/// short-changed by one source that could not see records another source already supplied.
+/// `observe`, `query`, `count` and live filter changes strip each filter's `limit` before
+/// calling this closure. Admission and per-filter limits select the stored seed or one-shot
+/// result afterward. Matching held bodies survive refiltering independently of seed limits.
 pub type Seed = Arc<dyn Fn(&[Filter]) -> CacheRead + Send + Sync>;
 
 /// The shared registry of every still-live observation an app has open: a cheap `Clone` handle
@@ -125,7 +124,8 @@ impl FavaObservations {
     }
 
     /// Opens a live, filtered view over matching records: an initial seed read now, kept fresh
-    /// afterward by every later `change_callback()` change and, for a `FilterInput::Live` filter
+    /// afterward by every later matching `change_callback()` change, beyond the seed's limits,
+    /// and, for a `FilterInput::Live` filter
     /// set, every filter change too.
     ///
     /// `seed` supplies current records and replacement/removal IDs;
@@ -171,8 +171,8 @@ impl FavaObservations {
     /// });
     /// // `latest` tracks the current kind:0; `exact` keeps the id it asked for even though a
     /// // newer version replaced it.
-    /// assert_eq!(latest.records().snapshot()[0].id(), second.id());
-    /// assert_eq!(exact.records().snapshot()[0].id(), first.id());
+    /// assert_eq!(latest.events().snapshot()[0].id, second.id());
+    /// assert_eq!(exact.events().snapshot()[0].id, first.id());
     /// ```
     pub fn observe(
         &self,
@@ -194,7 +194,7 @@ impl FavaObservations {
             registry: Arc::clone(&self.inner),
             selection: Mutex::new(Selection::default()),
             filters: Value::new(filters.clone()),
-            records: Value::new(Arc::from([])),
+            events: Value::new(Arc::from([])),
             seed,
             admitted_relays,
             task: Mutex::new(None),
@@ -221,8 +221,8 @@ impl FavaObservations {
         Observation { inner: view }
     }
 
-    /// Reads every currently matching record for `filters` right now: the same final selection
-    /// `observe` applies, but one-shot — this retains no view and registers nothing in the
+    /// Reads matching event bodies for `filters` right now, applying each filter's limit
+    /// as a one-shot selection — this retains no view and registers nothing in the
     /// shared registry, so a later change is never delivered for this call the way it would be
     /// for an open `Observation`.
     ///
@@ -249,7 +249,7 @@ impl FavaObservations {
     ///     ..Default::default()
     /// });
     /// assert_eq!(
-    ///     views.query(&[Filter::new().kind(Kind::TextNote)], &seed, None)[0].id(),
+    ///     views.query(&[Filter::new().kind(Kind::TextNote)], &seed, None)[0].id,
     ///     record.id()
     /// );
     /// ```
@@ -258,7 +258,7 @@ impl FavaObservations {
         filters: &[Filter],
         seed: &Seed,
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    ) -> Vec<EventRecord> {
+    ) -> Vec<Arc<Event>> {
         let seed = read(seed, filters);
         select_records(
             seed.records,
@@ -267,6 +267,9 @@ impl FavaObservations {
             &seed.replaced,
             &seed.removed,
         )
+        .into_iter()
+        .map(|record| Arc::clone(record.event()))
+        .collect()
     }
 
     /// Counts every currently matching record for `filters`, the same selection `query` returns
@@ -302,7 +305,7 @@ impl FavaObservations {
     ///
     /// // `observe` with this same limited filter holds only the newest record...
     /// let view = views.observe(filters.to_vec(), seed.clone(), None);
-    /// assert_eq!(view.records().snapshot().len(), 1);
+    /// assert_eq!(view.events().snapshot().len(), 1);
     /// // ...but `count` reports every record that matches, limit or not.
     /// assert_eq!(views.count(&filters, &seed, None), 2);
     /// ```
@@ -382,7 +385,7 @@ impl FavaObservations {
     }
 }
 
-/// One `observe`d view: its currently selected records, its current filters, and the means to
+/// One `observe`d view: its currently selected event bodies, its current filters, and the means to
 /// end it. Not `Clone` — one `Observation` is the one strong owner of its view; the shared
 /// registry only references it weakly.
 pub struct Observation {
@@ -390,14 +393,14 @@ pub struct Observation {
 }
 
 impl Observation {
-    /// The records this observation currently selects, kept live: it updates on every later
+    /// The event bodies this observation currently selects, kept live: it updates on every later
     /// change this view is affected by, and, for a `FilterInput::Live` request, on every filter
     /// change too.
     ///
     /// See [`FavaObservations::observe`]'s example, which reads this after delivering two changes
     /// through `change_callback()`.
-    pub fn records(&self) -> Live<Arc<[EventRecord]>> {
-        self.inner.records.live()
+    pub fn events(&self) -> Live<Arc<[Arc<Event>]>> {
+        self.inner.events.live()
     }
     /// The filters currently in effect for this observation — the fixed set it was given, or
     /// the `FilterInput::Live` snapshot most recently refiltered against.
@@ -407,7 +410,7 @@ impl Observation {
         self.inner.filters.live()
     }
     /// Ends this observation now: aborts its live-refilter task if `observe` was given a
-    /// `FilterInput::Live` filter set, closes `records()` and `filters()` so an outstanding
+    /// `FilterInput::Live` filter set, closes `events()` and `filters()` so an outstanding
     /// `changes()` waiter on either ends rather than hanging, and removes it from the shared
     /// registry so a later change never considers it again. `Drop` runs this same logic; calling
     /// it again, or dropping afterward, has no further effect. There is no way to reopen a
@@ -455,13 +458,13 @@ impl Observation {
     /// });
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
     /// let view = views.observe(FilterInput::live(filters.live()), seed, None);
-    /// assert_eq!(view.records().snapshot()[0].id(), note.id());
+    /// assert_eq!(view.events().snapshot()[0].id, note.id());
     ///
     /// // Changing the live filters refilters this same view...
-    /// let mut changed = view.records().changes();
+    /// let mut changed = view.events().changes();
     /// filters.set(vec![Filter::new().kind(Kind::Metadata)]).unwrap();
     /// changed.changed().await.unwrap();
-    /// assert_eq!(view.records().snapshot()[0].id(), profile.id());
+    /// assert_eq!(view.events().snapshot()[0].id, profile.id());
     /// assert_eq!(view.filters().snapshot().as_slice(), &[Filter::new().kind(Kind::Metadata)]);
     ///
     /// // ...and `close()` ends its signals for good.
@@ -485,7 +488,7 @@ struct View {
     registry: Arc<Mutex<Registry>>,
     selection: Mutex<Selection>,
     filters: Value<Vec<Filter>>,
-    records: Value<Arc<[EventRecord]>>,
+    events: Value<Arc<[Arc<Event>]>>,
     seed: Seed,
     admitted_relays: Option<BTreeSet<RelayUrl>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -565,9 +568,9 @@ impl View {
 
     fn publish(&self, selection: &mut Selection) {
         let records = selection.snapshot();
-        let previous = self.records.live().snapshot();
+        let previous = self.events.live().snapshot();
         if previous.as_ref() != &records {
-            let _ = self.records.set(records);
+            let _ = self.events.set(records);
         } else {
             selection.reuse_snapshot(Arc::clone(previous.as_ref()));
         }
@@ -589,7 +592,7 @@ impl View {
         {
             task.abort();
         }
-        self.records.close();
+        self.events.close();
         self.filters.close();
         {
             let mut registry = self.registry.lock().expect("observations lock poisoned");
@@ -659,8 +662,8 @@ mod burst;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_model::Event;
     use fava_event_model::replaces;
+    use fava_event_model::{Event, EventRecord};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
     use std::sync::atomic::AtomicUsize;
 
@@ -728,10 +731,10 @@ mod tests {
     }
     fn ids(observation: &Observation) -> Vec<EventId> {
         observation
-            .records()
+            .events()
             .snapshot()
             .iter()
-            .map(EventRecord::id)
+            .map(|event| event.id)
             .collect()
     }
 
@@ -751,20 +754,20 @@ mod tests {
             Filter::new().kind(Kind::from(30000)),
         ];
         let mixed = views.observe(mixed_filters.clone(), source.seed(), None);
-        let exact_revision = exact.records().capture().revision();
+        let exact_revision = exact.events().capture().revision();
         let second = record(&author, Kind::from(30000), 2, Some("not-rust"));
         source.put(&views, second.clone());
         assert!(ids(&rust).is_empty());
         assert_eq!(ids(&other), vec![second.id()]);
         assert_eq!(ids(&latest), vec![second.id()]);
         assert_eq!(ids(&exact), vec![first.id()]);
-        assert_eq!(exact.records().capture().revision(), exact_revision);
+        assert_eq!(exact.events().capture().revision(), exact_revision);
         assert_eq!(ids(&mixed), vec![second.id(), first.id()]);
         assert_eq!(
             views
                 .query(&mixed_filters, &source.seed(), None)
                 .iter()
-                .map(EventRecord::id)
+                .map(|event| event.id)
                 .collect::<Vec<_>>(),
             ids(&mixed)
         );
@@ -841,10 +844,13 @@ mod tests {
         let admitted = BTreeSet::from([relay]);
         assert_eq!(
             views.query(std::slice::from_ref(&filter), &seed, Some(&admitted)),
-            vec![older.clone()]
+            vec![Arc::clone(older.event())]
         );
         let observation = views.observe(filter, seed, Some(admitted));
-        assert_eq!(observation.records().snapshot().as_ref().as_ref(), &[older]);
+        assert_eq!(
+            observation.events().snapshot().as_ref().as_ref(),
+            &[Arc::clone(older.event())]
+        );
     }
 
     #[test]
@@ -865,13 +871,13 @@ mod tests {
             Some(BTreeSet::from([relay.clone()])),
         );
         assert_eq!(ids(&view), vec![signed.id()]);
-        assert!(view.records().snapshot()[0].event().sig.is_none());
+        assert!(view.events().snapshot()[0].sig.is_none());
         let signed = EventRecord::new(
             Arc::clone(signed.event()),
             BTreeMap::from([(relay, Some(Timestamp::from_secs(2)))]),
         );
         source.put(&views, signed);
-        assert!(view.records().snapshot()[0].event().sig.is_some());
+        assert!(view.events().snapshot()[0].sig.is_some());
         assert_eq!(
             views.count(
                 &[Filter::new().kind(Kind::from(20000))],
@@ -893,7 +899,7 @@ mod tests {
         source.put(&views, profile.clone());
         let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
         let view = views.observe(FilterInput::live(filters.live()), source.seed(), None);
-        let mut changed = view.records().changes();
+        let mut changed = view.events().changes();
         filters
             .set(vec![Filter::new().kind(Kind::Metadata)])
             .unwrap();
@@ -1017,7 +1023,7 @@ mod tests {
     }
 
     #[test]
-    fn independent_limits_do_not_refill_from_another_filters_held_body() {
+    fn seed_limits_apply_independently_before_combining_filters() {
         let views = FavaObservations::new();
         let source = Source::default();
         let author = Keys::generate();
@@ -1074,7 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn relay_admission_uses_accumulated_associations_and_duplicate_updates_do_not_wake() {
+    fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
         let views = FavaObservations::new();
         let seed: Seed = Arc::new(|_| CacheRead::default());
         let alice = Keys::generate();
@@ -1099,34 +1105,39 @@ mod tests {
             Arc::clone(signed.event()),
             [(b.clone(), Some(Timestamp::from_secs(2)))].into(),
         );
+        let unsigned_revision = view.events().revision();
         views.update(EventChange {
             event: Some(confirmed.clone()),
             ..Default::default()
         });
-        let record = view.records().snapshot()[0].clone();
-        assert!(record.event().sig.is_some());
-        assert_eq!(record.relays().get(&a), Some(&None));
-        assert_eq!(
-            record.relays().get(&b),
-            Some(&Some(Timestamp::from_secs(2)))
-        );
-        let revision = view.records().revision();
+        let event = view.events().snapshot()[0].clone();
+        assert!(event.sig.is_some());
+        let revision = view.events().revision();
+        assert!(revision > unsigned_revision);
         views.update(EventChange {
             event: Some(confirmed),
             ..Default::default()
         });
-        assert_eq!(view.records().revision(), revision);
+        assert_eq!(view.events().revision(), revision);
+        views.update(EventChange {
+            event: Some(EventRecord::new(
+                Arc::clone(&event),
+                [(a.clone(), Some(Timestamp::from_secs(3)))].into(),
+            )),
+            ..Default::default()
+        });
+        assert_eq!(view.events().revision(), revision);
         views.update(EventChange {
             deletions: vec![DeletionTarget::Id {
-                id: record.id(),
+                id: event.id,
                 author: Keys::generate().public_key(),
             }],
             ..Default::default()
         });
-        assert_eq!(view.records().revision(), revision);
+        assert_eq!(view.events().revision(), revision);
         views.update(EventChange {
             deletions: vec![DeletionTarget::Id {
-                id: record.id(),
+                id: event.id,
                 author: alice.public_key(),
             }],
             ..Default::default()
@@ -1139,7 +1150,7 @@ mod tests {
         assert!(
             registry
                 .routing
-                .matching(record.event(), &PreparedEvent::new(record.event()))
+                .matching(&event, &PreparedEvent::new(&event))
                 .is_empty()
         );
     }
@@ -1161,7 +1172,7 @@ mod tests {
             event: Some(old),
             ..Default::default()
         });
-        let mut changed = view.records().changes();
+        let mut changed = view.events().changes();
         filters
             .set(vec![Filter::new().kind(Kind::Metadata)])
             .unwrap();
@@ -1284,5 +1295,90 @@ mod tests {
         let view = opening.join().unwrap();
         producer.join().unwrap();
         assert_eq!(ids(&view), vec![event.id()]);
+    }
+
+    #[test]
+    fn limits_cap_seed_only_and_older_live_events_join_without_eviction() {
+        let registry = FavaObservations::new();
+        let source = Source::default();
+        let keys = Keys::generate();
+        let stored = record(&keys, Kind::TextNote, 10, None);
+        source.put(&registry, stored.clone());
+        let view = registry.observe(
+            Filter::new().kind(Kind::TextNote).limit(1),
+            source.seed(),
+            None,
+        );
+        let zero = registry.observe(
+            Filter::new().kind(Kind::TextNote).limit(0),
+            source.seed(),
+            None,
+        );
+        assert_eq!(ids(&view), vec![stored.id()]);
+        assert!(ids(&zero).is_empty());
+        let older = record(&keys, Kind::TextNote, 1, None);
+        source.put(&registry, older.clone());
+        assert_eq!(ids(&view), vec![stored.id(), older.id()]);
+        assert_eq!(ids(&zero), vec![older.id()]);
+        let newer = record(&keys, Kind::TextNote, 11, None);
+        source.put(&registry, newer.clone());
+        assert_eq!(ids(&view), vec![newer.id(), stored.id(), older.id()]);
+        assert_eq!(ids(&zero), vec![newer.id(), older.id()]);
+        source.remove(&registry, stored.id());
+        assert_eq!(ids(&view), vec![newer.id(), older.id()]);
+    }
+
+    #[test]
+    fn refilter_preserves_matching_held_events_and_limits_only_new_seed() {
+        let registry = FavaObservations::new();
+        let source = Source::default();
+        let keys = Keys::generate();
+        let first = record(&keys, Kind::TextNote, 1, None);
+        let second = record(&keys, Kind::TextNote, 2, None);
+        let view = registry.observe(
+            Filter::new().kind(Kind::TextNote).limit(1),
+            source.seed(),
+            None,
+        );
+        source.put(&registry, first.clone());
+        source.put(&registry, second.clone());
+        let third = record(&keys, Kind::TextNote, 3, None);
+        let fourth = record(&keys, Kind::TextNote, 4, None);
+        source.state.lock().unwrap().records = vec![third, fourth.clone()];
+        view.inner
+            .refilter(&[Filter::new().kind(Kind::TextNote).limit(0)]);
+        assert_eq!(ids(&view), vec![second.id(), first.id()]);
+        view.inner
+            .refilter(&[Filter::new().kind(Kind::TextNote).limit(1)]);
+        assert_eq!(ids(&view), vec![fourth.id(), second.id(), first.id()]);
+    }
+
+    #[test]
+    fn later_relay_association_can_admit_a_previously_unselected_body() {
+        let registry = FavaObservations::new();
+        let a = RelayUrl::parse("wss://a.example").unwrap();
+        let b = RelayUrl::parse("wss://b.example").unwrap();
+        let body = record(&Keys::generate(), Kind::TextNote, 1, None);
+        let view = registry.observe(
+            Filter::new().kind(Kind::TextNote).limit(0),
+            Arc::new(|_| CacheRead::default()),
+            Some([a.clone()].into()),
+        );
+        registry.update(EventChange {
+            event: Some(EventRecord::new(
+                Arc::clone(body.event()),
+                [(b, None)].into(),
+            )),
+            ..Default::default()
+        });
+        assert!(ids(&view).is_empty());
+        registry.update(EventChange {
+            event: Some(EventRecord::new(
+                Arc::clone(body.event()),
+                [(a, None)].into(),
+            )),
+            ..Default::default()
+        });
+        assert_eq!(ids(&view), vec![body.id()]);
     }
 }

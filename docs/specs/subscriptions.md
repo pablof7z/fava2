@@ -924,7 +924,7 @@ reports relay progress. EOSE does not finish or gate the live observation.
 - A2. Every result is an `EventRecord`: one `Event` body and a relay map — `None` for an
   intended relay, `Some(timestamp)` for one that observed it ([fava-events](events.md)). There is no
   signed/unsigned result variant.
-- A3. **Historical read ownership, superseded by A33 and the 2026-10-21 limit correction.**
+- A3. **Historical read ownership, replaced by A33 and the 2026-10-21 limit correction.**
   fava-observations owns result ordering and selection. Ordinary queries apply each filter's
   limit; count ignores limits. Observation limits bound stored seeds only, and matching live
   arrivals continue beyond them ([fava-observations](observations.md) A13–A14).

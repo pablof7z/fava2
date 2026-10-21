@@ -1174,7 +1174,7 @@ explanations of the other three proposals:
 
   2026-10-21, current Codex conversation; exact session and time unavailable. The Rust type
   `fava_events::Events` is now `fava_events::FavaEvents`. This renames the type only; behavior is
-  unchanged. It supersedes the earlier note above that `Events::new` retains its API spelling.
+  unchanged. It replaces the earlier note above that `Events::new` retains its API spelling.
 
 - The user authorized both ingestion implementation slices:
 

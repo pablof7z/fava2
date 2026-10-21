@@ -574,11 +574,13 @@ named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md)
 ## Assumptions
 
 - A28. **Indexed observation burst evidence (2026-10-21).** The release-only
-  `fava-observations` diagnostic compares the same 1,024-event/3,072-arrival workload before and
-  after indexed routing and incremental selection, at 128, 1,024 and 4,096 observers. It measures
+  `fava-observations` diagnostic compares full-scan and indexed routing over the same
+  640-stored/1,024-live-event/3,072-arrival workload at 128, 1,024 and 4,096 observers. Both paths
+  use the same body-only selection/output and seed-only limits, with identical growing results
+  checked after each case. It measures
   predicate/candidate work separately from view fanout, synchronous arrival latency, steady-state
-  new-body/relay/duplicate phases, and requested live allocation bytes. The
-  [report](../measurements/observation-burst.md) preserves exact baseline revision, workload,
+  new-body/relay/duplicate phases, actual published changes and requested live allocation bytes. The
+  [report](../measurements/observation-burst.md) preserves the reproducible diagnostic, workload,
   commands, machine, raw CSVs and limitations. These measurements establish this bounded
   optimization; they do not restore the historical end-to-end multiplexing threshold benchmark.
 
@@ -868,19 +870,11 @@ fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subsc
 (the entry point that actually creates relay demand) — `Demand`, `FavaSubscriptions::new` and
 `Subscription::demands` point to that example instead of each re-deriving their own copy of it
 (see [fava-subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
---doc -p fava-subscriptions`. `fava-observations` has the same treatment for its thirteen public
-items
-(`Request` and its two variants, `Request::live`, `Seed`, `FavaObservations` and its `new`,
-`receiver`, `observe`, `query` and `count`, and `Observation` and its `records`, `filters` and
-`close`, plus doc comments on its three `From<_> for Request` conversions); its `CacheRead`/`Seed`
-mock setup is built on `FavaObservations::observe` (the entry point that opens a live view) and once
-more, independently, on `Observation::close` (the real call site that also exercises
-`Request::live`'s refiltering and a live observation's end-of-life signal), with `query` and
-`count` each getting their own small one-shot setup since neither returns an `Observation` to
-point back at; `receiver`, `records`, `filters` and `Request::live` point to one of those four
-instead of re-deriving it. All six resulting doctests pass under `cargo test --doc -p
-fava-observations`. Which other crates get the same treatment, and in what order, is governed by
-A25 — `fava` next, then the rest.
+--doc -p fava-subscriptions`. `fava-observations` applies that entry-point pattern to
+`FilterInput`, `Seed`, `FavaObservations` and `Observation`: opening/resolved delivery/body-only
+output, query/count, live refiltering and close. Its README examples and per-symbol examples run
+through `//crates/fava-observations:doc`; getters refer to the relevant example instead of
+duplicating its setup. A25 governs the broader rollout.
 
 ### Requested, not yet verified
 

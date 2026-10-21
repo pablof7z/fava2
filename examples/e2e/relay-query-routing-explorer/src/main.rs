@@ -11,11 +11,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, Session, live_author_filters,
-    subscribe_on, wait_for_records, wait_until,
+    subscribe_on, wait_for_events, wait_until,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
-use fava_event_model::EventRecord;
+use fava_event_model::{Event, EventRecord};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_follows::follows;
@@ -57,7 +57,7 @@ enum ExplorerApp {
 /// `/event` keeps the scenario's signed publish grammar on current scoped owners.
 #[derive(Subcommand)]
 enum EventCommand {
-    /// Signs as `--as`, publishes to one relay, then reads that relay back:
+    /// Signs as `--as`, publishes to one relay, then waits for its acceptance:
     /// `{ event_id, published }`.
     Publish(EventPublish),
 }
@@ -100,18 +100,16 @@ impl EventCommand {
         let scoped = fava.scoped(scope);
         let event = scoped.sign(builder).map_err(|error| fail(&error))?;
         let event_id = event.id;
-        scoped
+        let publication = scoped
             .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
             .map_err(|error| fail(&error))?;
         let relay = publish.relay;
-        let received = subscribe_on(&fava, relay.clone(), Filter::new().id(event_id));
-        let mut records = received.records();
-        wait_for_records(&received, &mut records, |records, _| {
-            records
-                .iter()
-                .any(|record| record.event().id == event_id && observed_on(record, &relay))
-        })
-        .await?;
+        while !scoped
+            .publication(publication)
+            .is_some_and(|publication| observed_on(&publication.event_record, &relay))
+        {
+            tokio::task::yield_now().await;
+        }
         let published = true;
         Ok(Output::record([
             ("event_id", event_id.into()),
@@ -182,15 +180,19 @@ fn occurrences(record: &EventRecord) -> BTreeSet<RelayUrl> {
 }
 
 /// Events as `{ id, created_at, occurrences }`, each with the relays the cache saw it on.
-fn listed<'a>(records: impl IntoIterator<Item = &'a EventRecord>) -> Output {
+fn listed<'a>(records: impl IntoIterator<Item = &'a Arc<Event>>, cache: &dyn EventCache) -> Output {
     let mut records: Vec<_> = records.into_iter().collect();
-    records.sort_by_key(|record| (record.event().created_at, record.event().id));
+    records.sort_by_key(|record| (record.created_at, record.id));
     Output::List(
         records
             .into_iter()
             .map(|record| {
-                let event = record.event();
-                let relays = occurrences(record);
+                let event = record;
+                let relays = cache
+                    .query(&[Filter::new().id(event.id)])
+                    .first()
+                    .map(occurrences)
+                    .unwrap_or_default();
                 Output::record([
                     ("id", event.id.into()),
                     ("created_at", event.created_at.as_secs().into()),
@@ -205,8 +207,8 @@ fn listed<'a>(records: impl IntoIterator<Item = &'a EventRecord>) -> Output {
     )
 }
 
-fn event_ids(records: &[EventRecord]) -> BTreeSet<EventId> {
-    records.iter().map(EventRecord::id).collect()
+fn event_ids(records: &[Arc<Event>]) -> BTreeSet<EventId> {
+    records.iter().map(|event| event.id).collect()
 }
 
 fn demand_replies(subscription: &Subscription) -> Vec<(RelayUrl, &'static str)> {
@@ -310,17 +312,15 @@ impl RelayCommand {
                     filter = filter.limit(limit);
                 }
                 let sent = subscribe_on(&fava, relay.clone(), filter);
-                let mut records = sent.records();
-                let level = wait_for_records(&sent, &mut records, |_, _| true).await?;
-                let shown: Vec<_> = level
-                    .value()
-                    .iter()
-                    .filter(|record| observed_on(record, &relay))
-                    .collect();
+                let mut records = sent.events();
+                let level = wait_for_events(&sent, &mut records, |_, _| true).await?;
                 Ok(Output::record([
                     ("relay", (&relay).into()),
-                    ("count", (shown.len() as u64).into()),
-                    ("events", listed(shown)),
+                    ("count", (level.value().len() as u64).into()),
+                    (
+                        "events",
+                        listed(level.value().iter(), session.event_cache().as_ref()),
+                    ),
                 ]))
             }
         }
@@ -355,13 +355,14 @@ struct Seed {
 impl Seed {
     /// Publishes and returns once the relay answered: `{ event_id }`.
     async fn run(self) -> Result<Output, CommandError> {
+        let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(
+            fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(1000).unwrap(),
+            ),
+        ));
         let seeder = Fava::new(
             MemoryPublicationStore::new(),
-            Arc::new(EventStore::new(
-                fava_event_store_memory::MemoryStoreBackend::new(
-                    std::num::NonZeroUsize::new(1000).unwrap(),
-                ),
-            )),
+            Arc::clone(&cache),
             Arc::new(WebSocketTransport::new()),
         )
         .map_err(|error| fail(&error))?;
@@ -390,18 +391,16 @@ impl Seed {
                 ..Default::default()
             });
             let event_id = event.id;
-            scoped
+            let publication = scoped
                 .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
                 .map_err(|error| fail(&error))?;
             let relay = self.relay;
-            let received = subscribe_on(&seeder, relay.clone(), Filter::new().id(event_id));
-            let mut records = received.records();
-            wait_for_records(&received, &mut records, |records, _| {
-                records
-                    .iter()
-                    .any(|record| record.event().id == event_id && observed_on(record, &relay))
-            })
-            .await?;
+            while !scoped
+                .publication(publication)
+                .is_some_and(|publication| observed_on(&publication.event_record, &relay))
+            {
+                tokio::task::yield_now().await;
+            }
             Ok(Output::record([("event_id", event_id.into())]))
         }
         .await
@@ -411,7 +410,6 @@ impl Seed {
 /// A live query kept across lines, with the author it lets a script change.
 struct Query {
     subscription: Subscription,
-    relay: RelayUrl,
     author: Value<PublicKey>,
 }
 
@@ -505,7 +503,6 @@ impl QueryCommand {
                 let queries = &mut session.state::<Reads>().queries;
                 queries.push(Query {
                     subscription,
-                    relay,
                     author,
                 });
                 Ok(Output::record([("query", (queries.len() as u64).into())]))
@@ -514,33 +511,18 @@ impl QueryCommand {
                 query: number,
                 events,
             } => {
+                let cache = Arc::clone(session.event_cache());
                 let expected: BTreeSet<EventId> = events.into_iter().collect();
                 query(session, number)?;
-                let Query {
-                    subscription,
-                    relay,
-                    ..
-                } = &mut session.state::<Reads>().queries[number - 1];
-                let relay = relay.clone();
-                let mut records = subscription.records();
-                let level = wait_for_records(subscription, &mut records, |records, _| {
-                    event_ids(
-                        &records
-                            .iter()
-                            .filter(|record| observed_on(record, &relay))
-                            .cloned()
-                            .collect::<Vec<_>>(),
-                    ) == expected
+                let Query { subscription, .. } = &mut session.state::<Reads>().queries[number - 1];
+                let mut records = subscription.events();
+                let level = wait_for_events(subscription, &mut records, |records, _| {
+                    event_ids(records) == expected
                 })
                 .await?;
-                let shown: Vec<_> = level
-                    .value()
-                    .iter()
-                    .filter(|record| observed_on(record, &relay))
-                    .collect();
                 Ok(Output::record([
                     ("query", (number as u64).into()),
-                    ("events", listed(shown)),
+                    ("events", listed(level.value().iter(), cache.as_ref())),
                 ]))
             }
             Self::Author {
@@ -617,14 +599,15 @@ impl RouteCommand {
                 asked,
                 events,
             } => {
+                let cache = Arc::clone(session.event_cache());
                 let asked: BTreeSet<RelayUrl> = asked.into_iter().collect();
                 let expected: BTreeSet<EventId> = events.into_iter().collect();
                 let subscription = route
                     .checked_sub(1)
                     .and_then(|index| session.state::<Reads>().routes.get(index))
                     .ok_or_else(|| CommandError::new(format!("no route {route}")))?;
-                let mut records = subscription.records();
-                let level = wait_for_records(subscription, &mut records, |records, demands| {
+                let mut records = subscription.events();
+                let level = wait_for_events(subscription, &mut records, |records, demands| {
                     demand_relays(demands) == asked && event_ids(records) == expected
                 })
                 .await?;
@@ -648,7 +631,7 @@ impl RouteCommand {
                                 .collect(),
                         ),
                     ),
-                    ("events", listed(level.value().iter())),
+                    ("events", listed(level.value().iter(), cache.as_ref())),
                 ]))
             }
         }

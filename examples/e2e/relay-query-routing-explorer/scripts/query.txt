@@ -17,6 +17,11 @@ $echo = /relay sent $env.FAVA_E2E_RELAY_URL --id $hello.event_id --limit 1
 /expect $echo.events.0.occurrence_count 1
 /expect $echo.events.0.occurrences.0 $env.FAVA_E2E_RELAY_URL
 
+# Acceptance also completes for ephemeral events, which the event cache does not retain.
+$ephemeral = /event publish "ephemeral acceptance" --kind 20001 --as $writer.public_key --relay $env.FAVA_E2E_RELAY_URL
+/expect $ephemeral.published true
+/seed "ephemeral seed acceptance" --kind 20001 --secret-key $writer.secret_key --relay $env.FAVA_E2E_RELAY_URL
+
 # Three notes, and the viewer's follow list naming the old-follow author. The lists replace by
 # time, so the script fixes created-at.
 $viewer = /key generate

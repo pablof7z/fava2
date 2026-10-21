@@ -103,8 +103,8 @@ bookkeeping, not a `Subscription`'s identity.
 
 ## 5. Reading a subscription
 
-Teaches the real readers on `Subscription`: `records()` (`Live<Arc<[EventRecord]>>`),
-including ephemeral records, `requests()`
+Teaches the real readers on `Subscription`: `events()` (`Live<Arc<[Arc<Event>]>>`),
+including ephemeral event bodies, `requests()`
 (`Live<Arc<[RelayRequest]>>`), and `sample()` — one coordinated capture of the records capture,
 the current request list, and each request's own progress as a (resample-able cursor, captured
 value) pair, all under the same lock the background refresh takes to publish a transition. Each

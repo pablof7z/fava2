@@ -13,7 +13,7 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 ```
 
 `follows` opens one live subscription for kind-3 events authored by the current `authors` set,
-through the given `Scoped`, and maps its records into the union of every followed key found across
+through the given `Scoped`, and maps its event bodies into the union of every followed key found across
 them. It holds no state of its own beyond that mapping: the subscription's relay demand, its
 observation, and when either stops, are entirely `fava`'s (specifically `fava-subscriptions`')
 concern, not this crate's.
@@ -32,11 +32,11 @@ at all — the underlying REQ is released, not just left asking for nothing — 
 empty until `authors` becomes non-empty again.
 
 **Lifetime:** `follows` never returns a handle to the `Subscription` it opens — only the derived
-`Live<BTreeSet<PublicKey>>` computed from its records. That derived `Live` is produced by
+`Live<BTreeSet<PublicKey>>` computed from its event bodies. That derived `Live` is produced by
 `fava_live::Live::map`, and a mapped view retains whatever its source view retained (verified by
 reading `fava-live`'s `Live::clone`/`Live::map`/`keep_alive`: a derived view's closures
 hold a clone of its source view, and cloning a view preserves any retention already attached to it).
-`Subscription::records()` — what `follows` calls internally — already retains the subscription via
+`Subscription::events()` — what `follows` calls internally — already retains the subscription via
 `keep_alive` (see `fava-subscriptions`' README); that retention survives being cloned into
 the derived view `follows` returns. In practice this means: the `Live<BTreeSet<PublicKey>>` that
 `follows` hands back keeps the underlying subscription (and its relay demand) alive on its own —

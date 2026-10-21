@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use fava::{Fava, FilterInput, Scope, Sources, Subscription, Update};
-use fava_event_model::EventRecord;
+use fava_event_model::Event;
 use fava_live::{Capture, Live};
 use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
@@ -168,15 +168,15 @@ async fn wait_for_eose_after_first_read(
     }
 }
 
-/// Waits for every current relay demand to reach EOSE and for the record
+/// Waits for every current relay demand to reach EOSE and for the event
 /// observation to satisfy `done`. EOSE says the relay caught up; it does not
-/// prove that a later accepted relay occurrence has reached the observation.
-/// `done` receives independently sampled record and demand levels.
-pub async fn wait_for_records(
+/// prove that a later accepted event has reached the observation.
+/// `done` receives independently sampled event and demand levels.
+pub async fn wait_for_events(
     subscription: &Subscription,
-    records: &mut Live<Arc<[EventRecord]>>,
-    mut done: impl FnMut(&[EventRecord], &[fava::RelayRequest]) -> bool,
-) -> Result<Capture<Arc<[EventRecord]>>, CommandError> {
+    records: &mut Live<Arc<[Arc<Event>]>>,
+    mut done: impl FnMut(&[Arc<Event>], &[fava::RelayRequest]) -> bool,
+) -> Result<Capture<Arc<[Arc<Event>]>>, CommandError> {
     let mut demands = subscription.requests();
     loop {
         let (level, current_demands, current_progress) = subscription.sample();
@@ -308,7 +308,7 @@ mod tests {
             relay,
             live_author_filters(Kind::TextNote, authors.live()),
         );
-        let mut records = subscription.records();
+        let mut records = subscription.events();
         let mut changes = records.changes();
 
         let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
@@ -359,9 +359,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(records.snapshot().as_ref()[0].event().id, event.id);
+        assert_eq!(records.snapshot().as_ref()[0].id, event.id);
 
-        let mut waited = Box::pin(wait_for_records(
+        let mut waited = Box::pin(wait_for_events(
             &subscription,
             &mut records,
             |records, _| records.is_empty(),
@@ -408,7 +408,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waits_for_relay_occurrence_after_eose() {
+    async fn waits_for_matching_event_after_eose() {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryPublicationStore::new(),
@@ -423,7 +423,7 @@ mod tests {
             relay.clone(),
             Filter::new().kind(Kind::TextNote).author(keys.public_key()),
         );
-        let mut records = subscription.records();
+        let mut records = subscription.events();
 
         let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
             .await
@@ -461,10 +461,10 @@ mod tests {
         let event = EventBuilder::new(Kind::TextNote, "after eose")
             .finalize(&keys)
             .unwrap();
-        let mut waited = Box::pin(wait_for_records(
+        let mut waited = Box::pin(wait_for_events(
             &subscription,
             &mut records,
-            |records, _| records.iter().any(|record| record.event().id == event.id),
+            |records, _| records.iter().any(|record| record.id == event.id),
         ));
         tokio::select! {
             _ = &mut waited => panic!("EOSE completed record observation early"),
@@ -481,11 +481,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(level.value().as_ref()[0].event().id, event.id);
-        assert!(matches!(
-            level.value().as_ref()[0].relays().get(&relay),
-            Some(Some(_))
-        ));
+        assert_eq!(level.value().as_ref()[0].id, event.id);
     }
 
     #[tokio::test]
@@ -569,14 +565,12 @@ mod tests {
         }));
         fava.routing().install(Routers::new().with(router.clone()));
         let subscription = fava.default().subscribe(Filter::new().kind(Kind::TextNote));
-        let mut records = subscription.records();
+        let mut records = subscription.events();
         let route_added = Arc::new(AtomicBool::new(false));
         let waiting_for_route = Arc::clone(&route_added);
-        let mut waited = Box::pin(wait_for_records(
-            &subscription,
-            &mut records,
-            move |_, _| waiting_for_route.load(Ordering::SeqCst),
-        ));
+        let mut waited = Box::pin(wait_for_events(&subscription, &mut records, move |_, _| {
+            waiting_for_route.load(Ordering::SeqCst)
+        }));
 
         let first_session =
             tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())

@@ -22,7 +22,7 @@ from the returned signature itself, matching how `Accounts::sign` does the same 
 
 Stopping the read still uses no cache-completion or general EOSE barrier: CLOSED is the one
 per-relay signal treated as final, since EOSE only means a relay has caught up, not that a later
-accepted occurrence has reached the observation (the same distinction `wait_for_records` documents
+accepted event has reached the observation (the same distinction `wait_for_events` documents
 in `e2e-repl`). Collection otherwise runs to the CLI's documented `--limit`/timeout, matching
 existing CLI and JSONL output.
 

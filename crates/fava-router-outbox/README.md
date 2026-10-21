@@ -113,7 +113,7 @@ never seen it:
   room for a newly looked-up pubkey, aborting that entry's held cache-only subscription (below) and
   dropping the fact entirely.
 - **The held list disappearing**: the same held cache-only subscription keeps watching its
-  pubkey's kind-10002 record after resolving it; the moment that record is no longer present at the
+  pubkey's kind-10002 event body after resolving it; the moment that body is no longer present at the
   event level, the entry is popped outright and its held subscription aborted — noticed as it
   happens, not on any schedule.
 

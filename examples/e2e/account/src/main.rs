@@ -6,7 +6,7 @@ use std::sync::Arc;
 use clap::Subcommand;
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, Session, event_output,
-    live_author_filters, subscribe_on, wait_for_records,
+    live_author_filters, subscribe_on, wait_for_events,
 };
 use fava::{FilterInput, Scope, Sources, Subscription, Update};
 use fava_event_model::EventRecord;
@@ -138,23 +138,18 @@ impl Commands for AccountApp {
             Self::Read { event, relay } => {
                 let subscription =
                     subscribe_on(session.fava(), relay.clone(), Filter::new().id(event));
-                let mut records = subscription.records();
-                let found = wait_for_records(&subscription, &mut records, |records, _| {
-                    records
-                        .iter()
-                        .any(|r| r.id() == event && matches!(r.relays().get(&relay), Some(Some(_))))
+                let mut records = subscription.events();
+                let found = wait_for_events(&subscription, &mut records, |records, _| {
+                    records.iter().any(|record| record.id == event)
                 })
                 .await?;
                 let record = found
                     .value()
                     .iter()
-                    .find(|record| record.id() == event)
+                    .find(|record| record.id == event)
                     .unwrap();
                 Ok(event_output(
-                    &record
-                        .event()
-                        .to_signed_event()
-                        .expect("relay read is signed"),
+                    &record.to_signed_event().expect("relay read is signed"),
                 ))
             }
             Self::Follow { kind, relay } => {
@@ -176,14 +171,13 @@ impl Commands for AccountApp {
                     .watches
                     .get(&watch)
                     .ok_or_else(|| CommandError::new(format!("no watch {watch}")))?;
-                let mut records = subscription.records();
-                let level = wait_for_records(subscription, &mut records, |records, _| {
-                    records.len() == 1 && records[0].id() == event
+                let mut records = subscription.events();
+                let level = wait_for_events(subscription, &mut records, |records, _| {
+                    records.len() == 1 && records[0].id == event
                 })
                 .await?;
                 Ok(event_output(
                     &level.value()[0]
-                        .event()
                         .to_signed_event()
                         .expect("published event is signed"),
                 ))

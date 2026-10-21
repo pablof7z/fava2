@@ -156,7 +156,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         })
         .unwrap();
     let subscription = fava.default().subscribe(filter.clone());
-    let records = subscription.records();
+    let records = subscription.events();
     let mut changes = records.changes();
     let signed = fava
         .default()
@@ -242,7 +242,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
             let records = fava.default().query(std::slice::from_ref(&filter));
             if matches!(
                 records.as_slice(),
-                [record] if matches!(record.relays().get(&relay), Some(Some(_)))
+                [event] if event.id == signed.id && event.sig.is_some()
             ) {
                 return records;
             }
@@ -282,7 +282,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         reopened
             .default()
             .query(std::slice::from_ref(&cache_filter)),
-        vec![cached]
+        vec![Arc::clone(cached.event())]
     );
     assert!(
         reopened
@@ -409,8 +409,8 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
         let narrow = fava.default().subscribe(filter.clone());
         let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
-        let mut narrow_records = narrow.records();
-        let mut broad_records = broad.records();
+        let mut narrow_records = narrow.events();
+        let mut broad_records = broad.events();
         let publication = fava
             .default()
             .publish(EventRecord::new(
@@ -426,8 +426,8 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(narrow_records.snapshot()[0].id(), a.id);
-        assert_eq!(broad_records.snapshot()[0].id(), a.id);
+        assert_eq!(narrow_records.snapshot()[0].id, a.id);
+        assert_eq!(broad_records.snapshot()[0].id, a.id);
         let (incoming, mut outbound) = connect(&mut sessions).await;
         loop {
             if let OutboundFrame::Event(event) = outbound.recv().await.unwrap() {
@@ -461,13 +461,13 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
     let c_publication = runtime().block_on(async {
         let (fava, disk, _offline_sessions) = persisted_app(&root, &alice, &relay);
         assert_eq!(
-            fava.default().query(std::slice::from_ref(&filter))[0].id(),
+            fava.default().query(std::slice::from_ref(&filter))[0].id,
             a.id
         );
         let view = fava.default().subscribe(filter.clone());
         let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
-        let mut view_records = view.records();
-        let mut broad_records = broad.records();
+        let mut view_records = view.events();
+        let mut broad_records = broad.events();
         // Keep signing unavailable until the worker has reported the unsigned arrival.
         fava.accounts().remove_account(alice.public_key()).unwrap();
         let mut unsigned: Event = c.clone().into();
@@ -486,10 +486,18 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             .unwrap();
         let records = view_records.snapshot();
         assert_eq!(records.len(), 1);
-        assert_eq!(records[0].id(), c.id);
-        assert!(records[0].event().sig.is_none());
-        assert_eq!(records[0].relays().get(&relay), Some(&None));
-        assert_eq!(broad.records().snapshot()[0], records[0]);
+        assert_eq!(records[0].id, c.id);
+        assert!(records[0].sig.is_none());
+        assert_eq!(
+            fava.default()
+                .publication(publication)
+                .unwrap()
+                .event_record
+                .relays()
+                .get(&relay),
+            Some(&None)
+        );
+        assert_eq!(broad.events().snapshot()[0], records[0]);
         let saved = JsonPublicationStore::new(root.join("publications"))
             .load()
             .unwrap();
@@ -516,7 +524,12 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         })
         .await;
         assert_eq!(
-            view.records().snapshot()[0].relays().get(&relay),
+            fava.default()
+                .publication(publication)
+                .unwrap()
+                .event_record
+                .relays()
+                .get(&relay),
             Some(&None)
         );
         publication
@@ -526,17 +539,22 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
         let view = fava.default().subscribe(filter.clone());
         let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
-        let mut broad_records = broad.records();
+        let mut broad_records = broad.events();
         let exact_a = fava.default().subscribe(Filter::new().id(a.id));
         let exact_b = fava.default().subscribe(Filter::new().id(b.id));
-        assert_eq!(view.records().snapshot()[0].id(), c.id);
+        assert_eq!(view.events().snapshot()[0].id, c.id);
         assert_eq!(
-            view.records().snapshot()[0].relays().get(&relay),
+            fava.default()
+                .publication(c_publication)
+                .unwrap()
+                .event_record
+                .relays()
+                .get(&relay),
             Some(&None)
         );
-        assert_eq!(exact_a.records().snapshot()[0].id(), a.id);
-        assert_eq!(broad.records().snapshot()[0], view.records().snapshot()[0]);
-        let pinned_revision = exact_a.records().capture().revision();
+        assert_eq!(exact_a.events().snapshot()[0].id, a.id);
+        assert_eq!(broad.events().snapshot()[0], view.events().snapshot()[0]);
+        let pinned_revision = exact_a.events().capture().revision();
         let (incoming, mut outbound) = connect(&mut sessions).await;
         let mut request = None;
         let mut sent_c = false;
@@ -568,24 +586,29 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             .unwrap();
         wait_for(|| {
             exact_b
-                .records()
+                .events()
                 .snapshot()
                 .iter()
-                .find(|r| r.id() == b.id)
+                .find(|r| r.id == b.id)
                 .cloned()
         })
         .await;
         assert_eq!(
-            view.records().snapshot()[0].id(),
+            view.events().snapshot()[0].id,
             c.id,
             "remote B is older than offline C"
         );
         assert_eq!(
-            view.records().snapshot()[0].relays().get(&relay),
+            fava.default()
+                .publication(c_publication)
+                .unwrap()
+                .event_record
+                .relays()
+                .get(&relay),
             Some(&None)
         );
-        assert_eq!(exact_a.records().capture().revision(), pinned_revision);
-        assert_eq!(broad.records().snapshot()[0], view.records().snapshot()[0]);
+        assert_eq!(exact_a.events().capture().revision(), pinned_revision);
+        assert_eq!(broad.events().snapshot()[0], view.events().snapshot()[0]);
         incoming
             .send(Ok(InboundFrame::Ok {
                 event_id: c.id,
@@ -601,22 +624,14 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         })
         .await;
         wait_for(|| {
-            view.records()
-                .snapshot()
-                .iter()
-                .find(|r| r.id() == c.id && matches!(r.relays().get(&relay), Some(Some(_))))
-                .cloned()
-        })
-        .await;
-        wait_for(|| {
             disk.read(std::slice::from_ref(&filter))
                 .unwrap()
                 .into_iter()
                 .find(|r| r.id() == c.id && matches!(r.relays().get(&relay), Some(Some(_))))
         })
         .await;
-        assert_eq!(view.records().snapshot().len(), 1);
-        let expected = view.records().snapshot();
+        assert_eq!(view.events().snapshot().len(), 1);
+        let expected = view.events().snapshot();
         tokio::time::timeout(Duration::from_secs(3), async {
             while broad_records.snapshot() != expected {
                 broad_records.changed().await.unwrap();
@@ -625,7 +640,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         .await
         .unwrap();
         assert_eq!(broad_records.snapshot()[0], expected[0]);
-        assert_eq!(exact_a.records().snapshot()[0].id(), a.id);
+        assert_eq!(exact_a.events().snapshot()[0].id, a.id);
     });
     std::fs::remove_dir_all(root).unwrap();
 }
