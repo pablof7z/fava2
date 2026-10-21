@@ -360,9 +360,9 @@ narrowed plan with “Implement the plan.”
 
 ## Assumptions
 
-- A19. **Scoped query wiring (2026-10-20), implemented.** fava supplies an additional query closure
-  delegating to `FavaPublications::query` when calling `FavaEvents::query`. The required cache is the
-  other query input. fava-events returns coherent `CacheRead` records with existing `EventFacts`;
+- A19. **Scoped query wiring (2026-10-20), updated 2026-10-21.** fava installs the supplied cache
+  and fava-publications once in `FavaEvents::new`, then delegates reads to `FavaEvents::query(filters)`.
+  fava-events returns coherent `CacheRead` records with existing `EventFacts`;
   fava-observations retains scoped admission and live state. fava owns only this wiring; A18's
   separate future worker/metadata target remains unimplemented.
 
@@ -495,8 +495,9 @@ builds fava-accounts, fava-events, fava-observations, fava-routing, fava-publica
 and fava-publications to fava-events' nonblocking handoff; its callback invocation is synchronous, but
 fava-events processes the record on its own worker before sending resolved changes to fava-observations.
 The producer's return does not signal observation consumption. Observation
-queries pass through fava-events, which calls the cache and an injected closure delegating to
-`FavaPublications::query`, and combines coherent results. fava applies no event interpretation.
+queries pass through fava-events with its fixed cache and fava-publications dependencies.
+Construction loads fava-publications silently, creates fava-events, attaches its processing-only
+event callback to producers, then resumes publication delivery. fava applies no event interpretation.
 Its relay registry creates one
 `Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
 its own connection work. What a policy decides is in [Authentication](authentication.md).

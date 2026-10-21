@@ -10,6 +10,7 @@ description = "Shared event facts and synchronous producer input"
 [dependencies]
 fava-event-model.workspace = true
 fava-event-store.workspace = true
+fava-publications.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]

@@ -23,15 +23,16 @@ One `fava-events` worker processes incoming records and scheduled expiry deadlin
 
 ## Create a fava-events instance
 
-`FavaEvents::new(cache, on_change)` takes two dependencies:
+`FavaEvents::new(publications, cache, on_change)` installs three dependencies once:
 
+- A `fava_publications::FavaPublications` for querying unfinished publication records.
 - An `Arc<dyn fava_event_store::EventCache>` for querying records, obtaining coordinate ranks
   and deletion-target information, and submitting accepted changes.
 - A `fava_event_model::EventChangeCallback`: an `Arc<dyn Fn(EventChange) + Send + Sync>` invoked
   with resolved changes.
 
 ```rust,ignore
-let events = fava_events::FavaEvents::new(cache, on_change);
+let events = fava_events::FavaEvents::new(publications, cache, on_change);
 ```
 
 `FavaEvents` clones share processing, expiry scheduling, cache and callback. Each `FavaEvents::new`
@@ -57,6 +58,14 @@ event–relay association; the event's `created_at` remains fixed by its ID.
 Submit subsequent arrivals with the same ID, including an unsigned event's later signature.
 
 For replaceable and addressable events, newer `created_at` wins; equal times favor the lower ID.
+
+`event_callback()` returns an `EventRecordCallback` for producers to invoke. It retains the
+processing state independently of the `FavaEvents` handle and its publication read dependency.
+
+```rust,ignore
+let on_record = events.event_callback();
+publications.on_event(on_record.clone());
+```
 
 ## Consume resolved changes
 
@@ -89,15 +98,16 @@ Callback delivery proceeds independently of physical persistence.
 
 ## Query events
 
-`query(filters, additional_query)` queries the cache and calls the supplied function with the
-same `&[nostr::Filter]`. That function returns additional matching records as a `Vec<EventRecord>`.
+`query(filters)` queries the installed cache and unfinished publications. All unfinished
+publication records participate in event relationships before the requested filters are applied;
+a deletion or newer version can affect a result without matching its filter itself.
 It combines same-ID records, excludes deleted and expired events, and keeps an older version
 when a filter explicitly requests its ID.
 Results are ordered by descending `created_at`, then ascending ID, with each filter's limit
 applied to the combined records.
 
 ```rust,ignore
-let result = events.query(&filters, &|_| Vec::new());
+let result = events.query(&filters);
 for record in result.records {
     println!("event: {}", record.id());
 }
@@ -105,7 +115,7 @@ for record in result.records {
 
 Results reflect information available during that call while queued input continues processing.
 Expiration deadlines are registered for the returned records. If the cache contribution cannot
-be read, the query still evaluates records returned by `additional_query`.
+be read, the query still evaluates unfinished publication records.
 
 ## Delete and expire events
 

@@ -89,8 +89,8 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap()
             .into();
-        let publications =
-            FavaPublications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
+        let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
+        publications.on_event(discarded());
         let id = publications
             .publish(
                 EventRecord::new(Arc::new(event), BTreeMap::new()),
@@ -99,8 +99,8 @@ mod tests {
             .unwrap();
         drop(publications);
 
-        let reopened =
-            FavaPublications::open(JsonPublicationStore::new(&directory), discarded()).unwrap();
+        let reopened = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
+        reopened.on_event(discarded());
         let publication = reopened.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
         assert_eq!(publication.event_record.relays().get(&relay), Some(&None));

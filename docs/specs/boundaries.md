@@ -1245,7 +1245,7 @@ entries used only in tests.
 | `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
-| `fava-events` | Nostr replacement/deletion/expiry interpretation ([fava-events](events.md)); current inline processing and storage merging are replaced by target A15 | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
+| `fava-events` | Nostr replacement/deletion/expiry interpretation ([fava-events](events.md)); current inline processing and storage merging are replaced by target A15 | `fava-event-model`, `fava-event-store`, `fava-publications` | reader membership, relay work, input validation |
 | `fava-observations` | live views, affected-reader matching and final selection ([fava-observations](observations.md)) | `fava-event-model`, `fava-event-store`, `fava-live` | physical storage, signing, wire frames |
 | `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live` | storage of secrets, login policy |
 | `fava-signer-local` | one local `Keys` as a `Signer` | `fava-accounts` | account selection |

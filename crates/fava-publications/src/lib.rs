@@ -135,8 +135,8 @@ impl std::error::Error for StoreFailure {}
 /// (one JSON file per publication, keyed by [`PublicationId`]); the crate README's "Using it"
 /// examples use a minimal in-memory stand-in to show exactly when these methods are called.
 pub trait PublicationStore: Send + Sync + 'static {
-    /// Reads every durably stored record once, at [`FavaPublications::open`] or
-    /// [`FavaPublications::open_with_delivery`], to seed the in-memory ledger. The order of the
+    /// Reads every durably stored record once, at [`FavaPublications::open`],
+    /// to seed the in-memory ledger. The order of the
     /// returned `Vec` doesn't matter. Returning `Err` aborts construction entirely: no
     /// `FavaPublications` value is produced, so there is nothing yet to call `publish`/`answer`/
     /// `stop`/`publication` on.
@@ -217,17 +217,17 @@ impl std::error::Error for PublishError {}
 pub struct FavaPublications {
     store: Arc<dyn PublicationStore>,
     records: Arc<Mutex<BTreeMap<PublicationId, PublicationRecord>>>,
-    emitted: EventRecordCallback,
-    delivery: Option<Delivery>,
+    emitted: Arc<Mutex<Option<EventRecordCallback>>>,
+    delivery: Arc<Mutex<Option<Delivery>>>,
     running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
 }
 
 impl FavaPublications {
     /// Opens stored intents without any delivery assembly: nothing about accounts, routing or
-    /// relays is involved, so the caller decides how to reach each relay itself and reports back
-    /// through [`answer`](Self::answer)/[`stop`](Self::stop). Spawns no delivery task for any
-    /// restored record — unlike [`open_with_delivery`](Self::open_with_delivery), this is a
-    /// separate constructor, not a layer underneath it. Needs no Tokio runtime.
+    /// relays is involved. Loading emits no records and starts no delivery work.
+    /// Attach event delivery with [`on_event`](Self::on_event), then either report relay
+    /// results through [`answer`](Self::answer) or call [`start_delivery`](Self::start_delivery).
+    /// Needs no Tokio runtime.
     ///
     /// Calls `store.load()` once to seed the in-memory ledger; a load failure aborts construction
     /// and no `FavaPublications` value is produced.
@@ -260,7 +260,8 @@ impl FavaPublications {
     ///     }
     /// }
     ///
-    /// let publications = FavaPublications::open(MemoryStore::default(), Arc::new(|_record| {})).unwrap();
+    /// let publications = FavaPublications::open(MemoryStore::default()).unwrap();
+    /// publications.on_event(Arc::new(|_record| {}));
     ///
     /// let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let event: Event = EventBuilder::new(Kind::Metadata, "profile")
@@ -297,10 +298,7 @@ impl FavaPublications {
     /// assert!(publications.query(&[Filter::new()]).is_empty());
     /// assert!(publications.publication(id).is_some());
     /// ```
-    pub fn open(
-        store: impl PublicationStore,
-        on_record: EventRecordCallback,
-    ) -> Result<Self, StoreFailure> {
+    pub fn open(store: impl PublicationStore) -> Result<Self, StoreFailure> {
         let store = Arc::new(store);
         let records = store
             .load()?
@@ -310,58 +308,51 @@ impl FavaPublications {
         Ok(Self {
             store,
             records: Arc::new(Mutex::new(records)),
-            emitted: on_record,
-            delivery: None,
+            emitted: Arc::new(Mutex::new(None)),
+            delivery: Arc::new(Mutex::new(None)),
             running: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
 
-    /// Opens stored intents with signing, routing and relay delivery wired in, and resumes
-    /// whatever work each restored publication is still missing. This is the publication owner an
-    /// app actually gets in production — `fava` assembles it this way — not a second, equally
-    /// finished way to run publications alongside [`open`](Self::open).
+    /// Attaches the callback for new events and later record information. Attachment
+    /// emits no loaded records. Every clone shares the callback.
+    pub fn on_event(&self, on_record: EventRecordCallback) {
+        *self
+            .emitted
+            .lock()
+            .expect("publication callback lock poisoned") = Some(on_record);
+    }
+
+    /// Installs automatic signing, routing and relay delivery, and resumes missing work
+    /// for the loaded publications. Loading itself is not an event arrival.
     ///
     /// `accounts` signs unsigned events (via `wait_and_sign`), `routing` discovers relay targets
     /// for a non-exclusive scope, and `relay` is a factory called once per `(RelayUrl,
-    /// Option<PublicKey>)` pair delivery needs to reach. Calls `store.load()` once, then spawns a
-    /// delivery task per record that still has unfinished work — so this constructor must run
+    /// Option<PublicKey>)` pair delivery needs to reach. Spawns a delivery task per record
+    /// with unfinished work, so this method must run
     /// inside a Tokio runtime. See the crate README's "Automatic signing, a relay's answer, and
     /// reopening after" section for a full worked example with a real (in-process) transport.
-    pub fn open_with_delivery(
-        store: impl PublicationStore,
+    pub fn start_delivery(
+        &self,
         accounts: FavaAccounts,
         routing: FavaRouting,
         relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
-        on_record: EventRecordCallback,
-    ) -> Result<Self, StoreFailure> {
-        let store = Arc::new(store);
-        let records: BTreeMap<_, _> = store
-            .load()?
-            .into_iter()
-            .map(|record| (record.id, record))
-            .collect();
-        let publications = Self {
-            store,
-            records: Arc::new(Mutex::new(records)),
-            emitted: on_record,
-            delivery: Some(Delivery::new(accounts, routing, relay_for)),
-            running: Arc::new(Mutex::new(BTreeMap::new())),
-        };
-        let restored = publications
+    ) {
+        *self
+            .delivery
+            .lock()
+            .expect("publication delivery lock poisoned") =
+            Some(Delivery::new(accounts, routing, relay_for));
+        let restored = self
             .records
             .lock()
             .expect("publication records lock poisoned")
-            .values()
-            .cloned()
+            .keys()
+            .copied()
             .collect::<Vec<_>>();
-        for publication in &restored {
-            (publications.emitted)(publication.event_record.clone());
+        for id in restored {
+            self.resume(id);
         }
-        for publication in restored {
-            let id = publication.id;
-            publications.resume(id);
-        }
-        Ok(publications)
     }
 
     /// Retains one full record and the resolved scope that directed it, admitting a new
@@ -406,7 +397,7 @@ impl FavaPublications {
             .lock()
             .expect("publication records lock poisoned")
             .insert(id, publication.clone());
-        (self.emitted)(publication.event_record.clone());
+        self.emit(publication.event_record.clone());
         self.resume(id);
         Ok(id)
     }
@@ -521,12 +512,28 @@ impl FavaPublications {
         records.insert(id, publication.clone());
         let _ = self.store.save(&publication);
         drop(records);
-        (self.emitted)(record);
+        self.emit(record);
         Ok(())
     }
 
+    fn emit(&self, record: EventRecord) {
+        let callback = self
+            .emitted
+            .lock()
+            .expect("publication callback lock poisoned")
+            .clone();
+        if let Some(callback) = callback {
+            callback(record);
+        }
+    }
+
     fn resume(&self, id: PublicationId) {
-        let Some(delivery) = self.delivery.clone() else {
+        let Some(delivery) = self
+            .delivery
+            .lock()
+            .expect("publication delivery lock poisoned")
+            .clone()
+        else {
             return;
         };
         let cancellation = CancellationToken::new();
@@ -827,6 +834,27 @@ async fn wait_for_send(
 mod tests {
     use super::*;
 
+    fn open(
+        store: impl PublicationStore,
+        on_record: EventRecordCallback,
+    ) -> Result<FavaPublications, StoreFailure> {
+        let publications = FavaPublications::open(store)?;
+        publications.on_event(on_record);
+        Ok(publications)
+    }
+
+    fn open_with_delivery(
+        store: impl PublicationStore,
+        accounts: FavaAccounts,
+        routing: FavaRouting,
+        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
+        on_record: EventRecordCallback,
+    ) -> Result<FavaPublications, StoreFailure> {
+        let publications = open(store, on_record)?;
+        publications.start_delivery(accounts, routing, relay_for);
+        Ok(publications)
+    }
+
     fn sink(records: mpsc::UnboundedSender<EventRecord>) -> EventRecordCallback {
         Arc::new(move |record| {
             let _ = records.send(record);
@@ -839,7 +867,7 @@ mod tests {
 
     #[test]
     fn query_returns_only_matching_unfinished_intents() {
-        let publications = FavaPublications::open(MemoryStore::default(), discarded()).unwrap();
+        let publications = open(MemoryStore::default(), discarded()).unwrap();
         let event: Event = EventBuilder::new(Kind::Metadata, "profile")
             .finalize(&Keys::generate())
             .unwrap()
@@ -1140,7 +1168,7 @@ mod tests {
             .unwrap()
             .into();
         let (emitted, mut records) = mpsc::unbounded_channel();
-        let publications = FavaPublications::open(MemoryStore::default(), sink(emitted)).unwrap();
+        let publications = open(MemoryStore::default(), sink(emitted)).unwrap();
         let id = publications
             .publish(
                 EventRecord::new(Arc::new(event), BTreeMap::new()),
@@ -1183,7 +1211,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap()
             .into();
-        let publications = FavaPublications::open(MemoryStore::default(), discarded()).unwrap();
+        let publications = open(MemoryStore::default(), discarded()).unwrap();
         let scope = ResolvedScope::from(Scope {
             sources: Sources {
                 on_relays: Some(BTreeSet::from([relay.clone()])),
@@ -1211,8 +1239,7 @@ mod tests {
             .finalize(&Keys::generate())
             .unwrap()
             .into();
-        let publications =
-            FavaPublications::open(FailingUpdatesStore::default(), discarded()).unwrap();
+        let publications = open(FailingUpdatesStore::default(), discarded()).unwrap();
         let id = publications
             .publish(
                 EventRecord::new(Arc::new(event), BTreeMap::new()),
@@ -1252,7 +1279,7 @@ mod tests {
             .into();
         let (second_update_started, second_update_seen) = std_mpsc::channel();
         let store = BlockingUpdateStore::new(second_update_started);
-        let publications = FavaPublications::open(store.clone(), discarded()).unwrap();
+        let publications = open(store.clone(), discarded()).unwrap();
         let id = publications
             .publish(
                 EventRecord::new(Arc::new(event), BTreeMap::new()),
@@ -1334,7 +1361,7 @@ mod tests {
             },
         });
         let store = MemoryStore::default();
-        let saved = FavaPublications::open(store.clone(), discarded()).unwrap();
+        let saved = open(store.clone(), discarded()).unwrap();
         let id = saved
             .publish(EventRecord::new(Arc::new(unsigned), BTreeMap::new()), scope)
             .unwrap();
@@ -1348,7 +1375,7 @@ mod tests {
         let relay = Relay::new(relay_url.clone(), transport, sink(records));
         let acquired_as = Arc::new(Mutex::new(Vec::new()));
         let seen_accounts = Arc::clone(&acquired_as);
-        let publications = FavaPublications::open_with_delivery(
+        let publications = open_with_delivery(
             store,
             accounts,
             FavaRouting::new(),
@@ -1423,7 +1450,7 @@ mod tests {
         let (records, _) = mpsc::unbounded_channel();
         let runtime = Relay::new(relay.clone(), transport, sink(records));
         let first_runtime = runtime.clone();
-        let publications = FavaPublications::open_with_delivery(
+        let publications = open_with_delivery(
             MemoryStore::default(),
             FavaAccounts::new(),
             routing.clone(),
@@ -1457,7 +1484,7 @@ mod tests {
         let opens = Arc::new(AtomicUsize::new(0));
         let reopened_routing = FavaRouting::new();
         reopened_routing.install(Routers::new().with(CountingRouter(Arc::clone(&opens))));
-        let _reopened = FavaPublications::open_with_delivery(
+        let _reopened = open_with_delivery(
             reopened_store,
             FavaAccounts::new(),
             reopened_routing,
@@ -1517,7 +1544,7 @@ mod tests {
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
         let runtime = Relay::new(direct.clone(), transport, sink(records));
-        let publications = FavaPublications::open_with_delivery(
+        let publications = open_with_delivery(
             store,
             accounts,
             routing,
@@ -1600,7 +1627,7 @@ mod tests {
         let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
         let relays = Arc::new(Mutex::new(BTreeMap::new()));
         let relays_for_delivery = Arc::clone(&relays);
-        let publications = FavaPublications::open_with_delivery(
+        let publications = open_with_delivery(
             MemoryStore::default(),
             FavaAccounts::new(),
             routing.clone(),
@@ -1678,7 +1705,7 @@ mod tests {
         let accepted_for_delivery = accepted_relay.clone();
         let unreachable_for_delivery = unreachable_runtime.clone();
         let store = MemoryStore::default();
-        let publications = FavaPublications::open_with_delivery(
+        let publications = open_with_delivery(
             store.clone(),
             FavaAccounts::new(),
             FavaRouting::new(),
@@ -1875,7 +1902,7 @@ mod tests {
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
         let relay = Relay::new(relay_url.clone(), transport, sink(records));
-        let publications = FavaPublications::open_with_delivery(
+        let publications = open_with_delivery(
             MemoryStore::default(),
             accounts.clone(),
             FavaRouting::new(),

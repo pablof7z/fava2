@@ -98,18 +98,19 @@ this pair rather than beneath it.
 ### What `Fava::new` does, in order
 
 1. Build `FavaObservations`, empty.
-2. Build `FavaEvents` over the app's required event cache, with its change output wired straight to
+2. Open `FavaPublications` from its store silently, then build `FavaEvents` over that instance
+   and the app's required event cache, with its change output wired straight to
    fava-observations' change callback.
-3. Wrap `FavaEvents::accept` in one synchronous callback — the single call any producer uses to hand a
-   full event record to fava-events. The call runs inline, on the producer's own call stack; there is no
-   channel and no background thread.
+3. Obtain `FavaEvents::event_callback` and attach it through `FavaPublications::on_event`.
+   Every producer shares this callback, which retains only the processing state. Processing runs
+   inline, on the producer's call stack; there is no input channel or processing thread.
 4. Build `FavaAccounts` and `FavaRouting`, both empty: accounts and routers are added afterwards.
 5. Build the relay registry — a map keyed by `(relay URL, required account)` — and a closure that
    creates a `Relay` on first use and hands it that same callback.
 6. Build `FavaSubscriptions` with fava-routing and that relay-creating closure. fava-subscriptions never touches
    fava-events or a record; it only ever sees filters and routes.
-7. Build `FavaPublications` with fava-accounts, fava-routing, the same relay-creating closure, and the same
-   callback.
+7. Call `FavaPublications::start_delivery` with fava-accounts, fava-routing and the relay factory.
+   It resumes missing work without replaying loaded records.
 
 The app then installs its routers on `fava.routing()` and starts operating.
 
@@ -243,9 +244,9 @@ one-shot (query / count)          live (subscribe)
         │                                │
         └──────────────┬─────────────────┘
                        ▼
-     supplied closure calls FavaEvents::query(filters, additional_query):
+     supplied closure calls FavaEvents::query(filters):
        · EventCache::query(filters) supplies stored records
-       · additional_query delegates to FavaPublications::query(filters)
+       · installed FavaPublications supplies all unfinished records
        · fava-events resolves a coherent combined event result and facts
                        │
                        ▼
@@ -330,9 +331,9 @@ records.
 
 ### The cache as a required contributor
 
-fava-events calls its required cache's `query(filters)` and an injected `additional_query` with
-the same filters. Both return `Vec<EventRecord>`. fava wires the additional query to
-`FavaPublications::query`; fava-events knows the callback contract, not publication lifecycle.
+fava-events installs the cache and fava-publications once. It calls the cache's `query(filters)`
+and `FavaPublications::query(&[Filter::new()])`, so every unfinished publication participates in
+deletion and replacement resolution before caller filtering. Both return `Vec<EventRecord>`.
 
 The cache's `read_facts` supplies stored deletions and coordinate winners. `Some(facts)` indicates
 success, even when empty; `None` indicates failure. If a fact lookup fails, fava-events discards
@@ -684,7 +685,7 @@ A full offline-to-delivered walkthrough:
 airplane mode, signer attached but unavailable
   → publish("gm")                     accepted; enters the read level, unsigned
   → app process restarts              (still no network)
-  → fava-publications reloads its store; re-emits the record; reads see it again, unchanged
+  → fava-publications reloads its store silently; reads query its unchanged records directly
   → signer becomes available          signature arrives; same id, now signed; re-emitted
   → network returns                   connections come up
   → routing finishes discovering      destinations committed

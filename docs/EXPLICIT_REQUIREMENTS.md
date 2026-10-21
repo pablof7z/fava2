@@ -780,6 +780,9 @@ explanations of the other three proposals:
 
 ## fava-events
 
+- On 2026-10-21, while requiring unfinished publication state to remain queryable without replay:
+  "don't try to fucking add YAGNI bullshit, if there's an unpublished deletion deleting something and the query received doesn't query for the deletion then the deletion doesn't load and the \"deleted event\" still shows up. Don't fucking optimize so early!"
+
 - On 2026-10-21, the user requested: "rename \"record\" to \"event\"", referring to the
   `EventChange` callback field.
 
@@ -1267,6 +1270,9 @@ explanations of the other three proposals:
   Verification (2026-10-18).
 
 ## fava-publications
+
+- On 2026-10-21 the user rejected restoration replay and assigning deletion interpretation to
+  fava-publications: "no, that's not fucking up to publications to decide how deletions work ffs! IT MUST NOT FUCKING REPLAY SHIT!"
 
 - Publishing is offline-first and optimistic (2026-07-25, predecessor).
 - A pending publication is read through the one ordinary read path and is always shown, signed or

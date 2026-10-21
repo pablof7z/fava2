@@ -111,8 +111,8 @@ type only; behavior is unchanged.
   fava-subscriptions-owned network demand handle when enabled; passive observations create no route
   or REQ. EOSE is relay
   progress, never a signal that matching or app consumption has finished.
-- A7. The facade assembles callbacks between owners. fava-events has no dependency on the concrete
-  fava-observations or fava-publications crates. The facade composes an observation with fava-subscriptions'
+- A7. The facade assembles callbacks between owners. fava-events receives its fava-publications
+  dependency at construction and has no dependency on fava-observations. The facade composes an observation with fava-subscriptions'
   network demand; neither lower owner imports the other.
 - A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18).** Every public item this crate
   exports — `Request` and its two variants, `Request::live`, `Seed`, `FavaObservations` and its `new`,

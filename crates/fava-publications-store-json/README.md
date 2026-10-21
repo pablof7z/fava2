@@ -3,7 +3,7 @@
 An app-provided `fava_publications::PublicationStore` that keeps each publication intent as one
 JSON file: `<directory>/<publication-id>.json`. Core `fava-publications` has no filesystem
 implementation or encoding of its own; this is the crate that supplies one, so an app hands a
-`JsonPublicationStore` to `FavaPublications::open`/`open_with_delivery` to get durable, resumable
+`JsonPublicationStore` to `FavaPublications::open` to get durable, resumable
 publications at all.
 
 ## `JsonPublicationStore`
@@ -60,7 +60,8 @@ let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "hello")
     .finalize(&Keys::generate())
     .unwrap();
 let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
-let publications = FavaPublications::open(store.clone(), Arc::new(|_| {})).unwrap();
+let publications = FavaPublications::open(store.clone()).unwrap();
+publications.on_event(Arc::new(|_| {}));
 let id = publications.publish(record, Default::default()).unwrap();
 let publication = publications.publication(id).unwrap(); // owner allocated the stable id
 
@@ -73,7 +74,7 @@ std::fs::remove_dir_all(directory).unwrap();
 ## Composing with `FavaPublications`
 
 The usual way an app meets this crate is indirectly, through `fava_publications::FavaPublications`,
-which loads every record on `open`/`open_with_delivery` and calls `save` again on every admitted
+which loads every record on `open` and calls `save` again on every admitted
 publication and later transition. Reopening with the same directory restores the full record,
 including the `ResolvedScope` that directed it:
 
@@ -102,13 +103,15 @@ let event: Event = signed.into();
 // `emitted` is where FavaPublications hands retained records to the rest of fava2 (ordinarily
 // `fava-events`, through `Fava`'s drain); a closure is enough for this example.
 let emitted = Arc::new(|_record: EventRecord| {});
-let publications = FavaPublications::open(JsonPublicationStore::new(&directory), emitted.clone()).unwrap();
+let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
+publications.on_event(emitted.clone());
 let id = publications
     .publish(EventRecord::new(Arc::new(event), Default::default()), scope.clone())
     .unwrap();
 drop(publications); // nothing left running; the file on disk is the only surviving state
 
-let reopened = FavaPublications::open(JsonPublicationStore::new(&directory), emitted).unwrap();
+let reopened = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
+reopened.on_event(emitted);
 let publication = reopened.publication(id).unwrap();
 
 assert_eq!(publication.scope, scope);

@@ -58,11 +58,14 @@ impl Fava {
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
         let observations = FavaObservations::new();
-        let events = FavaEvents::new(event_cache, observations.change_callback());
-        let records: EventRecordCallback = {
-            let events = events.clone();
-            Arc::new(move |record| events.accept(record))
-        };
+        let publications = FavaPublications::open(publication_store)?;
+        let events = FavaEvents::new(
+            publications.clone(),
+            event_cache,
+            observations.change_callback(),
+        );
+        let records = events.event_callback();
+        publications.on_event(Arc::clone(&records));
         let registry = Arc::new(RelayRegistry {
             transport,
             relays: Mutex::new(BTreeMap::new()),
@@ -85,13 +88,7 @@ impl Fava {
             let registry = Arc::clone(&registry);
             move |url, account| relay(&registry, url, account)
         };
-        let publications = FavaPublications::open_with_delivery(
-            publication_store,
-            inner.accounts.clone(),
-            inner.routing.clone(),
-            relay_for,
-            Arc::clone(&records),
-        )?;
+        publications.start_delivery(inner.accounts.clone(), inner.routing.clone(), relay_for);
         Ok(Self {
             inner,
             subscriptions,
@@ -230,8 +227,7 @@ impl Scoped {
 
     fn seed(&self) -> Seed {
         let events = self.events.clone();
-        let publications = self.publications.clone();
-        Arc::new(move |filters| events.query(filters, &|filters| publications.query(filters)))
+        Arc::new(move |filters| events.query(filters))
     }
 }
 

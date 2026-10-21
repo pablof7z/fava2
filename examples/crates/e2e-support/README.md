@@ -33,7 +33,8 @@ use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
 
 let store = MemoryPublicationStore::new();
 let signed = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate())?;
-let publications = FavaPublications::open(store.clone(), Arc::new(|_| {}))?;
+let publications = FavaPublications::open(store.clone())?;
+publications.on_event(Arc::new(|_| {}));
 let id = publications.publish(
     EventRecord::new(Arc::new(signed.into()), BTreeMap::new()),
     ResolvedScope::default(),

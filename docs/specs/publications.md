@@ -1296,11 +1296,26 @@ An agent proposed renaming five owner types the way `Events` became `FavaEvents`
 `fava_publications::Publications` is now `fava_publications::FavaPublications`. This renames the
 type only; behavior is unchanged.
 
+### Silent loading
+
+> no, that's not fucking up to publications to decide how deletions work ffs! IT MUST NOT FUCKING REPLAY SHIT!
+
+2026-10-21, Codex session `01a158aa-6037-73b3-b9e8-5d2c70cd8ccf`; exact message time unavailable.
+Replaces A8a's agent-selected restoration replay; fava-events interprets publication records
+through its ordinary query path.
+
 ## Assumptions
+
+- A36. **Silent loading and fixed event delivery (2026-10-21), implemented.**
+  `FavaPublications::open(store)` loads queryable records without emitting them. `on_event`
+  attaches a callback shared by clones; `start_delivery` installs the existing signing/routing/
+  relay dependencies and resumes unfinished work. fava-events owns interpretation, including
+  effects from publication records that do not match the requested filter. This replaces A8a's
+  restoration replay. New publication information continues through the ordinary callback.
 
 - A35. **Neutral query boundary (2026-10-20), implemented.** `FavaPublications::query(filters)` returns
   ordinary matching `EventRecord` values with the same eligibility as the former `pending`
-  operation. fava injects this function into fava-events' additional query callback. Publication
+  operation. fava-events retains this read dependency at construction (A36). Publication
   lifecycle remains private to fava-publications; fava-events receives ordinary records and owns
   coherent source combination. This updates A34's operation name without changing delivery,
   durability or terminal-record eligibility.
@@ -1354,7 +1369,7 @@ type only; behavior is unchanged.
   drain forwards that record to fava-events; fava-publications neither calls fava-events nor becomes a fava-events
   source in that assembly. Each initial edge still decides any checks before it supplies a record;
   no validation classification is needed.
-- A8a. **Agent assumption (2026-10-14).** Opening retained publications emits each stored full
+- A8a. **Replaced by A36 (2026-10-21).** The earlier agent assumption emitted each stored full
   record through that same sender before delivery resumes. This restores fava-events' direct selection
   after fava reopens without making fava-publications a fava-events source.
 - A9. A publication owns its destinations and each destination's factual relay result: `Accepted`
@@ -1462,7 +1477,7 @@ type only; behavior is unchanged.
   builder's id nor our own signer's signature is rechecked to restore observation. The replacement
   observation interface remains unapproved; no signing request itself is persisted.
 - A21. **Replaced source mechanism.** The earlier mechanism made fava-publications an event source
-  for reads. Under A8 and A8a, admission, every record change, and restoration instead hand the
+  for reads. Under A8 and A36, admission and record changes hand the
   full retained record to fava-events through fava's one drain. fava-events retains all of those bodies and
   their causal facts, and is the sole owner of usefulness selection. An exclusive read admits a
   record only with matching retained destination intent or actual relay provenance

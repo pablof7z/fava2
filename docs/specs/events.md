@@ -911,11 +911,27 @@ the existing fava crate. A42 records approved implementation details.
 `fava_events::Events` is now `fava_events::FavaEvents`. This renames the type only; behavior is
 unchanged.
 
+### Fixed query sources and silent publication loading
+
+> don't try to fucking add YAGNI bullshit, if there's an unpublished deletion deleting something and the query received doesn't query for the deletion then the deletion doesn't load and the "deleted event" still shows up. Don't fucking optimize so early!
+
+2026-10-21, Codex session `01a158aa-6037-73b3-b9e8-5d2c70cd8ccf`; exact message time unavailable.
+Publication records participate in relationship resolution before caller filtering; loading is
+not a new event arrival.
+
 ## Assumptions
+
+- A43. **Fixed read dependencies and silent loading (2026-10-21), implemented.**
+  `FavaEvents::new` installs fava-publications, the cache and the change callback once.
+  `query(filters)` reads all eligible publication records before resolving relationships and
+  applying the requested filters. The public handle retains fava-publications; the shared
+  processing state retains only cache, change callback and expiry state. `event_callback()`
+  retains that processing state alone, preserving producer lifetime without a publication cycle.
+  This replaces A42's per-query additional function; no new metadata interface is introduced.
 
 - A42. **Scoped query and vocabulary correction (2026-10-20), implemented.** The event cache and
   fava-publications each expose `query(filters) -> Vec<EventRecord>`. `FavaEvents::query` invokes the
-  cache and an injected `additional_query` function with the same filters, combines records and
+  cache and installed fava-publications dependency (updated by A43), combines records and
   retained `EventFacts`, and returns coherent ordered/limited records in `CacheRead`. Shared pure
   selection lives in fava-event-model; using it here adds no observation registry or live state.
   fava only wires callbacks. Same-ID ingestion submits each arrival contribution without loading
@@ -1153,8 +1169,9 @@ callback and expiration schedule.
 
 ### Implemented query and input boundary
 
-`FavaEvents::query(filters, additional_query) -> CacheRead` calls the required cache's
-`query(filters) -> Vec<EventRecord>` and the supplied additional query with the same filters.
+`FavaEvents::query(filters) -> CacheRead` calls the required cache's
+`query(filters) -> Vec<EventRecord>` and queries all eligible fava-publications records before
+applying caller filters. Nonmatching deletion/replacement records still affect matching results.
 It gathers `EventFacts` for those records and combines the ordinary records, preserving signatures
 and relay associations for duplicate IDs. Known deletions and expiry remove records; coordinate
 replacement preserves a record requested by exact ID. Records are sorted by descending creation
@@ -1162,7 +1179,7 @@ time and ascending ID, with each filter's limit applied after combining sources.
 `CacheRead` retains its existing `records` and `facts` fields.
 
 The cache's fact lookup returns `Some(facts)` on success, including an empty result, and `None`
-on failure. A failure discards all cache records and facts for that call while additional records
+on failure. A failure discards all cache records and facts for that call while publication records
 remain queryable. Cache errors remain cache diagnostics.
 
 `accept` processes each ordinary arrival inline, resolves Nostr relationships, writes its input

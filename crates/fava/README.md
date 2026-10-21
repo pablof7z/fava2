@@ -8,8 +8,8 @@ per-record queue or worker.
 
 This is the target ingestion design. Current Rust still runs fava-events processing inline and uses
 the broad `EventFacts` cache contract. The implementation change will adapt this assembly and
-its input integration. Current query wiring calls `FavaEvents::query` with the cache and a closure
-delegating to `FavaPublications::query`. fava-events combines those records; fava forwards the result
+its input integration. Current construction installs the cache and fava-publications once in
+`FavaEvents`; reads call `FavaEvents::query(filters)`. fava-events combines those records; fava forwards the result
 to fava-observations for scope admission and live ownership.
 
 `Fava::new(publication_store, event_cache, transport)` requires an event cache. Choose a physical
@@ -102,7 +102,7 @@ Unfinished publications remain a source for reads while the fava-events handoff 
 Live observation delivery follows that processing; returning from the producer callback does
 not mean an observation already consumed the record. Relay attribution initially expresses
 intent. Signing and relay answers merge later by event ID. Physical cache writes remain
-asynchronous. Restored publication records are handed to fava-events at construction, then resume
-delivery; construction does not wait for live views to consume them. Restore account/signers and operation defaults separately
+asynchronous. Construction loads publications silently, installs their fixed query dependency
+in fava-events, attaches its producer callback, then resumes delivery. Restore account/signers and operation defaults separately
 on each app launch; restored publications retain their own saved scopes. Publishing, restoring
 delivery work and relay-enabled subscriptions require Tokio.
