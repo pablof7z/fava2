@@ -135,10 +135,10 @@ impl Pending {
             }
         }
         for target in &update.deletions {
-            if let DeletionTarget::Id { id, author } = target {
-                if self.deletions.get(&(*id, *author)) == Some(&seq) {
-                    self.deletions.remove(&(*id, *author));
-                }
+            if let DeletionTarget::Id { id, author } = target
+                && self.deletions.get(&(*id, *author)) == Some(&seq)
+            {
+                self.deletions.remove(&(*id, *author));
             }
         }
     }
@@ -251,10 +251,10 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             .cloned();
         let mut state = self.read(self.backend.latest(coordinate))?;
         if let Some((_, pending)) = pending {
-            if let Some(rank) = pending.latest {
-                if state.latest.is_none_or(|known| rank.newer_than(known)) {
-                    state.latest = Some(rank);
-                }
+            if let Some(rank) = pending.latest
+                && state.latest.is_none_or(|known| rank.newer_than(known))
+            {
+                state.latest = Some(rank);
             }
             if let Some(at) = pending.deleted_before {
                 state.deleted_before = Some(state.deleted_before.map_or(at, |old| old.max(at)));

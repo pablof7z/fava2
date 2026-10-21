@@ -7,7 +7,7 @@ use fava_event_model::{
 use fava_event_store::{CacheWrite, StoreBackend};
 use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
@@ -54,14 +54,14 @@ impl From<serde_json::Error> for SqliteStoreError {
 pub struct SqliteStoreBackend {
     connection: Arc<Mutex<Connection>>,
     // Exact compact marker keys, loaded once. Ordinary arrivals never read deletion bodies.
-    deleted: Arc<RwLock<BTreeSet<(EventId, PublicKey)>>>,
+    deleted: Arc<RwLock<HashSet<(EventId, PublicKey)>>>,
 }
 
 impl SqliteStoreBackend {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SqliteStoreError> {
         let connection = Connection::open(path)?;
         connection.execute_batch(SCHEMA)?;
-        let mut deleted = BTreeSet::new();
+        let mut deleted = HashSet::new();
         {
             let mut query = connection.prepare("SELECT target FROM deleted_ids")?;
             for row in query.query_map([], |row| row.get::<_, String>(0))? {

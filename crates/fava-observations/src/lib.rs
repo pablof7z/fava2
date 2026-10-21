@@ -629,7 +629,6 @@ mod tests {
                 replaced,
                 deletions,
                 removed,
-                ..Default::default()
             });
         }
         fn remove(&self, observations: &FavaObservations, id: EventId) {
