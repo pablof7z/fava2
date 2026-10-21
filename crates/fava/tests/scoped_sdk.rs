@@ -406,6 +406,8 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
         let narrow = fava.default().subscribe(filter.clone());
         let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
+        let mut narrow_records = narrow.records();
+        let mut broad_records = broad.records();
         let publication = fava
             .default()
             .publish(EventRecord::new(
@@ -413,8 +415,16 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
                 BTreeMap::new(),
             ))
             .unwrap();
-        assert_eq!(narrow.records().snapshot()[0].id(), a.id);
-        assert_eq!(broad.records().snapshot()[0].id(), a.id);
+        tokio::time::timeout(Duration::from_secs(3), narrow_records.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), broad_records.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(narrow_records.snapshot()[0].id(), a.id);
+        assert_eq!(broad_records.snapshot()[0].id(), a.id);
         let (incoming, mut outbound) = connect(&mut sessions).await;
         loop {
             if let OutboundFrame::Event(event) = outbound.recv().await.unwrap() {
@@ -453,13 +463,25 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         );
         let view = fava.default().subscribe(filter.clone());
         let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
+        let mut view_records = view.records();
+        let mut broad_records = broad.records();
+        // Keep signing unavailable until the worker has reported the unsigned arrival.
+        fava.accounts().remove_account(alice.public_key()).unwrap();
         let mut unsigned: Event = c.clone().into();
         unsigned.sig = None;
         let publication = fava
             .default()
             .publish(EventRecord::new(Arc::new(unsigned), BTreeMap::new()))
             .unwrap();
-        let records = view.records().snapshot();
+        tokio::time::timeout(Duration::from_secs(3), view_records.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), broad_records.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let records = view_records.snapshot();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id(), c.id);
         assert!(records[0].event().sig.is_none());
@@ -471,6 +493,9 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         assert!(saved.iter().any(|p| {
             p.id == publication && p.event_record.id() == c.id && p.answers.is_empty()
         }));
+        fava.accounts()
+            .add_signer(Arc::new(LocalSigner::new(alice.clone())));
+        fava.accounts().select_account(alice.public_key()).unwrap();
         // Signing succeeds offline; wait for its actual durable updates before the second restart.
         wait_for(|| {
             JsonPublicationStore::new(root.join("publications"))
@@ -498,6 +523,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
         let view = fava.default().subscribe(filter.clone());
         let broad = fava.default().subscribe(Filter::new().kind(Kind::Metadata));
+        let mut broad_records = broad.records();
         let exact_a = fava.default().subscribe(Filter::new().id(a.id));
         let exact_b = fava.default().subscribe(Filter::new().id(b.id));
         assert_eq!(view.records().snapshot()[0].id(), c.id);
@@ -587,7 +613,15 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         })
         .await;
         assert_eq!(view.records().snapshot().len(), 1);
-        assert_eq!(broad.records().snapshot()[0], view.records().snapshot()[0]);
+        let expected = view.records().snapshot();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while broad_records.snapshot() != expected {
+                broad_records.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(broad_records.snapshot()[0], expected[0]);
         assert_eq!(exact_a.records().snapshot()[0].id(), a.id);
     });
     std::fs::remove_dir_all(root).unwrap();

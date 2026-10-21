@@ -391,8 +391,8 @@ mod tests {
         assert_eq!(event.pubkey, public_key);
     }
 
-    #[test]
-    fn local_subscription_receives_sync_updates_after_facade_is_dropped() {
+    #[tokio::test]
+    async fn local_subscription_receives_worker_updates_after_facade_is_dropped() {
         let fava = Fava::new(
             MemoryStore::default(),
             cache(),
@@ -409,6 +409,7 @@ mod tests {
             })
             .subscribe(Filter::new().kind(Kind::TextNote));
         let input = Arc::clone(&fava.inner.registry.records);
+        let mut records = subscription.records();
         drop(fava);
         let event: Event = EventBuilder::new(Kind::TextNote, "still observed")
             .finalize(&Keys::generate())
@@ -416,7 +417,11 @@ mod tests {
             .into();
         let id = event.id;
         input(EventRecord::new(Arc::new(event), BTreeMap::new()));
-        assert_eq!(subscription.records().snapshot()[0].id(), id);
+        tokio::time::timeout(std::time::Duration::from_secs(3), records.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(records.snapshot()[0].id(), id);
     }
 
     #[tokio::test]

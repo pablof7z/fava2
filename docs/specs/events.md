@@ -919,13 +919,22 @@ unchanged.
 Publication records participate in relationship resolution before caller filtering; loading is
 not a new event arrival.
 
+### Nonblocking worker implementation
+
+> go ahead, both nonblock fava-events worker and replacing event facts -- do this via subagents; don't poll them, let them complete once they are done
+
+2026-10-21, current conversation; exact UTC time and session attribution unavailable. Authorizes
+the worker in A40 and the separate targeted cache contract in A41. Query sources and silent
+publication loading remain as in A43.
+
 ## Assumptions
 
 - A43. **Fixed read dependencies and silent loading (2026-10-21), implemented.**
   `FavaEvents::new` installs fava-publications, the cache and the change callback once.
   `query(filters)` reads all eligible publication records before resolving relationships and
   applying the requested filters. The public handle retains fava-publications; the shared
-  processing state retains only cache, change callback and expiry state. `event_callback()`
+  processing input retains cache access and the worker sender; the worker owns the cache,
+  change callback and expiry state. `event_callback()`
   retains that processing state alone, preserving producer lifetime without a publication cycle.
   This replaces A42's per-query additional function; no new metadata interface is introduced.
 
@@ -939,17 +948,20 @@ not a new event arrival.
   `EventCache::read_facts` returns `Option<EventFacts>`: `None` discards the whole cache contribution
   to that query; `Some(empty)` succeeds. Additional-source records survive cache failure. These
   failure/signature details are approved implementation choices, not verbatim user requirements.
-  This corrects A38's query/merging split. A40–A41's worker and targeted metadata remain separate
-  unimplemented work; this change retains `CacheRead`/`EventFacts` and current inline ingestion.
+  This corrects A38's query/merging split. A40 implements the worker separately; A41's targeted
+  metadata remains separate work. This query correction retains `CacheRead`/`EventFacts`.
 
-- A40. **Target ingestion mechanism, agent design choice (2026-10-20), not implemented.**
-  Use one fava-events-owned worker for handed-over records and due expirations. The producer only
+- A40. **Ingestion worker (2026-10-20 design, implemented 2026-10-21).**
+  One fava-events-owned worker processes handed-over records and due expirations. The producer only
   hands over its admitted record; cache work and observation delivery do not run on its call
   stack. Processing in one owner gives ordered decisions without a global mutation lock around
   ingestion. No wait-to-fill batch, fava forwarding worker, queue configuration, drain/flush
-  receipt or new lifecycle API is selected. This is the proposed simple mechanism for the user's
-  nonblocking outcome, not the user's approval of a particular queue. It replaces A38's inline
-  producer processing and A39's open mechanism for this documented target.
+  receipt or new lifecycle API is selected. A private unbounded standard-library channel hands
+  over arrivals and query-discovered expiry deadlines. Due expirations run between commands,
+  with deadlines indexed by time. The worker sleeps on the channel until input or the next
+  deadline and ends when producer handles disconnect after queued work. Query remains a direct
+  synchronous read, independent of queued arrivals. This replaces A38's inline producer processing
+  and A39's open mechanism; the user authorized implementation on 2026-10-21.
 - A41. **Target cache boundary, agent design choice (2026-10-20), not implemented.** Remove
   `EventFacts` and its broad lookup/merge path from admission, cache writes and seeds. Submit
   additive bodies and event–relay associations without a pre-read. The cache owns idempotent
@@ -1182,16 +1194,17 @@ The cache's fact lookup returns `Some(facts)` on success, including an empty res
 on failure. A failure discards all cache records and facts for that call while publication records
 remain queryable. Cache errors remain cache diagnostics.
 
-`accept` processes each ordinary arrival inline, resolves Nostr relationships, writes its input
+`accept` queues each ordinary arrival; one worker resolves Nostr relationships, writes its input
 contribution and facts to the cache, then invokes the supplied callback. It does not premerge with
 stored same-ID body/relay history or suppress a repeated arrival. The cache performs additive
-stored-data merging. Expirations run on the existing background expiry thread. Both query and
+stored-data merging. The same worker processes due expirations between arrivals. Callbacks execute
+on that worker after cache visibility; producers return without waiting for them. Query remains
+synchronous and reflects currently readable state rather than waiting for queued arrivals. Both query and
 fava-observations use the same pure `fava_event_model::select_records`; that helper owns no live state.
 
 ### Separately planned ingestion and metadata work
 
-A40–A41 describe the further target below. Its input worker, compact metadata and deletion indexes
-remain unimplemented by the scoped query correction.
+A40 implements the input worker. A41's compact metadata and deletion indexes remain separate work.
 
 fava-relay and fava-publications hand over full records and continue. One fava-events-owned worker interprets
 them and due expirations. fava-events neither waits for batches nor works in chunks to serve a
@@ -1245,7 +1258,7 @@ relay work those views request; neither owner repeats fava-events' replacement/d
 
 ### Requested, not met by master
 
-The Rust path still runs `accept` inline under an instance mutation lock, performs broad
-`read_facts` calls and supplies `EventFacts` in read/write contracts. Nonblocking handoff, targeted
-metadata and indexed pending visibility remain target work. Arrival premerge removal and coherent
+The Rust path still performs broad `read_facts` calls and supplies `EventFacts` in read/write
+contracts. Targeted metadata and indexed pending visibility remain target work. Nonblocking
+handoff and worker-owned expiry are implemented by A40; arrival premerge removal and coherent
 queries are implemented separately by A42.

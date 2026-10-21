@@ -94,7 +94,8 @@ let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
 });
 ```
 
-Callback delivery proceeds independently of physical persistence.
+Callbacks run on the processing worker; each callback finishes before the next change is
+processed. Callback delivery proceeds independently of physical persistence.
 
 ## Query events
 
