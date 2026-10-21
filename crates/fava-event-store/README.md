@@ -23,7 +23,7 @@ if let Some(state) = cache.latest(&coordinate) {
 ```
 
 `CacheRead` carries coherent `records` and explicit `replaced`/`removed` ID decisions for read
-consumers. It contains no body-history or deletion-event collection.
+consumers.
 
 ## Submit updates
 
@@ -31,6 +31,16 @@ consumers. It contains no body-history or deletion-event collection.
 `removed` IDs. Record updates preserve a known signature and accumulate relay information;
 an intended relay never erases an observed time. Coordinate and deletion decisions come from
 the caller. Storage does not reinterpret their source events.
+
+```rust,ignore
+// The caller has resolved this deletion and identified a cached target to remove.
+cache.write(CacheWrite {
+    records: vec![deletion_record],
+    deletions: vec![DeletionTarget::Id { id: target_id, author }],
+    removed: [target_id].into(),
+    ..Default::default()
+});
+```
 
 Accepted updates are readable before physical persistence. Pending bodies/removals, coordinates
 and author-qualified deletion markers are indexed by key. Completing an older write cannot
