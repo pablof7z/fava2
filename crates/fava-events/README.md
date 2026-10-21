@@ -66,18 +66,18 @@ For replaceable and addressable events, newer `created_at` wins; equal times fav
 
 `on_change` receives `EventChange` values:
 
-- `record`: the incoming record, for either a new event or an update to a known event; absent
+- `event`: the incoming record, for either a new event or an update to a known event; absent
   for expiry-only changes.
 - `replaced`: IDs replaced at the same coordinate.
 - `removed`: deleted or expired IDs.
 
-`record` carries this arrival's contributions, to combine with earlier updates for that ID.
+`event` carries this arrival's contributions, to combine with earlier updates for that ID.
 Deletion reports retain targets qualified by the deleting author and coordinate time cutoffs,
 including targets whose bodies have not arrived.
 
 ```rust,ignore
 let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
-    if let Some(record) = change.record {
+    if let Some(record) = change.event {
         println!("record {}: {} relay updates", record.id(), record.relays().len());
     }
     for id in change.replaced {

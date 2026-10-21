@@ -178,9 +178,9 @@ let seed: Seed = Arc::new(|_| CacheRead::default());
 let latest = views.observe(Filter::new().kind(Kind::Metadata), seed.clone(), None);
 let exact = views.observe(Filter::new().id(first.id()), seed, None);
 let receive = views.change_callback();
-receive(EventChange { record: Some(first.clone()), ..Default::default() });
+receive(EventChange { event: Some(first.clone()), ..Default::default() });
 receive(EventChange {
-    record: Some(second.clone()),
+    event: Some(second.clone()),
     replaced: [first.id()].into(),
     ..Default::default()
 });
@@ -222,7 +222,7 @@ let scoped = views.observe(
     seed,
     Some(BTreeSet::from([admitted_relay])),
 );
-views.change_callback()(EventChange { record: Some(record), ..Default::default() });
+views.change_callback()(EventChange { event: Some(record), ..Default::default() });
 
 assert_eq!(unrestricted.records().snapshot().len(), 1);
 assert!(scoped.records().snapshot().is_empty()); // not observed on an admitted relay

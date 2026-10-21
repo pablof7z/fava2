@@ -859,6 +859,14 @@ throughout repository code and documentation: `EventChange.replaced`, `replaces(
 and replacement prose use the canonical wording. Historical quotations use bracketed editorial
 substitutions where necessary to apply this correction without presenting changed words as verbatim.
 
+### Callback event field
+
+> rename "record" to "event"
+
+2026-10-21, current conversation; exact UTC time and session attribution unavailable. The
+`EventChange` callback payload field is `event: Option<EventRecord>`. This is a field rename;
+the payload type and new-event, same-ID-update and expiry-only behavior remain unchanged.
+
 ### Actual crate names
 
 > well fucking fix the naming FUCKING EVERYWHERE YOU FUCKING PIECE OF SHIT -- things should be referred to by their actual fucking name consistently!!!!

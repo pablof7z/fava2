@@ -159,11 +159,11 @@ impl Observations {
     /// let exact = views.observe(Filter::new().id(first.id()), seed, None);
     /// let receive = views.change_callback();
     /// receive(EventChange {
-    ///     record: Some(first.clone()),
+    ///     event: Some(first.clone()),
     ///     ..Default::default()
     /// });
     /// receive(EventChange {
-    ///     record: Some(second.clone()),
+    ///     event: Some(second.clone()),
     ///     replaced: [first.id()].into(),
     ///     ..Default::default()
     /// });
@@ -317,7 +317,7 @@ impl Observations {
                     affected.extend(holders);
                 }
             }
-            if let Some(record) = &change.record {
+            if let Some(record) = &change.event {
                 if let Some(holders) = registry.holders.get(&record.id()) {
                     affected.extend(holders);
                 }
@@ -475,7 +475,7 @@ impl View {
         // A live result retains its bodies independently of backend eviction.
         seeded.records.extend(old.iter().cloned());
         if let Some(change) = change {
-            if let Some(record) = &change.record {
+            if let Some(record) = &change.event {
                 seeded.records.push(record.clone());
                 if record.event().kind == nostr::prelude::Kind::EventDeletion {
                     seeded.facts.deletions.push(Arc::clone(record.event()));
@@ -612,7 +612,7 @@ mod tests {
             }
             drop(state);
             observation.update(EventChange {
-                record: Some(record),
+                event: Some(record),
                 ..Default::default()
             });
         }

@@ -34,7 +34,7 @@ associations rather than a serialized record that every read must decode.
 ## Records and resolved changes
 
 `EventRecordCallback` is the neutral full-record callback used by fava-relay and fava-publications. `EventChangeCallback`
-receives `EventChange { record, replaced, removed }` from fava-events. Replaced IDs leave latest
+receives `EventChange { event, replaced, removed }` from fava-events. Replaced IDs leave latest
 views but can stay in explicit-ID views; removed IDs represent deletion/expiry. The target change
 path must also carry enough of an interpreted deletion to affect a held body after cache eviction;
 it cannot be restricted to IDs whose bodies the cache still has. No new change fields are specified

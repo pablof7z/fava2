@@ -96,7 +96,7 @@ pub type EventRecordCallback = Arc<dyn Fn(EventRecord) + Send + Sync>;
 pub struct EventChange {
     /// The admitted record, present for a change produced by handling one input
     /// record; absent for a change produced by expiry alone.
-    pub record: Option<EventRecord>,
+    pub event: Option<EventRecord>,
     /// Ids that a newer version at the same coordinate replaced.
     pub replaced: BTreeSet<EventId>,
     /// Ids removed by NIP-09 deletion or NIP-40 expiration.

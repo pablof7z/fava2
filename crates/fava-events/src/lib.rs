@@ -126,7 +126,7 @@ impl FavaEvents {
             });
             // Expired deletion/replacement records still carry causal facts.
             EventChange {
-                record: Some(record),
+                event: Some(record),
                 replaced,
                 removed,
             }
@@ -526,11 +526,11 @@ mod tests {
             BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(3)))]),
         );
         events.accept(confirmed.clone());
-        assert_eq!(changes.recv().unwrap().record, Some(confirmed.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(confirmed.clone()));
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().record, Some(unsigned.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(unsigned.clone()));
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().record, Some(unsigned));
+        assert_eq!(changes.recv().unwrap().event, Some(unsigned));
         let result = events.query(&[Filter::new()], &|_| vec![]);
         assert_eq!(result.records, vec![confirmed]);
     }
@@ -544,7 +544,7 @@ mod tests {
             vec![Tag::expiration(Timestamp::now())],
         );
         events.accept(record.clone());
-        assert_eq!(changes.recv().unwrap().record, Some(record.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
         let expired = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(expired.removed, BTreeSet::from([record.id()]));
         assert!(
@@ -593,7 +593,7 @@ mod tests {
             .into();
         let record = EventRecord::new(Arc::new(ephemeral), Default::default());
         events.accept(record.clone());
-        assert_eq!(changes.recv().unwrap().record, Some(record.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
         // Reads through the cache's own synchronous path (which overlays anything still
         // unflushed), not the backend directly, so this does not race the writer thread.
         assert!(

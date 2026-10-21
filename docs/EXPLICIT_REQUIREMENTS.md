@@ -770,6 +770,9 @@ explanations of the other three proposals:
 
 ## fava-events
 
+- On 2026-10-21, the user requested: "rename \"record\" to \"event\"", referring to the
+  `EventChange` callback field.
+
 - On 2026-10-20, the user identified downstream-purpose vocabulary as a responsibility leak:
 
   > this is why words are so fucking important; because you are saying "candidate" in a comment, which implies that the thing that uses that function will evaluate what comes back.
