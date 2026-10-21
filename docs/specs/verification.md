@@ -573,6 +573,19 @@ named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md)
 
 ## Assumptions
 
+- A27. **macOS compiler/SDK selection (2026-10-21).** The canonical Bazel configuration
+  resolves the compiler and SDK together through the C/C++ toolchain's repository inputs.
+  The wrapper honors explicit developer/compiler/SDK choices; otherwise it prefers installed
+  Command Line Tools and falls back to the active developer tools. This also governs Rust
+  native linking and host proc macros. This machine's selected Xcode clang 21.0.0/ld 27037.1
+  with pinned Rust 1.90 produced a `thiserror_impl` Mach-O dylib which
+  existed but `dlopen` rejected with a misaligned `LINKEDIT` string pool; rustc reported
+  E0463 for its dependent crate. Selecting the compiler alone lost the SDK's system libraries;
+  selecting both clears that bootstrap failure. Gates, lint strictness and shared caching
+  remain unchanged. This is repository build configuration, not an application surface.
+  With the default wrapper on base `3bc419b`, all 20 affected test targets pass with cached
+  test results disabled; `fmt-check` and strict Clippy pass over their 30-target graph.
+
 - A23. **Complete the migrated example graph (2026-10-18).** The current example cleanup restores
   the supported account, replacement, publication-record and query/routing programs to the same
   Cargo/Bazel graph. Executable shells for absent group/auth implementations are removed; their
