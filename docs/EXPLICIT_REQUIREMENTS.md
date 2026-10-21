@@ -784,6 +784,10 @@ explanations of the other three proposals:
 
   > 3. why are the relay-association map cloned? all each observation wants to know is the list of events that are relevant to it; if observation A has a scoped "give me events only from relay A" the relay<>event association including relay A is relevant to the fact that the event needs to be provided to the observation, but the relay where it's seen doesn't need to enter the observation list; if the app wants to show a "this event was seen on relays 1, 2, 3, and 4" a different mechanism should be used for this kind of thing
 
+- On 2026-10-21, in the same Codex session, the user settled observation limits:
+
+  > of course not!!! a limit:20 means "give me up to 20 stored events", but new events after EOSE continue to arrive!!!! FUCKING OF COURSE! the events that the observer is seeded with from events we already had when the observation started should respect that limit that was provided, but, as new events come in, the observe OF COURSE receives them and grows past fucking 20!!!!!
+
 ## fava-events
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required

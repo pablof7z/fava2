@@ -1262,9 +1262,11 @@ names are replaced by A41, rather than a compatibility surface to preserve.
 ### Observation boundary
 
 fava-events emits event changes. fava-observations finds affected
-views, retains explicit IDs when replaced, applies final relay admission and limits, and
-publishes record snapshots. Its scoped query/count operations apply the shared pure selector to
-fava-events query results. fava-subscriptions manages the
+views, retains explicit IDs when replaced, applies final relay admission, and
+publishes event-body snapshots. Its observation limits apply only to stored seed results;
+matching live arrivals continue beyond them, independently of EOSE
+([fava-observations](observations.md) A12–A14). Its scoped query/count operations apply the shared
+pure selector to fava-events query results. fava-subscriptions manages the
 relay work those views request; neither owner repeats fava-events' replacement/deletion decisions.
 
 Nonblocking handoff, worker-owned expiry, targeted metadata and indexed pending visibility are

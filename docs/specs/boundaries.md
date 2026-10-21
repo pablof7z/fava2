@@ -1165,7 +1165,22 @@ unavailable.
 Relay associations belong to event knowledge and scoped admission. They are not part of the
 observation result list; provenance consumers use a separate mechanism whose API is not selected.
 
+### Stored seed limits and live delivery
+
+> of course not!!! a limit:20 means "give me up to 20 stored events", but new events after EOSE continue to arrive!!!! FUCKING OF COURSE! the events that the observer is seeded with from events we already had when the observation started should respect that limit that was provided, but, as new events come in, the observe OF COURSE receives them and grows past fucking 20!!!!!
+
+2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
+unavailable. fava-observations limits stored seeds, not subsequent live membership.
+fava-subscriptions' EOSE progress neither gates delivery nor closes the observation.
+
 ## Assumptions
+
+- A18. **Seed-only observation limits (2026-10-21 user correction; implementation outstanding).**
+  fava-observations applies each supplied limit to stored seed candidates and accepts later
+  matching arrivals beyond that count. Refiltering preserves still-matching held bodies rather
+  than capping them to a new seed limit ([fava-observations](observations.md) A13–A14). Ordinary
+  one-shot query limits and limit-free counts are unchanged. No owner turns EOSE into an event
+  delivery barrier, and deletion does not request a replacement to refill the seed count.
 
 - A17. **Event-only observation output (2026-10-21 user correction; implementation outstanding).**
   The cache owns event–relay associations. fava-observations uses them for admission and publishes
@@ -1292,6 +1307,7 @@ signatures and event–relay associations; fava-events chooses coordinate winner
 effects. fava-observations uses relay associations for admission and exposes event-only result
 lists; relay provenance has a separate, not-yet-selected API (A17). The worker belongs to
 fava-events, pending visibility to the cache, and view-oriented coalescing to fava-observations.
+Observation limits bound stored seeds; matching live arrivals grow the view past them (A18).
 fava connects them. The owner map's dependency inventory describes
 current Rust; A15 distinguishes implemented worker/metadata from later typed SQLite storage.
 

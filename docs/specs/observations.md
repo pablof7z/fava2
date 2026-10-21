@@ -99,12 +99,30 @@ This corrects the observation result contract: relay associations determine admi
 being part of the published event list. A separate relay-information mechanism is required when
 a consumer wants provenance; its API is not selected by this correction.
 
+### Limits apply to the seed
+
+> of course not!!! a limit:20 means "give me up to 20 stored events", but new events after EOSE continue to arrive!!!! FUCKING OF COURSE! the events that the observer is seeded with from events we already had when the observation started should respect that limit that was provided, but, as new events come in, the observe OF COURSE receives them and grows past fucking 20!!!!!
+
+2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
+unavailable. This settles the previously open live-limit question: each supplied limit bounds
+stored seed results, not later matching arrivals. EOSE remains relay progress rather than a
+barrier before live delivery. The earlier rejection of deletion-triggered refill still holds.
+
 ## Assumptions
 
-- A13. **Continuous live limits (open).** Whether an explicit filter limit caps only the seed
-  or also later live membership remains undecided in the latest discussion. A11's implemented
-  trimming does not settle that choice. The deletion ruling establishes no refill, not a
-  continuous cap or a default of 20.
+- A14. **Refilter preserves matching held bodies (derived from seed-only limits).** A live
+  refilter rematches held bodies without applying a result-count limit, preserving those still
+  eligible under the new filters, scope and resolved relationship decisions. Each supplied limit
+  bounds the stored seed candidates read for the new filters; combining those candidates with
+  surviving held bodies does not trim the union back to the seed limit. No refill is triggered
+  by deletion.
+
+- A13. **Seed-only limits (2026-10-21 user correction; implementation outstanding).** Each
+  supplied filter limit bounds that filter's stored seed results. Matching live arrivals add
+  beyond that count; they are neither rejected nor used to evict an older match merely because
+  the seed limit was reached. Delivery is live before, at and after EOSE. Ordinary one-shot
+  queries still apply each filter's limit; count ignores limits. A11's implemented continuous
+  trimming is replaced by this correction.
 
 - A12. **Event-only observation results (2026-10-21 user correction; implementation outstanding).**
   Observation results contain relevant event bodies. Relay associations remain cache-owned
@@ -121,11 +139,11 @@ a consumer wants provenance; its API is not selected by this correction.
   the broad bucket. An arrival prepares tag values once, deduplicates candidate filter keys, and
   checks complete predicates with the shared model matcher. Held-ID/coordinate indexes route
   effects independently of incoming-body matches. Each filter owns its ordered selected IDs;
-  the view publishes their union. Insertions trim only that filter, while removal leaves its
-  vacancy unfilled. Held version disposition survives unrelated arrivals and refilters, so an
-  exact-ID-held replaced body cannot become current after source eviction. The implemented view
-  shares one immutable `EventRecord` snapshot with its public live value; A12 replaces that
-  relay-bearing output carrier. Continuous live-limit policy is open (A13). Interning,
+  the view publishes their union. Its implemented per-filter live trimming is replaced by A13;
+  removal leaves its vacancy unfilled. Held version disposition survives unrelated arrivals and
+  refilters, so an exact-ID-held replaced body cannot become current after source eviction.
+  The implemented view shares one immutable `EventRecord` snapshot with its public live value; A12 replaces that
+  relay-bearing output carrier. A14 preserves matching held bodies during refiltering. Interning,
   cross-arrival memoization and sharding remain deferred. Work counts, latency and allocation
   measurements are recorded in [Verification](verification.md).
   Each registration carries the view's private filter generation. A refilter installs its new
@@ -137,8 +155,8 @@ a consumer wants provenance; its API is not selected by this correction.
   `FavaEvents::query`, returning coherent records plus resolved replaced/removed IDs in `CacheRead`.
   fava-observations applies scope relay admission and one-shot selection with the same pure
   `fava_event_model::select_records` used by fava-events. A11 applies the matching, ordering and
-  per-filter rules incrementally to live membership. A9's direct held updates are implemented
-  with the targeted metadata slice.
+  per-filter predicates incrementally to live membership; A13 limits only stored seeds.
+  A9's direct held updates are implemented with the targeted metadata slice.
 
 - A9. **Direct live updates, agent design choice (2026-10-20), implemented 2026-10-21.** Apply
   incoming resolved changes directly to held bodies instead of taking a full seed for each
@@ -151,7 +169,8 @@ a consumer wants provenance; its API is not selected by this correction.
   a new product guarantee about expiry refill.
 
 - A1. fava-observations owns filters, held membership, final relay admission, ordering, limits and
-  notification. Queries and counts use that same final selector; count ignores filter limits.
+  notification. Seed and one-shot selection apply filter limits; live matching does not (A13).
+  Count ignores filter limits.
 - A2. Incoming records use A11's indexed registrations and prepared model matcher. Replacement, deletion and expiry also find actual
   holders by event ID. Only affected views are reselected or notified. Deletion removes the held
   result without fetching another event to refill a limit. The prior permission to reseed a
@@ -169,8 +188,8 @@ a consumer wants provenance; its API is not selected by this correction.
   Registration and seeding add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
   fava-subscriptions-owned network demand handle when enabled; passive observations create no route
-  or REQ. EOSE is relay
-  progress, never a signal that matching or app consumption has finished.
+  or REQ. EOSE is relay progress, never a gate for event delivery or a signal that matching or
+  app consumption has finished.
 - A7. The facade assembles callbacks between owners. fava-events receives its fava-publications
   dependency at construction and has no dependency on fava-observations. The facade composes an observation with fava-subscriptions'
   network demand; neither lower owner imports the other.
@@ -220,8 +239,10 @@ then updates that set once. A view which follows current versions removes an old
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
 when replaced. Same-ID signing updates the held event body rather than adding a second event.
 Relay contributions update admission; they change the event list only when selection changes.
-One-shot limits apply after candidates are combined; continuous live-limit policy remains open
-(A13).
+Each filter's limit applies to its stored seed results and ordinary one-shot query results after
+candidates are combined. Later matching arrivals join the live view without a count cap, so a
+view seeded with up to 20 can grow to 21 and beyond (A13). EOSE neither starts nor stops this
+delivery.
 
 Held event-ID and coordinate indexes route relationship effects even when the new body matches
 no filter. Live changes apply directly to held records without a full seed read per arrival. fava-observations
@@ -232,7 +253,9 @@ removals follow that same held-update mechanism (A9).
 Deleting a held result does not trigger a cache read to fill the vacated place. If a view holds
 20 events and one is deleted, it holds 19 after that deletion; the limit does not request a
 replacement. Later matching arrivals still update the view normally. Initial seeding and live
-filter changes retain their own seed path. This deletion ruling adds no policy for expiry.
+filter changes retain their own seed path. A refilter keeps still-matching held bodies and adds
+its limited seed candidates without capping their combined membership (A14). This deletion ruling
+adds no policy for expiry.
 
 When relay work is enabled, the facade asks fava-subscriptions to retain the view's live filters and
 resolved scope as network demand. Cached matches do not suppress that explicitly requested work. Changing live
