@@ -646,6 +646,7 @@ fn main() -> ExitCode {
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use e2e_support::MemoryPublicationStore;
@@ -653,10 +654,92 @@ mod tests {
     use fava_event_model::{CoordinateState, Event};
     use fava_event_store::{CacheWrite, EventCache, EventStore, StoreBackend};
     use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
+    use fava_relay::{
+        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        TransportWriter,
+    };
     use nostr::prelude::{Coordinate, EventBuilder, FinalizeEvent, Keys, PublicKey, RelayUrl};
-    use tokio::sync::watch;
+    use tokio::sync::{mpsc, watch};
 
     use super::*;
+
+    struct AcceptingTransport(Arc<AtomicUsize>);
+
+    impl Transport for AcceptingTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let accepted = Arc::clone(&self.0);
+            Box::pin(async move {
+                let (incoming, received) = mpsc::channel(1);
+                Ok(TransportSession {
+                    writer: Arc::new(AcceptingWriter { incoming, accepted }),
+                    incoming: received,
+                })
+            })
+        }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct AcceptingWriter {
+        incoming: mpsc::Sender<Result<InboundFrame, TransportError>>,
+        accepted: Arc<AtomicUsize>,
+    }
+
+    impl TransportWriter for AcceptingWriter {
+        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let incoming = self.incoming.clone();
+            let accepted = Arc::clone(&self.accepted);
+            Box::pin(async move {
+                if let OutboundFrame::Event(event) = frame {
+                    accepted.fetch_add(1, Ordering::SeqCst);
+                    incoming
+                        .send(Ok(InboundFrame::Ok {
+                            event_id: event.id,
+                            accepted: true,
+                            message: None,
+                        }))
+                        .await
+                        .map_err(|_| TransportError::new("test receiver closed"))?;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn ephemeral_seed_completes_on_actual_acceptance_without_cached_metadata() {
+        let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(
+            fava_event_store_memory::MemoryStoreBackend::new(
+                std::num::NonZeroUsize::new(1).unwrap(),
+            ),
+        ));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let fava = Fava::new(
+            MemoryPublicationStore::new(),
+            Arc::clone(&cache),
+            Arc::new(AcceptingTransport(Arc::clone(&accepted))),
+        )
+        .unwrap();
+        let seed = Seed {
+            content: "ephemeral".into(),
+            kind: 20001,
+            secret_key: Keys::generate().secret_key().clone(),
+            relay: RelayUrl::parse("wss://relay.example").unwrap(),
+            created_at: None,
+            tags: Vec::new(),
+        };
+        tokio::time::timeout(Duration::from_secs(1), seed.run_with_fava(fava))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+        assert!(cache.query(&[Filter::new()]).is_empty());
+    }
 
     #[derive(Clone)]
     struct SignalingSqlite {

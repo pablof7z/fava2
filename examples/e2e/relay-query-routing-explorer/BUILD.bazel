@@ -29,6 +29,12 @@ rust_binary(
 )
 
 rust_test(
+    name = "tests",
+    crate = ":relay-query-routing-explorer",
+    deps = all_crate_deps(normal_dev = True),
+)
+
+rust_test(
     name = "e2e",
     crate_name = "fava2_relay_query_routing_explorer_e2e",
     srcs = ["tests/bazel_e2e.rs"],
