@@ -8,6 +8,12 @@ output root and the shared disk cache from `.bazelrc`, so worktrees share build
 results and keep their own outputs. Cargo builds and runs the apps and the
 release benchmarks by hand; it runs no gate.
 
+On macOS, `tools/bazelw` resolves the native compiler and SDK together. It prefers
+Command Line Tools when installed, otherwise the active developer tools. Explicit
+`DEVELOPER_DIR`, `CC` and `SDKROOT` selections take precedence; existing compile/link
+options follow the default SDK flags. Bazel tracks the resolved inputs for native
+compilation and Rust linking, including host proc macros.
+
 ## preparation
 
 Bazel builds the fixture executables its tests need. To run an app or a

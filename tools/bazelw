@@ -5,6 +5,18 @@ workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 task_tmp="$workspace/tmp/bazel-tmp"
 mkdir -p "$task_tmp"
 export TMPDIR="$task_tmp"
+
+if [ "$(uname -s)" = Darwin ]; then
+  # Prefer the installed CLT pair unless the caller selected native tools.
+  if [ -z "${DEVELOPER_DIR:-}${CC:-}${SDKROOT:-}" ] && [ -d /Library/Developer/CommandLineTools ]; then
+    export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+  fi
+  export CC="${CC:-$(/usr/bin/xcrun --find clang)}"
+  fava_macos_sdk="${SDKROOT:-$(/usr/bin/xcrun --sdk macosx --show-sdk-path)}"
+  export BAZEL_COPTS="-isysroot:$fava_macos_sdk${BAZEL_COPTS:+:$BAZEL_COPTS}"
+  export BAZEL_LINKOPTS="-isysroot:$fava_macos_sdk${BAZEL_LINKOPTS:+:$BAZEL_LINKOPTS}"
+fi
+
 exec bazel \
   --output_user_root="$workspace/tmp/bazel-output" \
   "$@" \
