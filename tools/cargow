@@ -4,5 +4,8 @@ set -eu
 workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 task_tmp="$workspace/tmp/cargo-tmp"
 mkdir -p "$task_tmp"
-export TMPDIR="$task_tmp"
-exec cargo "$@"
+# Per-run scratch dir, removed on exit so tmp/cargo-tmp does not accumulate.
+run_tmp=$(mktemp -d "$task_tmp/run.XXXXXX")
+trap 'rm -rf "$run_tmp"' EXIT INT TERM
+export TMPDIR="$run_tmp"
+cargo "$@"

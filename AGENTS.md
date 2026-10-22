@@ -78,6 +78,7 @@ not preserve a now-wrong abstraction to keep the diff small, and delete replaced
   reviews every design decision before the user sees it, without bike-shedding.
 - Work in a git worktree and leave the shared checkout on `master`. Commit and merge finished work
   yourself; unmerged work is not finished.
+  Remove worktrees with `tools/worktree-rm <path>`: it expunges the worktree's Bazel output base too.
 - Do not let a change grow: land it and fix in a follow-up. Scope broadly enough not to multiply
   changes, deletions especially.
 - Keep nothing "just in case": remove dead code without asking, and add no compatibility code: there

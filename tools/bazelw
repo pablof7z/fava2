@@ -19,7 +19,4 @@ if [ "$(uname -s)" = Darwin ]; then
   export BAZEL_LINKOPTS="-isysroot:$fava_macos_sdk${BAZEL_LINKOPTS:+:$BAZEL_LINKOPTS}"
 fi
 
-exec bazel \
-  --output_user_root="$workspace/tmp/bazel-output" \
-  "$@" \
-  --repo_contents_cache=
+exec bazel "$@"

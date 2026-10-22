@@ -1,5 +1,5 @@
-common --disk_cache=~/.cache/bazel-fava2-diskcache
-common --experimental_disk_cache_gc_max_size=50G
+# The disk cache, download cache and cache size cap are shared by all repos and
+# worktrees and live in ~/.bazelrc.
 
 # Track the native compiler/SDK pair resolved by tools/bazelw for both target
 # compilation and Rust's host proc-macro linking.
