@@ -876,6 +876,15 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 The wording correction and illustrative event shape are recorded in
 [Product](product.md#event-terminology).
 
+### Incremental observation delivery
+
+> … why don't we we just tell the consumer "yo, this new event arrived", "yo, this event id x is deleted, remove it", I don't understand why we need to keep this fucking bullshit list and update it and move it and do all these hard things
+
+2026-10-22, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
+unavailable. The complete correction and subsequent approval are recorded in
+[fava-observations](observations.md#incremental-event-delivery). Event delivery remains there;
+fava-subscriptions retains relay demand and progress without collecting selected events.
+
 ## Assumptions
 
 - A34. **Per-symbol Rustdoc pilot (2026-10-18).** Every public item this crate exports — `Demand`
@@ -901,7 +910,7 @@ The wording correction and illustrative event shape are recorded in
 - A33. **Relay-demand owner split (2026-10-17).** fava-subscriptions owns routing, retained per-relay
   REQs and their progress, and accepts the request from fava-observations. It has no observation,
   event result map, final matcher or fava-events dependency. fava-observations owns the app-facing live
-  view and its selected records. This replaces A28's combined owner and earlier assumptions
+  membership and event-change callback. This replaces A28's combined owner and earlier assumptions
   assigning query selection, record queues, aggregate results or atomic record/demand
   snapshots to fava-subscriptions. Existing progress reports relay work; it is not an event-delivery
   barrier. Request and result type spellings are agent interface choices.
@@ -935,7 +944,7 @@ The wording correction and illustrative event shape are recorded in
 - A1. The three reads are `query`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
   (both through `FavaSubscriptions`). `query` takes fixed `&[Filter]` and returns at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
-- A2. Every result is an `EventRecord`: one `Event` and a relay map — `None` for an
+- A2. **Historical result carrier, replaced by A33 and fava-observations A12/A15.** Every result was an `EventRecord`: one `Event` and a relay map — `None` for an
   intended relay, `Some(timestamp)` for one that observed it ([fava-events](events.md)). There is no
   signed/unsigned result variant.
 - A3. **Historical read ownership, replaced by A33 and the 2026-10-21 limit correction.**

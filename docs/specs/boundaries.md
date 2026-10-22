@@ -1179,7 +1179,24 @@ fava-subscriptions' EOSE progress neither gates delivery nor closes the observat
 2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
 The shared vocabulary is specified in [Product](product.md#event-terminology).
 
+### Observation delivery and timestamp boundary
+
+> "Same body with a newer relay timestamp" => why on fuicking earth would fava-observations CARE about relay timestamp? fava-observerations should not even receive that information; it's something that *might* be useful for the event cache store to keep, and that's even maybe not that useful, but certainly it's not fucking something that the observations need to know/care about
+
+> "That copying follows from complete, immutable, flat snapshots after every change" => I never asked for this fucking requirement! Who the fuck said that I wanted that?? Why all this hard stuff? why don't we we just tell the consumer "yo, this new event arrived", "yo, this event id x is deleted, remove it", I don't understand why we need to keep this fucking bullshit list and update it and move it and do all these hard things
+
+2026-10-22, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message times
+unavailable. The user subsequently approved incremental observation delivery with “go ahead”;
+[fava-observations](observations.md#incremental-event-delivery) records that proposal's context.
+
 ## Assumptions
+
+- A19. **Incremental observation boundary (2026-10-22 agent design).** fava-events projects
+  coherent events and relay URLs for admission, excluding relay timestamps from both query and
+  change output. fava-observations owns membership and per-item added/updated events or removed
+  IDs. fava forwards the creation-time callback without collecting events. Consumers retain and
+  order events only when their task needs it. The callback API and finite matching computation
+  cache are specified in [fava-observations](observations.md) A15–A16.
 
 - A18. **Backfill-only observation limits (2026-10-21 user correction; implemented).**
   fava-observations applies each supplied limit to stored backfill candidates and accepts later
@@ -1189,8 +1206,8 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 
 - A17. **Event-only observation output (2026-10-21 user correction; implemented).**
   The cache owns event–relay associations. fava-observations uses them for admission and publishes
-  relevant events. Relay-only changes that preserve membership, order and events
-  do not mutate the result list. Event-only `events()`/query carriers are described in
+  relevant event changes. New relay associations that preserve membership and events
+  produce no observation output. Event-change/query carriers are described in
   [fava-observations](observations.md) A12. A separate relay-information API remains undecided.
   Held events retain resolved replacement,
   deletion and expiry behavior independently of cache retention.
@@ -1198,7 +1215,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A16. **Scoped event query correction (2026-10-20, metadata updated 2026-10-21), implemented.** The cache and fava-publications
   expose equivalent `query(filters) -> Vec<EventRecord>` operations. fava installs both sources
   in fava-events; fava-events combines coherent records with targeted coordinate/deletion metadata,
-  returning `CacheRead` records and replaced/removed IDs through the shared pure model selector. Scope admission and live
+  projecting timestamp-free events and replaced/removed IDs in `fava_events::QueryResult` (A19). Scope admission and live
   state remain with fava-observations. The cache owns additive storage merging; fava-events
   submits arrival contributions without stored-history premerge. Cache metadata failure is distinct
   from successful absent state and drops that call's entire cache contribution, preserving other
@@ -1282,7 +1299,7 @@ entries used only in tests.
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-events` | Nostr replacement/deletion/expiry interpretation on its processing worker ([fava-events](events.md)) | `fava-event-model`, `fava-event-store`, `fava-publications` | reader membership, relay work, input validation |
-| `fava-observations` | live views, affected-reader matching and final selection ([fava-observations](observations.md)) | `fava-event-model`, `fava-event-store`, `fava-live` | physical storage, signing, wire frames |
+| `fava-observations` | membership, affected-reader matching and event-change delivery ([fava-observations](observations.md)) | `fava-event-model`, `fava-events`, `fava-live` | physical storage, signing, wire frames |
 | `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live` | storage of secrets, login policy |
 | `fava-signer-local` | one local `Keys` as a `Signer` | `fava-accounts` | account selection |
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
@@ -1307,8 +1324,8 @@ kinds.
 
 The implementation splits additive storage merging from Nostr interpretation: the cache merges same-ID
 signatures and event–relay associations; fava-events chooses coordinate winners and deletion/expiry
-effects. fava-observations uses relay associations for admission and exposes event-only result
-lists; relay provenance has a separate, not-yet-selected API (A17). The worker belongs to
+effects. fava-observations receives relay URLs for admission and delivers event additions/updates
+and removed IDs; relay provenance has a separate, not-yet-selected API (A17/A19). The worker belongs to
 fava-events, pending visibility to the cache, and view-oriented coalescing to fava-observations.
 Observation limits bound stored backfills; matching live arrivals grow the view past them (A18).
 fava connects them. The owner map's dependency inventory describes

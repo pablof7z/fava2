@@ -1069,6 +1069,14 @@ This corrects event terminology throughout the repository and agent explanations
 The shape is illustrative. The current event-valued field already is `event`; the separate
 `Event::content` is the Nostr content string.
 
+### Incremental observation delivery
+
+> "That copying follows from complete, immutable, flat snapshots after every change" => I never asked for this fucking requirement! Who the fuck said that I wanted that?? Why all this hard stuff? why don't we we just tell the consumer "yo, this new event arrived", "yo, this event id x is deleted, remove it", I don't understand why we need to keep this fucking bullshit list and update it and move it and do all these hard things
+
+2026-10-22, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
+unavailable. [fava-observations](observations.md#incremental-event-delivery) records the approved
+delivery plan. This changes observation output, not readable live state elsewhere.
+
 ## Assumptions
 
 - A16. **Relay wording (2026-10-22).** Describe which relays should receive the event and when
@@ -1102,10 +1110,11 @@ The shape is illustrative. The current event-valued field already is `event`; th
   of consumers ("breaking doesn't expire", 2026-09-03); the design follows the rule under either,
   so the arrival of a first consumer does not by itself bring compatibility back. Open: whether it
   does once the user says so ("until I explicitly say so", 2026-09-06).
-- A3. An owner's change signal carries no value and means only that the owner's state may have
+- A3. A readable live state's change signal carries no value and means only that its state may have
   changed; a dependant reads the current value again and makes its own transition. The user
   agreed to this on 2026-09-10 21:09; that derived values compute on read and are glitch-free is
-  the agent's (Unsourced).
+  the agent's (Unsourced). Observation event delivery instead carries the additions, updates and
+  removals specified in [fava-observations](observations.md) A15.
 - A4. Every new requirement takes one of five forms: new mutable state with one owner and
   explicit transitions; a value derived from existing state; outside work as an effect of the
   owner that needs its result; protocol meaning as builders, decoders or functions that build live
@@ -1155,9 +1164,10 @@ gets back, and what it sees change. It is Rust only (A1).
 
 ### Owners
 
-Each piece of mutable state has one owner, in its own crate. An owner makes its own transitions,
-shows its current state as a live value with a change signal (`Live` from `fava-live`,
-[fava-live](live-values.md)), and uses only the public state and operations of other owners.
+Each piece of mutable state has one owner, in its own crate. An owner makes its own transitions
+and uses only the public state and operations of other owners. Readable owner state uses a live
+value with a change signal (`Live` from [fava-live](live-values.md)); observation event delivery
+uses the incremental callback in [fava-observations](observations.md).
 A dependant woken by a signal reads the owner's current state and makes its own transition (A3).
 Work that needs a resource states the need, and the resource's owner decides
 what to do with it: a publication or a subscription asks for a relay, and the relay decides to

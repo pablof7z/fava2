@@ -379,6 +379,14 @@ set can be given. *Adjacent* (scope, protocols).
 Illustrative channel suggestion during publishing-flow simplification. It selects no channel
 primitive, payload, public method or replacement of readable current values.
 
+### Observation output is incremental
+
+> "That copying follows from complete, immutable, flat snapshots after every change" => I never asked for this fucking requirement! Who the fuck said that I wanted that?? Why all this hard stuff? why don't we we just tell the consumer "yo, this new event arrived", "yo, this event id x is deleted, remove it", I don't understand why we need to keep this fucking bullshit list and update it and move it and do all these hard things
+
+2026-10-22, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
+unavailable. [fava-observations](observations.md#incremental-event-delivery) records approval of
+the incremental delivery plan. It does not change fava-live's state-value contract.
+
 ## Assumptions
 
 - A1. The producer is `Value<T>`, the view is `Live<T>`, and the wake-only cursor is `Changes`.
@@ -414,8 +422,8 @@ primitive, payload, public method or replacement of readable current values.
   to the user's questions of 2026-09-15 (why name it, why not everywhere, why not infer it); the
   user's next messages (09:55, 09:57) neither accepted nor rejected it.
 - A11. Wakes use `tokio::sync::watch`; several changes before a read give one wake, and a reader
-  sees the latest value only. A reader that needs every event uses a subscription's item stream
-  ([fava-subscriptions](subscriptions.md)).
+  sees the latest value only. Observation event changes use the creation-time callback owned by
+  [fava-observations](observations.md), rather than a fava-live state value.
 - A12. `Live` has no helper that waits for a value to satisfy a condition, and no other
   combinator (`wait_until`, `wait_true`, `stream`, `eosed()`/`relays()` accessors): the user kept
   them out (2026-09-15 09:57); an app waits with `changed()` and `snapshot()`. The pad's pending
@@ -433,7 +441,7 @@ primitive, payload, public method or replacement of readable current values.
 
 `fava-live` holds one current immutable value per producer and lets any number of readers observe
 it. The owners listed at the end show changing state as a `Live<T>`, and a value derived from
-other live values is itself a `Live<T>`, so the current account, a subscription's results and a
+other live values is itself a `Live<T>`, so the current account, relay demand progress and a
 protocol crate's follow set are read the same way.
 
 ### Values and views
@@ -485,13 +493,11 @@ closes when all its inputs have (A8).
 
 ### Where live values appear
 
-- [fava-subscriptions](subscriptions.md): `Subscription::live()` is a `Live<Results>`,
-  `Subscription::flat_map` derives a live set from the matches, and `LiveFilter` takes live sets for
-  `ids`, `authors`, `kinds` and single-letter tags. A changed live input changes the running
-  subscription.
+- [fava-subscriptions](subscriptions.md): relay demand progress is readable live state.
+  [fava-observations](observations.md) accepts live filters; event changes use its callback.
 - [fava-accounts](accounts.md): `FavaAccounts::live()`, and `SigningRequest::live()`.
 - [fava-relay and fava-relay-pools](relays.md): `Relay::connected()`, `Relay::nip11()` and `Req::state()`.
-- [fava-routing](routing.md): `Route::live()`. [fava-events](events.md): `Observation::records()`.
+- [fava-routing](routing.md): `Route::live()`.
 - [Protocols](protocols.md): `fava_follows::follows` and `fava_simple_groups::saved_by` take a live
   set of authors and return a live set; `fava_simple_groups::state_of` returns a live value.
 - [fava-scope](scope.md) takes plain relay sets: no live relay set can be given.

@@ -937,7 +937,22 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 The wording correction and illustrative event shape are recorded in
 [Product](product.md#event-terminology).
 
+### Timestamp-free observation inputs
+
+> "Same body with a newer relay timestamp" => why on fuicking earth would fava-observations CARE about relay timestamp? fava-observerations should not even receive that information; it's something that *might* be useful for the event cache store to keep, and that's even maybe not that useful, but certainly it's not fucking something that the observations need to know/care about
+
+2026-10-22, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
+unavailable. This constrains both change delivery and observation backfill queries.
+
 ## Assumptions
+
+- A46. **Timestamp-free projection (2026-10-22 agent API decision).**
+  `fava_event_model::EventWithRelays` contains `event: Arc<Event>` and a set of relay URLs.
+  `EventChange.event` carries this value; its interpreted relationship effects are unchanged.
+  `FavaEvents::query` returns `QueryResult` with `events: Vec<EventWithRelays>`, `replaced` and
+  `removed`. Projection follows coherent source selection. Input/cache/publication `EventRecord`
+  retains observation times; creating the projection adds no stored-history reads or worker
+  event-history index.
 
 - A45. **Change callback installed after construction (2026-10-22).** `FavaEvents::new(publications,
   cache)` takes no callback. `FavaEvents::on_change(callback)` installs it once for all clones
@@ -1200,7 +1215,7 @@ callback and expiration schedule.
 
 ### Implemented query and input boundary
 
-`FavaEvents::query(filters) -> CacheRead` calls the required cache's
+`FavaEvents::query(filters) -> QueryResult` calls the required cache's
 `query(filters) -> Vec<EventRecord>` and queries all eligible fava-publications records before
 applying caller filters. Nonmatching deletion/replacement records still affect matching results.
 It obtains targeted coordinate state and author-qualified deletion markers for those records and
@@ -1208,7 +1223,7 @@ combines the ordinary records, preserving signatures
 and relay associations for duplicate IDs. Known deletions and expiry remove records; coordinate
 replacement preserves a record requested by exact ID. Records are sorted by descending creation
 time and ascending ID, with each filter's limit applied after combining sources. The returned
-`CacheRead` contains `records`, `replaced` and `removed`; its ID decisions also apply when a
+`QueryResult` contains timestamp-free `events`, `replaced` and `removed` (A46); its ID decisions also apply when a
 consumer retains an older event independently.
 
 The cache's targeted metadata lookups return `Some` on success, including absent state, and `None`
@@ -1220,8 +1235,8 @@ contribution and resolved metadata to the cache, then invokes the supplied callb
 stored same-ID event/relay history or suppress a repeated arrival. The cache performs additive
 stored-data merging. The same worker processes due expirations between arrivals. Callbacks execute
 on that worker after cache visibility; producers return without waiting for them. Query remains
-synchronous and reflects currently readable state rather than waiting for queued arrivals. Both query and
-fava-observations use the same pure `fava_event_model::select_records`; that helper owns no live state.
+synchronous and reflects currently readable state rather than waiting for queued arrivals. Query
+uses pure model selection before the timestamp-free projection; that helper owns no live state.
 
 ### Targeted ingestion and metadata
 

@@ -807,6 +807,26 @@ explanations of the other three proposals:
 
   > of course not!!! a limit:20 means "give me up to 20 stored events", but new events after EOSE continue to arrive!!!! FUCKING OF COURSE! the events that the observer is seeded with from events we already had when the observation started should respect that limit that was provided, but, as new events come in, the observe OF COURSE receives them and grows past fucking 20!!!!!
 
+- On 2026-10-22, in Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`
+  (exact UTC message times unavailable), the user specified direct observation dispatch:
+
+  > "Newly opened observations or changed filters still need their first evaluation" => yes, we've already covered this with the fact that new observations ask fava-events for a backfill/seeding of what's already there!
+  >
+  > "Signature changes" => this doesn't change anything in any observation matching; "which observations already have event X? ok, here is the newer version of event id X"
+  > "deletion and replacement also need their own handling." => "which observations have event X? it no longer exists, remove it. For replacements this other rule applies: I have this newer version of that coordinate; does this newer version match your filter? yes? then replace it with this event Y. no? then proceed with the deletion from your list"
+
+  The user rejected rebuilding complete observation snapshots:
+
+  > "That copying follows from complete, immutable, flat snapshots after every change" => I never asked for this fucking requirement! Who the fuck said that I wanted that?? Why all this hard stuff? why don't we we just tell the consumer "yo, this new event arrived", "yo, this event id x is deleted, remove it", I don't understand why we need to keep this fucking bullshit list and update it and move it and do all these hard things
+
+  This changes the earlier accepted snapshot delivery plan for observations.
+
+  > "Same body with a newer relay timestamp" => why on fuicking earth would fava-observations CARE about relay timestamp? fava-observerations should not even receive that information; it's something that *might* be useful for the event cache store to keep, and that's even maybe not that useful, but certainly it's not fucking something that the observations need to know/care about
+
+  An agent proposed incremental additions/updates/removals, held-ID routing for signature changes
+  and removals, avoiding repeated matching, timestamp-free observation inputs, consumer migration
+  and renewed burst measurements. The user approved: "go ahead".
+
 ## fava-events
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required
@@ -893,6 +913,7 @@ explanations of the other three proposals:
   records, queries and snapshot notifications; remove the separate Occurrences API outright.
   Same-id merging and notification coalescing use ordinary snapshot semantics, without an arrival
   queue. The store alone excludes ephemeral writes. This replaces the occurrence-only design.
+  The 2026-10-22 observation correction above later replaces snapshot delivery for all kinds.
 
 - On 2026-10-13 the user said: "begin". It authorizes implementation of the approved event-core
   direction; it does not approve every illustrative method name or future cache integration.
