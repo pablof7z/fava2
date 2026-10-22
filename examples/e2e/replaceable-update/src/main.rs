@@ -9,7 +9,7 @@ use std::sync::Arc;
 use clap::{Args, Subcommand};
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, ScopeCommand, Session,
-    event_output, tags_output, wait_until,
+    collect_events, event_output, tags_output, wait_until,
 };
 use fava::{Scope, Sources, Subscription, Update};
 use fava_event_model::EventRecord;
@@ -150,10 +150,15 @@ enum FollowCommand {
     },
 }
 
+type CollectedRead = (
+    Subscription,
+    fava_live::Live<Arc<[Arc<fava_event_model::Event>]>>,
+);
+
 /// The follow-list subscriptions opened, by author, and the edits built.
 #[derive(Default)]
 struct Follows {
-    lists: BTreeMap<PublicKey, Subscription>,
+    lists: BTreeMap<PublicKey, CollectedRead>,
     edits: BTreeMap<u64, EventBuilder>,
     last_edit: u64,
 }
@@ -167,7 +172,7 @@ impl Follows {
         let lists = self.lists.get(&author).ok_or_else(|| {
             CommandError::new("that author's list is not followed: run /follow winner first")
         })?;
-        let results = lists.events().snapshot();
+        let results = lists.1.snapshot();
         let mut shown = results.iter();
         match (shown.next(), shown.next()) {
             (None, _) => Ok(None),
@@ -195,12 +200,13 @@ impl FollowCommand {
                 let fava = session.fava().clone();
                 let follows = session.state::<Follows>();
                 if let Entry::Vacant(slot) = follows.lists.entry(author) {
-                    let lists = fava
-                        .default()
-                        .subscribe(Filter::new().kind(Kind::ContactList).author(author));
+                    let lists = collect_events(
+                        &fava.default(),
+                        Filter::new().kind(Kind::ContactList).author(author),
+                    );
                     slot.insert(lists);
                 }
-                let mut live = follows.lists[&author].events();
+                let mut live = follows.lists[&author].1.clone();
                 let level = wait_until(&mut live, |results| {
                     match results.iter().find(|record| record.id == event) {
                         Some(_) if results.len() != 1 => Err(CommandError::new(

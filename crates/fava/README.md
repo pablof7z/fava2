@@ -2,7 +2,7 @@
 
 Assembles fava-accounts, fava-events, fava-observations, fava-routing, fava-publications and
 fava-subscriptions behind the app's scoped operations. fava-relay and fava-publications use the
-same fava-events handoff; fava owns no per-record queue or worker.
+same fava-events handoff.
 
 `Fava::new(publication_store, event_cache, transport)` requires an event cache. Choose a physical
 backend such as fava-event-store-sqlite or fava-event-store-memory. Publication intent storage is separate: it owns
@@ -11,7 +11,7 @@ the event, resolved scope, destinations and answers needed to resume unfinished 
 ```rust
 use std::sync::Arc;
 use std::num::NonZeroUsize;
-use fava::{Fava, Scope, Sources, Update};
+use fava::{Fava, ObservationChange, Scope, Sources, Update};
 use fava_accounts::Signer;
 use fava_event_model::EventRecord;
 use fava_event_store::EventStore;
@@ -65,33 +65,40 @@ fava.apply(Scope {
     },
 });
 let filter = Filter::new().kind(Kind::TextNote);
-let subscription = fava.default().subscribe(filter.clone());
-let records = subscription.events();
-let mut changes = records.changes();
+let (received, mut changes) = tokio::sync::mpsc::unbounded_channel();
+let subscription = fava.default().subscribe(filter.clone(), Arc::new(move |change| {
+    let _ = received.send(change);
+}));
 let signed = fava.default().sign(EventBuilder::new(Kind::TextNote, "hello"))?;
 let publication = fava.default().publish(EventRecord::new(Arc::new(signed.into()), Default::default()))?;
 assert!(fava.default().publication(publication).is_some());
 assert_eq!(fava.default().query(&[filter.clone()]).len(), 1);
-while records.snapshot().is_empty() {
-    changes.changed().await?;
+while let Some(change) = changes.recv().await {
+    match change {
+        ObservationChange::AddedOrUpdated(event) => {
+            println!("{}: {}", event.id, event.content);
+            break;
+        }
+        ObservationChange::Removed(id) => println!("removed {id}"),
+    }
 }
-assert_eq!(records.snapshot().len(), 1);
 # Ok(())
 # }
 ```
 
 `Scoped::query` and `subscribe` use fava-observations' one selection implementation. fava-observations
 backfills by asking fava-events directly to combine the cache with unfinished publications. A
-subscription combines an Observation handle with a relay-demand handle; its `events()` and
-`requests()` retain that composition independently of the original `Fava` handle.
+subscription combines an Observation handle with a relay-demand handle. It delivers its backfill
+through `on_change` before `subscribe` returns, then delivers later `ObservationChange` items
+serially: `AddedOrUpdated(Arc<Event>)` or `Removed(EventId)`.
 
-`Scoped::query` returns `Vec<Arc<Event>>`; `Subscription::events()` exposes
-`Live<Arc<[Arc<Event>]>>`. Relay association changes alone do not change the event list.
+`Scoped::query` returns `Vec<Arc<Event>>`. Subscription callbacks receive event membership and
+signature changes; `requests()` exposes relay demand and each relay's progress independently.
+Keeping the subscription or its requests value retains that observation and demand independently
+of the original `Fava` handle. Backfill limits apply to stored events; later matches can grow the
+selection beyond them.
 
-`Subscription::sample()` samples results, demands and each relay's progress from independent
-owners. It is not an atomic snapshot across them.
-
-Relay attribution initially expresses intent. Construction loads publications silently, installs their fixed query dependency
+A publication's relay attribution initially expresses intent. Construction loads publications silently, installs their fixed query dependency
 in fava-events, attaches its producer callback, then resumes delivery. Restore account/signers and operation defaults separately
 on each app launch; restored publications retain their own saved scopes. Publishing, restoring
 delivery work and relay-enabled subscriptions require Tokio.

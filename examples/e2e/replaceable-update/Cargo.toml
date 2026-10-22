@@ -21,4 +21,5 @@ e2e-repl.workspace = true
 fava.workspace = true
 fava-event-model.workspace = true
 fava-follows.workspace = true
+fava-live.workspace = true
 nostr.workspace = true

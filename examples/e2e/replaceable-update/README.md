@@ -1,8 +1,8 @@
 # replaceable-update
 
 Build a follow-list edit from a selected current event, then publish that exact edit. The app
-uses `Scoped::subscribe`, `Subscription::events`, and `fava_follows::{follow, unfollow}`; it
-does not verify observed events or merge an already-built edit into a later version.
+collects `Scoped::subscribe` change items into its selected follow lists and uses
+`fava_follows::{follow, unfollow}` to build edits.
 
 ```sh
 examples/e2e/replaceable-update/run.sh < examples/e2e/replaceable-update/scripts/update.txt

@@ -803,7 +803,10 @@ is unchanged.
   unfound. The lookup tracks found pubkeys and completion; it does not write selected lists.
   A relay-free scoped subscription for each tracked pubkey's kind 10002 keeps the map current
   from the event level's selected lists, replacing `NoList` or the prior list without ranking
-  events again. The removal of a held list's event drops that entry. A failed lookup leaves the
+  events again. Incremental removal of the current selected ID marks that entry `NoList` while
+  retaining its held subscription, so a later addition can supply a replacement or reappearance
+  without depending on multi-item atomic delivery. Capacity eviction ends the retained interest.
+  This replaces the prior agent choice to drop the entry and observation on removal. A failed lookup leaves the
   pubkeys unresolved for a later route to retry.
 - A16. `Outbox`'s cache-only and fixed-indexer scoped consumers clear the account and enable the cache whatever the app's defaults, so
   app defaults cannot hide stored or queued relay lists or attach an account to a lookup.

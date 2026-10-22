@@ -25,7 +25,7 @@ $signed = /sign "hello" --kind 1
 
 `/sign --as <pubkey>` overrides the account for that operation without selecting it. Signing
 does not enter event storage. `/publish` retains the same signed event through
-`Scoped::publish(EventRecord)`; `/read` waits for the named event in its relay-scoped
+`Scoped::publish(EventRecord)`; `/read` collects incremental changes and waits for the named event in its relay-scoped
 subscription. Its output describes that event, without asserting a relay acknowledgment.
 
 `/follow --kind 1 --relay <url>` returns a watch number. `/changed <watch> <event-id>` waits for

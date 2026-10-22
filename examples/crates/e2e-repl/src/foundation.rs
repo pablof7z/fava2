@@ -12,7 +12,7 @@ use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use nostr::prelude::{Filter, Keys, Kind, PublicKey, RelayUrl, ToBech32};
 
-use crate::{CommandError, Output, Session};
+use crate::{CommandError, Output, Session, collect_events};
 
 /// `/key`, shared by each REPL that needs disposable test identities.
 #[derive(Subcommand)]
@@ -113,16 +113,18 @@ pub fn subscribe_on(
     fava: &Fava,
     relay: RelayUrl,
     filter_input: impl Into<FilterInput>,
-) -> Subscription {
-    fava.scoped(Scope {
-        sources: Sources {
-            on_relays: Some(BTreeSet::new()),
-            exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+) -> (Subscription, Live<Arc<[Arc<Event>]>>) {
+    collect_events(
+        &fava.scoped(Scope {
+            sources: Sources {
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    })
-    .subscribe(filter_input)
+        }),
+        filter_input,
+    )
 }
 
 /// Waits for every current relay demand to reach EOSE, failing on CLOSED.
@@ -179,12 +181,13 @@ pub async fn wait_for_events(
 ) -> Result<Capture<Arc<[Arc<Event>]>>, CommandError> {
     let mut demands = subscription.requests();
     loop {
-        let (level, current_demands, current_progress) = subscription.sample();
+        let level = records.capture();
+        let current_demands = demands.snapshot();
         let mut complete = !current_demands.is_empty();
         let mut progress_changes = FuturesUnordered::new();
-        for (demand, (mut progress, current)) in
-            current_demands.iter().zip(current_progress.into_iter())
-        {
+        for demand in current_demands.iter() {
+            let mut progress = demand.progress.clone();
+            let current = progress.capture();
             match &current.value().state {
                 ReqState::Closed(message) => {
                     return Err(CommandError::new(format!(
@@ -201,7 +204,7 @@ pub async fn wait_for_events(
             return Ok(level);
         }
         tokio::select! {
-            changed = records.changed() => changed.map_err(|_| CommandError::new("the record observation closed"))?,
+            changed = records.changed() => changed.map_err(|_| CommandError::new("the event collection closed"))?,
             changed = demands.changed() => changed.map_err(|_| CommandError::new("the demand observation closed"))?,
             _ = progress_changes.next(), if !progress_changes.is_empty() => {}
         }
@@ -303,12 +306,11 @@ mod tests {
         let direct = Keys::generate();
         let replacement = Keys::generate();
         let authors = fava_live::Value::new(BTreeSet::from([direct.public_key()]));
-        let subscription = subscribe_on(
+        let (subscription, mut records) = subscribe_on(
             &fava,
             relay,
             live_author_filters(Kind::TextNote, authors.live()),
         );
-        let mut records = subscription.events();
         let mut changes = records.changes();
 
         let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
@@ -418,12 +420,11 @@ mod tests {
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let keys = Keys::generate();
-        let subscription = subscribe_on(
+        let (subscription, mut records) = subscribe_on(
             &fava,
             relay.clone(),
             Filter::new().kind(Kind::TextNote).author(keys.public_key()),
         );
-        let mut records = subscription.events();
 
         let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
             .await
@@ -517,7 +518,7 @@ mod tests {
             Arc::new(TestTransport { connects }),
         )
         .unwrap();
-        let subscription = subscribe_on(
+        let (subscription, mut events) = subscribe_on(
             &fava,
             relay.clone(),
             Filter::new()
@@ -525,7 +526,6 @@ mod tests {
                 .author(keys.public_key())
                 .limit(1),
         );
-        let mut events = subscription.events();
         assert_eq!(
             events
                 .snapshot()
@@ -625,7 +625,7 @@ mod tests {
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let subscription = subscribe_on(&fava, relay, Filter::new().kind(Kind::TextNote));
+        let (subscription, _) = subscribe_on(&fava, relay, Filter::new().kind(Kind::TextNote));
 
         let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
             .await
@@ -695,8 +695,8 @@ mod tests {
             finished: false,
         }));
         fava.routing().install(Routers::new().with(router.clone()));
-        let subscription = fava.default().subscribe(Filter::new().kind(Kind::TextNote));
-        let mut records = subscription.events();
+        let (subscription, mut records) =
+            collect_events(&fava.default(), Filter::new().kind(Kind::TextNote));
         let route_added = Arc::new(AtomicBool::new(false));
         let waiting_for_route = Arc::clone(&route_added);
         let mut waited = Box::pin(wait_for_events(&subscription, &mut records, move |_, _| {

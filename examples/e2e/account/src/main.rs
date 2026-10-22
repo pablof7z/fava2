@@ -51,10 +51,15 @@ enum AccountApp {
     Changed { watch: u64, event: EventId },
 }
 
+type CollectedRead = (
+    Subscription,
+    fava_live::Live<Arc<[Arc<fava_event_model::Event>]>>,
+);
+
 #[derive(Default)]
 struct State {
     signed: BTreeMap<EventId, Event>,
-    watches: BTreeMap<u64, Subscription>,
+    watches: BTreeMap<u64, CollectedRead>,
     next: u64,
 }
 
@@ -125,9 +130,8 @@ impl Commands for AccountApp {
                 ]))
             }
             Self::Read { event, relay } => {
-                let subscription =
+                let (subscription, mut records) =
                     subscribe_on(session.fava(), relay.clone(), Filter::new().id(event));
-                let mut records = subscription.events();
                 let found = wait_for_events(&subscription, &mut records, |records, _| {
                     records.iter().any(|record| record.id == event)
                 })
@@ -148,20 +152,19 @@ impl Commands for AccountApp {
                     .live()
                     .map(|accounts| accounts.current().into_iter().collect::<BTreeSet<_>>());
                 let request: FilterInput = live_author_filters(Kind::from(kind), authors);
-                let subscription = subscribe_on(session.fava(), relay, request);
+                let collection = subscribe_on(session.fava(), relay, request);
                 let state = session.state::<State>();
                 state.next += 1;
-                state.watches.insert(state.next, subscription);
+                state.watches.insert(state.next, collection);
                 Ok(Output::record([("watch", state.next.into())]))
             }
             Self::Changed { watch, event } => {
-                let subscription = session
+                let (subscription, records) = session
                     .state::<State>()
                     .watches
-                    .get(&watch)
+                    .get_mut(&watch)
                     .ok_or_else(|| CommandError::new(format!("no watch {watch}")))?;
-                let mut records = subscription.events();
-                let level = wait_for_events(subscription, &mut records, |records, _| {
+                let level = wait_for_events(subscription, records, |records, _| {
                     records.len() == 1 && records[0].id == event
                 })
                 .await?;

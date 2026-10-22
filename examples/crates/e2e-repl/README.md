@@ -115,7 +115,9 @@ message, below, is a different, narrower condition than that engine timeout, and
 `/expect`/`/expect-failure` script actually matches on.
 
 - `subscribe_on` opens one scoped subscription restricted to exactly one relay (`exclusive_relays`
-  set to that relay alone, `on_relays` cleared), the shape every shared read helper below assumes.
+  set to that relay alone, `on_relays` cleared), returning the subscription and the REPL's event
+  collection. `collect_events(scope, filters)` supplies the same collection for another scope.
+  These helpers apply incremental items to an ID map and order events when a command reads them.
 - `live_author_filters` builds a `fava::FilterInput` whose filter's `authors` tracks a
   `Live<BTreeSet<PublicKey>>`: replacing the author set refilters the existing subscription instead
   of opening a new one.
@@ -129,7 +131,7 @@ message, below, is a different, narrower condition than that engine timeout, and
   `<relay> closed the query: <message>` and `the demand observation closed` failures apply, and
   zero demands is likewise never vacuously satisfied — *and* a caller predicate over the current
   independently sampled events and demands holds, re-checking them on every event or
-  demand change (failing with `the record observation closed` if the record observation itself
+  demand change (failing with `the event collection closed` if the event collection itself
   closes); a route added after it starts is picked up and awaited too. It returns the exact `Capture`
   that made the predicate true; read that returned value instead of taking a fresh snapshot
   afterward, since the live value can have already moved on by the time you look again.
@@ -139,7 +141,7 @@ message, below, is a different, narrower condition than that engine timeout, and
   `Err` to stop early on a value that can never become right — two winners, a closed REQ), and
   otherwise returning the `Capture` that satisfied it. It consumes wakes from the view's own cursor,
   so reuse the same `&mut Live<T>` across calls that should pick up where the last one left off —
-  a fresh `.events()`/`.changes()` view starts its own cursor from the current snapshot and
+  a fresh `.changes()` cursor starts from the current snapshot and
   shares no history with it.
 
 ```rust
@@ -163,10 +165,9 @@ async fn read_for_author(
     ));
     let fava = Fava::new(MemoryPublicationStore::new(), cache, transport)?;
     let authors = Value::new(BTreeSet::from([author]));
-    let subscription = subscribe_on(&fava, relay, live_author_filters(Kind::TextNote, authors.live()));
+    let (subscription, mut records) = subscribe_on(&fava, relay, live_author_filters(Kind::TextNote, authors.live()));
 
     wait_for_eose(&subscription).await?; // every current demand reached EOSE
-    let mut records = subscription.events(); // reused below, so its cursor keeps moving forward
     let level = wait_for_events(&subscription, &mut records, |records, _| !records.is_empty()).await?;
     Ok(level.value().len()) // the records that actually made the predicate true, not a reread
 }
@@ -252,7 +253,8 @@ impl AccountCommand { async fn run(self, session: &mut Session) -> Result<Output
 enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }
 impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
 
-fn subscribe_on(fava: &Fava, relay: RelayUrl, filter_input: impl Into<FilterInput>) -> Subscription
+fn subscribe_on(fava: &Fava, relay: RelayUrl, filter_input: impl Into<FilterInput>) -> (Subscription, Live<Arc<[Arc<Event>]>>)
+fn collect_events(scope: &Scoped, filters: impl Into<FilterInput>) -> (Subscription, Live<Arc<[Arc<Event>]>>)
 fn live_author_filters(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> FilterInput
 async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError>
 async fn wait_for_events(
@@ -290,6 +292,6 @@ plumbing around them.
 ## Public surface
 
 `run`, `Commands`, `Session`, `States`, `Output`, `CommandError`, `event_output`, `tags_output`,
-`KeyCommand`, `AccountCommand`, `ScopeCommand`, `live_author_filters`, `subscribe_on`,
+`KeyCommand`, `AccountCommand`, `ScopeCommand`, `live_author_filters`, `subscribe_on`, `collect_events`,
 `wait_for_eose`, `wait_for_events`, `wait_until`. See
 the four [workspace E2E apps](../../e2e/README.md) for current consumers of this surface.

@@ -22,8 +22,13 @@ let offline = fava.scoped(Scope {
     sources: Sources { use_relays: Some(false), ..Default::default() },
     ..Default::default()
 });
-let drafts = offline.subscribe(Filter::new().kind(Kind::TextNote).author(me));
-let current = drafts.events().snapshot();   // whatever's already accepted, cache included
+let drafts = offline.subscribe(
+    Filter::new().kind(Kind::TextNote).author(me),
+    Arc::new(|change| match change {
+        ObservationChange::AddedOrUpdated(event) => show_event(event),
+        ObservationChange::Removed(id) => remove_event(id),
+    }),
+);
 ```
 
 `query` takes the same scope and answers once, synchronously, with no REQ either:
@@ -153,7 +158,7 @@ overview §8). Two things follow from that for offline-first specifically.
 
 **Subscriptions are the app's to recreate.** fava2 holds no durable subscription of any kind —
 closing the process ends every open read, and nothing reopens on the next `Fava::new`. An app that
-wants the same read back issues the same `subscribe` call again. Its initial snapshot already
+wants the same read back issues the same `subscribe` call again. Its initial callback deliveries already
 contains the cache and whatever direct records — restored publications included — the drain has
 applied by then (§1); nothing guarantees that moment either way, so a record the drain hasn't
 reached yet simply arrives through an ordinary update instead.

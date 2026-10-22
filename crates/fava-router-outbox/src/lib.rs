@@ -5,14 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Fava, Scope, Sources, Subscription, Update};
+use fava::{Fava, ObservationChange, Scope, Sources, Subscription, Update};
 use fava_event_model::Event;
-use fava_live::{Changes, Live, Value};
+use fava_live::{Changes, Value};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use futures_util::future::join_all;
 use lru::LruCache;
 use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
+use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 const CAPACITY: usize = 1_000;
@@ -89,10 +90,10 @@ impl Outbox {
             return retained;
         }
 
-        let indexer = self
-            .shared
-            .on_indexers
-            .subscribe(Filter::new().kind(Kind::RelayList).authors(unknown.clone()));
+        let indexer = self.shared.on_indexers.subscribe(
+            Filter::new().kind(Kind::RelayList).authors(unknown.clone()),
+            Arc::new(|_| {}),
+        );
         let lookup = Arc::new(Lookup {
             keys: unknown.clone(),
             shared: Arc::clone(&self.shared),
@@ -100,10 +101,13 @@ impl Outbox {
             eose: Mutex::new(None),
         });
         for key in &unknown {
-            let held = self
-                .shared
-                .local
-                .subscribe(Filter::new().kind(Kind::RelayList).author(*key));
+            let (send, mut changes) = mpsc::unbounded_channel();
+            let held = self.shared.local.subscribe(
+                Filter::new().kind(Kind::RelayList).author(*key),
+                Arc::new(move |change| {
+                    let _ = send.send(change);
+                }),
+            );
             let evicted = entries.push(
                 *key,
                 Entry {
@@ -112,17 +116,14 @@ impl Outbox {
                     lookup: Arc::downgrade(&lookup),
                 },
             );
-            let records = held.events();
-            if let Some(record) = records
-                .snapshot()
-                .iter()
-                .find(|record| record.kind == Kind::RelayList && record.pubkey == *key)
-                && let Some(entry) = entries.get_mut(key)
-            {
-                entry.state = State::List(Arc::new(RelayList::parse(record)));
+            // Apply the synchronous backfill before the first routing pass.
+            while let Ok(change) = changes.try_recv() {
+                if let Some(entry) = entries.get_mut(key) {
+                    entry.apply(change);
+                }
             }
-            let task =
-                tokio::spawn(run_held(Arc::downgrade(&self.shared), *key, records)).abort_handle();
+            let task = tokio::spawn(run_held(Arc::downgrade(&self.shared), *key, held, changes))
+                .abort_handle();
             if let Some(entry) = entries.get_mut(key) {
                 entry.held = Some(task);
             }
@@ -202,35 +203,14 @@ impl Shared {
             .expect("outbox changes are open");
     }
 
-    fn list(&self, key: PublicKey, list: RelayList) {
+    fn apply(&self, key: PublicKey, change: ObservationChange) {
         let changed = {
             let mut entries = self.entries.lock().expect("outbox entries poisoned");
             let Some(entry) = entries.get_mut(&key) else {
                 return;
             };
-            let changed = !matches!(&entry.state, State::List(old) if old.id == list.id);
-            entry.state = State::List(Arc::new(list));
-            changed
+            entry.apply(change)
         };
-        if changed {
-            self.changed();
-        }
-    }
-
-    fn removed(&self, key: PublicKey, id: EventId) {
-        let held = {
-            let mut entries = self.entries.lock().expect("outbox entries poisoned");
-            let is_current = entries
-                .peek(&key)
-                .is_some_and(|entry| matches!(&entry.state, State::List(list) if list.id == id));
-            is_current
-                .then(|| entries.pop(&key).and_then(|entry| entry.held))
-                .flatten()
-        };
-        let changed = held.is_some();
-        if let Some(held) = held {
-            held.abort();
-        }
         if changed {
             self.changed();
         }
@@ -302,6 +282,28 @@ struct Entry {
     lookup: Weak<Lookup>,
 }
 
+impl Entry {
+    fn apply(&mut self, change: ObservationChange) -> bool {
+        match change {
+            ObservationChange::AddedOrUpdated(event) => {
+                if matches!(&self.state, State::List(list) if list.id == event.id) {
+                    return false;
+                }
+                self.state = State::List(Arc::new(RelayList::parse(&event)));
+                true
+            }
+            ObservationChange::Removed(id) => {
+                if matches!(&self.state, State::List(list) if list.id == id) {
+                    self.state = State::NoList;
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
 enum State {
     Pending,
     List(Arc<RelayList>),
@@ -314,31 +316,17 @@ enum State {
 /// would keep that engine alive forever. `Shared`'s own `Drop` aborts this
 /// task via its tracked `AbortHandle`; the `Weak` upgrade below only guards
 /// against the brief window where that abort race loses.
-async fn run_held(shared: Weak<Shared>, key: PublicKey, mut records: Live<Arc<[Arc<Event>]>>) {
-    let mut current = None;
-    loop {
+async fn run_held(
+    shared: Weak<Shared>,
+    key: PublicKey,
+    _subscription: Subscription,
+    mut changes: mpsc::UnboundedReceiver<ObservationChange>,
+) {
+    while let Some(change) = changes.recv().await {
         let Some(shared) = shared.upgrade() else {
             return;
         };
-        let next = records
-            .snapshot()
-            .iter()
-            .find(|record| record.kind == Kind::RelayList && record.pubkey == key)
-            .map(|event| RelayList::parse(event));
-        let next_id = next.as_ref().map(|list| list.id);
-        if next_id != current {
-            if let Some(list) = next {
-                shared.list(key, list);
-            }
-            if let Some(id) = current.filter(|_| next_id.is_none()) {
-                shared.removed(key, id);
-            }
-            current = next_id;
-        }
-        drop(shared);
-        if records.changed().await.is_err() {
-            return;
-        }
+        shared.apply(key, change);
     }
 }
 
@@ -754,6 +742,37 @@ mod tests {
             route_with(OutboxConfig::default(), RouteKind::Publication).await,
             BTreeSet::from([relay("one"), relay("two"), relay("three")])
         );
+    }
+
+    #[tokio::test]
+    async fn removing_selected_list_retains_interest_for_later_replacement() {
+        let author = Keys::generate();
+        let previous: Event = relay_list(&author, &["old"]).into();
+        let replacement: Event = relay_list(&author, &["new"]).into();
+        let held = tokio::spawn(std::future::pending::<()>());
+        let mut entry = Entry {
+            state: State::Pending,
+            held: Some(held.abort_handle()),
+            lookup: Weak::new(),
+        };
+
+        assert!(entry.apply(ObservationChange::AddedOrUpdated(Arc::new(
+            previous.clone()
+        ))));
+        assert!(entry.apply(ObservationChange::Removed(previous.id)));
+        assert!(matches!(entry.state, State::NoList));
+        assert!(!entry.held.as_ref().unwrap().is_finished());
+
+        assert!(entry.apply(ObservationChange::AddedOrUpdated(Arc::new(
+            replacement.clone()
+        ))));
+        let State::List(selected) = &entry.state else {
+            panic!("later addition supplies the relay list");
+        };
+        assert_eq!(selected.id, replacement.id);
+        assert_eq!(selected.write, [relay("new")]);
+        assert!(!entry.apply(ObservationChange::Removed(previous.id)));
+        held.abort();
     }
 
     #[tokio::test]

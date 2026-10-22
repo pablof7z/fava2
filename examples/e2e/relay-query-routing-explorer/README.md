@@ -73,14 +73,14 @@ let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
-let subscription = scope.subscribe(live_author_filters(Kind::TextNote, authors));
-let mut records = subscription.events();
+let (subscription, mut records) = collect_events(&scope, live_author_filters(Kind::TextNote, authors));
 let records = wait_for_events(&subscription, &mut records, |records, _demands| {
     /* every current demand reached EOSE and these events are expected */
 }).await?;
 ```
 
-`Subscription` exposes events and the current relay demands. `/event publish` and `/seed`
+The REPL's collector applies subscription change items to an ID map for these complete-set checks.
+`Subscription::requests` exposes the current relay demands. `/event publish` and `/seed`
 wait for the relay's acceptance in their publication records. Read commands fulfill event membership;
 their occurrence fields show whatever observed associations the supplied `EventCache` retains.
 EOSE is relay progress, not an event completion boundary. fava-routing is installed once when the session's `Fava` is built
@@ -94,5 +94,5 @@ fava.routing().install(Routers::new().with(outbox).with(Fallback::new([fallback]
 Public surface exercised includes `Fava::{new, relay, routing, scoped, default}`, `Scoped::{sign,
 publish, subscribe}`, `Scope`, `Sources`, `EventCache`, `EventStore`, `SqliteStoreBackend`,
 `Routers::{new, with}`, `Outbox::new`, `Fallback::new`, `Relay::nip11`, `fava_follows::follows`,
-`Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::{events, requests, sample}`,
+`Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::requests`, `ObservationChange`,
 `RelayRequest::progress`, and `EventRecord::{event, relays}`.

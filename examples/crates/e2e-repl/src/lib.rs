@@ -5,6 +5,7 @@
 //! [`AccountCommand`], and calls [`run`].
 #![doc = include_str!("../README.md")]
 
+mod collect;
 mod foundation;
 mod input;
 mod line;
@@ -12,6 +13,7 @@ mod output;
 mod run;
 mod wait;
 
+pub use collect::collect_events;
 pub use foundation::{
     AccountCommand, KeyCommand, ScopeCommand, live_author_filters, subscribe_on, wait_for_eose,
     wait_for_events,

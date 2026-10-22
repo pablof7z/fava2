@@ -86,7 +86,7 @@ missing or unknown flag; both recognize `--help`/`-h` the same way — this is w
 
 `fetch_events` takes a `Transport` (`fava_transport_websocket::WebSocketTransport` for a real
 connection), the relay list, an output path, an event `limit`, and a `timeout`. It opens a
-subscription scoped to each relay and appends admitted events, deduplicated by event id,
+subscription scoped to each relay and appends added/updated events from its callback, deduplicated by event id,
 up to `limit` across all relays. Each event is verified at the receiving edge. Separate relay
 scopes provide the source of each admission even after the cache evicts the event. This needs a
 real relay, so it's `no_run` here, not executed by the doc test:
@@ -129,9 +129,9 @@ that relay's read stopped — `"eose"` (it caught up; it may still be open), `"c
 `"limit reached"`, `"timed out"`, or `"connection ended"`.
 
 A relay's `events` count is the number of written event IDs admitted by its scoped subscription
-before collection ends. Repeated snapshots count an ID once per relay; the same event admitted by
+before collection ends. Repeated updates count an ID once per relay; the same event admitted by
 two relays counts once for each while occupying one JSONL line. The report covers admissions
-observed during collection, including its final sample.
+consumed during collection, including already-delivered items drained before the file is finalized.
 
 ## Errors
 

@@ -1,15 +1,15 @@
 # Architecture overview
 
-**Implementation snapshot, replaced ingestion description (2026-10-20).** The inline producer
-and observation-visibility timing described below reflects current Rust. The target moves
+**Historical walkthrough, replaced ingestion description (2026-10-20).** The inline producer
+and observation-visibility timing in the older sections below is superseded. The current design moves
 processing into fava-events' own worker, removes the broad facts/global mutation-lock path, and applies
 live changes directly to held observations without deletion-triggered refill. The authoritative
 target is [fava-events](../specs/events.md), [fava-event-store](../specs/event-store.md) and
 [fava-observations](../specs/observations.md), with target crate READMEs. This walkthrough is not a
 promise that returning from `publish` means a view has consumed its record. Physical implementation
-remains separate from the scoped query correction: equivalent source `query(filters)` operations,
-coherent fava-events results, cache-owned stored merging and explicit cache-fact failure are now
-implemented while `CacheRead` and `EventFacts` remain.
+is covered by the owning crate READMEs. Live observation output is incremental:
+`Scoped::subscribe(filters, on_change)` delivers `AddedOrUpdated(Arc<Event>)` and `Removed(EventId)`;
+consumers retain any collection they need. `Subscription::requests()` separately exposes demand.
 
 fava2 is a Nostr client library an app embeds. The app supplies two different kinds of thing:
 runtime inputs — account keys and their signers, a transport — and the stores that carry data across
@@ -26,14 +26,13 @@ The design rests on four mechanisms:
 - **One event level, two owners.** Every read of every shape resolves against the same selection.
   `fava-events` settles replacement, deletion and expiry and returns coherent query results;
   `fava-observations` owns scoped admission and live results. Both call one pure model selector.
-- **One synchronous callback.** Everything that produces events — a relay connection receiving an
+- **One producer callback.** Everything that produces events — a relay connection receiving an
   `EVENT`, a publication being accepted — calls one shared, synchronous callback that `fava` builds
-  at assembly time and hands to both. The call runs `FavaEvents::accept` inline, on the producer's own
-  call stack; there is no queue and nothing to drain.
-- **One way to observe a value.** A subscription's results, a connection's state, a route's
-  destinations: each is a live value read with the same two calls, `snapshot()` for the current
-  value and `changed()` to wait for the next wake. A publication's facts are the one exception —
-  a copied one-shot snapshot today, not a live value (§5).
+  at assembly time and hands to both. `FavaEvents::accept` queues the arrival without waiting for
+  interpretation or output delivery.
+- **Incremental events and live values.** A subscription delivers event changes through its
+  callback. Connection state, route destinations and relay demand are live values read with
+  `snapshot()` and `changed()`. Publication state is a copied one-shot value (§5).
 
 This is the crate-level map: which owner holds what, how one operation crosses from crate to crate,
 how a change propagates, and what starting and stopping do. A single crate's own internals — a
@@ -48,7 +47,7 @@ parts of this design that master does not build yet.
 | `fava-event-model` | the `Event` and `EventRecord` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
 | `fava-scope` | `Scope`/`Sources`, and the resolved context derived from them | — |
 | `fava-events` | event replacement/deletion/expiry decisions and coherent queries over ordinary source records. Submits each arrival contribution to the cache and emits event changes | fava-event-model, the cache boundary |
-| `fava-observations` | live filtered views: final selection, relay admission, ordering, limits, and the records each observation holds. Backfills from fava-events; does not route or retain REQs | fava-event-model, fava-event-store, fava-live |
+| `fava-observations` | held event membership, relay admission, limited backfill and incremental live changes | fava-events, fava-event-model, fava-live |
 | `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | fava-event-model |
 | `fava-accounts` | known accounts, the current account, attached signers, and signing — the one signing door, for publications and relay AUTH events alike | fava-live |
 | `fava-routing` | which relays answer a read or a publish | fava-event-model, fava-live |
@@ -88,22 +87,17 @@ fava-router-fallback              ──►  fava-routing
                                                                       know these)
 ```
 
-Dependencies point down. `fava-events`' own dependencies are fava-event-model and the cache boundary
-(`fava-event-store`); `fava-observations` depends on fava-event-model, the cache boundary and fava-live, but
-not on `fava-events` itself. `fava` is the only crate that connects the two: it builds fava-events with
-fava-observations' callback as its output, and hands fava-observations a backfill function that closes over
-fava-events — no owner imports the other. fava-relay, fava-routing, fava-subscriptions and fava-publications all sit beside
-this pair rather than beneath it.
+Dependencies point down. `fava-events` queries its supplied cache and fava-publications.
+`fava-observations` uses fava-events for backfill and resolved changes. fava-relay, fava-routing and
+fava-subscriptions provide the parallel network work.
 
 ### What `Fava::new` does, in order
 
-1. Build `FavaObservations`, empty.
-2. Open `FavaPublications` from its store silently, then build `FavaEvents` over that instance
-   and the app's required event cache, with its change output wired straight to
-   fava-observations' change callback.
+1. Open `FavaPublications` from its store silently.
+2. Build `FavaEvents` over that instance and the app's required event cache, then build
+   `FavaObservations` over fava-events. This installs the resolved-change callback.
 3. Obtain `FavaEvents::event_callback` and attach it through `FavaPublications::on_event`.
-   Every producer shares this callback, which retains only the processing state. Processing runs
-   inline, on the producer's call stack; there is no input channel or processing thread.
+   Every producer shares this callback. fava-events processes arrivals and expiry on its worker.
 4. Build `FavaAccounts` and `FavaRouting`, both empty: accounts and routers are added afterwards.
 5. Build the relay registry — a map keyed by `(relay URL, required account)` — and a closure that
    creates a `Relay` on first use and hands it that same callback.
@@ -130,7 +124,7 @@ let bob_on_relay1 = fava.scoped(Scope {
     },
 });
 
-let reactions = bob_on_relay1.subscribe(request);   // reads as Bob, on relay1 plus whatever the
+let reactions = bob_on_relay1.subscribe(request, on_change); // reads as Bob, on relay1 plus whatever the
                                                     // routers add; the returned Subscription is
                                                     // what holds the read open
 ```
@@ -177,9 +171,9 @@ A live read crosses the most crates. Following one subscribe from the call to th
 reaching the app:
 
 ```
-app: scoped.subscribe(request)
+app: scoped.subscribe(request, on_change)
   │
-  ├─ fava-observations → FavaObservations::observe(request, admitted relays)
+  ├─ fava-observations → FavaObservations::observe(request, admitted relays, on_change)
   │      backfills from fava-events' query, which combines matching records;
   │      fava-observations applies scoped admission and selection and
   │      keeps that view live
@@ -203,22 +197,20 @@ app: scoped.subscribe(request)
             the connection calls the shared synchronous callback
                 │
                 ▼
-    fava-events → FavaEvents::accept(record)    (inline, same call, no queue or thread)
+    fava-events → FavaEvents::accept(record)    (nonblocking worker handoff)
                 │
          arrival contribution submitted, stored merge owned by cache, cache input made readable,
          a physical cache write queued (asynchronous, on the cache's own worker)
                 │
                 ▼
-    fava-events' output calls fava-observations' change callback, in that same call
+    fava-events' worker calls fava-observations' resolved-change input
                 │
                 ▼
-         every observation matching the record, or already holding an affected id,
-         re-selects and wakes
+         route matching arrivals and ID/coordinate effects to affected observations;
+         update held membership and deliver individual changes
                 │
                 ▼
-app: let mut records = subscription.events();   bind the view once, then
-         records.snapshot()                       read the current value
-         records.changed().await                  wait for the next wake on this view
+app: on_change(AddedOrUpdated(event)) or on_change(Removed(id))
 ```
 
 ### One selection, two owners
@@ -355,7 +347,7 @@ view A     view B     view C      (each has its own cursor)
 A view is also a cursor, which is why a reader binds one and keeps it. `snapshot()` reads the
 current value and consumes no wake; `changed()` advances that view's own cursor. Creating a view, or
 a bare `Changes` cursor from it, starts from the value current at creation, so asking an owner for a
-fresh view each time — `subscription.events().changed()` in a loop — arms a new cursor each round
+fresh view each time — `subscription.requests().changed()` in a loop — arms a new cursor each round
 and can step over a wake that landed in between. Bind the view once, then alternate `snapshot()` and
 `changed()` on it.
 
@@ -364,9 +356,9 @@ destructor runs, so code woken about a value can turn around and read it without
 
 Keeping the underlying work alive is a separate, opt-in thing rather than a property of every live
 value. A view can carry a registration on the work that feeds it, and the views an app gets from a
-subscription do: `records()` and `requests()` hand back views holding the subscription's own
-registration, so a live read result — and the relay demand behind it — stays alive after the code
-that opened it goes out of scope. A plain view over a producer carries no such registration: drop
+subscription do: `requests()` hands back a view holding the subscription's own registration, so
+its observation and relay demand stay alive after the code that opened it goes out of scope.
+A plain view over a producer carries no such registration: drop
 the producer and the view closes, with its last value still readable.
 
 A derived value computes when something reads it, and re-checks that none of its inputs moved while

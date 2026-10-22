@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fava::{Fava, Scope, Sources, Update};
+use fava::{Fava, ObservationChange, Scope, Sources, Update};
 use fava_accounts::Signer;
 use fava_event_model::Event as ObservedEvent;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
@@ -549,6 +549,7 @@ async fn fetch_until_done(
     limit: usize,
     timeout: Duration,
 ) -> (bool, BTreeMap<RelayUrl, String>) {
+    let (received, mut events) = tokio::sync::mpsc::unbounded_channel();
     let subscriptions: Vec<_> = relays
         .iter()
         .map(|relay| {
@@ -560,7 +561,19 @@ async fn fetch_until_done(
                 },
                 ..Default::default()
             });
-            (relay, scoped.subscribe(filter.clone()))
+            let observed_on = relay.clone();
+            let received = received.clone();
+            (
+                relay,
+                scoped.subscribe(
+                    filter.clone(),
+                    Arc::new(move |change| {
+                        if let ObservationChange::AddedOrUpdated(event) = change {
+                            let _ = received.send((observed_on.clone(), event));
+                        }
+                    }),
+                ),
+            )
         })
         .collect();
     let deadline = tokio::time::sleep(timeout);
@@ -569,23 +582,18 @@ async fn fetch_until_done(
     let timed_out = loop {
         let mut complete = true;
         let mut changes: FuturesUnordered<fava_relay::BoxFuture<()>> = FuturesUnordered::new();
-        for (relay, subscription) in &subscriptions {
-            let mut events = subscription.events();
+        for (_, subscription) in &subscriptions {
             let mut demands = subscription.requests();
-            let (level, current_demands, current_progress) = subscription.sample();
-            for event in level.value().iter() {
-                appender.append(event, relay);
-            }
+            let current_demands = demands.snapshot();
             complete &= !current_demands.is_empty();
-            for (_, (mut progress, current)) in current_demands.iter().zip(current_progress) {
+            for demand in current_demands.iter() {
+                let mut progress = demand.progress.clone();
+                let current = progress.capture();
                 complete &= matches!(current.value().state, ReqState::Closed(_));
                 changes.push(Box::pin(async move {
                     let _ = progress.changed().await;
                 }));
             }
-            changes.push(Box::pin(async move {
-                let _ = events.changed().await;
-            }));
             changes.push(Box::pin(async move {
                 let _ = demands.changed().await;
             }));
@@ -595,10 +603,14 @@ async fn fetch_until_done(
         }
         tokio::select! {
             _ = changes.next() => {}
+            Some((relay, event)) = events.recv() => appender.append(&event, &relay),
             () = &mut deadline => break true,
         }
     };
 
+    while let Ok((relay, event)) = events.try_recv() {
+        appender.append(&event, &relay);
+    }
     let default_outcome = if timed_out {
         "timed out"
     } else if appender.total() >= limit {
@@ -611,15 +623,12 @@ async fn fetch_until_done(
         .cloned()
         .map(|relay| (relay, default_outcome.to_owned()))
         .collect();
-    for (relay, subscription) in &subscriptions {
-        let (level, final_demands, final_progress) = subscription.sample();
-        for event in level.value().iter() {
-            appender.append(event, relay);
-        }
-        for (demand, (_, progress)) in final_demands.iter().zip(final_progress) {
-            let outcome = match &progress.value().state {
+    for (_, subscription) in &subscriptions {
+        for demand in subscription.requests().snapshot().iter() {
+            let progress = demand.progress.snapshot();
+            let outcome = match &progress.state {
                 ReqState::Closed(message) => format!("closed: {message}"),
-                _ if progress.value().eose => "eose".to_owned(),
+                _ if progress.eose => "eose".to_owned(),
                 _ => default_outcome.to_owned(),
             };
             outcomes.insert(demand.relay.clone(), outcome);

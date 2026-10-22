@@ -849,6 +849,7 @@ dependencies = [
  "e2e-repl",
  "fava",
  "fava-event-model",
+ "fava-live",
  "nostr",
 ]
 
@@ -899,6 +900,7 @@ dependencies = [
  "fava",
  "fava-event-model",
  "fava-follows",
+ "fava-live",
  "nostr",
 ]
 

@@ -1,10 +1,9 @@
 # fava-follows
 
 Interprets NIP-02 contact-list events as a live set of followed public keys, and builds the
-`EventBuilder`s to add or remove keys from one. This crate owns no state of its own: `follows`
-reads through whatever `Scoped` it's given, which is where event selection, replacement and
-subscription lifetime actually live (in `fava`); `followed_keys`, `follow` and `unfollow` are pure
-functions over the ordinary `fava-event-model` `Event`, with no I/O and no owned state either.
+`EventBuilder`s to add or remove keys from one. `follows` retains each selected event's followed
+keys and derives their union as a live set. `followed_keys`, `follow` and `unfollow` are pure
+functions over `fava-event-model::Event`.
 
 ## `follows`: a live set of followed keys
 
@@ -13,13 +12,10 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 ```
 
 `follows` opens one live subscription for kind-3 events authored by the current `authors` set,
-through the given `Scoped`, and maps its events into the union of every followed key found across
-them.
+through the given `Scoped`. Its callback adds keys for newly selected event IDs and removes them
+when those IDs leave the observation. Reading the returned `Live` derives the union.
 
-`follows` always calls `scope.subscribe(FilterInput::live(..))` internally — never a fixed request — so
-it always needs an active Tokio runtime around it, with no exception: it spawns a background
-refresh task every time, unlike a plain `Scoped::subscribe` call with fixed filters under a
-non-router scope (see `fava-subscriptions`' README).
+`follows` uses live filters and requires an active Tokio runtime.
 
 An empty `authors` set requests zero filters rather than one that matches nothing.
 
@@ -200,7 +196,7 @@ fn notes_from_followed(scope: &Scoped, viewer: PublicKey) -> Subscription {
             })
             .unwrap_or_default()
     });
-    scope.subscribe(FilterInput::live(filters))
+    scope.subscribe(FilterInput::live(filters), Arc::new(|_| {}))
 }
 
 # #[tokio::main]
@@ -286,7 +282,7 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey>
 
 A pure decode: every readable kind-3 `p` row's key, in the rows' order, keeping duplicates if the
 event has any; any other kind yields an empty vec, since it names no contact-list rows at all. This
-is what `follows` itself calls internally to turn one selected record into keys before folding them
+is what `follows` itself calls internally to turn one selected event into keys before folding them
 into the union.
 
 ```rust

@@ -30,9 +30,9 @@ Teaches `Scoped::query` and `Scoped::subscribe` as the whole read surface:
 the only one that can add relay demand, and only when the scope's `uses_relays()` is true and the
 request's filters are non-empty.
 
-- Real signatures: `Scoped::query(&self, filters: &[Filter]) -> Vec<EventRecord>`,
-  `subscribe(&self, filter_input: impl
-  Into<FilterInput>) -> Subscription`.
+- Real signatures: `Scoped::query(&self, filters: &[Filter]) -> Vec<Arc<Event>>`,
+  `subscribe(&self, filter_input: impl Into<FilterInput>,
+  on_change: ObservationChangeCallback) -> Subscription`.
 - Table: the two calls against what they take, whether they can add relay demand, and lifetime.
 
 ## 2. FilterInput: fixed or live
@@ -102,37 +102,27 @@ bookkeeping, not a `Subscription`'s identity.
 
 ## 5. Reading a subscription
 
-Teaches the real readers on `Subscription`: `events()` (`Live<Arc<[Arc<Event>]>>`),
-including ephemeral events, `requests()`
-(`Live<Arc<[RelayRequest]>>`), and `sample()` — one coordinated capture of the records capture,
-the current request list, and each request's own progress as a (resample-able cursor, captured
-value) pair, all under the same lock the background refresh takes to publish a transition. Each
-progress cursor is armed — its `Live<ReqProgress>` handle taken — *before* its captured value is
-read, so a caller that later waits on that cursor cannot miss a change that happened in between.
-This keeps `sample()`'s three parts from straddling one of this subscription's own
-refilter/demand-publication transitions; it says nothing about unrelated `FavaEvents` updates
-elsewhere or any global relay state.
+Teaches the two independent outputs: the callback supplied to `subscribe` receives individual
+`ObservationChange::AddedOrUpdated(Arc<Event>)` and `Removed(EventId)` items, while `requests()`
+returns `Live<Arc<[RelayRequest]>>`. Initial backfill uses that callback before `subscribe` returns;
+later deliveries are serialized per observation. A consumer that needs a complete collection owns
+its ID map and applies both variants. Each request's progress is captured through its own live
+handle, independently of event delivery.
 
 A `RelayRequest`'s progress, `Live<ReqProgress>` — `ReqProgress { state: ReqState, eose: bool }`
 with `ReqState` `Pending`/`Active`/`Closed(String)` — reads straight from the relay's own `Req`.
 EOSE only sets that flag; it never finishes, closes or gates the read.
 
-- Real signatures: `records()`, `requests()`, and `sample() ->
-  (Capture<Arc<[EventRecord]>>, Arc<[RelayRequest]>, Vec<(Live<ReqProgress>, Capture<ReqProgress>)>)`.
-- Worked example: reading `records()` then `requests()` as two separate calls can catch a relay's
-  `Req` mid-replacement next to records that already reflect the new filters; `sample()` cannot.
+- Worked example: a callback inserts or replaces an event by ID and removes an ID, while a
+  separately bound `requests()` view reports relay progress.
 
 ## 6. Lifetime
 
 Teaches that each `subscribe` call owns its own observation, route and demand map — two
 subscriptions with identical requests are two independent registrations, not one shared core.
-`Live::keep_alive` is how a view holds extra state alive alongside its value: a `Live`
-has no retention of its own by default, but `fava-subscriptions` attaches it explicitly in two
-places. `records()` and `requests()` each attach the subscription's own
-registration this way, so taking any one of them and dropping the `Subscription` value right
-after leaves that registration's background refresh task, held `Req`s and `FavaEvents` observation
-running until the last such view also drops — at which point the task ends, the subscription
-releases its own held `Req` references, and the `FavaEvents` observation closes. A released `Req`
+The `Subscription` and its `requests()` view retain the observation and relay demand. Keeping
+either leaves its background refresh and held `Req`s running. Dropping the last such owner ends
+the task, releases its held `Req` references, and closes the fava-observations registration. A released `Req`
 then detaches its demand at the relay; the relay's own connection loop writes the actual CLOSE
 later, only while a session happens to be open, not synchronously at that moment.
 
@@ -141,5 +131,5 @@ way, so a caller who clones a `RelayRequest.progress` out and holds it on its ow
 that one relay demand open — independent of the `Subscription` it came from, and able to outlive
 every other handle on that subscription.
 
-- Table: handle kind (`Subscription` / a `records()`/`requests()` view / a held
+- Table: handle kind (`Subscription` / a `requests()` view / a held
   `RelayRequest.progress`) against what it keeps alive.

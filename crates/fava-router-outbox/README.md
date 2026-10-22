@@ -91,17 +91,13 @@ cache belongs to the `Outbox` instance, not to any one route. Recency is driven 
 resolving its list, bumps it); the `finished` check below only peeks at an entry and does not bump
 it.
 
-A resolved entry leaves the cache one of two ways, both with the same consequence — a later route
-naming that pubkey finds it unknown again and starts a fresh lookup, exactly as if `Outbox` had
-never seen it:
+Once the cache is full, capacity eviction removes its least-recently-read entry and releases that
+entry's held subscription. A later route naming the pubkey starts a fresh lookup.
 
-- **Capacity eviction**: once the cache is full, the least-recently-read entry is evicted to make
-  room for a newly looked-up pubkey, aborting that entry's held cache-only subscription (below) and
-  dropping the fact entirely.
-- **The held list disappearing**: the same held cache-only subscription keeps watching its
-  pubkey's kind-10002 event after resolving it; the moment that event is no longer present at the
-  event level, the entry is popped outright and its held subscription aborted — noticed as it
-  happens, not on any schedule.
+The held subscription consumes added/updated events and removed IDs. Removing its current event
+marks the entry `NoList` while keeping the subscription open; a later replacement or reappearance
+can update it. Thus an old-version removal followed by a new-version addition preserves the
+ongoing lookup.
 
 A pubkey `Outbox` has not seen before is looked up two ways at once, both through ordinary scoped
 subscriptions (`fava.scoped`):

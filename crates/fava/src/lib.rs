@@ -8,14 +8,14 @@ use fava_accounts::FavaAccounts;
 use fava_event_model::{Event, EventRecord, EventRecordCallback};
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
-use fava_live::{Capture, Live};
-pub use fava_observations::FilterInput;
+use fava_live::Live;
 use fava_observations::{FavaObservations, Observation};
+pub use fava_observations::{FilterInput, ObservationChange, ObservationChangeCallback};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationRecord, PublicationStore, PublishError,
     StoreFailure,
 };
-use fava_relay::{Relay, ReqProgress, Transport};
+use fava_relay::{Relay, Transport};
 use fava_routing::FavaRouting;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use fava_subscriptions::FavaSubscriptions;
@@ -180,16 +180,22 @@ impl Scoped {
     }
     /// Opens a live observation for `filter_input`, with relay demand on this scope's work
     /// relays (and routers' incremental destinations, unless an exclusive set was supplied).
-    pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> Subscription {
-        let observation = self
-            .observations
-            .observe(filter_input, self.scope.admitted_relays());
+    /// Initial events reach `on_change` before this returns; later added/updated events and
+    /// removed IDs use the same callback, serialized per observation.
+    pub fn subscribe(
+        &self,
+        filter_input: impl Into<FilterInput>,
+        on_change: ObservationChangeCallback,
+    ) -> Subscription {
+        let observation =
+            self.observations
+                .observe(filter_input, self.scope.admitted_relays(), on_change);
         let demand = self
             .subscriptions
             .subscribe(observation.filters(), self.scope.clone());
         Subscription {
             owner: Arc::new(SubscriptionOwner {
-                observation,
+                _observation: observation,
                 demand,
             }),
         }
@@ -213,17 +219,9 @@ impl Scoped {
 }
 
 struct SubscriptionOwner {
-    observation: Observation,
+    _observation: Observation,
     demand: fava_subscriptions::RelayRequests,
 }
-
-/// One `Subscription::sample()` sample: events, each relay's demand, and each
-/// demand's progress as a live cursor paired with its current capture.
-type SubscriptionSample = (
-    Capture<Arc<[Arc<Event>]>>,
-    Arc<[RelayRequest]>,
-    Vec<(Live<ReqProgress>, Capture<ReqProgress>)>,
-);
 
 /// A live event observation and the relay demand that supplies it.
 pub struct Subscription {
@@ -231,14 +229,6 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    /// The observation's matching events, live. Keeping this handle keeps the observation
-    /// open independently of the `Scoped` or `Fava` handle that opened it.
-    pub fn events(&self) -> Live<Arc<[Arc<Event>]>> {
-        self.owner
-            .observation
-            .events()
-            .keep_alive(Arc::clone(&self.owner))
-    }
     /// The relay demand this subscription opened, live. Keeping this handle keeps the demand
     /// open independently of the `Scoped` or `Fava` handle that opened it.
     pub fn requests(&self) -> Live<Arc<[RelayRequest]>> {
@@ -246,20 +236,6 @@ impl Subscription {
             .demand
             .requests()
             .keep_alive(Arc::clone(&self.owner))
-    }
-    /// Samples observation results and relay progress from their independent owners.
-    pub fn sample(&self) -> SubscriptionSample {
-        let records = self.owner.observation.events().capture();
-        let requests = (*self.owner.demand.requests().snapshot()).clone();
-        let progress = requests
-            .iter()
-            .map(|request| {
-                let live = request.progress.clone();
-                let capture = live.capture();
-                (live, capture)
-            })
-            .collect();
-        (records, requests, progress)
     }
 }
 
@@ -380,7 +356,8 @@ mod tests {
             Arc::new(UnavailableTransport),
         )
         .unwrap();
-        let subscription = fava
+        let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let _subscription = fava
             .scoped(Scope {
                 sources: Sources {
                     use_relays: Some(false),
@@ -388,9 +365,13 @@ mod tests {
                 },
                 ..Default::default()
             })
-            .subscribe(Filter::new().kind(Kind::TextNote));
+            .subscribe(
+                Filter::new().kind(Kind::TextNote),
+                Arc::new(move |change| {
+                    let _ = output.send(change);
+                }),
+            );
         let input = Arc::clone(&fava.inner.registry.records);
-        let mut records = subscription.events();
         drop(fava);
         let event: Event = EventBuilder::new(Kind::TextNote, "still observed")
             .finalize(&Keys::generate())
@@ -398,11 +379,11 @@ mod tests {
             .into();
         let id = event.id;
         input(EventRecord::new(Arc::new(event), BTreeMap::new()));
-        tokio::time::timeout(std::time::Duration::from_secs(3), records.changed())
+        let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(records.snapshot()[0].id, id);
+        assert!(matches!(change, ObservationChange::AddedOrUpdated(event) if event.id == id));
     }
 
     #[tokio::test]
@@ -450,7 +431,7 @@ mod tests {
                 },
                 ..Default::default()
             })
-            .subscribe(Filter::new().kind(Kind::TextNote));
+            .subscribe(Filter::new().kind(Kind::TextNote), Arc::new(|_| {}));
 
         let requests = subscription.requests().snapshot();
         assert_eq!(requests.len(), 1);

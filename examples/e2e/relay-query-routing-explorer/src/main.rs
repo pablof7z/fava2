@@ -10,8 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
-    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, live_author_filters,
-    subscribe_on, wait_for_events, wait_until,
+    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, collect_events,
+    live_author_filters, subscribe_on, wait_for_events, wait_until,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
@@ -311,8 +311,7 @@ impl RelayCommand {
                 if let Some(limit) = limit {
                     filter = filter.limit(limit);
                 }
-                let sent = subscribe_on(&fava, relay.clone(), filter);
-                let mut records = sent.events();
+                let (sent, mut records) = subscribe_on(&fava, relay.clone(), filter);
                 let level = wait_for_events(&sent, &mut records, |_, _| true).await?;
                 Ok(Output::record([
                     ("relay", (&relay).into()),
@@ -410,14 +409,17 @@ impl Seed {
 /// A live query kept across lines, with the author it lets a script change.
 struct Query {
     subscription: Subscription,
+    events: Live<Arc<[Arc<Event>]>>,
     author: Value<PublicKey>,
 }
+
+type CollectedRead = (Subscription, Live<Arc<[Arc<Event>]>>);
 
 /// The reads the session keeps across lines.
 #[derive(Default)]
 struct Reads {
     queries: Vec<Query>,
-    routes: Vec<Subscription>,
+    routes: Vec<CollectedRead>,
 }
 
 #[derive(Subcommand)]
@@ -499,10 +501,12 @@ impl QueryCommand {
                             .chain(followed.iter().copied())
                             .collect::<BTreeSet<PublicKey>>()
                     });
-                let subscription = scope.subscribe(live_author_filters(Kind::TextNote, authors));
+                let (subscription, events) =
+                    collect_events(&scope, live_author_filters(Kind::TextNote, authors));
                 let queries = &mut session.state::<Reads>().queries;
                 queries.push(Query {
                     subscription,
+                    events,
                     author,
                 });
                 Ok(Output::record([("query", (queries.len() as u64).into())]))
@@ -514,9 +518,12 @@ impl QueryCommand {
                 let cache = Arc::clone(session.event_cache());
                 let expected: BTreeSet<EventId> = events.into_iter().collect();
                 query(session, number)?;
-                let Query { subscription, .. } = &mut session.state::<Reads>().queries[number - 1];
-                let mut records = subscription.events();
-                let level = wait_for_events(subscription, &mut records, |records, _| {
+                let Query {
+                    subscription,
+                    events,
+                    ..
+                } = &mut session.state::<Reads>().queries[number - 1];
+                let level = wait_for_events(subscription, events, |records, _| {
                     event_ids(records) == expected
                 })
                 .await?;
@@ -574,9 +581,10 @@ impl RouteCommand {
         let fava = session.fava().clone();
         match self {
             Self::Open { author } => {
-                let subscription = fava
-                    .default()
-                    .subscribe(Filter::new().kind(Kind::TextNote).author(author));
+                let (subscription, events) = collect_events(
+                    &fava.default(),
+                    Filter::new().kind(Kind::TextNote).author(author),
+                );
                 // Routers answer from memory when the route opens: the first relays asked are
                 // the ones covering the author before any discovery answered.
                 let asked = asked_relays(&subscription);
@@ -584,7 +592,7 @@ impl RouteCommand {
                     return Err(CommandError::new("the route selected no relay"));
                 }
                 let routes = &mut session.state::<Reads>().routes;
-                routes.push(subscription);
+                routes.push((subscription, events));
                 Ok(Output::record([
                     ("route", (routes.len() as u64).into()),
                     ("asked_count", (asked.len() as u64).into()),
@@ -602,11 +610,11 @@ impl RouteCommand {
                 let cache = Arc::clone(session.event_cache());
                 let asked: BTreeSet<RelayUrl> = asked.into_iter().collect();
                 let expected: BTreeSet<EventId> = events.into_iter().collect();
-                let subscription = route
+                let (subscription, mut records) = route
                     .checked_sub(1)
                     .and_then(|index| session.state::<Reads>().routes.get(index))
+                    .map(|(subscription, events)| (subscription, events.clone()))
                     .ok_or_else(|| CommandError::new(format!("no route {route}")))?;
-                let mut records = subscription.events();
                 let level = wait_for_events(subscription, &mut records, |records, demands| {
                     demand_relays(demands) == asked && event_ids(records) == expected
                 })

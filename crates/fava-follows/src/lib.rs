@@ -1,12 +1,13 @@
 //! Live NIP-02 follow sets.
 #![doc = include_str!("../README.md")]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
-use fava::{FilterInput, Scoped};
+use fava::{FilterInput, ObservationChange, Scoped};
 use fava_event_model::Event;
-use fava_live::Live;
-use nostr::prelude::{EventBuilder, Filter, Kind, PublicKey, Tag};
+use fava_live::{Live, Value};
+use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
@@ -25,13 +26,45 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
             ]
         }
     });
-    let records = scope.subscribe(FilterInput::live(filters)).events();
-    records.map(|records| {
-        records
-            .iter()
-            .flat_map(|record| followed_keys(record))
+    let lists = Arc::new(Mutex::new(BTreeMap::<EventId, Vec<PublicKey>>::new()));
+    let revision = Value::new(0_u64);
+    let output_lists = Arc::clone(&lists);
+    let output = revision.live().map(move |_| {
+        output_lists
+            .lock()
+            .expect("follow lists poisoned")
+            .values()
+            .flatten()
+            .copied()
             .collect()
-    })
+    });
+    let subscription = scope.subscribe(
+        FilterInput::live(filters),
+        Arc::new(move |change| {
+            let changed = {
+                let mut lists = lists.lock().expect("follow lists poisoned");
+                match change {
+                    ObservationChange::AddedOrUpdated(event) => {
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            lists.entry(event.id)
+                        {
+                            entry.insert(followed_keys(&event));
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    ObservationChange::Removed(id) => lists.remove(&id).is_some(),
+                }
+            };
+            if changed {
+                revision
+                    .set(revision.snapshot().wrapping_add(1))
+                    .expect("follow output is open");
+            }
+        }),
+    );
+    output.keep_alive(Arc::new(subscription))
 }
 
 /// The keys named by `event`'s readable kind-3 `p` rows, in the rows' order, keeping duplicates.
