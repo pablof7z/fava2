@@ -17,8 +17,6 @@ Replacement removes the old version where appropriate and matches the new event 
 
 Completed matches, including nonmatches, are remembered in a bounded memo for each event and relay
 admission scope. Registration and filter changes invalidate that computation; a miss recomputes it.
-Held events retain every matching filter's justification, including exact-ID filters with a zero
-backfill limit.
 
 ## Open and consume an observation
 
@@ -56,7 +54,7 @@ let observation = observations.observe(
 
 The callback is installed before backfilling; its initial `AddedOrUpdated` calls finish before
 `observe` returns. Later calls carry one newly selected event, a same-ID signature upgrade, or a
-removed ID. Relay metadata that preserves selection produces no change. Each observation's
+removed ID. New relay associations that preserve selection produce no change. Each observation's
 callbacks run serially after membership is committed, outside membership and registry locks.
 
 `admitted_relays` fixes relay admission for the observation's lifetime. `None` accepts every
@@ -70,6 +68,7 @@ An exact-ID filter keeps its named version through replacement. Other filters re
 even when its replacement has different tags or fails their other predicates. Deletion and expiry
 remove the event even from exact-ID observations. Interpreted deletion effects also reach held
 events after cache eviction.
+Removal leaves the remaining selection in place without filling the vacancy.
 
 ## Change filters
 

@@ -65,7 +65,7 @@ record means, independent of where the record came from:
   matching anything — but a generic-tag entry with an empty value list is never satisfied (see
   Using it).
 
-## API
+## Select records
 
 `select_records(records, filters, admitted_relays, replaced, removed)` merges same-ID records,
 applies explicit replaced/removed ID decisions and coordinate ranks among the supplied records,
@@ -73,33 +73,6 @@ matches filters and relay admission, and orders
 and limits the result. Exact-ID filters retain a replaced event until deletion or expiry.
 
 ```text
-pub struct Event {
-    pub id: EventId,
-    pub pubkey: PublicKey,
-    pub created_at: Timestamp,
-    pub kind: Kind,
-    pub tags: Tags,
-    pub content: String,
-    pub sig: Option<Signature>,
-}
-impl Event {
-    fn coordinate(&self) -> Option<Coordinate>
-    fn to_signed_event(&self) -> Option<nostr::Event>
-}
-impl From<nostr::Event> for Event
-
-pub struct EventRecord { .. } // event: Arc<Event>, relays: BTreeMap<RelayUrl, Option<Timestamp>>
-impl EventRecord {
-    fn new(event: Arc<Event>, relays: BTreeMap<RelayUrl, Option<Timestamp>>) -> Self
-    fn event(&self) -> &Arc<Event>
-    fn id(&self) -> EventId
-    fn relays(&self) -> &BTreeMap<RelayUrl, Option<Timestamp>>
-}
-
-fn deletes(deletion: &Event, target: &Event) -> bool
-fn replaces(candidate: &Event, held: &Event) -> bool
-fn expired(event: &Event, now: Timestamp) -> bool
-fn matches_filter(event: &Event, filter: &Filter) -> bool
 fn select_records(
     records: Vec<EventRecord>,
     filters: &[Filter],
@@ -108,10 +81,6 @@ fn select_records(
     removed: &BTreeSet<EventId>,
 ) -> Vec<EventRecord>
 ```
-
-`fava-event-model` re-exports nothing of `nostr`'s own types; a caller names `Coordinate`,
-`EventId`, `Filter`, `Kind`, `PublicKey`, `RelayUrl`, `Signature`, `Tags` and `Timestamp` from its
-own `nostr` dependency.
 
 ## Using it
 
