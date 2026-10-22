@@ -183,8 +183,8 @@ reaching the app:
 ```
 app: scoped.subscribe(request)
   │
-  ├─ fava-observations → FavaObservations::observe(request, seed, admitted relays)
-  │      supplied closure calls fava-events' query, which combines matching records;
+  ├─ fava-observations → FavaObservations::observe(request, admitted relays)
+  │      seeds from fava-events' query, which combines matching records;
   │      fava-observations applies scoped admission and selection and
   │      keeps that view live
   │
@@ -244,7 +244,7 @@ one-shot (query)                  live (subscribe)
         │                                │
         └──────────────┬─────────────────┘
                        ▼
-     supplied closure calls FavaEvents::query(filters):
+     fava-observations calls FavaEvents::query(filters):
        · EventCache::query(filters) supplies stored records
        · installed FavaPublications supplies all unfinished records
        · fava-events resolves a coherent combined event result and facts
