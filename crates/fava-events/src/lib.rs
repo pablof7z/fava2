@@ -444,11 +444,11 @@ mod tests {
         release.send(()).unwrap();
         result.unwrap();
         let first_change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(first_change.event, Some(first.clone()));
+        assert_eq!(first_change.event, Some(first.clone().into()));
         reading.recv_timeout(Duration::from_secs(3)).unwrap();
         release.send(()).unwrap();
         let second_change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(second_change.event, Some(second));
+        assert_eq!(second_change.event, Some(second.into()));
         assert_eq!(second_change.replaced, BTreeSet::from([first.id()]));
         producer.join().unwrap();
     }
@@ -474,7 +474,7 @@ mod tests {
         events.accept(first.clone());
         assert_eq!(
             changes.recv_timeout(Duration::from_secs(3)).unwrap().event,
-            Some(first.clone())
+            Some(first.clone().into())
         );
         let (returned, finished) = mpsc::channel();
         let producer = std::thread::spawn({
@@ -487,10 +487,10 @@ mod tests {
         });
         let result = finished.recv_timeout(Duration::from_secs(3));
         release.send(()).unwrap();
-        assert_eq!(result.unwrap().records, vec![first]);
+        assert_eq!(result.unwrap().events, vec![first.into()]);
         assert_eq!(
             changes.recv_timeout(Duration::from_secs(3)).unwrap().event,
-            Some(second)
+            Some(second.into())
         );
         release.send(()).unwrap();
         producer.join().unwrap();
@@ -526,11 +526,11 @@ mod tests {
             deadlines: BTreeMap::new(),
         }
         .run(receiver);
-        assert_eq!(changes.recv().unwrap().event, Some(first.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(first.clone().into()));
         let expiry = changes.recv().unwrap();
         assert!(expiry.event.is_none());
         assert_eq!(expiry.removed, BTreeSet::from([first.id()]));
-        assert_eq!(changes.recv().unwrap().event, Some(second.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(second.clone().into()));
         assert!(changes.recv().is_err());
         assert!(cache.query(&[Filter::new().id(first.id())]).is_empty());
         assert_eq!(cache.query(&[Filter::new().id(second.id())]), vec![second]);
@@ -577,7 +577,7 @@ mod tests {
 
     fn query_with_blocked_write(
         fail_metadata: bool,
-    ) -> (EventRecord, EventRecord, EventRecord, CacheRead) {
+    ) -> (EventRecord, EventRecord, EventRecord, QueryResult) {
         let (release, gate) = mpsc::channel();
         let cache = Arc::new(EventStore::new(GatedBackend {
             gate: Arc::new(Mutex::new(gate)),
@@ -613,17 +613,17 @@ mod tests {
     #[test]
     fn failed_metadata_read_drops_unflushed_cache_records_but_keeps_additional_records() {
         let (cached, additional, deletion, result) = query_with_blocked_write(true);
-        assert!(!result.records.contains(&cached));
-        assert!(result.records.contains(&additional));
-        assert!(result.records.contains(&deletion));
+        assert!(!result.events.contains(&cached.into()));
+        assert!(result.events.contains(&additional.into()));
+        assert!(result.events.contains(&deletion.into()));
         assert!(result.replaced.is_empty());
     }
 
     #[test]
     fn successful_unknown_metadata_keeps_unflushed_cache_records() {
         let (cached, additional, _, result) = query_with_blocked_write(false);
-        assert!(result.records.contains(&cached));
-        assert!(result.records.contains(&additional));
+        assert!(result.events.contains(&cached.into()));
+        assert!(result.events.contains(&additional.into()));
     }
 
     #[test]
@@ -650,7 +650,7 @@ mod tests {
         });
         let events = FavaEvents::new(publications(std::slice::from_ref(&unsigned)), cache.clone());
         let result = events.query(&[Filter::new()]);
-        assert_eq!(result.records, vec![unsigned]);
+        assert_eq!(result.events, vec![unsigned.into()]);
         assert!(result.replaced.is_empty());
         assert!(result.removed.is_empty());
         assert_eq!(cache.status().read_failures, 1);
@@ -673,7 +673,7 @@ mod tests {
         assert!(
             events
                 .query(&[Filter::new().hashtag("rust")])
-                .records
+                .events
                 .is_empty()
         );
         assert_eq!(
@@ -682,8 +682,8 @@ mod tests {
                     Filter::new().kind(Kind::Metadata).limit(1),
                     Filter::new().id(old.id()),
                 ],)
-                .records,
-            vec![newest, old.clone()]
+                .events,
+            vec![newest.into(), old.clone().into()]
         );
         let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
             .tags([Tag::event(old.id())])
@@ -696,7 +696,7 @@ mod tests {
         assert!(
             events
                 .query(&[Filter::new().id(old.id())])
-                .records
+                .events
                 .is_empty()
         );
     }
@@ -719,8 +719,8 @@ mod tests {
         events.accept(old.clone());
         assert_eq!(changes.recv().unwrap().replaced, BTreeSet::from([old.id()]));
         let result = events.query(&[Filter::new().id(old.id())]);
-        assert_eq!(result.records, vec![old]);
-        assert!(result.replaced.contains(&result.records[0].id()));
+        assert_eq!(result.events, vec![old.into()]);
+        assert!(result.replaced.contains(&result.events[0].event.id));
     }
 
     #[test]
@@ -738,13 +738,16 @@ mod tests {
             BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(3)))]),
         );
         events.accept(confirmed.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(confirmed.clone()));
+        assert_eq!(
+            changes.recv().unwrap().event,
+            Some(confirmed.clone().into())
+        );
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(unsigned.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(unsigned.clone().into()));
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(unsigned));
+        assert_eq!(changes.recv().unwrap().event, Some(unsigned.into()));
         let result = events.query(&[Filter::new()]);
-        assert_eq!(result.records, vec![confirmed]);
+        assert_eq!(result.events, vec![confirmed.into()]);
     }
 
     #[test]
@@ -756,13 +759,13 @@ mod tests {
             vec![Tag::expiration(Timestamp::now())],
         );
         events.accept(record.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(record.clone().into()));
         let expired = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(expired.removed, BTreeSet::from([record.id()]));
         assert!(
             events
                 .query(&[Filter::new().id(record.id())])
-                .records
+                .events
                 .is_empty()
         );
     }
@@ -777,7 +780,7 @@ mod tests {
             )),
         );
         let result = events.query(&[Filter::new()]);
-        assert_eq!(result.records, vec![record]);
+        assert_eq!(result.events, vec![record.into()]);
     }
 
     #[test]
@@ -824,13 +827,13 @@ mod tests {
         assert!(
             events
                 .query(&[Filter::new().hashtag("rust")])
-                .records
+                .events
                 .is_empty()
         );
         assert!(
             events
                 .query(&[Filter::new().kind(Kind::TextNote)])
-                .records
+                .events
                 .is_empty()
         );
         assert!(received.try_recv().is_err());
@@ -846,7 +849,7 @@ mod tests {
         drop(events);
         let record = record(&Keys::generate(), 1, vec![]);
         input(record.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(record.clone().into()));
         publications.publish(record, Default::default()).unwrap();
         assert!(changes.recv().unwrap().event.is_some());
         drop(input);
@@ -885,13 +888,13 @@ mod tests {
             .into();
         let record = EventRecord::new(Arc::new(ephemeral), Default::default());
         events.accept(record.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
+        assert_eq!(changes.recv().unwrap().event, Some(record.clone().into()));
         // Reads through the cache's own synchronous path (which overlays anything still
         // unflushed), not the backend directly, so this does not race the writer thread.
         assert!(
             events
                 .query(&[Filter::new().id(record.id())])
-                .records
+                .events
                 .is_empty()
         );
     }
@@ -920,8 +923,8 @@ mod tests {
             .unwrap();
         let (events, changes) = owner(backend.clone());
         assert_eq!(
-            events.query(&[Filter::new().id(old.id())]).records,
-            vec![old.clone()]
+            events.query(&[Filter::new().id(old.id())]).events,
+            vec![old.clone().into()]
         );
         events.accept(record(&keys, 2, vec![]));
         assert!(changes.recv().unwrap().replaced.contains(&old.id()));
@@ -974,7 +977,7 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(
                 changes.recv_timeout(Duration::from_secs(3)).unwrap().event,
-                Some(record.clone())
+                Some(record.clone().into())
             );
         }
     }
@@ -1030,12 +1033,12 @@ mod tests {
                 .query(&[Filter::new()
                     .author(alice.public_key())
                     .kind(Kind::Metadata)])
-                .records,
-            vec![newer]
+                .events,
+            vec![newer.into()]
         );
         assert_eq!(
-            events.query(&[Filter::new().id(bob_event.id())]).records,
-            vec![bob_event]
+            events.query(&[Filter::new().id(bob_event.id())]).events,
+            vec![bob_event.into()]
         );
     }
 
@@ -1055,7 +1058,7 @@ mod tests {
         );
         events.on_change(Arc::new(move |change| output.send(change).unwrap()));
         for _ in 0..10 {
-            assert!(events.query(&[Filter::new()]).records.is_empty());
+            assert!(events.query(&[Filter::new()]).events.is_empty());
         }
         drop(events);
         assert!(matches!(

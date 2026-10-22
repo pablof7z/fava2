@@ -68,11 +68,12 @@ tools/cargow test -p fava-observations --release observation_burst -- \
 
 It generates 640 stored backfill events and 1,024 distinct live events, delivering each live
 event from two relays followed by an unchanged duplicate, to 128, 1,024 and 4,096 observers.
-It compares a full-scan diagnostic with indexed routing using the same event-only output and
-backfill-only limits, and verifies identical growing results. Partitioned and overlapping
-filters exercise routing and output fanout. The output records
-candidate/predicate work, held-record checks, arrival latency, steady-state phase
-latency, published changes and requested live allocation bytes. Conditions, scan/indexed results and
+It measures incremental output with backfill-only limits and verifies growing membership against
+a plain selection oracle. The report compares the snapshot-producing indexed baseline at its
+recorded revision with the same workload. Separate signed-resubmission and removal phases exercise
+held events. Partitioned and overlapping filters exercise routing and output fanout. The output records
+candidate/predicate work, held-event checks, arrival latency, steady phase latency, output changes,
+retained/peak requested live bytes, and cumulative allocation requests. Conditions, before/after results and
 metric definitions are in [the measurement report](measurements/observation-burst.md).
 
 For separate corpus-driven experiments, generate or refresh the corpora with network access:

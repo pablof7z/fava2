@@ -29,11 +29,16 @@ relay information do not create another event.
 
 ## Records and resolved changes
 
+`EventWithRelays { event: Arc<Event>, relays: BTreeSet<RelayUrl> }` supplies an event and relay URLs
+for admission decisions. `EventWithRelays::from(record)` consumes an `EventRecord`, retaining
+its event and relay keys.
+
 `EventRecordCallback` receives a full record. `EventChangeCallback`
 receives `EventChange { event, replaced, removed, deletions }`. Replaced IDs identify older
 coordinate versions; removed IDs represent deletion/expiry. `deletions` carries interpreted
 author-qualified effects even when the target event is absent. `DeletionTarget::applies` matches
 that effect against an event; `deletion_targets` interprets an incoming NIP-09 event once.
+`event` is an optional `EventWithRelays`, absent for expiry-only changes.
 
 `merge_record` combines optional signatures and relay information without losing a known
 signature or observed relay time.
@@ -55,8 +60,7 @@ record means, independent of where the record came from:
 - `matches_filter(event: &Event, filter: &Filter) -> bool` — whether `event` matches one NIP-01
   filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets
   (`filter.generic_tags`). It reads no other field: `limit` and the NIP-50 `search` string are
-  both ignored. `limit` is a caller's job to apply itself, once, after combining cache and incoming records (as
-  `fava-observations` does). `ids`, `authors` and `kinds` each
+  both ignored. `select_records` applies `limit` after matching. `ids`, `authors` and `kinds` each
   treat an *absent* field and an explicitly *empty* collection the same way — unconstrained,
   matching anything — but a generic-tag entry with an empty value list is never satisfied (see
   Using it).
@@ -153,7 +157,7 @@ assert_eq!(unsigned.coordinate(), None); // TextNote is neither replaceable nor 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fava_event_model::{Event, EventRecord};
+use fava_event_model::{Event, EventRecord, EventWithRelays};
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
 let keys = Keys::generate();
@@ -175,6 +179,10 @@ let observed = EventRecord::new(
     BTreeMap::from([(relay.clone(), Some(observed_at))]),
 );
 assert_eq!(observed.relays().get(&relay), Some(&Some(observed_at)));
+
+let admission = EventWithRelays::from(observed);
+assert!(admission.relays.contains(&relay));
+assert_eq!(admission.event.id, intended.id());
 ```
 
 ### Decide whether a deletion applies

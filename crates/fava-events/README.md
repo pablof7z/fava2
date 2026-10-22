@@ -28,14 +28,16 @@ One `fava-events` worker processes incoming records and scheduled expiry deadlin
 - A `fava_publications::FavaPublications` for querying unfinished publication records.
 - An `Arc<dyn fava_event_store::EventCache>` for querying records, obtaining coordinate ranks
   and deletion-target information, and submitting accepted changes.
-```rust,ignore
+
+```rust
+# fn example(publications: fava_publications::FavaPublications, cache: std::sync::Arc<dyn fava_event_store::EventCache>) {
 let events = fava_events::FavaEvents::new(publications.clone(), cache);
+# }
 ```
 
 `on_change(callback)` installs, once, the `fava_event_model::EventChangeCallback`
-(`Arc<dyn Fn(EventChange) + Send + Sync>`) that receives resolved changes. `fava-observations`
-installs it from `FavaObservations::new(events)`. Install it before feeding events; changes
-resolved earlier are not replayed.
+(`Arc<dyn Fn(EventChange) + Send + Sync>`) that receives resolved changes. Install it before
+feeding events; changes resolved earlier are not replayed.
 
 `FavaEvents` clones share processing, expiry scheduling, cache and callback.
 
@@ -45,11 +47,17 @@ resolved earlier are not replayed.
 output callback. The record contains the event and relay information; producers complete
 any required validation before submitting it.
 
-```rust,ignore
+```rust
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use fava_event_model::EventRecord;
+use nostr::prelude::Timestamp;
+# fn example(events: &fava_events::FavaEvents, event: fava_event_model::Event, relay: nostr::prelude::RelayUrl) {
 events.accept(EventRecord::new(
     Arc::new(event),
     BTreeMap::from([(relay, Some(Timestamp::now()))]),
 ));
+# }
 ```
 
 In a record's relay map, an absent relay is unknown, `None` marks an intended destination, and
@@ -63,28 +71,33 @@ For replaceable and addressable events, newer `created_at` wins; equal times fav
 `event_callback()` returns an `EventRecordCallback` for producers to invoke. It retains the
 processing state independently of the `FavaEvents` handle and its publication read dependency.
 
-```rust,ignore
+```rust
+# fn example(events: &fava_events::FavaEvents, publications: &fava_publications::FavaPublications) {
 let on_record = events.event_callback();
 publications.on_event(on_record.clone());
+# }
 ```
 
 ## Consume resolved changes
 
 The `on_change` callback receives `EventChange` values:
 
-- `event`: the incoming record, for either a new event or an update to a known event; absent
-  for expiry-only changes.
+- `event`: `EventWithRelays { event: Arc<Event>, relays: BTreeSet<RelayUrl> }` for either a
+  new event or an update to a known event; absent for expiry-only changes.
 - `replaced`: IDs replaced at the same coordinate.
 - `removed`: deleted or expired IDs.
 - `deletions`: interpreted ID/author targets and coordinate cutoffs, including targets whose
   events have not arrived.
 
-`event` carries this arrival's contributions, to combine with earlier updates for that ID.
+`event` carries this arrival's event and relay URLs. Relay observation times remain in the
+cache and publication records.
 
-```rust,ignore
+```rust
+use std::sync::Arc;
+# fn example(events: &fava_events::FavaEvents) {
 let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
     if let Some(record) = change.event {
-        println!("record {}: {} relay updates", record.id(), record.relays().len());
+        println!("event {}: {} relay URLs", record.event.id, record.relays.len());
     }
     for id in change.replaced {
         println!("replaced: {id}");
@@ -97,6 +110,7 @@ let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
     }
 });
 events.on_change(on_change);
+# }
 ```
 
 Callbacks run on the processing worker; each callback finishes before the next change is
@@ -112,11 +126,16 @@ when a filter explicitly requests its ID.
 Results are ordered by descending `created_at`, then ascending ID, with each filter's limit
 applied to the combined records.
 
-```rust,ignore
-let result = events.query(&filters);
-for record in result.records {
-    println!("event: {}", record.id());
+`QueryResult { events, replaced, removed }` supplies matching `EventWithRelays` values and the
+resolved IDs used for selection.
+
+```rust
+# fn example(events: &fava_events::FavaEvents, filters: &[nostr::prelude::Filter]) {
+let result = events.query(filters);
+for record in result.events {
+    println!("event: {}", record.event.id);
 }
+# }
 ```
 
 Results reflect information available during that call while queued input continues processing.

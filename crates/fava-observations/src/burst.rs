@@ -2,7 +2,7 @@
 
 use super::*;
 use fava_event_model::Event;
-use fava_event_model::EventRecord;
+use fava_event_model::{EventRecord, EventWithRelays, select_records};
 use fava_event_store::{CacheWrite, EventCache};
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -72,6 +72,7 @@ pub(super) struct Work {
     pub predicates: u64,
     pub held_checks: u64,
     pub updates: u64,
+    pub preparations: u64,
 }
 
 thread_local! {
@@ -109,7 +110,13 @@ impl Measurement {
     fn record(&mut self, started: Instant) {
         self.samples.push(started.elapsed().as_nanos() as u64);
     }
-    fn finish(mut self, scenario: &str, observers: usize, phase: &str, changes: impl FnOnce() -> u64) {
+    fn finish(
+        mut self,
+        scenario: &str,
+        observers: usize,
+        phase: &str,
+        changes: impl FnOnce() -> u64,
+    ) {
         let elapsed = self.start.elapsed();
         let retained = LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(self.live);
         let peak = PEAK_BYTES.load(Ordering::Relaxed).saturating_sub(self.live);
@@ -161,14 +168,30 @@ impl Measurement {
         }
     }
 }
-fn revisions(views: &[Observation]) -> u64 {
-    views.iter().map(|view| view.events().revision()).sum()
-}
 
 #[test]
 #[ignore = "release delivery measurement; run alone with --nocapture --test-threads=1"]
 fn observation_burst() {
     assert!(!cfg!(debug_assertions), "run with cargo test --release");
+    // Isolate finite computation-state storage from event payloads and held membership.
+    let before = LIVE_BYTES.load(Ordering::Relaxed);
+    let mut memo = Routing::default();
+    let empty = LIVE_BYTES.load(Ordering::Relaxed) - before;
+    let a = RelayUrl::parse("wss://a.example").unwrap();
+    let b = RelayUrl::parse("wss://b.example").unwrap();
+    memo.insert(0, 1, &[], Some(&[a, b].into()));
+    let context = LIVE_BYTES.load(Ordering::Relaxed) - before - empty;
+    for index in 0..16_384u64 {
+        let mut id = [0; 32];
+        id[..8].copy_from_slice(&index.to_le_bytes());
+        memo.complete(EventId::from_byte_array(id), &[0]);
+    }
+    let full = LIVE_BYTES.load(Ordering::Relaxed) - before;
+    assert_eq!(memo.memo_state(), (16_384, 1));
+    println!(
+        "memo_requested_live_bytes,empty_routing,{empty},one_two_relay_context,{context},full_routing,{full}"
+    );
+    drop(memo);
     let keys: Vec<_> = (1..=32)
         .map(|value| Keys::parse(&format!("{value:064x}")).unwrap())
         .collect();
@@ -215,7 +238,7 @@ fn observation_burst() {
                 records: stored.clone(),
                 ..Default::default()
             });
-            let registry = support::observations(cache);
+            let registry = support::observations(cache).0;
             let filters: Vec<Vec<Filter>> = (0..observers)
                 .map(|index| {
                     let mut filters = vec![
@@ -237,22 +260,36 @@ fn observation_burst() {
                     filters
                 })
                 .collect();
+            let outputs = Arc::new(AtomicUsize::new(0));
             let views: Vec<_> = filters
                 .iter()
-                .map(|filters| registry.observe(filters.clone(), None))
+                .map(|filters| {
+                    let outputs = Arc::clone(&outputs);
+                    registry.observe(
+                        filters.clone(),
+                        None,
+                        Arc::new(move |_| {
+                            outputs.fetch_add(1, Ordering::Relaxed);
+                        }),
+                    )
+                })
                 .collect();
             let registered = LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(before);
             println!("registration,{scenario},{observers},{registered}");
-            let initial = revisions(&views);
+            let seed_counts: Vec<_> = views
+                .iter()
+                .map(|view| view.inner.selection.lock().unwrap().memberships().count())
+                .collect();
+            let initial = outputs.load(Ordering::Relaxed) as u64;
             WORK.with(|slot| slot.set(Work::default()));
             let mut measurement = Measurement::new(3072);
             for event in &corpus[640..] {
                 for relay in [&relay_a, &relay_b, &relay_b] {
                     let change = EventChange {
-                        event: Some(EventRecord::new(
-                            Arc::clone(event),
-                            [(relay.clone(), Some(Timestamp::from_secs(2000)))].into(),
-                        )),
+                        event: Some(EventWithRelays {
+                            event: Arc::clone(event),
+                            relays: [relay.clone()].into(),
+                        }),
                         ..Default::default()
                     };
                     let started = Instant::now();
@@ -260,16 +297,36 @@ fn observation_burst() {
                     measurement.record(started);
                 }
             }
-            measurement.finish(scenario, observers, "arrivals", || revisions(&views) - initial);
+            measurement.finish(scenario, observers, "arrivals", || {
+                outputs.load(Ordering::Relaxed) as u64 - initial
+            });
+            println!(
+                "memo_state,{scenario},{observers},{:?}",
+                registry.inner.lock().unwrap().routing.memo_state()
+            );
+            let grown_counts: Vec<_> = views
+                .iter()
+                .map(|view| view.inner.selection.lock().unwrap().memberships().count())
+                .collect();
+            println!(
+                "membership,{scenario},{observers},seed_min,{},seed_max,{},grown_min,{},grown_max,{}",
+                seed_counts.iter().min().unwrap(),
+                seed_counts.iter().max().unwrap(),
+                grown_counts.iter().min().unwrap(),
+                grown_counts.iter().max().unwrap()
+            );
             // Signature and removal stages exercise effects on already-held events.
             for phase in ["signatures", "removals"] {
-                let initial = revisions(&views);
+                let initial = outputs.load(Ordering::Relaxed) as u64;
                 WORK.with(|slot| slot.set(Work::default()));
                 let mut measurement = Measurement::new(100);
                 for event in &corpus[..100] {
                     let change = if phase == "signatures" {
                         EventChange {
-                            event: Some(EventRecord::new(Arc::clone(event), Default::default())),
+                            event: Some(EventWithRelays {
+                                event: Arc::clone(event),
+                                relays: Default::default(),
+                            }),
                             ..Default::default()
                         }
                     } else {
@@ -282,7 +339,15 @@ fn observation_burst() {
                     registry.update(change);
                     measurement.record(started);
                 }
-                measurement.finish(scenario, observers, phase, || revisions(&views) - initial);
+                measurement.finish(scenario, observers, phase, || {
+                    outputs.load(Ordering::Relaxed) as u64 - initial
+                });
+                if phase == "signatures" {
+                    for view in &views {
+                        let selection = view.inner.selection.lock().unwrap();
+                        assert!(selection.events().all(|event| event.sig.is_some()));
+                    }
+                }
             }
             // Exact membership parity against a plain workload oracle, outside measurements.
             for (view, filters) in views.iter().zip(&filters) {
@@ -309,12 +374,8 @@ fn observation_burst() {
                 for event in &corpus[..100] {
                     expected.remove(&event.id);
                 }
-                let actual: BTreeSet<_> = view
-                    .events()
-                    .snapshot()
-                    .iter()
-                    .map(|event| event.id)
-                    .collect();
+                let selection = view.inner.selection.lock().unwrap();
+                let actual: BTreeSet<_> = selection.events().map(|event| event.id).collect();
                 assert_eq!(actual, expected);
             }
         }

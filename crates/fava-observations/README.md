@@ -12,17 +12,22 @@ Held-event ID and coordinate membership route effects to the observations that a
 the affected events.
 
 Signature updates and removals reuse held event-ID membership. A relay-only update tests matching
-only for observations that its new relay URL makes eligible and that do not hold the event.
+for eligible observations that do not hold the event and whose match has not been remembered.
 Replacement removes the old version where appropriate and matches the new event against filters.
 
-## Open an observation
+Completed matches, including nonmatches, are remembered in a bounded memo for each event and relay
+admission scope. Registration and filter changes invalidate that computation; a miss recomputes it.
+Held events retain every matching filter's justification, including exact-ID filters with a zero
+backfill limit.
+
+## Open and consume an observation
 
 `FavaObservations::new(events)` creates a registry over a `fava_events::FavaEvents` and installs,
 through `FavaEvents::on_change`, the callback that delivers its resolved changes. Create one per
-`FavaEvents`; cloning it shares that registry. `observe(filters, admitted_relays)` returns an
+`FavaEvents`; cloning it shares that registry. `observe(filters, admitted_relays, on_change)` returns an
 `Observation`.
 
-`filters` accepts a single `nostr::Filter`, a vector or array of filters, or
+`filters` accepts a single `nostr::prelude::Filter`, a vector or array of filters, or
 `FilterInput::live(Live<Vec<Filter>>)`. Each filter selects independently; their union contains
 each event ID once.
 
@@ -32,11 +37,27 @@ URLs for admission, and resolved replaced/removed event IDs.
 Each filter's limit bounds its stored backfill. Later matching arrivals join regardless
 of that limit, including arrivals older than the backfill and observations opened with `limit(0)`.
 
-```rust,ignore
-let events = FavaEvents::new(publications.clone(), cache);
-let observations = FavaObservations::new(events.clone());
-let observation = observations.observe(Filter::new().kind(Kind::TextNote).limit(20), None);
+```rust
+use std::sync::Arc;
+use fava_observations::{FavaObservations, ObservationChange};
+use nostr::prelude::{Filter, Kind};
+# fn example(events: fava_events::FavaEvents) {
+let observations = FavaObservations::new(events);
+let observation = observations.observe(
+    Filter::new().kind(Kind::TextNote).limit(20),
+    None,
+    Arc::new(|change| match change {
+        ObservationChange::AddedOrUpdated(event) => println!("{}: {}", event.id, event.content),
+        ObservationChange::Removed(id) => println!("removed: {id}"),
+    }),
+);
+# }
 ```
+
+The callback is installed before backfilling; its initial `AddedOrUpdated` calls finish before
+`observe` returns. Later calls carry one newly selected event, a same-ID signature upgrade, or a
+removed ID. Relay metadata that preserves selection produces no change. Each observation's
+callbacks run serially after membership is committed, outside membership and registry locks.
 
 `admitted_relays` fixes relay admission for the observation's lifetime. `None` accepts every
 matching event. `Some(set)` requires an intended or observed relay in that set. An event keeps
@@ -44,18 +65,6 @@ its admission once held.
 
 The installed callback holds the registry weakly; open observations keep it
 alive.
-
-## Consume observation changes
-
-```text
-Pseudocode — maintaining an event map from observation changes:
-
-on change:
-    for each removed event ID:
-        events.remove(ID)
-    for each added or updated event:
-        events[event.id] = event
-```
 
 An exact-ID filter keeps its named version through replacement. Other filters remove that version
 even when its replacement has different tags or fails their other predicates. Deletion and expiry
@@ -69,11 +78,16 @@ updates the observation's registered filters, rematches held events and requests
 backfill. Still-matching held events survive, including events evicted from the cache; the limit
 applies to the new backfill rather than their combined membership.
 
-```rust,ignore
+```rust,no_run
+use fava_live::Value;
+use fava_observations::{FavaObservations, FilterInput, ObservationChangeCallback};
+use nostr::prelude::{Filter, Kind};
+# fn example(observations: &FavaObservations, on_change: ObservationChangeCallback) {
 let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
-let observation = observations.observe(FilterInput::live(filters.live()), None);
+let observation = observations.observe(FilterInput::live(filters.live()), None, on_change);
 
-filters.set(vec![Filter::new().kind(Kind::Metadata)])?;
+filters.set(vec![Filter::new().kind(Kind::Metadata)]).unwrap();
+# }
 ```
 
 `filters()` exposes the filters currently in effect as `Live<Vec<Filter>>`.
@@ -86,14 +100,24 @@ and whose other predicates still match.
 Each filter applies its own limit before results are combined by event ID. Results are ordered
 by descending `created_at`, then ascending event ID on ties.
 
-```rust,ignore
+```rust
+use fava_observations::FavaObservations;
+use nostr::prelude::{Filter, Kind};
+# fn example(observations: &FavaObservations) {
 let filters = [Filter::new().kind(Kind::TextNote).limit(20)];
 for event in observations.query(&filters, None) {
     println!("{}: {}", event.id, event.content);
 }
+# }
 ```
 
 ## Close an observation
 
 Dropping `Observation` or calling `close()` ends its delivery, removes its registrations and
 stops following its live filters.
+
+```rust
+# fn example(observation: fava_observations::Observation) {
+observation.close();
+# }
+```

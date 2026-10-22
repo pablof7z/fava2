@@ -352,15 +352,22 @@ mod tests {
             })
             .collect();
         let mut routing = Routing::default();
-        routing.insert(7, 1, &filters.into_iter().map(Arc::new).collect::<Vec<_>>());
+        routing.insert(
+            7,
+            1,
+            &filters.into_iter().map(Arc::new).collect::<Vec<_>>(),
+            None,
+        );
+        let contexts = routing.pending(event.id, &BTreeSet::new());
         assert_eq!(
-            routing.matching(&event, &PreparedEvent::new(&event))[&7],
+            routing.matching(&event, &PreparedEvent::new(&event), &contexts, None)[&7],
             expected
         );
         routing.remove(7);
+        let contexts = routing.pending(event.id, &BTreeSet::new());
         assert!(
             routing
-                .matching(&event, &PreparedEvent::new(&event))
+                .matching(&event, &PreparedEvent::new(&event), &contexts, None)
                 .is_empty()
         );
     }

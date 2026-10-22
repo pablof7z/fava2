@@ -55,16 +55,76 @@ impl EventCache for TestCache {
 }
 
 /// Opens `FavaObservations` over a `FavaEvents` reading `cache` and no publications.
-pub(super) fn observations(cache: Arc<dyn EventCache>) -> FavaObservations {
+pub(super) fn observations(cache: Arc<dyn EventCache>) -> TestObservations {
     let publications = FavaPublications::open(MemoryPublications::default()).unwrap();
-    FavaObservations::new(FavaEvents::new(publications, cache))
+    TestObservations(FavaObservations::new(FavaEvents::new(publications, cache)))
+}
+
+/// A test consumer that reduces incremental output into a sorted, revisioned collection.
+/// Production observations expose only the change callback.
+#[derive(Clone)]
+pub(super) struct TestObservations(pub(super) FavaObservations);
+impl std::ops::Deref for TestObservations {
+    type Target = FavaObservations;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl TestObservations {
+    pub(super) fn observe(
+        &self,
+        filters: impl Into<FilterInput>,
+        admitted: Option<BTreeSet<RelayUrl>>,
+    ) -> CollectedObservation {
+        let events = Arc::new(Value::new(Arc::<[Arc<Event>]>::from([])));
+        let output = Arc::clone(&events);
+        let observation = self.0.observe(
+            filters,
+            admitted,
+            Arc::new(move |change| {
+                let mut selected: Vec<_> = output.live().snapshot().iter().cloned().collect();
+                match change {
+                    ObservationChange::AddedOrUpdated(event) => {
+                        selected.retain(|known| known.id != event.id);
+                        selected.push(event);
+                    }
+                    ObservationChange::Removed(id) => selected.retain(|event| event.id != id),
+                }
+                selected.sort_by_key(|event| (std::cmp::Reverse(event.created_at), event.id));
+                output.set(Arc::from(selected)).unwrap();
+            }),
+        );
+        CollectedObservation {
+            observation,
+            events,
+        }
+    }
+}
+pub(super) struct CollectedObservation {
+    observation: Observation,
+    events: Arc<Value<Arc<[Arc<Event>]>>>,
+}
+impl std::ops::Deref for CollectedObservation {
+    type Target = Observation;
+    fn deref(&self) -> &Self::Target {
+        &self.observation
+    }
+}
+impl CollectedObservation {
+    pub(super) fn events(&self) -> Live<Arc<[Arc<Event>]>> {
+        self.events.live()
+    }
+    pub(super) fn close(&self) {
+        self.observation.close();
+        self.events.close();
+    }
 }
 
 /// Stored events behind a real `FavaEvents`. `put` and `remove` write the cache the way
 /// `FavaEvents` resolves an arrival, then deliver the change to the observations directly.
 pub(super) struct Source {
     pub(super) cache: Arc<TestCache>,
-    pub(super) views: FavaObservations,
+    pub(super) views: TestObservations,
 }
 impl Source {
     pub(super) fn new() -> Self {
@@ -134,7 +194,7 @@ impl Source {
             removed: removed.clone(),
         });
         self.views.update(EventChange {
-            event: Some(record),
+            event: Some(record.into()),
             replaced,
             deletions,
             removed,
