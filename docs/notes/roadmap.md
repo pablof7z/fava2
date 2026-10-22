@@ -7,7 +7,7 @@ The ledger is `docs/EXPLICIT_REQUIREMENTS.md`; the product as designed is `docs/
 **Ingestion implementation (2026-10-21).** The user authorized the nonblocking worker and
 replacement of broad event facts. fava-events handoff frees producers; fava-events owns Nostr interpretation, the
 cache owns additive storage and targeted indexed metadata, fava-observations owns direct held updates
-and deletion-only no-refill, and fava-event-store-sqlite owns transactions. Parsed typed SQLite body
+and deletion-only no-refill, and fava-event-store-sqlite owns transactions. Parsed typed SQLite event
 storage and separate event–relay tables remain a later slice. The single fava-events worker
 and exact deletion-index representation are numbered agent target choices, not quoted user
 requirements. See [fava-events](../specs/events.md) A40/A44, [fava-event-store](../specs/event-store.md)

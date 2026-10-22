@@ -41,7 +41,7 @@ same whether or not a relay is reachable.
 Teaches `publish` committing before any network operation, with exactly two real admission
 failures — no permitted delivery path, or the initial store write failing — and nothing about a
 current account or an attached signer gating it: an unsigned event's author resolves from the
-scope's account, else the event body's own pubkey. The committed record then reaches fava-events
+scope's account, else the event's own pubkey. The committed record then reaches fava-events
 through fava's one ordered full-record drain, the same queue relay-sourced records use, so a read
 sees it once that drain delivers it, not necessarily the instant `publish` returns. Signing waits
 with an absent signature and exposes no state of its own on the publication; an app reads signer

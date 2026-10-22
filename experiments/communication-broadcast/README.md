@@ -99,10 +99,10 @@ filter), the cache (local SQLite, a cache 20 ms slower per batch, none),
 the ring (4,096 and 256 slots), the burst rate (5k, 10k, 20k, 30k, 40k,
 100k/sec, and writers with no pacing) and when the completion probe runs.
 
-Writers offer four kinds of ordinary change, each carrying a shared body
+Writers offer four kinds of ordinary change, each carrying a shared event
 reference and the fact that changed, never serialized bytes per receiver:
 
-- 74% a fresh event body with its source (one in ten local, the rest from
+- 74% a fresh event with its source (one in ten local, the rest from
   one of eight relays),
 - 20% a relay-known addition for an event already delivered (a duplicate
   EVENT or a successful OK),
@@ -145,7 +145,7 @@ It leaves out, and these are not small:
   not. The selection shape is the same (remove an id from every read
   holding it) plus a lookup of the deletion's targets.
 - **Support state is unbounded, and is not the same state master bounds.**
-  This worker's `Support` keeps the full body of every event it has
+  This worker's `Support` retains every event it has
   admitted, plus its sources and intended destinations, in an unbounded
   map, to answer version and duplicate questions without I/O
   (`experiments/communication-broadcast/src/run.rs:216-225`). Master's
@@ -154,16 +154,16 @@ It leaves out, and these are not small:
   recent ephemeral event ids in a second 4,096-entry LRU
   (`VERSIONS_CAPACITY`, `RECENT_CAPACITY`,
   `crates/fava-events/src/lib.rs:23-24`); neither LRU holds an event
-  body (`crates/fava-events/src/lib.rs:388-391`), so master's bound does
+  (`crates/fava-events/src/lib.rs:388-391`), so master's bound does
   not cover what this prototype's `Support` holds unbounded, and master
-  asks the store when a coordinate falls out of its LRU, not when a body
+  asks the store when a coordinate falls out of its LRU, not when an event
   is needed. A separate proposal to bound support per read instead of
   per worker has been raised and is not approved; it is not master's
   current design and not what this fixture measures either.
-- **A complete cache.** This cache stores bodies. Attribution-only and
+- **A complete cache.** This cache stores events. Attribution-only and
   withdrawal facts are received, counted in
   `facts_received_and_not_applied`, and applied by nothing, so its timing
-  is a body-save workload rather than a cache applying every ordinary
+  is an event-save workload rather than a cache applying every ordinary
   fact. The slow-cache variant is a sleep, not a slower backend.
 - **Consequence accounting on lossy runs.** A run that loses messages
   reports how many were skipped and nothing about what the resulting
@@ -192,7 +192,7 @@ value. Counts that look similar are deliberately separate units.
 - `worker.matched_reads_per_change` / `delivered_reads_per_change` — the
   fan-out the filter index found, and how much survived the scope check.
 - `cache.*` — four different things: `ordinary_messages_received`,
-  `body_save_attempts`, `distinct_bodies_offered`,
+  `event_save_attempts`, `distinct_events_offered`,
   `facts_received_and_not_applied` (received, persisted nothing), and
   `skipped_broadcast_messages` (overwritten before the cache read them).
   Received plus skipped balances against offered. The baseline allows

@@ -15,7 +15,7 @@ product and not an architecture decision. Specifically:
   proposed.
 - Capacity figures from this fixture cannot be compared with another
   prototype's. Fan-out, scope rules, selected-state data structures,
-  wake and snapshot work, body sizes, scheduling and drain periods all
+  wake and snapshot work, event sizes, scheduling and drain periods all
   differ between implementations, and each is a plausible contributor.
 - The host runs other work, including other agents' benchmarks. Load
   average is now recorded with every run; it was not recorded for the
@@ -29,7 +29,9 @@ In short: the five files under `artifacts/pre-scope-correction/` were
 produced by commit `3d98866`, whose scope rule was wrong; 
 `artifacts/corrected-baseline-R1000.json` was produced after the fix and
 carries a `source` block with the content hash of every file in the
-measured path. Raw bytes of the earlier runs are preserved unedited.
+measured path. Event terminology in source, report keys and prose was updated on 2026-10-22
+without rerunning the experiment or changing any measurements. Recorded source hashes identify
+the original measured source.
 
 ## Corrections to the first report
 
@@ -113,11 +115,11 @@ per-read entry came from two scenario points plus an inferred intercept.
 It is not a measured object size.
 
 **Cache counts were conflated.** "Saved" mixed together ordinary
-messages received, body-save attempts and distinct bodies. They are now
+messages received, event-save attempts and distinct events. They are now
 four separate counters, and the fourth matters most: this fixture's cache
-stores bodies only. Attribution-only and withdrawal facts are received,
+stores events only. Attribution-only and withdrawal facts are received,
 counted, and applied by nothing — so the SQLite timing measures a
-body-save workload, not a cache applying every ordinary fact it would
+event-save workload, not a cache applying every ordinary fact it would
 have to.
 
 ## What the corrected run shows
@@ -167,7 +169,7 @@ selection, not readers falling behind.
 **Processor time and memory, both load-contaminated.** Worker thread
 0.957 s for 10,750 changes and 283,231 deliveries; cache thread 1.889 s.
 Resident size 25 MiB after setup to 96 MiB at peak, with 230,853 selected
-entries across reads and 7,746 distinct bodies retained at a mean 381
+entries across reads and 7,746 distinct events retained at a mean 381
 bytes. The pre-correction runs of the same scenario reported 0.52–0.55 s
 of worker time for *more* deliveries, under load that was not recorded.
 The corrected fixture does strictly less per-read work, so the
@@ -177,7 +179,7 @@ That is why load is now recorded and why processor time and delay are not
 compared across runs.
 
 **Cache, in four units.** 10,750 ordinary messages received; 8,036
-body-save attempts; 8,036 distinct bodies among them; 2,714 facts
+event-save attempts; 8,036 distinct events among them; 2,714 facts
 received and applied by nothing; 0 messages skipped. Batch service time
 p50 448 µs, p99 12.8 ms over 1,321 batches; enqueue to stored p50 6.9 ms,
 p99 36.9 ms. The 2,714 are the attribution-only and withdrawal facts: the
@@ -208,7 +210,7 @@ State these with any number above.
   the resulting selections were missing, held wrongly, or never saw. The
   loss figures are not statements about selected-output correctness.
 - **Support state is unbounded here, and is not the same state master
-  bounds.** This worker's `Support` keeps the full body of every event
+  bounds.** This worker's `Support` retains every event
   it has admitted, plus its sources and intended destinations, in an
   unbounded map, so version and duplicate questions need no I/O
   (`experiments/communication-broadcast/src/run.rs:216-225`). Master's
@@ -217,9 +219,9 @@ State these with any number above.
   recent ephemeral event ids in a second 4,096-entry LRU
   (`VERSIONS_CAPACITY`, `RECENT_CAPACITY`,
   `crates/fava-events/src/lib.rs:23-24`); neither LRU holds an event
-  body (`crates/fava-events/src/lib.rs:388-391`), so master's bound does
+  (`crates/fava-events/src/lib.rs:388-391`), so master's bound does
   not cover what this prototype's `Support` holds unbounded, and master
-  asks the store when a coordinate falls out of its LRU, not when a body
+  asks the store when a coordinate falls out of its LRU, not when an event
   is needed. A separate proposal to bound support per read instead of
   per worker has been raised and is not approved; it is not master's
   current design and not what this fixture measures either.

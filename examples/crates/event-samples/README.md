@@ -86,7 +86,7 @@ missing or unknown flag; both recognize `--help`/`-h` the same way — this is w
 
 `fetch_events` takes a `Transport` (`fava_transport_websocket::WebSocketTransport` for a real
 connection), the relay list, an output path, an event `limit`, and a `timeout`. It opens a
-subscription scoped to each relay and appends admitted event bodies, deduplicated by event id,
+subscription scoped to each relay and appends admitted events, deduplicated by event id,
 up to `limit` across all relays. Each event is verified at the receiving edge. Separate relay
 scopes provide the source of each admission even after the cache evicts the event. This needs a
 real relay, so it's `no_run` here, not executed by the doc test:

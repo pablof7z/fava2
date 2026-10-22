@@ -10,7 +10,7 @@
   "resource_sample_interval_ms": 100,
   "selection_limit": 100,
   "cache_backend": "synchronous-in-memory-fact-store",
-  "body_fixtures": [
+  "event_fixtures": [
     { "content_bytes": 2048, "share_percent": 90 },
     { "content_bytes": 16384, "share_percent": 9 },
     { "content_bytes": 131072, "share_percent": 1 }
@@ -78,11 +78,11 @@
   "required_coverage": [
     "exact-filter", "scope", "dedup-source-union", "intended-versus-actual-relays",
     "limited-selection-refill", "replacement", "deletion-support", "expiry",
-    "source-only-withdrawal", "shared-body", "signed-version", "persistent-collapse",
+    "source-only-withdrawal", "shared-event", "signed-version", "persistent-collapse",
     "transient-pending", "opening-reconciliation", "cache-off", "completion-consumer-consequences"
   ],
   "required_result_groups": [
     "provenance", "coverage", "producer", "events_receiver", "cache_receiver",
-    "selected_delivery", "latency", "resources", "body_sharing", "consequences", "unfinished"
+    "selected_delivery", "latency", "resources", "event_sharing", "consequences", "unfinished"
   ]
 }

@@ -53,7 +53,7 @@ impl From<serde_json::Error> for SqliteStoreError {
 #[derive(Clone)]
 pub struct SqliteStoreBackend {
     connection: Arc<Mutex<Connection>>,
-    // Exact compact marker keys, loaded once. Ordinary arrivals never read deletion bodies.
+    // Exact compact marker keys, loaded once. Ordinary arrivals never read deletion events.
     deleted: Arc<RwLock<HashSet<(EventId, PublicKey)>>>,
 }
 
@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn body_removal_preserves_targeted_rank_and_author_qualified_deletion() {
+    fn event_removal_preserves_targeted_rank_and_author_qualified_deletion() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();
         let old = record(&keys, 1);
@@ -348,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn reopening_restores_rank_cutoff_and_exact_deletion_index_without_bodies() {
+    fn reopening_restores_rank_cutoff_and_exact_deletion_index_without_events() {
         let path = std::env::temp_dir().join(format!(
             "fava-targeted-metadata-{}-{}.sqlite",
             std::process::id(),

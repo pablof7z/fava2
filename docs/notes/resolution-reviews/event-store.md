@@ -279,7 +279,7 @@ every NIP-01 filter. Plus the 2026-09-15 09:30 and 10:34 messages quoted under A
 
 Verdict: SETTLED.
 
-Work: code, M, in `fava-event-store-sqlite` only. Fetch the body in the index query (join, one
+Work: code, M, in `fava-event-store-sqlite` only. Fetch the event in the index query (join, one
 statement per page, `prepare_cached`); read sources only when the read is restricted or the caller
 needs them; answer `count` with `SELECT COUNT` when the chosen index covers every field of the
 filter, and otherwise check candidates without building `EventRecord`s. Conformance

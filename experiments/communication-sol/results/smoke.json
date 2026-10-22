@@ -1,5 +1,5 @@
 {
-  "body_sharing": {
+  "event_sharing": {
     "actual_read_identity_probe": {
       "canonical_filters": 1,
       "full_checks": 1,
@@ -17103,12 +17103,12 @@
   },
   "fixture": {
     "admission_checks": 15,
-    "body_sizes": {
+    "event_sizes": {
       "131072": 3,
       "16384": 12
     },
     "content_bytes": 589824,
-    "distinct_body_allocations": 15,
+    "distinct_event_allocations": 15,
     "fixture_and_admission_ms": 7.481459,
     "signature_checks_inside_timed_path": 0
   },
@@ -17191,7 +17191,7 @@
     "whole_process_user_cpu_seconds": 0.003634
   },
   "selected_delivery": {
-    "body_matched_read_offers": 94,
+    "event_matched_read_offers": 94,
     "candidate_lookup_calls": 50,
     "canonical_filters": 10,
     "canonical_full_checks": 140,

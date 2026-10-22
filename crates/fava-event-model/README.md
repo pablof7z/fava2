@@ -19,10 +19,10 @@ coordinate/time cutoff.
   relay is an intended destination (not yet confirmed), and `Some(timestamp)` means the relay
   reported the event at that time. `EventRecord::new(event, relays)` constructs one;
   `event()`, `id()` and `relays()` read it back. `EventRecord` is `Clone` (it clones the
-  `BTreeMap` and the `Arc`, not the event body) and compares by value (`PartialEq`/`Eq`).
+  `BTreeMap` and the `Arc`, not the event) and compares by value (`PartialEq`/`Eq`).
 
 `created_at` is an immutable hashed event field. The time an event was observed on a relay belongs
-to that event–relay association, not to the event body. A same-ID signature upgrade and additional
+to that event–relay association, not to the event. A same-ID signature upgrade and additional
 relay information do not create another event.
 
 `Event` and `EventRecord` implement `Serialize`/`Deserialize`.
@@ -32,8 +32,8 @@ relay information do not create another event.
 `EventRecordCallback` receives a full record. `EventChangeCallback`
 receives `EventChange { event, replaced, removed, deletions }`. Replaced IDs identify older
 coordinate versions; removed IDs represent deletion/expiry. `deletions` carries interpreted
-author-qualified effects even when the target body is absent. `DeletionTarget::applies` matches
-that effect against a body; `deletion_targets` interprets an incoming NIP-09 event once.
+author-qualified effects even when the target event is absent. `DeletionTarget::applies` matches
+that effect against an event; `deletion_targets` interprets an incoming NIP-09 event once.
 
 `merge_record` combines optional signatures and monotonic relay facts without losing a known
 signature or observed relay time.

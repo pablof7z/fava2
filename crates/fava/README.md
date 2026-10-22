@@ -12,7 +12,7 @@ to fava-observations for scope admission and live ownership.
 
 `Fava::new(publication_store, event_cache, transport)` requires an event cache. Choose a physical
 backend such as fava-event-store-sqlite or fava-event-store-memory. Publication intent storage is separate: it owns
-the body, resolved scope, destinations and answers needed to resume unfinished publishing.
+the event, resolved scope, destinations and answers needed to resume unfinished publishing.
 
 ```rust
 use std::sync::Arc;
@@ -94,8 +94,8 @@ subscription combines an Observation handle with a relay-demand handle; its `eve
 
 `Scoped::query` returns `Vec<Arc<Event>>`; `Subscription::events()` exposes
 `Live<Arc<[Arc<Event>]>>`. Filter limits bound stored seeds, including seeds fetched on refilter;
-still-matching held bodies remain, and later matches can grow the live list beyond those limits. Relay association changes alone
-do not change the event-body list.
+still-matching held events remain, and later matches can grow the live list beyond those limits. Relay association changes alone
+do not change the event list.
 
 `Subscription::sample()` samples results, demands and each relay's progress from independent
 owners. It is not an atomic snapshot across them. Live values carry wake signals: arm a changes

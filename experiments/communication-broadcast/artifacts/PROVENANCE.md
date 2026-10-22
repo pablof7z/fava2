@@ -3,10 +3,14 @@
 Two source versions of this harness have produced results. They are not
 interchangeable, and the reason is a rule the first one got wrong.
 
+On 2026-10-22, event terminology was updated in the harness, report keys and prose without
+rerunning the experiment. Measurements and recorded source hashes are unchanged. Those hashes
+identify the original measured source, before this vocabulary edit.
+
 ## `pre-scope-correction/` — commit `3d98866`, before the scope fix
 
 `run-1.json`, `run-2.json` and the three `memory-*.json` files are the
-raw bytes of the original runs, unedited. They were produced by the
+original measurements with updated event labels. They were produced by the
 harness at commit `3d98866`, whose `qualifies` admitted **any local
 source** to a restricted read:
 

@@ -128,7 +128,7 @@ message, below, is a different, narrower condition than that engine timeout, and
 - `wait_for_events` waits for that same EOSE condition on every current relay demand — the same
   `<relay> closed the query: <message>` and `the demand observation closed` failures apply, and
   zero demands is likewise never vacuously satisfied — *and* a caller predicate over the current
-  independently sampled event bodies and demands holds, re-checking them on every event or
+  independently sampled events and demands holds, re-checking them on every event or
   demand change (failing with `the record observation closed` if the record observation itself
   closes); a route added after it starts is picked up and awaited too. It returns the exact `Capture`
   that made the predicate true; read that returned value instead of taking a fresh snapshot

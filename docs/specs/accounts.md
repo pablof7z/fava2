@@ -495,7 +495,7 @@ for where such a check would otherwise sit).
 
 > it doesn't need to compare anything! that's not the role of accounts! doesnt need to verify the returned body, verify id nor signature! simply get the fucking signature and put it in the fucking event.
 
-2026-10-14T09:29:59.200Z, Pad `c-720f36`. This corrects the return-body checks in fava-accounts.
+2026-10-14T09:29:59.200Z, Pad `c-720f36`. This corrects the return-event checks in fava-accounts.
 
 ### Type rename
 
@@ -507,6 +507,13 @@ An agent proposed renaming five owner types the way `Events` became `FavaEvents`
 2026-10-21, current Codex conversation; exact session and time unavailable. The Rust type
 `fava_accounts::Accounts` is now `fava_accounts::FavaAccounts`. This renames the type only;
 behavior is unchanged.
+
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shared vocabulary is specified in [Product](product.md#event-terminology).
 
 ## Assumptions
 
@@ -546,7 +553,7 @@ behavior is unchanged.
   it. `Signer::sign` returns only a signature `String`; fava-accounts parses that string only to fill the
   existing typed Nostr signature field and attaches it to the same payload. The event builder owns
   payload construction; fava-accounts fixes its id once before passing it to the signer. fava-accounts does
-  not compare a returned body, verify the id, or verify the signature; neither does the next owner.
+  not compare a returned event, verify the id, or verify the signature; neither does the next owner.
   Do not preserve checks just because master had them, or add a second consumer signing path to
   bypass them.
 - A9. Removing an account also drops its signer and, if it was current, leaves no account current.

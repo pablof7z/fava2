@@ -17,10 +17,10 @@ unrestricted, 40% relay-A-restricted and 10% local-source-only. There is one ord
 Tokio runtime workers and 4,096 broadcast slots. Representative runs pause read 6 for one second
 at the burst; the same pause occurs in all cache comparisons.
 
-Each ten-input fixture cycle contains one persistent signed body: local addition, intended-A,
+Each ten-input fixture cycle contains one persistent signed event: local addition, intended-A,
 intended-B, relay-B addition, relay-A addition, local withdrawal, repeated relay-A arrival, and a
 separately allocated duplicate relay-B arrival. Two transient occurrences then share one signed
-transient body. Body allocations are 90% 2,048-byte, 9% 16,384-byte and 1% 131,072-byte content.
+transient event. Event allocations are 90% 2,048-byte, 9% 16,384-byte and 1% 131,072-byte content.
 All distinct allocations are admitted before communication timing. Event IDs, filterable fields,
 fact order, sizes and scopes are deterministic; Schnorr auxiliary randomness makes signatures
 differ across fresh processes. The numeric seed labels the fixed fixture, not a captured workload.
@@ -67,18 +67,20 @@ code did not change. The rebuilt completion command executed was:
 experiments/communication-sol/runner/target/release/communication-sol smoke off experiments/communication-sol/results/completion-real-relay-list.json
 ```
 
-The exact performance source is preserved in `../results/measured-source.rs`, SHA-256
-`af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f`. The current completion-corrected
+The performance source is retained in `../results/measured-source.rs`, original SHA-256
+`af600481b983be9e1ca19b6f1c81d7852eddc4e74d57c9b6bf1d798ea9d76d0f`. The original completion-corrected
 source SHA-256 is `e20acd68e3bb40c149a863551f27d9e96108453b827a9a07cf2ab32559fe3db0`.
+Event names and result labels were updated on 2026-10-22 without rerunning measurements;
+current file hashes are in `../results/SHA256SUMS`.
 All final raw JSON reports and `smoke-final.json` record source, executable and lockfile hashes,
 repository revision, dirty status, dependency versions, command, host information and before-run
 process activity. Preliminary `smoke.json` lacks source, executable and lockfile hashes; its exact
 source version cannot be established from the retained artifacts. The raw preliminary
-`smoke.json` and `smoke-final.json` are retained; their generic-body completion observations are
+`smoke.json` and `smoke-final.json` are retained; their generic-event completion observations are
 replaced by `completion-real-relay-list.json`.
 
-Implemented: exact indexed body filters; source union and duplicate arrivals; scope changes;
-intended versus actual relay attribution; source-only withdrawal; shared body references;
+Implemented: exact indexed event filters; source union and duplicate arrivals; scope changes;
+intended versus actual relay attribution; source-only withdrawal; shared event references;
 persistent pending collapse; individually retained transient occurrences; reader wake/drain;
 cache off/fast/slow; allocation identity in 1,000 actual read current/pending entries; and
 separate completion-output visibility observations.
@@ -110,12 +112,12 @@ after matching/cache drain and before final comparisons/distribution sorting/ser
 is a peak through that point. The baseline contains the corpus, oracle, matcher and empty reads.
 Post-drain memory retains the corpus, oracle, current/cache state and latency samples. These values
 do not measure reclaimed memory or attribute allocation cost to an individual component. Referenced
-pending content bytes count shared references, not physical body copies.
+pending content bytes count shared references, not physical event copies.
 
 Each completion probe owns its separate answer handle and exposes it immediately after enqueue.
 Its observed visibility gap is possible under that scheduling; its frequency in normal use is
 unmeasured. The probe does not run real fava-router-outbox or publication work or prove that work survives
-premature completion. Fixture/admission time combines body construction, signing and verification;
+premature completion. Fixture/admission time combines event construction, signing and verification;
 it does not supply an isolated signature cost or total sustainable ingress rate.
 
 The shared host was active throughout. Load/counter samples and the observed host CPU snapshot

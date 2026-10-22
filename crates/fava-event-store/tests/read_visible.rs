@@ -40,7 +40,7 @@ impl StoreBackend for Gated {
 }
 
 #[test]
-fn unflushed_body_rank_and_deletion_are_readable_without_waiting_for_writer() {
+fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
     let backend = SqliteStoreBackend::open(":memory:").unwrap();
     let (entered, started) = mpsc::sync_channel(1);
     let (permit, release) = mpsc::sync_channel(1);
@@ -133,7 +133,7 @@ fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
 }
 
 #[test]
-fn older_write_completion_keeps_newer_pending_body_rank_and_deletion() {
+fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
     let backend = SqliteStoreBackend::open(":memory:").unwrap();
     let (entered, started) = mpsc::sync_channel(1);
     let (permit, release) = mpsc::sync_channel(1);

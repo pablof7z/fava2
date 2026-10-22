@@ -1173,21 +1173,28 @@ observation result list; provenance consumers use a separate mechanism whose API
 unavailable. fava-observations limits stored seeds, not subsequent live membership.
 fava-subscriptions' EOSE progress neither gates delivery nor closes the observation.
 
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shared vocabulary is specified in [Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A18. **Seed-only observation limits (2026-10-21 user correction; implemented).**
   fava-observations applies each supplied limit to stored seed candidates and accepts later
-  matching arrivals beyond that count. Refiltering preserves still-matching held bodies rather
+  matching arrivals beyond that count. Refiltering preserves still-matching held events rather
   than capping them to a new seed limit ([fava-observations](observations.md) A13–A14). Ordinary
   one-shot query limits and limit-free counts are unchanged. No owner turns EOSE into an event
   delivery barrier, and deletion does not request a replacement to refill the seed count.
 
 - A17. **Event-only observation output (2026-10-21 user correction; implemented).**
   The cache owns event–relay associations. fava-observations uses them for admission and publishes
-  relevant event bodies. Relay-only changes that preserve membership, order and event bodies
-  do not mutate the result list. Body-only `events()`/query carriers are described in
+  relevant events. Relay-only changes that preserve membership, order and events
+  do not mutate the result list. Event-only `events()`/query carriers are described in
   [fava-observations](observations.md) A12. A separate relay-information API remains undecided.
-  Held event bodies retain resolved replacement,
+  Held events retain resolved replacement,
   deletion and expiry behavior independently of cache retention.
 
 - A16. **Scoped event query correction (2026-10-20, metadata updated 2026-10-21), implemented.** The cache and fava-publications
@@ -1202,9 +1209,9 @@ fava-subscriptions' EOSE progress neither gates delivery nor closes the observat
 - A15. **Ingestion boundaries (2026-10-20), worker/metadata implemented 2026-10-21.** fava-events owns Nostr
   interpretation on its worker (fava-events A40); the cache owns additive same-ID storage merging,
   associations and indexed pending visibility (fava-event-store A39–A40). fava-events sends ordinary
-  body/association updates without reading prior existence or relays. Targeted rank/deletion
+  event/association updates without reading prior existence or relays. Targeted rank/deletion
   metadata replaces broad `EventFacts`. fava-observations owns direct held updates and coalescing;
-  it applies fava-events-resolved effects to bodies held past cache eviction, with deletion20→19
+  it applies fava-events-resolved effects to events held past cache eviction, with deletion20→19
   and no refill. fava-event-store-sqlite owns physical transactions; its typed representation remains
   a later storage slice. This
   updates A14's merge/inline mechanism; fava remains callback assembly with no forwarding worker.

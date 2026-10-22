@@ -6,7 +6,7 @@ The scan and indexed cases ran sequentially in one binary, with no concurrent
 repository builds during the captured run. These are individual captured cases,
 not confidence intervals or a service-level guarantee.
 
-Both paths obey the corrected contract: event-body results, seed-only limits, growing
+Both paths obey the corrected contract: event results, seed-only limits, growing
 live lists and no relay-only publications. The previously capped measurements cannot
 establish throughput under these semantics and are replaced by this comparison.
 
@@ -23,8 +23,8 @@ The diagnostic needs no network, database or downloaded corpus. Raw output is in
 [aggregate results](observation-burst.csv) and [steady phases](observation-burst-steady.csv).
 
 The test-only scan baseline considers every view and checks every filter. The indexed
-path uses production candidate routing. Both use the same selection, held-body state,
-ordering, publication and body-only output implementation. The scan case discards unused
+path uses production candidate routing. Both use the same selection, held-event state,
+ordering, publication and event-only output implementation. The scan case discards unused
 routing registrations before measuring registration memory; both retain the same holder
 indexes. This comparison isolates routing, rather than contrasting different result semantics.
 
@@ -36,15 +36,15 @@ and seeding happen before burst timing. Each live note arrives from relay A, the
 B, then relay B again with unchanged metadata: 3,072 arrivals per case.
 
 - **Partitioned:** each observer selects one of 32 authors and text-note kind, with
-  seed limit 20. Each view starts with 20 bodies and ends with 52.
+  seed limit 20. Each view starts with 20 events and ends with 52.
 - **Overlap/broad:** each observer also selects one of 64 topic tags, with seed limit
   20. Every sixteenth observer has an unconstrained filter with seed limit 20.
   The tag selection overlaps that observer's author selection. Broad views start with
-  39 or 40 bodies across their filters and grow to 1,063 or 1,064.
+  39 or 40 events across their filters and grow to 1,063 or 1,064.
 - **Candidate views:** distinct views reached before residual predicate checks.
   The scan considers every open view.
 - **Predicates:** complete filter matches evaluated, rather than anchor lookups.
-- **Held checks:** bodies examined for relationship effects. This ordinary-body corpus
+- **Held checks:** events examined for relationship effects. This ordinary-event corpus
   needs none.
 - **View updates:** calls applying a change to an affected view, including relay-only
   duplicates. **Published changes** counts actual live result revisions during the burst.
@@ -53,7 +53,7 @@ B, then relay B again with unchanged metadata: 3,072 arrivals per case.
   and measurement bookkeeping. Arrivals are driven as fast as this path permits;
   throughput is 3,072 divided by elapsed time, including duplicate relay arrivals.
 - **Observer bytes:** requested live allocation increase across registration, including
-  held seed bodies and excluding the prebuilt corpus.
+  held seed events and excluding the prebuilt corpus.
 - **Peak burst bytes:** maximum requested live allocation bytes during the timed burst,
   minus the preburst live baseline. It includes retained state and temporary work.
   Neither metric is RSS or cumulative allocation; allocator bookkeeping/fragmentation
@@ -62,7 +62,7 @@ B, then relay B again with unchanged metadata: 3,072 arrivals per case.
 The private test-only allocation counter adds common measurement overhead. Correctness
 checks run after timing and peak capture. Every case verifies equal ordered event IDs
 between paths, growth beyond seed limits and exactly one published change per matching
-new-body arrival. Both relay-only phases produce zero publications.
+new-event arrival. Both relay-only phases produce zero publications.
 
 ## Aggregate results
 
@@ -84,11 +84,11 @@ Burst times are milliseconds; p99 is microseconds. These rates include both rela
 | Held relationship checks | 0 → 0 | 0 → 0 |
 | View updates | 393,216 → 393,216 | 1,155,072 → 1,155,072 |
 | Published changes | 131,072 → 131,072 | 385,024 → 385,024 |
-| Final selected body references | 212,992 → 212,992 | 471,936 → 471,936 |
+| Final selected event references | 212,992 → 212,992 | 471,936 → 471,936 |
 
 Partitioned predicates fall 32 times; overlap/broad predicates fall about 18.86 times.
 Actual output fanout is equal. These work reductions do not imply an equivalent
-throughput gain: matching new bodies still change many growing lists.
+throughput gain: matching new events still change many growing lists.
 
 ## Steady phases
 
@@ -97,17 +97,17 @@ have already grown the results. At 4,096 observers:
 
 | Mix / phase | p50 scan → indexed (µs) | p99 scan → indexed (µs) |
 | --- | ---: | ---: |
-| Partitioned / new body | 510.833 → 286.875 | 734.875 → 350.333 |
+| Partitioned / new event | 510.833 → 286.875 | 734.875 → 350.333 |
 | Partitioned / new relay | 165.292 → 31.750 | 264.292 → 39.875 |
 | Partitioned / unchanged duplicate | 148.750 → 24.084 | 225.459 → 32.125 |
-| Overlap/broad / new body | 12,717.375 → 11,710.125 | 16,633.125 → 15,599.084 |
+| Overlap/broad / new event | 12,717.375 → 11,710.125 | 16,633.125 → 15,599.084 |
 | Overlap/broad / new relay | 723.916 → 254.958 | 1,123.084 → 392.750 |
 | Overlap/broad / unchanged duplicate | 387.917 → 88.167 | 740.417 → 138.416 |
 
 Relay-only contributions still route and match, but preserve event-list revisions.
-The new-body phase dominates the mixed case. Tail improvements are inconsistent across
+The new-event phase dominates the mixed case. Tail improvements are inconsistent across
 observer counts; the raw CSV records higher indexed p99 in some smaller mixed cases.
-The new-body phase includes selection and immutable-list publication,
+The new-event phase includes selection and immutable-list publication,
 which were not timed separately, so the measurements establish no exact division of
 cost between them.
 
@@ -131,6 +131,6 @@ relay-association maps. Required live growth also increases held state and list 
 This measures local observation dispatch and publication, not network, database,
 `fava-events`, live-filter churn or deletion-heavy throughput. The indexed broad
 4,096-observer case reaches about 417 arrivals/s here; it does not establish thousands
-of arrivals/s for every mix. Stage timings of the new-body path would be the next
+of arrivals/s for every mix. Stage timings of the new-event path would be the next
 useful experiment before changing publication/coalescing behavior. No new coalescing
 policy, interning, cross-arrival memoization or sharding is selected by this result.

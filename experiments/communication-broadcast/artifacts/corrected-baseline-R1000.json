@@ -18,9 +18,9 @@
           "p999": 136
         },
         "batches": 1321,
-        "body_save_attempts": 8036,
+        "event_save_attempts": 8036,
         "cpu_seconds": 1.889,
-        "distinct_bodies_offered": 8036,
+        "distinct_events_offered": 8036,
         "enqueue_to_saved_us": {
           "count": 8036,
           "max": 42059,
@@ -131,8 +131,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "corpus_bodies": 10650,
-        "mean_body_bytes": 381,
+        "corpus_events": 10650,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -151,7 +151,7 @@
           "p99": 7,
           "p999": 11
         },
-        "bodies_retained": 7746,
+        "events_retained": 7746,
         "cpu_seconds": 0.957,
         "current_entries_across_reads": 230853,
         "delivered_reads_per_change": {

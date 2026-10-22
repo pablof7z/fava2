@@ -199,7 +199,7 @@ def inspect_until_eose(
             kind = frame[0]
             if kind == "EVENT" and len(frame) >= 3 and frame[1] == subscription:
                 if not isinstance(frame[2], dict):
-                    raise InspectionError("relay EVENT omitted an object event body")
+                    raise InspectionError("relay EVENT omitted an object event")
                 event_bytes = len(
                     json.dumps(frame[2], ensure_ascii=True, separators=(",", ":")).encode("utf-8")
                 )

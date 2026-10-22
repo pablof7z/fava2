@@ -10,7 +10,7 @@ matching reads and their visibility.
 
 2026-10-16 08:50 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. The worked
 example has an exact-ID view keep version 1, tag views lose a version when its replacement changes
-the tag, and a kind view follow each version. Matching the previous body and tracking holders were
+the tag, and a kind view follow each version. Matching the previous event and tracking holders were
 alternative mechanisms, not a selected algorithm.
 
 > … fava-observations -> receives observation requests from the app, tracks them, (when appropriate) seeds the observation with matching events from the event cache, (when appropriate) notifies fava-subscriptions about the observation, receives event changes from fava-events and cross-references them with live observations, …
@@ -108,13 +108,20 @@ unavailable. This settles the previously open live-limit question: each supplied
 stored seed results, not later matching arrivals. EOSE remains relay progress rather than a
 barrier before live delivery. The earlier rejection of deletion-triggered refill still holds.
 
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shared vocabulary is specified in [Product](product.md#event-terminology).
+
 ## Assumptions
 
-- A14. **Refilter preserves matching held bodies (derived from seed-only limits).** A live
-  refilter rematches held bodies without applying a result-count limit, preserving those still
+- A14. **Refilter preserves matching held events (derived from seed-only limits).** A live
+  refilter rematches held events without applying a result-count limit, preserving those still
   eligible under the new filters, scope and resolved relationship decisions. Each supplied limit
   bounds the stored seed candidates read for the new filters; combining those candidates with
-  surviving held bodies does not trim the union back to the seed limit. No refill is triggered
+  surviving held events does not trim the union back to the seed limit. No refill is triggered
   by deletion.
 
 - A13. **Seed-only limits (2026-10-21 user correction; implemented).** Each
@@ -124,14 +131,14 @@ barrier before live delivery. The earlier rejection of deletion-triggered refill
   queries still apply each filter's limit; count ignores limits.
 
 - A12. **Event-only observation results (2026-10-21 user correction; implemented).**
-  Observation results contain relevant event bodies. Relay associations remain cache-owned
-  knowledge used for scoped admission. A relay contribution that changes neither selected events,
-  their order nor their bodies does not change the published list. Same-ID signature updates and
-  resolved replacement/deletion/expiry effects still update held events, including bodies held
+  Observation results contain relevant events. Relay associations remain cache-owned
+  knowledge used for scoped admission. A relay contribution that preserves membership, order
+  and event values does not change the published list. Same-ID signature updates and
+  resolved replacement/deletion/expiry effects still update held events, including events held
   after cache eviction. The Rust implementation exposes `Observation::events()` and
   `Subscription::events()` as `Live<Arc<[Arc<fava_event_model::Event>]>>`; observation/facade
   one-shot queries return `Vec<Arc<Event>>`. These carrier choices are agent decisions. Held
-  state retains body Arcs, filter memberships and replacement disposition, using prior admission
+  state retains event Arcs, filter memberships and replacement disposition, using prior admission
   under the observation's fixed scope; input relay maps are consumed and discarded. The
   relay-information API remains unselected.
 
@@ -140,12 +147,12 @@ barrier before live delivery. The earlier rejection of deletion-triggered refill
   IDs precede authors, then the smallest tag-value set, then kinds; unconstrained filters occupy
   the broad bucket. An arrival prepares tag values once, deduplicates candidate filter keys, and
   checks complete predicates with the shared model matcher. Held-ID/coordinate indexes route
-  effects independently of incoming-body matches. Each held body tracks its matching filters;
+  effects independently of incoming-event matches. Each held event tracks its matching filters;
   the view orders their union. Seed selection applies each filter's limit, while live additions
   grow without trimming. Removal leaves its vacancy unfilled. Held version disposition survives unrelated arrivals and
-  refilters, so an exact-ID-held replaced body cannot become current after source eviction.
-  The view shares one immutable body-Arc snapshot with its public live value. A14 preserves
-  matching held bodies during refiltering. Interning,
+  refilters, so an exact-ID-held replaced event cannot become current after source eviction.
+  The view shares one immutable event-Arc snapshot with its public live value. A14 preserves
+  matching held events during refiltering. Interning,
   cross-arrival memoization and sharding remain deferred. Work counts, latency and allocation
   measurements are recorded in [Verification](verification.md).
   Each registration carries the view's private filter generation. A refilter installs its new
@@ -161,10 +168,10 @@ barrier before live delivery. The earlier rejection of deletion-triggered refill
   A9's direct held updates are implemented with the targeted metadata slice.
 
 - A9. **Direct live updates, agent design choice (2026-10-20), implemented 2026-10-21.** Apply
-  incoming resolved changes directly to held bodies instead of taking a full seed for each
+  incoming resolved changes directly to held events instead of taking a full seed for each
   change. Initial seeds, one-shot reads and filter changes remain candidate-read paths;
   candidate-specific decisions replace broad `EventFacts`. fava-events-resolved author/target/
-  coordinate effects must reach bodies retained after cache eviction. fava-observations applies
+  coordinate effects must reach events retained after cache eviction. fava-observations applies
   those effects without interpreting NIP-09 input again. View-local event updates, admission and
   coalescing remain here. Explicit expiry removals use the same direct held-update mechanism;
   this is an agent mechanism choice, not an extension of the user's deletion-only ruling or
@@ -177,7 +184,7 @@ barrier before live delivery. The earlier rejection of deletion-triggered refill
   holders by event ID. Only affected views are reselected or notified. Deletion removes the held
   result without fetching another event to refill a limit. The prior permission to reseed a
   limited result after deletion is replaced by the user's 2026-10-19 ruling.
-- A3. Exact-ID selection exempts the named body from replacement only. It does not exempt it
+- A3. Exact-ID selection exempts the named event from replacement only. It does not exempt it
   from deletion or expiry, guarantee an archive, or change the cache adapter's retention policy.
 - A4. Live records remain snapshots with change wakes; several updates can coalesce. Every kind,
   including ephemeral events, uses this surface. No arrival queue or separate occurrence API is
@@ -197,7 +204,7 @@ barrier before live delivery. The earlier rejection of deletion-triggered refill
   network demand; neither lower owner imports the other.
 - A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18; interfaces updated 2026-10-21).**
   Public `FilterInput`, `Seed`, `FavaObservations` and `Observation` interfaces carry standalone
-  Rustdoc. Examples exercise opening, resolved changes, body-only `events()` output, one-shot
+  Rustdoc. Examples exercise opening, resolved changes, event-only `events()` output, one-shot
   query/count, live filter changes and close through this crate's own interfaces and injected
   `CacheRead`/`Seed` test doubles. Getters and constructors refer to the relevant entry-point
   example instead of repeating setup. README samples and those doctests compile through the
@@ -207,7 +214,7 @@ barrier before live delivery. The earlier rejection of deletion-triggered refill
 
 The app opens an observation through its scoped operation handle. fava-observations records its
 filters, queries fava-events through the supplied closure, applies scoped admission and selection,
-and keeps that view live. Its published result is a list of relevant event bodies; relay
+and keeps that view live. Its published result is a list of relevant events; relay
 associations are admission inputs, with provenance obtained through a separate mechanism whose
 API remains unspecified (A12). The cache and fava-publications expose equivalent `query(filters)`
 operations; fava-events combines their event knowledge into coherent records. One-shot queries
@@ -217,26 +224,26 @@ value for that constraint. Matching index entries are deduplicated before the fu
 An event's searchable tags are prepared once for all those checks.
 
 fava-events sends ordinary record changes and resolved replacement, deletion and expiry effects.
-fava-observations finds views matching the incoming body and views already holding affected IDs,
-then updates that set once. A view which follows current versions removes an older body even
+fava-observations finds views matching the incoming event and views already holding affected IDs,
+then updates that set once. A view which follows current versions removes an older event even
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
-when replaced. Same-ID signing updates the held event body rather than adding a second event.
+when replaced. Same-ID signing updates the held event rather than adding a second event.
 Relay contributions update admission; they change the event list only when selection changes.
 Each filter's limit applies to its stored seed results and ordinary one-shot query results after
 candidates are combined. Later matching arrivals join the live view without a count cap, so a
 view seeded with up to 20 can grow to 21 and beyond (A13). EOSE neither starts nor stops this
 delivery.
 
-Held event-ID and coordinate indexes route relationship effects even when the new body matches
+Held event-ID and coordinate indexes route relationship effects even when the new event matches
 no filter. Live changes apply directly to held records without a full seed read per arrival. fava-observations
-may coalesce its own work. It matches fava-events-resolved deletion effects against held bodies even
+may coalesce its own work. It matches fava-events-resolved deletion effects against held events even
 after cache eviction; it does not load and reinterpret every deletion event. Explicit expiry
 removals follow that same held-update mechanism (A9).
 
 Deleting a held result does not trigger a cache read to fill the vacated place. If a view holds
 20 events and one is deleted, it holds 19 after that deletion; the limit does not request a
 replacement. Later matching arrivals still update the view normally. Initial seeding and live
-filter changes retain their own seed path. A refilter keeps still-matching held bodies and adds
+filter changes retain their own seed path. A refilter keeps still-matching held events and adds
 its limited seed candidates without capping their combined membership (A14). This deletion ruling
 adds no policy for expiry.
 
@@ -249,7 +256,7 @@ The view owns its held records. The facade's subscription holds that view and it
 network demand handle; releasing the final retaining subscription handle releases both.
 Exact-ID retention requires no global archive or storage pin API.
 
-A held replaced body keeps that disposition through refiltering; the exact-ID exception belongs
-to the active filter, not to the body forever. The implementation and
+A held replaced event keeps that disposition through refiltering; the exact-ID exception belongs
+to the active filter, not to the event forever. The implementation and
 [burst measurements](../measurements/observation-burst.md)
 cover indexed routing, broad-filter fanout, duplicate relay contributions and this retained state.

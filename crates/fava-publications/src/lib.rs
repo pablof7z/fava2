@@ -718,11 +718,11 @@ impl FavaPublications {
         if let Some(event) = record.event_record.event().to_signed_event() {
             return Some(event);
         }
-        let body = record.event_record.event();
-        let builder = nostr::prelude::EventBuilder::new(body.kind, body.content.clone())
-            .tags(body.tags.clone())
-            .custom_created_at(body.created_at);
-        let author = record.scope.account().unwrap_or(body.pubkey);
+        let event = record.event_record.event();
+        let builder = nostr::prelude::EventBuilder::new(event.kind, event.content.clone())
+            .tags(event.tags.clone())
+            .custom_created_at(event.created_at);
+        let author = record.scope.account().unwrap_or(event.pubkey);
         let mut signing = delivery.accounts.wait_and_sign(builder, author).live();
         loop {
             if let Some(result) = signing.snapshot().as_ref() {

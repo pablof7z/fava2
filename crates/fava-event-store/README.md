@@ -42,17 +42,17 @@ cache.write(CacheWrite {
 });
 ```
 
-Accepted updates are readable before physical persistence. Pending bodies/removals, coordinates
+Accepted updates are readable before physical persistence. Pending events/removals, coordinates
 and author-qualified deletion markers are indexed by key. Completing an older write cannot
 erase a newer update for that key. One writer applies updates in submission order.
 
-The logical write boundary skips ephemeral bodies before enqueueing them. Other supplied
+The logical write boundary skips ephemeral events before enqueueing them. Other supplied
 metadata and removals still apply.
 
 ## Supply a backend
 
 `StoreBackend` provides `write`, `read`, `latest`, `is_deleted`, `count` and `contains`. Physical
-methods return the backend's error type. `write` receives one complete update, including body
+methods return the backend's error type. `write` receives one complete update, including event
 removals; its transaction and encoding are the backend's responsibility.
 
 Wrap the backend with `EventStore::new(backend)` to obtain an `EventCache`. Clones share pending

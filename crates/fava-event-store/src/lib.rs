@@ -31,7 +31,7 @@ pub trait EventCache: Send + Sync {
     fn write(&self, update: CacheWrite);
 }
 
-/// Coherent results and the explicit decisions needed when retaining older bodies.
+/// Coherent results and the explicit decisions needed when retaining older events.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheRead {
     pub records: Vec<EventRecord>,
@@ -39,7 +39,7 @@ pub struct CacheRead {
     pub removed: BTreeSet<EventId>,
 }
 
-/// Additive bodies and fava-events' already-interpreted decisions.
+/// Additive events and fava-events' already-interpreted decisions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheWrite {
     pub records: Vec<EventRecord>,

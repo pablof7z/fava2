@@ -203,7 +203,7 @@ app: scoped.subscribe(request)
                 │
            EVENT ─► the signature is verified here, at this edge, and nowhere else
                 │
-                ▼  record: the event body plus { this relay URL: observed-at }
+                ▼  record: the event plus { this relay URL: observed-at }
             the connection calls the shared synchronous callback
                 │
                 ▼
@@ -235,7 +235,7 @@ owns the complete admission model: NIP-01 matching, final relay admission, order
 `fava-events` sits beneath it and combines coherent query records, interpreting
 replaceable/addressable replacement, NIP-09 deletion and NIP-40 expiry. The cache and held views
 each merge their own same-ID data; fava-events submits incoming contributions without first
-loading stored body/relay history. A live `subscribe` additionally asks `fava-subscriptions` for the
+loading stored event/relay history. A live `subscribe` additionally asks `fava-subscriptions` for the
 read's relay demand, its progress and its lifetime — a parallel concern, not a step this selection
 passes through.
 
@@ -286,7 +286,7 @@ fava-events, not a claim that nothing in fava runs in the background.
 
 ### Where a record came from
 
-An event record is a body plus one map of relay facts, and that map is the whole provenance
+An event record is an event plus one map of relay facts, and that map is the whole provenance
 vocabulary. Admission — fava-observations' decision, against the resolved scope — is an intersection
 against it.
 
@@ -306,13 +306,13 @@ id move through the level:
 
 1. **Published offline.** The record enters with no signature. Every matching read sees it, author
    and content included.
-2. **Signed.** The same id, now with a signature, replaces the body in place. Matching reads see an
+2. **Signed.** The same id, now with a signature, replaces the event in place. Matching reads see an
    ordinary update.
 3. **Observed at a relay.** That relay answers `OK` true for the send, or the event turns up in a
    REQ result from it. Either way that relay's fact moves from intended to observed, stamped with
-   the time, and the body does not change.
+   the time, and the event does not change.
 
-An intention never erases an observation, and a newer body never discards a relay fact it does not
+An intention never erases an observation, and a newer event never discards a relay fact it does not
 contradict. The combination only adds information.
 
 ### Ephemeral events
@@ -434,7 +434,7 @@ accept                   durable record; the scope's relays stamped as intention
   ├─ ask fava-accounts for a signature, and wait if no signer is available
   │        │
   │        ▼
-  │   signature arrives  ──►  body replaced in place, same id  ──►  re-emitted, re-visible
+  │   signature arrives  ──►  event replaced in place, same id  ──►  re-emitted, re-visible
   │
   └─ ask fava-routing; destinations grow as routers learn more
            │

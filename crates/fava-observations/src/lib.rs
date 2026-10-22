@@ -78,7 +78,7 @@ impl<const N: usize> From<[Filter; N]> for FilterInput {
 ///
 /// `observe`, `query`, `count` and live filter changes strip each filter's `limit` before
 /// calling this closure. Admission and per-filter limits select the stored seed or one-shot
-/// result afterward. Matching held bodies survive refiltering independently of seed limits.
+/// result afterward. Matching held events survive refiltering independently of seed limits.
 pub type Seed = Arc<dyn Fn(&[Filter]) -> CacheRead + Send + Sync>;
 
 /// The shared registry of every still-live observation an app has open: a cheap `Clone` handle
@@ -221,7 +221,7 @@ impl FavaObservations {
         Observation { inner: view }
     }
 
-    /// Reads matching event bodies for `filters` right now, applying each filter's limit
+    /// Reads matching events for `filters` right now, applying each filter's limit
     /// as a one-shot selection — this retains no view and registers nothing in the
     /// shared registry, so a later change is never delivered for this call the way it would be
     /// for an open `Observation`.
@@ -385,7 +385,7 @@ impl FavaObservations {
     }
 }
 
-/// One `observe`d view: its currently selected event bodies, its current filters, and the means to
+/// One `observe`d view: its currently selected events, its current filters, and the means to
 /// end it. Not `Clone` — one `Observation` is the one strong owner of its view; the shared
 /// registry only references it weakly.
 pub struct Observation {
@@ -393,7 +393,7 @@ pub struct Observation {
 }
 
 impl Observation {
-    /// The event bodies this observation currently selects, kept live: it updates on every later
+    /// The events this observation currently selects, kept live: it updates on every later
     /// change this view is affected by, and, for a `FilterInput::Live` request, on every filter
     /// change too.
     ///
@@ -947,18 +947,18 @@ mod tests {
         let views = FavaObservations::new();
         let source = Source::default();
         let alice = Keys::generate();
-        let bodies: Vec<_> = (1..=21)
+        let events: Vec<_> = (1..=21)
             .map(|at| record(&alice, Kind::TextNote, at, None))
             .collect();
-        for body in &bodies {
-            source.put(&views, body.clone());
+        for event in &events {
+            source.put(&views, event.clone());
         }
         let view = views.observe(
             Filter::new().kind(Kind::TextNote).limit(20),
             source.seed(),
             None,
         );
-        let target = bodies.last().unwrap();
+        let target = events.last().unwrap();
         let exact = views.observe(Filter::new().id(target.id()), source.seed(), None);
         assert_eq!(ids(&view).len(), 20);
         let reads = source.reads.load(Ordering::Relaxed);
@@ -994,7 +994,7 @@ mod tests {
             .until(Timestamp::from_secs(20));
         let constrained = views.observe(filter, seed.clone(), None);
         let tags = views.observe(Filter::new().hashtags(["rust", "nostr"]), seed, None);
-        let body: Event = EventBuilder::new(Kind::Metadata, "both tags")
+        let event: Event = EventBuilder::new(Kind::Metadata, "both tags")
             .tags([
                 Tag::hashtag("nostr"),
                 Tag::hashtag("rust"),
@@ -1004,22 +1004,22 @@ mod tests {
             .finalize(&bob)
             .unwrap()
             .into();
-        let body = EventRecord::new(Arc::new(body), Default::default());
+        let event = EventRecord::new(Arc::new(event), Default::default());
         burst::work(|work| *work = Default::default());
         views.update(EventChange {
-            event: Some(body.clone()),
+            event: Some(event.clone()),
             ..Default::default()
         });
-        assert_eq!(ids(&constrained), vec![body.id()]);
-        assert_eq!(ids(&tags), vec![body.id()]);
+        assert_eq!(ids(&constrained), vec![event.id()]);
+        assert_eq!(ids(&tags), vec![event.id()]);
         burst::work(|work| assert_eq!(work.predicates, 2, "one full match per indexed filter"));
         let late = record(&bob, Kind::TextNote, 21, Some("nostr"));
         views.update(EventChange {
             event: Some(late.clone()),
             ..Default::default()
         });
-        assert_eq!(ids(&constrained), vec![body.id()]);
-        assert_eq!(ids(&tags), vec![late.id(), body.id()]);
+        assert_eq!(ids(&constrained), vec![event.id()]);
+        assert_eq!(ids(&tags), vec![late.id(), event.id()]);
     }
 
     #[test]
@@ -1052,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn held_coordinate_effects_route_without_cached_ids_or_matching_new_body() {
+    fn held_coordinate_effects_route_without_cached_ids_or_matching_new_event() {
         let views = FavaObservations::new();
         let source = Source::default();
         let alice = Keys::generate();
@@ -1354,11 +1354,11 @@ mod tests {
     }
 
     #[test]
-    fn later_relay_association_can_admit_a_previously_unselected_body() {
+    fn later_relay_association_can_admit_a_previously_unselected_event() {
         let registry = FavaObservations::new();
         let a = RelayUrl::parse("wss://a.example").unwrap();
         let b = RelayUrl::parse("wss://b.example").unwrap();
-        let body = record(&Keys::generate(), Kind::TextNote, 1, None);
+        let event = record(&Keys::generate(), Kind::TextNote, 1, None);
         let view = registry.observe(
             Filter::new().kind(Kind::TextNote).limit(0),
             Arc::new(|_| CacheRead::default()),
@@ -1366,7 +1366,7 @@ mod tests {
         );
         registry.update(EventChange {
             event: Some(EventRecord::new(
-                Arc::clone(body.event()),
+                Arc::clone(event.event()),
                 [(b, None)].into(),
             )),
             ..Default::default()
@@ -1374,11 +1374,11 @@ mod tests {
         assert!(ids(&view).is_empty());
         registry.update(EventChange {
             event: Some(EventRecord::new(
-                Arc::clone(body.event()),
+                Arc::clone(event.event()),
                 [(a, None)].into(),
             )),
             ..Default::default()
         });
-        assert_eq!(ids(&view), vec![body.id()]);
+        assert_eq!(ids(&view), vec![event.id()]);
     }
 }

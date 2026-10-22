@@ -35,7 +35,7 @@ enum Action {
 #[derive(Clone, Debug)]
 struct Fact {
     key: usize,
-    body: Arc<Event>,
+    event: Arc<Event>,
     action: Action,
 }
 #[derive(Clone, Debug)]
@@ -45,7 +45,7 @@ struct Input {
 }
 #[derive(Clone)]
 struct Selected {
-    body: Arc<Event>,
+    event: Arc<Event>,
     sources: u8,
     targets: u8,
     sent: Instant,
@@ -97,7 +97,7 @@ fn selected(fact: &Fact, old: Option<&Selected>, sent: Instant) -> Arc<Selected>
         Action::Transient => sources = RELAY_A,
     }
     Arc::new(Selected {
-        body: fact.body.clone(),
+        event: fact.event.clone(),
         sources,
         targets,
         sent,
@@ -106,18 +106,18 @@ fn selected(fact: &Fact, old: Option<&Selected>, sent: Instant) -> Arc<Selected>
 }
 
 fn unchanged(a: &Selected, b: &Selected) -> bool {
-    Arc::ptr_eq(&a.body, &b.body) && a.sources == b.sources && a.targets == b.targets
+    Arc::ptr_eq(&a.event, &b.event) && a.sources == b.sources && a.targets == b.targets
 }
 
 fn offer(read: &Read, result: Arc<Selected>, transient: bool) -> bool {
     let mut state = read.state.lock().unwrap();
-    let id = result.body.id;
+    let id = result.event.id;
     if transient {
         if !admits(read.scope, result.sources, result.targets) {
             return false;
         }
         state.transient.push(result);
-        state.pending_content_bytes += state.transient.last().unwrap().body.content.len();
+        state.pending_content_bytes += state.transient.last().unwrap().event.content.len();
     } else if admits(read.scope, result.sources, result.targets) {
         if state
             .current
@@ -127,11 +127,11 @@ fn offer(read: &Read, result: Arc<Selected>, transient: bool) -> bool {
             return false;
         }
         state.current.insert(id, result.clone());
-        state.pending_content_bytes += result.body.content.len();
+        state.pending_content_bytes += result.event.content.len();
         if let Some(old) = state.pending.insert(id, Change::Present(result)) {
             state.collapsed += 1;
             if let Change::Present(old) = old {
-                state.pending_content_bytes -= old.body.content.len();
+                state.pending_content_bytes -= old.event.content.len();
             }
         }
     } else {
@@ -141,7 +141,7 @@ fn offer(read: &Read, result: Arc<Selected>, transient: bool) -> bool {
         if let Some(old) = state.pending.insert(id, Change::Removed(result.sent)) {
             state.collapsed += 1;
             if let Change::Present(old) = old {
-                state.pending_content_bytes -= old.body.content.len();
+                state.pending_content_bytes -= old.event.content.len();
             }
         }
     }
@@ -212,14 +212,14 @@ fn fixture(count: usize, read_count: usize) -> (Vec<Fact>, Vec<Arc<Read>>, Value
     let mut facts = Vec::with_capacity(count);
     let mut distinct = 0;
     let mut bytes = 0;
-    let mut body_sizes = BTreeMap::<usize, usize>::new();
+    let mut event_sizes = BTreeMap::<usize, usize>::new();
     for cycle in 0..count.div_ceil(10) {
         let size = match cycle % 100 {
             0 => 131072,
             1..=9 => 16384,
             _ => 2048,
         };
-        let body = |kind: Kind, n: usize| {
+        let event = |kind: Kind, n: usize| {
             let event = EventBuilder::new(kind, "x".repeat(size))
                 .tags([
                     Tag::public_key(keys[cycle % 8].public_key()),
@@ -238,14 +238,14 @@ fn fixture(count: usize, read_count: usize) -> (Vec<Fact>, Vec<Arc<Read>>, Value
             Kind::Custom(9),
             Kind::Custom(10002),
         ][cycle % 4];
-        let persistent = body(kind, cycle * 2);
-        let transient = body(Kind::Custom(20001), cycle * 2 + 1);
+        let persistent = event(kind, cycle * 2);
+        let transient = event(Kind::Custom(20001), cycle * 2 + 1);
         // A separately admitted duplicate allocation is intentionally retained in the corpus.
         let duplicate = Arc::new((*persistent).clone());
         assert!(duplicate.verify_id() && duplicate.verify_signature());
         distinct += 3;
         bytes += size * 3;
-        *body_sizes.entry(size).or_default() += 3;
+        *event_sizes.entry(size).or_default() += 3;
         let actions = [
             Action::Add(LOCAL),
             Action::Targets(RELAY_A),
@@ -262,7 +262,7 @@ fn fixture(count: usize, read_count: usize) -> (Vec<Fact>, Vec<Arc<Read>>, Value
             if facts.len() == count {
                 break;
             }
-            let body = if position >= 8 {
+            let event = if position >= 8 {
                 transient.clone()
             } else if position == 7 {
                 duplicate.clone()
@@ -271,7 +271,7 @@ fn fixture(count: usize, read_count: usize) -> (Vec<Fact>, Vec<Arc<Read>>, Value
             };
             facts.push(Fact {
                 key: facts.len(),
-                body,
+                event,
                 action,
             });
         }
@@ -323,7 +323,7 @@ fn fixture(count: usize, read_count: usize) -> (Vec<Fact>, Vec<Arc<Read>>, Value
         facts,
         reads,
         json!({"fixture_and_admission_ms":started.elapsed().as_secs_f64()*1000.0,
-        "distinct_body_allocations":distinct,"content_bytes":bytes,"body_sizes":body_sizes,
+        "distinct_event_allocations":distinct,"content_bytes":bytes,"event_sizes":event_sizes,
         "admission_checks":distinct,"signature_checks_inside_timed_path":0}),
     )
 }
@@ -343,7 +343,7 @@ fn oracle(facts: &[Fact], reads: &[Arc<Read>]) -> Expected {
         let pair = if matches!(fact.action, Action::Transient) {
             (RELAY_A, 0)
         } else {
-            let pair = held.entry(fact.body.id).or_default();
+            let pair = held.entry(fact.event.id).or_default();
             match fact.action {
                 Action::Add(s) => pair.0 |= s,
                 Action::Targets(t) => pair.1 = t,
@@ -360,7 +360,7 @@ fn oracle(facts: &[Fact], reads: &[Arc<Read>]) -> Expected {
         for (i, read) in reads.iter().enumerate() {
             if !read
                 .filter
-                .match_event(&fact.body, MatchEventOptions::default())
+                .match_event(&fact.event, MatchEventOptions::default())
             {
                 continue;
             }
@@ -378,9 +378,9 @@ fn oracle(facts: &[Fact], reads: &[Arc<Read>]) -> Expected {
                     transient[i].insert(fact.key);
                 }
             } else if admitted {
-                current[i].insert(fact.body.id, pair);
+                current[i].insert(fact.event.id, pair);
             } else {
-                current[i].remove(&fact.body.id);
+                current[i].remove(&fact.event.id);
             }
         }
     }
@@ -541,13 +541,13 @@ async fn events_worker(
                 let transient = matches!(input.fact.action, Action::Transient);
                 let s = selected(
                     &input.fact,
-                    held.get(&input.fact.body.id).map(Arc::as_ref),
+                    held.get(&input.fact.event.id).map(Arc::as_ref),
                     input.sent,
                 );
                 if !transient {
-                    held.insert(input.fact.body.id, s.clone());
+                    held.insert(input.fact.event.id, s.clone());
                 }
-                let ids = matcher.matching(&input.fact.body);
+                let ids = matcher.matching(&input.fact.event);
                 r.matched += ids.len() as u64;
                 for id in ids {
                     let read = &reads[id as usize];
@@ -611,10 +611,10 @@ async fn cache_worker(
                 if !matches!(input.fact.action, Action::Transient) {
                     let s = selected(
                         &input.fact,
-                        r.applied.get(&input.fact.body.id).map(Arc::as_ref),
+                        r.applied.get(&input.fact.event.id).map(Arc::as_ref),
                         input.sent,
                     );
-                    r.applied.insert(input.fact.body.id, s);
+                    r.applied.insert(input.fact.event.id, s);
                 }
                 r.processed += 1;
                 applied.store(r.processed, Ordering::Release);
@@ -634,9 +634,9 @@ async fn cache_worker(
     r
 }
 
-async fn completion_probe(gated: bool, mode: &str, body: Arc<Event>) -> Value {
+async fn completion_probe(gated: bool, mode: &str, event: Arc<Event>) -> Value {
     let read = Arc::new(Read {
-        filter: Filter::new().kind(body.kind),
+        filter: Filter::new().kind(event.kind),
         scope: if mode.contains("ok") || mode.contains("refusal") {
             1
         } else {
@@ -653,7 +653,7 @@ async fn completion_probe(gated: bool, mode: &str, body: Arc<Event>) -> Value {
         offer(
             &read,
             Arc::new(Selected {
-                body: body.clone(),
+                event: event.clone(),
                 sources: RELAY_A,
                 targets: 0,
                 sent: Instant::now(),
@@ -672,7 +672,7 @@ async fn completion_probe(gated: bool, mode: &str, body: Arc<Event>) -> Value {
                 Ok(input) => {
                     received += 1;
                     let _permit = g.acquire().await.unwrap();
-                    for _ in matcher.matching(&input.fact.body) {
+                    for _ in matcher.matching(&input.fact.event) {
                         offer(&r, selected(&input.fact, None, input.sent), false);
                     }
                 }
@@ -688,7 +688,7 @@ async fn completion_probe(gated: bool, mode: &str, body: Arc<Event>) -> Value {
         tx.send(Input {
             fact: Fact {
                 key: 0,
-                body: body.clone(),
+                event: event.clone(),
                 action: Action::Add(RELAY_A),
             },
             sent,
@@ -701,18 +701,18 @@ async fn completion_probe(gated: bool, mode: &str, body: Arc<Event>) -> Value {
         .send(mode != "refusal" && mode != "refusal-established")
         .unwrap();
     let success = observation.await.unwrap();
-    let immediate = read.state.lock().unwrap().current.get(&body.id).cloned();
+    let immediate = read.state.lock().unwrap().current.get(&event.id).cloned();
     let immediate_delay = elapsed_us(sent);
     if gated {
         gate.add_permits(1);
     }
     drop(tx);
     let (received, skipped) = worker.await.unwrap();
-    let later = read.state.lock().unwrap().current.get(&body.id).cloned();
+    let later = read.state.lock().unwrap().current.get(&event.id).cloned();
     let relays = |selected: Option<&Arc<Selected>>| -> Vec<String> {
         selected
             .map(|s| {
-                s.body
+                s.event
                     .tags
                     .iter()
                     .filter_map(|tag| {
@@ -728,7 +728,7 @@ async fn completion_probe(gated: bool, mode: &str, body: Arc<Event>) -> Value {
             .unwrap_or_default()
     };
     json!({"mode":mode,"gated":gated,"completion_success":success,"enqueued":enqueued,
-        "event_kind":body.kind.as_u16(),"at_completion_relay_list_destinations":relays(immediate.as_ref()),
+        "event_kind":event.kind.as_u16(),"at_completion_relay_list_destinations":relays(immediate.as_ref()),
         "later_relay_list_destinations":relays(later.as_ref()),
         "received":received,"skipped":skipped,"at_completion_visible":immediate.is_some(),
         "at_completion_actual_relay_a":immediate.as_ref().is_some_and(|s|s.sources&RELAY_A!=0),
@@ -739,11 +739,11 @@ async fn completion_probe(gated: bool, mode: &str, body: Arc<Event>) -> Value {
         "later_selected_delivery_corrects_choice":enqueued&&immediate.is_none()&&later.is_some()})
 }
 
-async fn sharing_probe(body: Arc<Event>) -> Value {
+async fn sharing_probe(event: Arc<Event>) -> Value {
     let reads: Vec<_> = (0..1000)
         .map(|_| {
             Arc::new(Read {
-                filter: Filter::new().kind(body.kind),
+                filter: Filter::new().kind(event.kind),
                 scope: 0,
                 state: Mutex::new(ReadState::default()),
                 wake: Notify::new(),
@@ -758,7 +758,7 @@ async fn sharing_probe(body: Arc<Event>) -> Value {
     tx.send(Input {
         fact: Fact {
             key: 0,
-            body: body.clone(),
+            event: event.clone(),
             action: Action::Add(RELAY_A),
         },
         sent: Instant::now(),
@@ -777,8 +777,8 @@ async fn sharing_probe(body: Arc<Event>) -> Value {
     .await;
     let identical = reads.iter().all(|read| {
         let s = read.state.lock().unwrap();
-        s.current.get(&body.id).is_some_and(|record| Arc::ptr_eq(&record.body, &body))
-            && matches!(s.pending.get(&body.id), Some(Change::Present(record)) if Arc::ptr_eq(&record.body,&body))
+        s.current.get(&event.id).is_some_and(|record| Arc::ptr_eq(&record.event, &event))
+            && matches!(s.pending.get(&event.id), Some(Change::Present(record)) if Arc::ptr_eq(&record.event,&event))
     });
     json!({"same_allocation_in_1000_read_current_and_pending_entries":identical,
         "receiver_received":received.received,"receiver_skipped":received.skipped,
@@ -1013,13 +1013,13 @@ async fn run(args: Vec<String>) -> Value {
     let mut probes = Vec::new();
     if profile == "smoke" {
         let probe_key = Keys::parse(&format!("{:064x}", 1)).unwrap();
-        let probe_body = EventBuilder::new(Kind::RelayList, "")
+        let probe_event = EventBuilder::new(Kind::RelayList, "")
             .tag(Tag::parse(["r", "wss://relay.example/", "write"]).unwrap())
             .custom_created_at(Timestamp::from_secs(1_800_000_000))
             .finalize(&probe_key)
             .unwrap();
-        assert!(probe_body.verify_id() && probe_body.verify_signature());
-        let probe_body = Arc::new(probe_body);
+        assert!(probe_event.verify_id() && probe_event.verify_signature());
+        let probe_event = Arc::new(probe_event);
         for gated in [false, true] {
             for mode in [
                 "relay-list",
@@ -1029,13 +1029,13 @@ async fn run(args: Vec<String>) -> Value {
                 "refusal-established",
             ] {
                 for _ in 0..100 {
-                    probes.push(completion_probe(gated, mode, probe_body.clone()).await);
+                    probes.push(completion_probe(gated, mode, probe_event.clone()).await);
                 }
             }
         }
     }
     // Allocation identity proof is separate from the mixed workload volume measurement.
-    let sharing = sharing_probe(facts[0].body.clone()).await;
+    let sharing = sharing_probe(facts[0].event.clone()).await;
     json!({"provenance":{"command":std::env::args().collect::<Vec<_>>(),"revision":command("git",&["rev-parse","HEAD"]),
         "dirty_status":command("git",&["status","--short"]),"rust":command("rustc",&["--version"]),"tokio":"1.53.1","nostr":"0.45.3",
         "matcher_source":"include of crates/fava-events/src/matcher.rs, unchanged", "build_profile":"release","os":command("uname",&["-a"]),
@@ -1058,7 +1058,7 @@ async fn run(args: Vec<String>) -> Value {
         "cache":{"backend":"synchronous in-memory neutral fact map; timer delay after receive before apply","delay_ms":delay,
             "policy_omissions":0,"transient_not_persisted":true,"write_failures":0,"saved_state_difference":cache_wrong},
         "selected_delivery":{"reads":reads.len(),"canonical_filters":events_result.canonical,"canonical_full_checks":events_result.checks,
-            "candidate_lookup_calls":events_result.processed,"body_matched_read_offers":events_result.matched,"scope_rejections":events_result.rejected,
+            "candidate_lookup_calls":events_result.processed,"event_matched_read_offers":events_result.matched,"scope_rejections":events_result.rejected,
             "oracle_qualifying_input_read_pairs":expected.qualifying,"selected_updates":offered,"drained_entries":delivered,"wakes":wakes,
             "current_entries":current_entries,"pending_at_end":pending_entries,"persistent_pending_overwrites":collapsed,
             "paused_reader_index":6,"paused_reader_max_pending_entries":slow_peak,"paused_reader_pause_ms":if profile=="representative"||profile=="stall" {1000}else{0},
@@ -1073,10 +1073,10 @@ async fn run(args: Vec<String>) -> Value {
         "resources":{"initial_rss_kib":initial_rss,"baseline_after_fixture_rss_kib":after_fixture_rss,"post_drain_rss_kib":post_drain_rss,
             "process_peak_rss_bytes_darwin":after.2,"whole_process_user_cpu_seconds":after.0-before.0,"whole_process_system_cpu_seconds":after.1-before.1,
             "timed_path_user_cpu_seconds":after.0-timed_usage.0,"timed_path_system_cpu_seconds":after.1-timed_usage.1,"timed_wall_seconds":timed_wall,
-            "baseline_contents":"prebuilt body corpus, independent oracle, matcher registrations, empty read states",
+            "baseline_contents":"prebuilt event corpus, independent oracle, matcher registrations, empty read states",
             "post_drain_contents":"corpus, oracle, fava-events/cache/current state and buffered latency samples retained; not a reclaimed-state memory measurement",
             "resource_sampler":"load and monotonic counters every 100ms; ps RSS before fixture, after fixture and after drain; Darwin getrusage peak"},
-        "body_sharing":{"actual_read_identity_probe":sharing,
+        "event_sharing":{"actual_read_identity_probe":sharing,
             "duplicate_allocations_in_fixture":count.div_ceil(10),"reference_bearing_current_entries":current_entries},
         "unfinished":{"end_input_events_processed":end_input_processed,"end_input_cache_applied":end_input_applied,
             "events_drain_after_input_ms":events_drain_ms,"end_events_unread":events_result.final_distance,

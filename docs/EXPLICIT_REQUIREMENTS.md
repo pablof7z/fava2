@@ -6,6 +6,8 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
 ## Product
 
+- On 2026-10-22: “agents keep referring to events as "event bodies"... I absolutely hate it;
+  where the fuck is this "body" word coming from; I want to fucking obliterate it”.
 - fava2 is a new Rust Nostr library, started 2026-09-03 as a blank repository beside Fava (Rust,
   Bazel, "only a hello world"), to rewrite the earlier libraries (NMP, Fava) "from a complete MVP
   standpoint, only focusing on what I wanna be able to do as a consumer of the fucking API". Its
@@ -55,7 +57,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   drawn around concepts rather than NIP documents are in Protocols.
 - Sharpening the above: a type must not enforce, in a roundabout way, business logic that belongs to
   one crate's own judgment. Example given: a cache's `save` taking a type that refuses an unsigned
-  body bakes the cache's own eligibility rule into the type instead of leaving it to the cache, the
+  event bakes the cache's own eligibility rule into the type instead of leaving it to the cache, the
   same way the cache already excludes ephemeral events on its own, with no type enforcing it; by the
   same logic nobody would rename the type `VerifiedEventThatIsNotEphemeral` to add that rule either.
   Explicitly general, not only about that example: "don't think that this feedback applies only to
@@ -742,7 +744,7 @@ explanations of the other three proposals:
 - Ephemeral events are never written to the cache (2026-09-11). Cited by the user as the model for
   how the cache decides its own eligibility: a plain rule the cache owns, not a type enforcing it
   (2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`; see Product). The same
-  is wanted for any future unsigned-body exclusion.
+  is wanted for any future unsigned-event exclusion.
 - The user criticized a `Feed` whose only purpose was for the cache to learn what to store:
 
   > so fava-events grew an entire "Feed" concept and supporting machinery which only purpose is for
@@ -840,7 +842,7 @@ explanations of the other three proposals:
   sure is that if the observer used a specific filter like ids:[1] because it WANTS the event id 1
   then, even though event id 1 is older it would not be replaced in the observer." Their example
   removes an older tagged version from a tag view when the replacement no longer matches, while
-  a kind view follows each replacement. Matching the previous body or tracking actual holders
+  a kind view follows each replacement. Matching the previous event or tracking actual holders
   were alternatives the user proposed, not a chosen algorithm. This narrows the earlier rule
   that replaced versions are dropped everywhere; it adds no permanent history requirement.
 - On 2026-10-17 10:45 UTC, the same session, the user chose synchronous event input:
@@ -1035,7 +1037,7 @@ explanations of the other three proposals:
   > * also, the sqlite adapter should probably not store the event as a json thing that needs to be decoded after the fact, right? it should be decoded once and stored as such?
 
   2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC
-  message time unavailable. An agent had described separate event-body and event–relay rows.
+  message time unavailable. An agent had described separate event and event–relay rows.
   The user distinguishes event–relay associations from immutable `created_at` and rejects SQLite's write
   preference as a reason to batch fava-events processing; batching itself is not rejected. The scan
   and reseeding statements are agent claims the user asks to have explained. The decoded-storage

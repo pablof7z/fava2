@@ -13,8 +13,8 @@ Callers receive new events and later updates, together with the IDs of replaced 
 
 One `fava-events` worker processes incoming records and scheduled expiry deadlines:
 
-1. Each arrival contributes its body and relay associations directly, without loading the
-   stored body or relay history first.
+1. Each arrival contributes its event and relay associations directly, without loading the
+   stored event or relay history first.
 2. For a replaceable/addressable event, it compares the incoming version with the coordinate's
    best-known rank: event ID and `created_at`. Deletion checks request only information about
    the relevant targets, authors and coordinate cutoffs.
@@ -41,7 +41,7 @@ creates a separate instance.
 ## Submit a record
 
 `accept(record)` queues a `fava_event_model::EventRecord` without waiting for cache work or the
-output callback. The record contains the event body and relay information; producers complete
+output callback. The record contains the event and relay information; producers complete
 any required validation before submitting it.
 
 ```rust,ignore
@@ -76,7 +76,7 @@ publications.on_event(on_record.clone());
 - `replaced`: IDs replaced at the same coordinate.
 - `removed`: deleted or expired IDs.
 - `deletions`: interpreted ID/author targets and coordinate cutoffs, including targets whose
-  bodies have not arrived.
+  events have not arrived.
 
 `event` carries this arrival's contributions, to combine with earlier updates for that ID.
 
@@ -124,7 +124,7 @@ be read, the query still evaluates unfinished publication records.
 ## Delete and expire events
 
 If Alice requests deletion of Alice's event and Bob's event, only Alice's event is removed.
-This holds whether the target bodies arrive before or after the deletion request. A coordinate
+This holds whether the target events arrive before or after the deletion request. A coordinate
 deletion applies to matching versions at or before its cutoff.
 
 When a deletion check needs more information, `fava-events` may report an event before the check

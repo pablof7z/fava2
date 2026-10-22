@@ -28,7 +28,7 @@ published to it.
 ```
 
 `occurrences` are the observed relay associations still available in the supplied cache; an empty
-list does not exclude a body from the result. A live query keeps its notes right as
+list does not exclude an event from the result. A live query keeps its notes right as
 its authors change:
 
 ```text
@@ -76,12 +76,12 @@ let authors = Live::fixed(BTreeSet::from([direct]))
 let subscription = scope.subscribe(live_author_filters(Kind::TextNote, authors));
 let mut records = subscription.events();
 let records = wait_for_events(&subscription, &mut records, |records, _demands| {
-    /* every current demand reached EOSE and these event bodies are expected */
+    /* every current demand reached EOSE and these events are expected */
 }).await?;
 ```
 
-`Subscription` exposes event bodies and the current relay demands. `/event publish` and `/seed`
-wait for the relay's acceptance in their publication records. Read commands fulfill body membership;
+`Subscription` exposes events and the current relay demands. `/event publish` and `/seed`
+wait for the relay's acceptance in their publication records. Read commands fulfill event membership;
 their occurrence fields show whatever observed associations the supplied `EventCache` retains.
 EOSE is relay progress, not an event completion boundary. fava-routing is installed once when the session's `Fava` is built
 (`Commands::configure`):

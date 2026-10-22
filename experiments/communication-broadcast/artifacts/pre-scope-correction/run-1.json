@@ -115,8 +115,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 10650,
-        "mean_body_bytes": 381,
+        "distinct_events": 10650,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 100,
@@ -134,7 +134,7 @@
           "p99": 4,
           "p999": 4
         },
-        "bodies_retained": 7746,
+        "events_retained": 7746,
         "cpu_seconds": 0.085,
         "current_entries_across_reads": 24689,
         "delivered_reads_per_change": {
@@ -288,8 +288,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 10650,
-        "mean_body_bytes": 381,
+        "distinct_events": 10650,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -307,7 +307,7 @@
           "p99": 4,
           "p999": 4
         },
-        "bodies_retained": 7746,
+        "events_retained": 7746,
         "cpu_seconds": 0.55,
         "current_entries_across_reads": 246445,
         "delivered_reads_per_change": {
@@ -429,8 +429,8 @@
         "broadcast_capacity": 4096,
         "cache": "off",
         "cache_batch": 64,
-        "distinct_bodies": 10650,
-        "mean_body_bytes": 381,
+        "distinct_events": 10650,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -448,7 +448,7 @@
           "p99": 4,
           "p999": 4
         },
-        "bodies_retained": 7746,
+        "events_retained": 7746,
         "cpu_seconds": 0.487,
         "current_entries_across_reads": 246445,
         "delivered_reads_per_change": {
@@ -602,8 +602,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 10650,
-        "mean_body_bytes": 381,
+        "distinct_events": 10650,
+        "mean_event_bytes": 381,
         "mix": "shared",
         "reader_threads": 12,
         "reads": 1000,
@@ -621,7 +621,7 @@
           "p99": 2176,
           "p999": 2176
         },
-        "bodies_retained": 7746,
+        "events_retained": 7746,
         "cpu_seconds": 2.428,
         "current_entries_across_reads": 1576001,
         "delivered_reads_per_change": {
@@ -775,8 +775,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 10200,
-        "mean_body_bytes": 381,
+        "distinct_events": 10200,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -794,7 +794,7 @@
           "p99": 4,
           "p999": 4
         },
-        "bodies_retained": 7414,
+        "events_retained": 7414,
         "cpu_seconds": 0.459,
         "current_entries_across_reads": 234536,
         "delivered_reads_per_change": {
@@ -941,8 +941,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 10100,
-        "mean_body_bytes": 381,
+        "distinct_events": 10100,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -960,7 +960,7 @@
           "p99": 4,
           "p999": 4
         },
-        "bodies_retained": 7350,
+        "events_retained": 7350,
         "cpu_seconds": 0.522,
         "current_entries_across_reads": 232466,
         "delivered_reads_per_change": {
@@ -1114,8 +1114,8 @@
         "broadcast_capacity": 256,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 10200,
-        "mean_body_bytes": 381,
+        "distinct_events": 10200,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -1133,7 +1133,7 @@
           "p99": 4,
           "p999": 5
         },
-        "bodies_retained": 7414,
+        "events_retained": 7414,
         "cpu_seconds": 0.426,
         "current_entries_across_reads": 234536,
         "delivered_reads_per_change": {
@@ -1287,8 +1287,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 20150,
-        "mean_body_bytes": 381,
+        "distinct_events": 20150,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -1306,7 +1306,7 @@
           "p99": 9,
           "p999": 13
         },
-        "bodies_retained": 14220,
+        "events_retained": 14220,
         "cpu_seconds": 0.896,
         "current_entries_across_reads": 460547,
         "delivered_reads_per_change": {
@@ -1460,8 +1460,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 40150,
-        "mean_body_bytes": 381,
+        "distinct_events": 40150,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -1479,7 +1479,7 @@
           "p99": 116,
           "p999": 128
         },
-        "bodies_retained": 27318,
+        "events_retained": 27318,
         "cpu_seconds": 1.559,
         "current_entries_across_reads": 900943,
         "delivered_reads_per_change": {
@@ -1633,8 +1633,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 60150,
-        "mean_body_bytes": 381,
+        "distinct_events": 60150,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -1652,7 +1652,7 @@
           "p99": 3968,
           "p999": 3968
         },
-        "bodies_retained": 35880,
+        "events_retained": 35880,
         "cpu_seconds": 2.052,
         "current_entries_across_reads": 1194938,
         "delivered_reads_per_change": {
@@ -1806,8 +1806,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 80150,
-        "mean_body_bytes": 381,
+        "distinct_events": 80150,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -1825,7 +1825,7 @@
           "p99": 3968,
           "p999": 4096
         },
-        "bodies_retained": 39428,
+        "events_retained": 39428,
         "cpu_seconds": 2.055,
         "current_entries_across_reads": 1311293,
         "delivered_reads_per_change": {
@@ -1979,8 +1979,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 80150,
-        "mean_body_bytes": 381,
+        "distinct_events": 80150,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 100,
@@ -1998,7 +1998,7 @@
           "p99": 38,
           "p999": 136
         },
-        "bodies_retained": 52789,
+        "events_retained": 52789,
         "cpu_seconds": 0.501,
         "current_entries_across_reads": 176112,
         "delivered_reads_per_change": {
@@ -2152,8 +2152,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 120000,
-        "mean_body_bytes": 381,
+        "distinct_events": 120000,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 100,
@@ -2171,7 +2171,7 @@
           "p99": 92,
           "p999": 96
         },
-        "bodies_retained": 104746,
+        "events_retained": 104746,
         "cpu_seconds": 0.965,
         "current_entries_across_reads": 370124,
         "delivered_reads_per_change": {
@@ -2318,8 +2318,8 @@
         "broadcast_capacity": 4096,
         "cache": "sqlite",
         "cache_batch": 64,
-        "distinct_bodies": 120000,
-        "mean_body_bytes": 381,
+        "distinct_events": 120000,
+        "mean_event_bytes": 381,
         "mix": "sweep",
         "reader_threads": 12,
         "reads": 1000,
@@ -2337,7 +2337,7 @@
           "p99": 4096,
           "p999": 4352
         },
-        "bodies_retained": 24864,
+        "events_retained": 24864,
         "cpu_seconds": 1.827,
         "current_entries_across_reads": 783554,
         "delivered_reads_per_change": {

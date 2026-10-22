@@ -23,7 +23,7 @@ enum Entry {
     Deleted,
 }
 
-/// All retained bodies and metadata count against this one LRU's capacity.
+/// All retained events and metadata count against this one LRU's capacity.
 #[derive(Clone)]
 pub struct MemoryStoreBackend {
     entries: Arc<Mutex<LruCache<Key, Entry>>>,
@@ -200,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn supplied_rank_survives_old_body_write_and_body_removal() {
+    fn supplied_rank_survives_old_event_write_and_event_removal() {
         let backend = MemoryStoreBackend::new(NonZeroUsize::new(8).unwrap());
         let keys = Keys::generate();
         let old = record(&keys, 1);

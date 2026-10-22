@@ -52,7 +52,7 @@ impl Event {
             })
     }
 
-    /// Returns the Nostr wire event once this body has a signature.
+    /// Returns the Nostr wire event once this event has a signature.
     pub fn to_signed_event(&self) -> Option<nostr::prelude::Event> {
         Some(nostr::prelude::Event::new(
             self.id,
@@ -81,7 +81,7 @@ impl From<nostr::prelude::Event> for Event {
     }
 }
 
-/// One event body and the relay facts known about it.
+/// One event and the relay facts known about it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventRecord {
     event: Arc<Event>,
@@ -101,7 +101,7 @@ pub struct EventChange {
     pub replaced: BTreeSet<EventId>,
     /// Ids removed by NIP-09 deletion or NIP-40 expiration.
     pub removed: BTreeSet<EventId>,
-    /// Interpreted deletion effects, including targets whose bodies are not cached.
+    /// Interpreted deletion effects, including targets whose events are not cached.
     pub deletions: Vec<DeletionTarget>,
 }
 
@@ -127,7 +127,7 @@ pub fn merge_record(held: &mut EventRecord, incoming: &EventRecord) {
 }
 
 impl EventRecord {
-    /// Pairs an event body with what's known about its relays. A missing relay
+    /// Pairs an event with what's known about its relays. A missing relay
     /// entry means unknown, `None` means the relay is an intended destination not
     /// yet confirmed, and `Some(timestamp)` means the relay reported the event at
     /// that time.
@@ -135,12 +135,12 @@ impl EventRecord {
         Self { event, relays }
     }
 
-    /// The event body this record carries.
+    /// The event this record carries.
     pub fn event(&self) -> &Arc<Event> {
         &self.event
     }
 
-    /// The id of the event body this record carries, same as `event().id`.
+    /// The id of the event this record carries, same as `event().id`.
     pub fn id(&self) -> EventId {
         self.event.id
     }
@@ -151,7 +151,7 @@ impl EventRecord {
     }
 }
 
-/// The compact rank chosen for a coordinate, independent of body retention.
+/// The compact rank chosen for a coordinate, independent of event retention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventRank {
     pub id: EventId,
@@ -172,7 +172,7 @@ impl EventRank {
     }
 }
 
-/// Stored coordinate metadata. A missing body does not erase this state.
+/// Stored coordinate metadata. A missing event does not erase this state.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoordinateState {
     pub latest: Option<EventRank>,
@@ -264,7 +264,7 @@ pub fn expired(event: &Event, now: Timestamp) -> bool {
 }
 
 /// Combines records and explicit decisions and selects matching current events, newest first.
-/// Explicit ids retain replaced bodies; deletion and expiry still apply. Relay admission
+/// Explicit ids retain replaced events; deletion and expiry still apply. Relay admission
 /// precedes each filter's limit, and matching several filters includes an id only once.
 pub fn select_records(
     input: Vec<EventRecord>,
@@ -419,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn signature_can_arrive_after_the_body() {
+    fn signature_can_arrive_after_the_event() {
         let signed = event(&Keys::generate(), Kind::TextNote, 1, []);
         let unsigned = Event {
             sig: None,
@@ -466,7 +466,7 @@ mod tests {
     #[test]
     fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
         let keys = Keys::generate();
-        let body = event(
+        let event = event(
             &keys,
             Kind::TextNote,
             10,
@@ -476,7 +476,7 @@ mod tests {
                 Tag::hashtag("rust"),
             ],
         );
-        let prepared = PreparedEvent::new(&body);
+        let prepared = PreparedEvent::new(&event);
         assert!(
             prepared.matches(
                 &Filter::new()

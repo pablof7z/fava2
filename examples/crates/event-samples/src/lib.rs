@@ -391,7 +391,7 @@ struct AppendState {
     error: Option<String>,
 }
 
-/// Appends admitted event bodies from relay-scoped subscriptions to a capped,
+/// Appends admitted events from relay-scoped subscriptions to a capped,
 /// globally deduplicated JSONL file and counts each relay's admitted IDs once.
 struct VerifiedAppender {
     limit: usize,

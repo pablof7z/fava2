@@ -39,7 +39,7 @@ enum AccountApp {
         #[arg(long)]
         kind: u16,
     },
-    /// Reads this exact event on a relay and reports its body.
+    /// Reads this exact event from a relay.
     Read {
         event: EventId,
         #[arg(long)]

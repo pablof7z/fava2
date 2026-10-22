@@ -85,7 +85,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   (2026-07-26), restated 2026-09-19 as "everything is the same."
 - [target/current] `events.md:844-859`: `update` takes direct full records, `add_source` adds
   read-only sources, `query`/`count`/`observe` use one combined selection; sources select then
-  *support* selected names with bodies/relay facts/deletions/newest coordinate versions. Also
+  *support* selected names with events/relay facts/deletions/newest coordinate versions. Also
   `events.md:709-734` (A33-A35, 2026-10-14): one cache snapshot per caller, a failed cache read
   being an empty snapshot, the admission rule, expiry keeping deletion/newest facts.
 - [do not cite as current] `events.md:869` onward ("Replaced one-store implementation") and its

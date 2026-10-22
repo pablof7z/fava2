@@ -358,6 +358,13 @@ The assembly role called `fava-core` in this quote is implemented by fava. fava 
 source queries into fava-events without interpreting their records. The user authorized the
 narrowed plan with “Implement the plan.”
 
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shared vocabulary is specified in [Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A19. **Scoped query wiring (2026-10-20), updated 2026-10-21.** fava installs the supplied cache

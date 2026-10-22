@@ -28,7 +28,7 @@ load, not observed application traffic.
 
 Every representative fava-events result has all 176,276 expected current read entries and all 317,078
 qualifying transient deliveries, with no wrong source/target state and no pending work left. There
-were 77,000 canonical full checks, 1,917,030 body-matched read offers, 327,931 scope rejections,
+were 77,000 canonical full checks, 1,917,030 event-matched read offers, 327,931 scope rejections,
 1,589,099 qualifying input/read pairs and 1,510,584 actual selected updates per process. Repeated
 unchanged persistent facts did not create updates. Reader drains varied slightly with scheduling
 and persistent collapse. The separate one-input allocation probe offered to 1,000 actual read
@@ -39,7 +39,7 @@ but repeats the fixture's source/scope rules. Agreement does not independently v
 against complete product selection semantics.
 
 The deliberately paused reader peaked at 1,501–1,509 pending entries and 6,944,768–6,961,152 referenced
-content bytes. Those bodies were shared; this is not 6.6 MiB of private body copies. Its one-second pause
+content bytes. Those events were shared; this is not 6.6 MiB of private event copies. Its one-second pause
 produced reader-drain maxima of 1,000.227–1,001.748 ms. All its qualifying transient occurrences
 remained observable. No replacement/limit/deletion/expiry or opening-query cost is included.
 
@@ -57,9 +57,9 @@ with no saved-state difference.
 
 Those counts use distinct units: 11,000 ordinary inputs were received/processed by the fast
 cache; 2,200 transient inputs were processed without persistence, and the remaining 8,800 inputs
-updated 1,100 unique persistent event rows. Repeated bodies, source additions, target changes and
-withdrawals update rows rather than each creating a new stored body. "Saved-state difference"
-compares final neutral source/target rows; it is not a count of body writes or durable commits.
+updated 1,100 unique persistent event rows. Repeated events, source additions, target changes and
+withdrawals update rows rather than each creating a new stored event. "Saved-state difference"
+compares final neutral source/target rows; it is not a count of event writes or durable commits.
 Raw latency distributions include sample counts and describe observed receives, completed applies
 or selected drains only. Skipped, unread and received-but-unapplied work does not contribute to
 those completed-work percentiles.
@@ -107,7 +107,7 @@ These are synthesized operation outputs and router-like read decisions, not a re
 integration. Each probe has its own answer handle, deliberately resolved immediately after
 enqueue. The result demonstrates a possible visibility gap, not its frequency in normal use.
 Actual fava-router-outbox and publication work were not exercised; preservation of that work after premature
-completion remains unmeasured. The preliminary generic-body completion observations in
+completion remains unmeasured. The preliminary generic-event completion observations in
 `smoke.json` and `smoke-final.json` are replaced by this corrected relay-list probe.
 
 Performance and `smoke-final.json` used source SHA-256
@@ -120,7 +120,7 @@ Coverage limitations, executed commands, precise source snapshots and resource a
 documented in `../runner/README.md`. `HOST-OBSERVATION.md` records the active shared host. No result
 establishes complete fava-events throughput, an application traffic envelope or a production mechanism.
 The clean representative runs support retaining broadcast as the evaluation baseline for this
-fixture. Different prototypes' fan-out, state/snapshot work, scheduling, bodies and drain periods
+fixture. Different prototypes' fan-out, state/snapshot work, scheduling, events and drain periods
 prevent a universal delivery ceiling or interchangeable capacity figures. The variable 20,000/s
 point does not isolate host effects or a single representation cost. Cache-loss tolerance stays
 accepted; no queue, replay, resync or barrier follows from these results.

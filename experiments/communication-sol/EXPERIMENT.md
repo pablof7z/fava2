@@ -36,7 +36,7 @@ proposed interfaces.
 
 Useful current code is the canonical indexed matcher in
 [`matcher.rs`](../../crates/fava-events/src/matcher.rs), the per-reader current/pending state in
-[`fava-events`](../../crates/fava-events/src/lib.rs), shared bodies in
+[`fava-events`](../../crates/fava-events/src/lib.rs), shared events in
 [`fava-event-model`](../../crates/fava-event-model/src/lib.rs), selection costs in
 [`level.rs`](../../crates/fava-subscriptions/src/level.rs), and existing filter mixes in
 [`workload.rs`](../../crates/fava-events/tests/support/workload.rs). Reusing pure code is allowed.
@@ -62,7 +62,7 @@ Experiment sequence numbers and completion gates below are measurement tools onl
 3. 100 and 1,000 reads, 1% selective overlap, mixed overlap and 100% overlap are chosen probes.
    Read count, canonical filter count and actual qualifying deliveries must all be reported.
 4. Synthetic payloads and operation proportions in the manifest are chosen fixtures. They are
-   not a measured distribution of Nostr events or a bound on supported body size.
+   not a measured distribution of Nostr events or a bound on supported event size.
 5. Four ordinary writers represent relay input, local retained input, signing and relay-known
    facts. Their names do not become input types; the fava-events worker sees neutral event facts.
 6. A synchronous in-memory cache that applies facts is the minimal runnable cache backend.
@@ -75,7 +75,7 @@ Experiment sequence numbers and completion gates below are measurement tools onl
 
 Each result states `synthetic-assumed`, `application-capture`, `host-contended`, or `forced-stall`.
 A quiet-host synthetic run remains `synthetic-assumed`. If a current application capture is
-available, record its source, duration, actual rates, body sizes, filter shapes, source overlap and
+available, record its source, duration, actual rates, event sizes, filter shapes, source overlap and
 read churn before replaying it. In its absence, report that normal application use is unmeasured.
 
 ## Path the runner must exercise
@@ -83,7 +83,7 @@ read churn before replaying it. In its absence, report that normal application u
 ```text
 admitted ordinary writers -> one broadcast ring -> one indexed Events worker
                                                -> optional independent cache worker
-Events: filter + scope + result selection -> shared bodies in per-read current/pending state
+Events: filter + scope + result selection -> shared events in per-read current/pending state
                                           -> wake and selected drain by read consumers
 ```
 
@@ -91,15 +91,15 @@ There are one or two raw broadcast receivers regardless of read count. No app re
 The cache owns its current cached facts. fava-events never awaits cache work or queries the cache while
 matching live input. Cache-off has no cache receiver, history query or write.
 
-All event-bearing inputs carry an owning shared body reference. Positive input must not depend on
-finding a body by ID elsewhere. Changes to intended destinations, signatures and actual relay
+All event-bearing inputs carry an owning shared event reference. Positive input must not depend on
+finding an event by ID elsewhere. Changes to intended destinations, signatures and actual relay
 knowledge carry the relevant neutral context. Withdrawal identifies only the contributing source.
 Representation names in the harness are experimental; unsigned-event and source-query API choices
-remain open. A signed body is independently immutable. Selected readers share its allocation.
+remain open. A signed event is independently immutable. Selected readers share its allocation.
 
 The worker must perform candidate lookup, exact filter checks, scope admission, combined selection,
 per-read current and pending mutation, and wake/drain. Count all of them. A source or target change
-can change scope qualification even when body matching is unchanged. Intended destinations can
+can change scope qualification even when event matching is unchanged. Intended destinations can
 admit a restricted read but cannot add actual relay attribution. An EVENT and successful OK add
 the same relay-known fact; refusal does not add or remove it.
 
@@ -115,7 +115,7 @@ observable by qualifying readers, including the deliberately paused reader. Reco
 memory cost. Do not require every intermediate persistent snapshot to survive.
 
 Prebuild the synthetic fixture and an independent expected-answer log before timed sending. Admit
-each distinct supplied body once outside this communication measurement. Report fixture/admission
+each distinct supplied event once outside this communication measurement. Report fixture/admission
 cost separately; do not repeat signature checks in fava-events, cache or readers. The expected log is
 an experiment oracle, never a production input/recovery source.
 
@@ -127,7 +127,7 @@ restrict conclusions to the implemented path. It cannot claim complete fava-even
 
 ## Execution order
 
-1. Run the small semantic fixture once. It demonstrates two receivers, shared body identity,
+1. Run the small semantic fixture once. It demonstrates two receivers, shared event identity,
    scope changes, limited-result refill, supporting deletion/replacement/expiry, source-only
    withdrawal, cache-off, read-opening reconciliation, transient delivery and both completion
    probes. Repair the experiment if accounting or expected answers disagree.
@@ -136,7 +136,7 @@ restrict conclusions to the implemented path. It cannot claim complete fava-even
    50/second. Produce the fixed intended count even if the producer runs late; report actual
    phase duration, rate and lateness rather than presenting the target rate as achieved.
 3. Run read churn and the independent slow-reader case. Compare the cache-off and slow-cache
-   cases with the same seed, bodies, reads and scheduler settings. A slower cache may omit work;
+   cases with the same seed, events, reads and scheduler settings. A slower cache may omit work;
    assess fava-events separately.
 4. Sweep rates on the fixed 1,000-read mixed case with cache off, in fresh processes. Stop after
    the first measured fava-events loss, unfinished drain or the manifest's last rate. Rerun the
@@ -165,7 +165,7 @@ are host contention and must not be folded into a claimed quiet-host result.
 | Cache receiver | Same receiver counters, applied count, policy omissions, write failures, received-but-unapplied items, saved-state differences |
 | Selected delivery | Qualifying offers, scopes rejected, canonical checks, current/pending entries, wakes, drains, collapsed persistent changes, exact transient occurrences |
 | Latency | Send-to-receive, send-to-processed, send-to-selected-offer, send-to-reader-drain, cache receive-to-apply: p50/p95/p99/max and sample counts |
-| Body sharing | Distinct body allocations and live bytes, pointer identity for one body seen by 1,000 reads, separately created duplicate bodies, reference-bearing entries |
+| Event sharing | Distinct event allocations and live bytes, pointer identity for one event seen by 1,000 reads, separately created duplicate events, reference-bearing entries |
 | Resources | Process user/system CPU seconds, peak RSS and phase RSS, baseline-after-fixture RSS, post-drain RSS, allocator live/peak bytes if available |
 | Work remaining | End-of-input and end-of-deadline receiver distance, matching work, per-read pending state and cache unapplied state |
 | Correctness | Per-read final selected state and source facts, expected/observed transient keys, concrete missing/extra/wrong-source consequences |

@@ -1048,7 +1048,19 @@ The approved scope corrects leaked consumer/source knowledge and coherent querie
 the existing owners. [Boundaries](boundaries.md) and [fava-events](events.md) hold the implementation
 decisions; the assembly role called `fava-core` here is the existing fava crate.
 
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+This corrects event terminology throughout the repository and agent explanations.
+
 ## Assumptions
+
+- A15. **Event vocabulary (2026-10-22).** An `Event` is an event, signed or unsigned.
+  `EventRecord` pairs an event with known relay facts; `content` names the event's content field.
+  Prose, identifiers and measurement labels use those names. Historical quotations retain the
+  user's exact words; HTTP responses and function implementations keep their own vocabulary.
 
 - A14. **Scoped coherent event queries (2026-10-20), implemented.** fava-events combines cache and
   caller-supplied query records into coherent event results. Equivalent source queries return
@@ -1217,6 +1229,7 @@ Each crate's README says what the crate is for and what it owns, and shows real 
   relay list, EOSE); invented jargon is not used. Bech32 appears only where a value is shown to or
   read from a person, such as `SimpleGroupReference::encode` and `SimpleGroupReference::decode` in
   `fava-simple-groups`.
+  Events are called events; `EventRecord` names an event together with its relay facts (A15).
 - **Dead code is removed.** An API is not kept because a test uses it, and not removed because
   nothing in the repository calls it: an unused public API gets an e2e app that uses it
   ([E2E apps](e2e-apps.md)).

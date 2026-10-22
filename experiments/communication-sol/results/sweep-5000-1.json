@@ -1,5 +1,5 @@
 {
-  "body_sharing": {
+  "event_sharing": {
     "actual_read_identity_probe": {
       "canonical_filters": 1,
       "full_checks": 1,
@@ -113,13 +113,13 @@
   },
   "fixture": {
     "admission_checks": 3000,
-    "body_sizes": {
+    "event_sizes": {
       "131072": 30,
       "16384": 270,
       "2048": 2700
     },
     "content_bytes": 13885440,
-    "distinct_body_allocations": 3000,
+    "distinct_event_allocations": 3000,
     "fixture_and_admission_ms": 168.67774999999997,
     "signature_checks_inside_timed_path": 0
   },
@@ -195,7 +195,7 @@
   },
   "resources": {
     "baseline_after_fixture_rss_kib": 46304,
-    "baseline_contents": "prebuilt body corpus, independent oracle, matcher registrations, empty read states",
+    "baseline_contents": "prebuilt event corpus, independent oracle, matcher registrations, empty read states",
     "initial_rss_kib": 2128,
     "post_drain_contents": "corpus, oracle, Events/cache/current state and buffered latency samples retained; not a reclaimed-state memory measurement",
     "post_drain_rss_kib": 112000,
@@ -208,7 +208,7 @@
     "whole_process_user_cpu_seconds": 2.145216
   },
   "selected_delivery": {
-    "body_matched_read_offers": 1742750,
+    "event_matched_read_offers": 1742750,
     "candidate_lookup_calls": 10000,
     "canonical_filters": 49,
     "canonical_full_checks": 70000,

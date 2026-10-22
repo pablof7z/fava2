@@ -64,6 +64,8 @@ not preserve a now-wrong abstraction to keep the diff small, and delete replaced
   `fava-publications`, and so on. This applies to prose, headings, links, diagrams, reports and
   agent briefs. Preserve literal Rust identifiers such as `FavaEvents::new` when discussing that API,
   and preserve verbatim user quotations; neither is a shorthand name for the crate.
+- Call events events. `EventRecord` means an event with its relay facts; `content` names that
+  event field. Use this vocabulary in prose and code ([Product](docs/specs/product.md#event-terminology)).
 - Read the code and the documents, not only grep hits, before claiming anything, and check whether
   it was already decided or built. Search before saying something is missing.
 - The session the user talks to orchestrates, tracks, and merges; it does not research or code.

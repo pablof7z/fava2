@@ -571,15 +571,22 @@ a completed result.
 named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md) A34 and
 [fava-observations](observations.md) A8 for how this pilot was carried out.
 
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shared vocabulary is specified in [Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A28. **Indexed observation burst evidence (2026-10-21).** The release-only
   `fava-observations` diagnostic compares full-scan and indexed routing over the same
   640-stored/1,024-live-event/3,072-arrival workload at 128, 1,024 and 4,096 observers. Both paths
-  use the same body-only selection/output and seed-only limits, with identical growing results
+  use the same event-only selection/output and seed-only limits, with identical growing results
   checked after each case. It measures
   predicate/candidate work separately from view fanout, synchronous arrival latency, steady-state
-  new-body/relay/duplicate phases, actual published changes and requested live allocation bytes. The
+  new-event/relay/duplicate phases, actual published changes and requested live allocation bytes. The
   [report](../measurements/observation-burst.md) preserves the reproducible diagnostic, workload,
   commands, machine, raw CSVs and limitations. These measurements establish this bounded
   optimization; they do not restore the historical end-to-end multiplexing threshold benchmark.
@@ -871,7 +878,7 @@ fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subsc
 `Subscription::demands` point to that example instead of each re-deriving their own copy of it
 (see [fava-subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
 --doc -p fava-subscriptions`. `fava-observations` applies that entry-point pattern to
-`FilterInput`, `Seed`, `FavaObservations` and `Observation`: opening/resolved delivery/body-only
+`FilterInput`, `Seed`, `FavaObservations` and `Observation`: opening/resolved delivery/event-only
 output, query/count, live refiltering and close. Its README examples and per-symbol examples run
 through `//crates/fava-observations:doc`; getters refer to the relevant example instead of
 duplicating its setup. A25 governs the broader rollout.

@@ -1304,6 +1304,13 @@ type only; behavior is unchanged.
 Replaces A8a's agent-selected restoration replay; fava-events interprets publication records
 through its ordinary query path.
 
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shared vocabulary is specified in [Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A36. **Silent loading and fixed event delivery (2026-10-21), implemented.**
@@ -1478,7 +1485,7 @@ through its ordinary query path.
   observation interface remains unapproved; no signing request itself is persisted.
 - A21. **Replaced source mechanism.** The earlier mechanism made fava-publications an event source
   for reads. Under A8 and A36, admission and record changes hand the
-  full retained record to fava-events through fava's one drain. fava-events retains all of those bodies and
+  full retained record to fava-events through fava's one drain. fava-events retains all of those events and
   their causal facts, and is the sole owner of usefulness selection. An exclusive read admits a
   record only with matching retained destination intent or actual relay provenance
   ([fava-scope](scope.md) A6, the 2026-09-30 correction). fava-publications does not depend on the event
@@ -1528,9 +1535,9 @@ through its ordinary query path.
 - A31. **Producer execution decision (2026-10-14).** Opening fava-publications with its assembled
   signing, routing and relay producers resumes saved intents immediately. The saved scope supplies
   explicit targets and routing adds targets as it resolves; observed relay facts are never made
-  into targets. A completed signature replaces the retained body, and an accepted relay answer
+  into targets. A completed signature replaces the retained event, and an accepted relay answer
   records its observation time in that full record.
-- A32. **Producer runtime decision (2026-10-14).** fava-routing opens from the retained ordinary body
+- A32. **Producer runtime decision (2026-10-14).** fava-routing opens from the retained ordinary event
   before signing completes and saves each target as it is found. Each target sends independently,
   so one offline relay cannot hold a later route. A finished route is saved and not reopened after
   restart. Stopping an intent cancels its unfinished signing, route and send work without clearing

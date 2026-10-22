@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-/// Decides which body is current for a coordinate and reports NIP-09 deletion and
+/// Decides which event is current for a coordinate and reports NIP-09 deletion and
 /// NIP-40 expiration. `FavaEvents` is cheap to `Clone`: every clone shares the
 /// same cache, output callback and background processing worker.
 #[derive(Clone)]
@@ -70,7 +70,7 @@ impl FavaEvents {
 
     /// Queries the installed cache and publications, resolves event relationships,
     /// and returns matching current events, newest first.
-    /// Explicit ids retain replaced bodies; deletion and expiry still apply.
+    /// Explicit ids retain replaced events; deletion and expiry still apply.
     pub fn query(&self, filters: &[Filter]) -> CacheRead {
         let cached = self.inner.cache.query(filters);
         let additional = self.publications.query(&[Filter::new()]);
@@ -692,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn cold_cache_winner_survives_stale_input_and_retains_named_body() {
+    fn cold_cache_winner_survives_stale_input_and_retains_named_event() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();
         let old = record(&keys, 1, vec![]);
@@ -717,10 +717,10 @@ mod tests {
     fn same_id_arrivals_contribute_signature_and_observed_relay() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let signed = record(&Keys::generate(), 1, vec![]);
-        let mut body = (**signed.event()).clone();
-        body.sig = None;
+        let mut event = (**signed.event()).clone();
+        event.sig = None;
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let unsigned = EventRecord::new(Arc::new(body), BTreeMap::from([(relay.clone(), None)]));
+        let unsigned = EventRecord::new(Arc::new(event), BTreeMap::from([(relay.clone(), None)]));
         events.accept(unsigned.clone());
         changes.recv().unwrap();
         let confirmed = EventRecord::new(
@@ -850,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_coordinate_deletion_removes_a_body_without_a_d_tag() {
+    fn ordinary_coordinate_deletion_removes_an_event_without_a_d_tag() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let keys = Keys::generate();
         let target = record(&keys, 1, vec![]);
@@ -940,7 +940,7 @@ mod tests {
         struct NoHistory;
         impl EventCache for NoHistory {
             fn query(&self, _: &[Filter]) -> Vec<EventRecord> {
-                panic!("ordinary input read bodies");
+                panic!("ordinary input read events");
             }
             fn latest(&self, _: &Coordinate) -> Option<CoordinateState> {
                 panic!("ordinary input read coordinate history");

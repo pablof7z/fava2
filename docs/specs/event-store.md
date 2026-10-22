@@ -605,7 +605,7 @@ controls cache reads only; a successful relay publication caches its full event.
 > * Observed -> why? the publisher does have the event, so it doesn't need to just send the id, otherwise, for example, if this is the first time the event is stored by the cache and all we're giving it is the id then the event cache won't have the event to keep it even though it knows the event is in some relay and that the event should be stored! absurd!
 
 2026-10-12, current conversation. The full event accompanies a relay observation so the cache can
-store it even when it held no prior body; id-only updates do not satisfy this.
+store it even when it held no prior event; id-only updates do not satisfy this.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
@@ -620,7 +620,7 @@ read-finish gate.
 2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([fava-events](events.md) has
 the rest of the same message). What the cache will and will not store is the cache's own plain
 rule, the same way ephemeral events are already excluded with no type enforcing it; an unsigned
-body is not to be excluded by a type refusing to hold one.
+event is not to be excluded by a type refusing to hold one.
 
 > fava-event-store EventStore says that it needs to implement count() -- is that actual runtime code
 > that fava-event-store implements? or is it code that each adapter implements? the count() code
@@ -738,7 +738,7 @@ examples are in the ledger's fava-events entry. The proposed LRU and shortened k
 
 > the other thing I was thinking is that we shouldn't check "does the event cache have this event"; we should just tell the event cache "this event exists" and when it comes from different relays it doesn't matter, and maybe the event cache can keep like some kind of high performance thing where it keeps track of all relays it's ever seen and gives them some sequential number or something and we just add on the event cache "event id x has been seen on relay x" or something like that, but fava-events shouldn't need to know apriori "in which elays has this event been seen?" before sending it to the event cache, it just always sends it to the cache and the cache might track it in some table or something
 
-2026-10-19, same session, next message. The cache records bodies and event–relay associations without
+2026-10-19, same session, next message. The cache records events and event–relay associations without
 requiring fava-events to load prior relay history. Relay numbering and table layout remain ideas.
 
 > … a false negative is preferrable to that performance impact you are describing; so the question is what optimizations do we put in place to make that as fast as possible; some of the things I've described earlier like the deleted keys, the lru of coordinates for best-known replaceable events, all that is stuff I'm proposing to make this optimized, but what I want from you is to riff on them, explore, propose, think, research, etc etc and give me your proposals of how to make this pragmatically optimized
@@ -756,7 +756,7 @@ without selecting a cache mechanism (A38). [fava-events](events.md) quotes the c
 > * also, the sqlite adapter should probably not store the event as a json thing that needs to be decoded after the fact, right? it should be decoded once and stored as such?
 
 2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
-unavailable. An agent had described separate body and event–relay rows. Event–relay associations do not alter
+unavailable. An agent had described separate event and event–relay rows. Event–relay associations do not alter
 `created_at`; fava-event-store-sqlite owns write batching and cannot set fava-events' processing shape.
 The user asks for explanations of the agent's scan/reseeding claims and proposes avoiding repeated
 JSON decoding. No schema, decoded representation or processing mechanism is selected here.
@@ -788,7 +788,14 @@ authorized the narrowed plan with “Implement the plan.” A41 records its conc
 
 2026-10-21, current Codex conversation; exact UTC time and session attribution unavailable.
 Authorizes targeted event metadata and indexed pending visibility. Observation filter matching
-remains a separate design discussion; typed SQLite body storage remains the later adapter slice.
+remains a separate design discussion; typed SQLite event storage remains the later adapter slice.
+
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shared vocabulary is specified in [Product](product.md#event-terminology).
 
 ## Assumptions
 
@@ -796,12 +803,12 @@ remains a separate design discussion; typed SQLite body storage remains the late
   `StoreBackend::write(&CacheWrite)` stores additive records, supplied ranks, interpreted
   `DeletionTarget`s and explicit removals in one update. `latest` returns compact coordinate
   state; `is_deleted` resolves an exact ID/author marker. Logical reads return `None` only for
-  failure; default coordinate state/false marker are successful absent results. Pending bodies,
+  failure; default coordinate state/false marker are successful absent results. Pending events,
   removals, coordinate state and ID-deletion keys are directly indexed. Per-update sequences
   ensure completion of an older physical write cannot erase newer pending state. Ordinary ID
   checks use exact in-memory keys; SQLite loads retained keys at opening. The memory adapter
-  retains one capacity-bounded LRU across body, coordinate and deletion entries. SQLite still
-  encodes full body records as JSON; parsed typed body/association storage remains A40's later
+  retains one capacity-bounded LRU across event, coordinate and deletion entries. SQLite still
+  encodes full event records as JSON; parsed typed event/association storage remains A40's later
   implementation slice. This replaces A41's broad-facts method shape without changing its
   coherent-source query outcome or failure isolation.
 
@@ -815,7 +822,7 @@ remains a separate design discussion; typed SQLite body storage remains the late
   A31/A36's method shape, not A39–A40's separate unimplemented metadata/index/storage target.
 
 - A39. **Target cache contract, agent design choice (2026-10-20), implemented by A42.** Replace
-  broad `EventFacts` operations with additive body/association updates, explicit resolved
+  broad `EventFacts` operations with additive event/association updates, explicit resolved
   removals and coordinate/deletion metadata, and targeted reads. Compact coordinate rank is ID
   plus `created_at`; deletion indexes use exact target-ID-plus-author keys and author-scoped
   coordinate cutoffs. These are proposed internals, not user-chosen public fields. Pending
@@ -834,7 +841,7 @@ remains a separate design discussion; typed SQLite body storage remains the late
 
 - A38. **Historical exploration (2026-10-19), target replaced by A39–A40.** The user proposes
   replacing the broad `EventFacts` exchange with targeted replacement/deletion support and
-  unconditional writes of bodies and event–relay associations. fava-events interprets the event;
+  unconditional writes of events and event–relay associations. fava-events interprets the event;
   the cache stores the result and owns any adapter-local acceleration. The exact methods, processing mechanism,
   retention behavior and representation remain undecided except for the settled constraints:
   pending state is indexed by ID and coordinate, and relay observation time belongs only to
@@ -965,7 +972,7 @@ remains a separate design discussion; typed SQLite body storage remains the late
 
 - A29. **Physical-backend implementation decision (2026-10-13).** `StoreBackend` is below the
   future cache/fava-events composition and returns its own ordinary errors. It writes and reads full
-  `EventRecord`s, reads named bodies and `EventFacts` facts, and physically counts, contains and
+  `EventRecord`s, reads named events and `EventFacts` facts, and physically counts, contains and
   removes current records. fava-event-store-sqlite retains deletion events and the coordinate fact last directed by
   fava-events when their current record rows are retired; it makes no visibility, replacement, deletion,
   validation or trust decision of its own.
@@ -979,19 +986,19 @@ remains a separate design discussion; typed SQLite body storage remains the late
 - A31. **Historical cache-read implementation decision (2026-10-14), API replaced by A41.** One `EventStore::read` first obtains
   candidates and then their named support. If either physical call fails, its entire cache
   contribution is empty and only the store status changes. fava-events uses this complete cache read.
-  The named support request carries no candidate ids: candidate bodies and relay facts already
+  The named support request carries no candidate ids: candidate events and relay facts already
   came from the candidate read, so support only supplies what candidates cannot — deletion facts
   and coordinate winners. The backend's named-id lookup remains available and unconditional for
   backend callers that pass their own ids.
 - A32. **Same-id physical-record implementation decision (2026-10-14).** fava-event-store-sqlite retains a known
-  record's signed body and combines its relay map when a later full record has the same id. This is
+  record's signed event and combines its relay map when a later full record has the same id. This is
   physical fact preservation during `write`, not a usefulness, deletion, replacement or visibility
   decision. It lets fresh fava-events input remain asynchronous and read-free while a cache-only signed
-  body or relay observation is not overwritten.
+  event or relay observation is not overwritten.
 - A33. **Expired causal-record implementation decision (2026-10-14).** When fava-events directs an
   already-expired deletion or coordinate winner to the runtime, the backend receives that full
   record and any retired ids in the ordinary queued write. It retains the physical support facts;
-  fava-events remains the only owner of whether the body is useful or visible.
+  fava-events remains the only owner of whether the event is useful or visible.
 - A34. **In-memory adapter proposal (2026-10-14), not implemented.** The proposed
   `fava-event-store-memory` implements the current `StoreBackend` with one configurable LRU of
   full records. All support is derived from retained entries; eviction and removal forget entries
@@ -1015,7 +1022,7 @@ records still participate. The cache receives each same-ID arrival contribution 
 stored signatures and relay information through its existing additive merge.
 
 The required cache owns received-data visibility and physical storage. fava-events supplies
-additive bodies and event–relay associations without an existence/relay-history read. The cache
+additive events and event–relay associations without an existence/relay-history read. The cache
 merges same-ID signing upgrades and association information idempotently. Intended relay entries
 never erase observed times; `created_at` never changes with another arrival. fava-events owns Nostr
 ranking, deletion and expiry, supplying chosen ranks and explicit resolved deletion instructions.
@@ -1026,7 +1033,7 @@ visibility; fava-events has no second searchable collection to cover flush delay
 physical errors and status remain inside this boundary. Small races do not require an external
 coordination or replay protocol. The coherent query and scoped-view split remains as in A41.
 
-The cache indexes pending bodies/removals, coordinates and exact deletion markers by key rather
+The cache indexes pending events/removals, coordinates and exact deletion markers by key rather
 than scanning the write queue. Submission sequences prevent older completion from deleting newer
 pending state. fava-event-store-sqlite owns its write transactions.
 Targeted reads resolve compact coordinate ranks, named deletion targets and relevant author-scoped
@@ -1043,7 +1050,7 @@ ever stores, answers a read for, or counts an ephemeral record, signed or unsign
 carries ephemeral-specific code of its own; the one check lives where records are handed to the
 cache. The same exclusion applies to ephemeral event–relay associations. There is no separate
 ephemeral app surface. Targeted metadata supports fava-events' decisions after a cold start without
-requiring a broad body/relay/deletion envelope.
+requiring a broad event/relay/deletion envelope.
 
 The configurable memory adapter supplies one LRU. Records, coordinates and deletion markers
 are separate entries in the same capacity budget; eviction does not create a second historical store. Targeted
@@ -1052,10 +1059,10 @@ keep an old version forever merely because an existing observation still holds i
 
 ### Later SQLite storage slice
 
-The implemented SQLite backend still stores body records as JSON. The later typed-storage
+The implemented SQLite backend still stores event records as JSON. The later typed-storage
 target stores parsed event fields and binary IDs/keys. Event–relay associations have their
 own table; association insertion need not load/decode/rewrite the full event and relay history.
-fava-event-store-sqlite owns prepared operations and transaction grouping. Removing a body need not remove
+fava-event-store-sqlite owns prepared operations and transaction grouping. Removing an event need not remove
 retained coordinate/deletion metadata. No table names, column layout or tag encoding are fixed.
 
 ### Pre-redesign implementation names (historical)
@@ -1072,7 +1079,7 @@ to that same review renames `EventCache::persist` to `EventCache::write`, with i
 from `write: CacheWrite` to `update: CacheWrite`. This is the canonical copy of that renamed-symbol
 map.
 
-Broad-facts reads/writes and pending-queue scans are removed. SQLite JSON body serialization
+Broad-facts reads/writes and pending-queue scans are removed. SQLite JSON event serialization
 remains until the later typed-storage slice; A42 adds only targeted retained metadata storage.
 
 ## Replaced cache-store design (historical)

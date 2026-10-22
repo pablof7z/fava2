@@ -861,6 +861,13 @@ the type only; behavior is unchanged.
 unavailable. fava-observations owns seed-only limits and live event results; fava-subscriptions
 reports relay progress. EOSE does not finish or gate the live observation.
 
+### Event terminology
+
+> agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shared vocabulary is specified in [Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A34. **Per-symbol Rustdoc pilot (2026-10-18).** Every public item this crate exports — `Demand`
@@ -921,7 +928,7 @@ reports relay progress. EOSE does not finish or gate the live observation.
 - A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
   (both through `FavaSubscriptions`). `query` and `count` take fixed `&[Filter]` and return at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
-- A2. Every result is an `EventRecord`: one `Event` body and a relay map — `None` for an
+- A2. Every result is an `EventRecord`: one `Event` and a relay map — `None` for an
   intended relay, `Some(timestamp)` for one that observed it ([fava-events](events.md)). There is no
   signed/unsigned result variant.
 - A3. **Historical read ownership, replaced by A33 and the 2026-10-21 limit correction.**
@@ -986,9 +993,9 @@ reports relay progress. EOSE does not finish or gate the live observation.
 - A16. `Subscription::flat_map(f)` maps each current record to values with a closure and keeps a
   value while at least one current record gives it. In NMP the user agreed to a non-closure
   mapping (2026-08-12), where an FFI was involved; fava2 has none.
-- A17. A publication's full record — body and relay map — is emitted on the shared sink from
+- A17. A publication's full record — event and relay map — is emitted on the shared sink from
   admission and on every later change; fava's drain forwards it into fava-events, which holds that
-  body and does the one combined selection every read shares ([fava-publications](publications.md)
+  event and does the one combined selection every read shares ([fava-publications](publications.md)
   A8). An exclusive read requires a relay-map entry, intended (`None`) or observed
   (`Some(timestamp)`), in the admitted set ([fava-scope](scope.md) A6); a destination found later
   re-emits the record with a new intended entry, which is what changes membership (agent
@@ -998,7 +1005,7 @@ reports relay progress. EOSE does not finish or gate the live observation.
   The user asked for an event with an empty signature (2026-09-15) and earlier preferred null, ""
   or "signature-pending" to an all-zero value (2026-08-12); neither quote specifies this exact
   representation. Signing changes that record's signature, not its id. When an accepted copy of the
-  same id exists, the accepted body wins and relay maps combine. fava-publications' records reach the
+  same id exists, the accepted event wins and relay maps combine. fava-publications' records reach the
   level through that same drain, not a direct read of fava-publications; the user's 2026-09-15 11:27
   words had fava-publications send each new publication to `Events::accept` before its signature
   arrives, and the 2026-09-19 agreement does not say which path.

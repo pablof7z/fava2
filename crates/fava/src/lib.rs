@@ -236,7 +236,7 @@ struct SubscriptionOwner {
     demand: fava_subscriptions::RelayRequests,
 }
 
-/// One `Subscription::sample()` sample: event bodies, each relay's demand, and each
+/// One `Subscription::sample()` sample: events, each relay's demand, and each
 /// demand's progress as a live cursor paired with its current capture.
 type SubscriptionSample = (
     Capture<Arc<[Arc<Event>]>>,
@@ -250,7 +250,7 @@ pub struct Subscription {
 }
 
 impl Subscription {
-    /// The observation's matching event bodies, live. Keeping this handle keeps the observation
+    /// The observation's matching events, live. Keeping this handle keeps the observation
     /// open independently of the `Scoped` or `Fava` handle that opened it.
     pub fn events(&self) -> Live<Arc<[Arc<Event>]>> {
         self.owner

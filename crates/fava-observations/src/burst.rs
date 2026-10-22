@@ -77,7 +77,7 @@ pub(super) fn work(update: impl FnOnce(&mut Work)) {
 }
 
 // Diagnostic baseline: identical selection/publication semantics, full filter scan.
-// This workload has ordinary bodies and no interpreted relationship effects.
+// This workload has ordinary events and no interpreted relationship effects.
 fn scan_update(registry: &FavaObservations, change: EventChange) {
     assert!(change.replaced.is_empty() && change.removed.is_empty() && change.deletions.is_empty());
     let event = change.event.as_ref().unwrap().event();

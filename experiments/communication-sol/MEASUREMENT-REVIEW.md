@@ -54,7 +54,7 @@ measurements and their source snapshots are preserved without a new run.
 One ordinary broadcast has one fava-events receiver and, when enabled, one independent cache
 receiver. fava-events performs indexed filtering and scope admission, updates selected current and
 pending state, and wakes relevant readers. App read count is not broadcast receiver count.
-The cache receives the same shared body and may miss unread overwritten inputs. fava-events loss
+The cache receives the same shared event and may miss unread overwritten inputs. fava-events loss
 is measured separately and is not authorized by cache loss tolerance.
 
 The useful question is whether that entire path keeps pace at the stated workloads, and what
@@ -74,7 +74,7 @@ omitted cost rather than treating a matcher-only result as the completed product
 
 | Evidence | What it distinguishes |
 | --- | --- |
-| Source revision, release command, Rust/Tokio versions, runtime worker count, CPU/core count, OS, corpus seed, body-size distribution, run order | Different binaries, workloads, and runtime budgets |
+| Source revision, release command, Rust/Tokio versions, runtime worker count, CPU/core count, OS, corpus seed, event-size distribution, run order | Different binaries, workloads, and runtime budgets |
 | Scheduled arrival timestamp and actual send timestamp; count/rate in time windows; pacing lateness p50/p95/p99/max | The requested rate from the rate the host actually offered |
 | Send duration, receive timestamp, matching/selection completion, first selected delivery, reader drain timestamp | Channel send, queue residence, owner work, and consumer delay |
 | Sent/received/processed counts and sequence ranges; separate fava-events and cache `Lagged` occurrences and lost-item totals | Matcher loss from permitted cache omissions |
@@ -82,7 +82,7 @@ omitted cost rather than treating a matcher-only result as the completed product
 | Read registrations, distinct canonical filters, candidate/full-check counts, matched reads, selected updates, actual deliveries/wakes | Index efficiency from unavoidable overlap/fan-out work |
 | Selected current size, pending entries/occurrences, stalled-reader peak and drained size | Where retained work lives after leaving the ring |
 | Process CPU time and wall time, host CPU/load observations, scheduler deadline lateness during the run | Active work from off-CPU delay; these support attribution but do not prove it alone |
-| Shared-body pointer identity and distinct live bodies, plus memory before/peak/after drain | Body sharing from metadata, queues, allocator retention, and unrelated RSS |
+| Shared-event pointer identity and distinct live events, plus memory before/peak/after drain | Event sharing from metadata, queues, allocator retention, and unrelated RSS |
 
 Use low-cost counters and buffered samples. Printing each event, scanning every read for a
 backlog sample, or verifying signatures inside the timed matcher distorts the measured path.
@@ -118,7 +118,7 @@ a Tokio runtime worker can add scheduler contention; record where the cache runs
 worker count. Any CPU-heavy or real-write cache run should be labeled separately, with
 fava-events still consuming the same broadcast directly and no second private cache input queue.
 
-Include a few ordinary fact changes as well as new bodies: repeated arrival of one body with
+Include a few ordinary fact changes as well as new events: repeated arrival of one event with
 new relay attribution, signature/version change, and intended-target change. State exactly
 which combined selection costs the harness implements. Deletion, replacement, expiry,
 limits, opening queries/reconciliation, and filter changes that are absent remain unmeasured;
@@ -129,7 +129,7 @@ no full-product performance claim follows from their omission.
 - No fava-events lag, bounded backlog, complete expected selected delivery, and unchanged fava-events
   timing across cache pause/slowdown support cache independence for that workload.
 - Cache lag alone is an expected measurement outcome for a slow cache. Report omission and
-  retained bodies; do not infer that fava-events lost data or requires replay.
+  retained events; do not infer that fava-events lost data or requires replay.
 - Rising matching/selection CPU and backlog as overlap grows, repeated under similar host
   conditions, identify owner work to inspect. Shared canonical checks do not erase delivery
   or selected-state cost.

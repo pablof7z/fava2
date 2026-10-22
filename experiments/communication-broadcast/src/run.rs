@@ -71,7 +71,7 @@ pub struct Config {
     /// backend is slower than local SQLite.
     pub cache_extra_micros: u64,
     pub phases: Vec<Phase>,
-    /// Facts per thousand that are not a fresh event body.
+    /// Facts per thousand that are not a fresh event.
     pub relay_known_per_mille: u64,
     pub intended_per_mille: u64,
     pub withdrawn_per_mille: u64,
@@ -84,7 +84,7 @@ pub struct Config {
     pub seed: u64,
 }
 
-/// One ordinary change on the broadcast: a shared full body plus the fact
+/// One ordinary change on the broadcast: a shared full event plus the fact
 /// that changed, never serialized bytes per receiver and never an id that
 /// assumes the receiver already remembers the event.
 #[derive(Clone)]
@@ -283,22 +283,22 @@ struct WorkerReport {
     backlog: Histogram,
     matched: Histogram,
     delivered: Histogram,
-    bodies_retained: u64,
+    events_retained: u64,
     current_entries: u64,
     peak_pending: u64,
 }
 
 /// Counted in four separate units, because they are four different
 /// things and were conflated in the first report: ordinary messages the
-/// cache received, bodies it tried to store, distinct event ids among
+/// cache received, events it tried to store, distinct event ids among
 /// them, and messages the broadcast overwrote before it read them.
 struct CacheReport {
     cpu_seconds: f64,
     received: u64,
-    body_save_attempts: u64,
-    distinct_bodies: u64,
+    event_save_attempts: u64,
+    distinct_events: u64,
     /// Attribution-only and withdrawal facts the cache received and did
-    /// not act on. This harness's cache stores bodies only; it does not
+    /// not act on. This harness's cache stores events only; it does not
     /// apply every ordinary fact a real cache would have to.
     not_offered_to_backend: u64,
     lost: u64,
@@ -345,10 +345,10 @@ pub fn run(config: &Config) -> serde_json::Value {
             }
         })
         .sum();
-    let bodies = (offered as usize).clamp(4_096, 120_000);
-    let (events, corpus) = workload::fallback(config.seed, bodies);
+    let events = (offered as usize).clamp(4_096, 120_000);
+    let (events, corpus) = workload::fallback(config.seed, events);
     let events: Vec<Arc<Event>> = events.into_iter().map(Arc::new).collect();
-    let body_bytes = events
+    let event_bytes = events
         .iter()
         .take(2_000)
         .map(|event| event.as_json().len() as u64)
@@ -609,8 +609,8 @@ pub fn run(config: &Config) -> serde_json::Value {
             "cache_batch": config.cache_batch,
             "restricted_share": config.restricted_share,
             "reader_threads": config.reader_threads,
-            "corpus_bodies": events.len(),
-            "mean_body_bytes": body_bytes,
+            "corpus_events": events.len(),
+            "mean_event_bytes": event_bytes,
             "seed": config.seed,
             "scope_rule": "restricted reads admit relay sources in the \
                 admitted set and retained intent naming one; a local \
@@ -629,15 +629,15 @@ pub fn run(config: &Config) -> serde_json::Value {
             "backlog_after_recv": worker_report.backlog.summary(),
             "matched_reads_per_change": worker_report.matched.summary(),
             "delivered_reads_per_change": worker_report.delivered.summary(),
-            "bodies_retained": worker_report.bodies_retained,
+            "events_retained": worker_report.events_retained,
             "current_entries_across_reads": worker_report.current_entries,
             "peak_pending_one_read": worker_report.peak_pending,
         },
         "cache": cache_report.as_ref().map(|report| serde_json::json!({
             "cpu_seconds": (report.cpu_seconds * 1000.0).round() / 1000.0,
             "ordinary_messages_received": report.received,
-            "body_save_attempts": report.body_save_attempts,
-            "distinct_bodies_offered": report.distinct_bodies,
+            "event_save_attempts": report.event_save_attempts,
+            "distinct_events_offered": report.distinct_events,
             "facts_received_and_not_applied": report.not_offered_to_backend,
             "skipped_broadcast_messages": report.lost,
             "batches": report.batches,
@@ -713,7 +713,7 @@ fn produce(
     sent_total: &AtomicU64,
 ) -> Vec<serde_json::Value> {
     let mut results = Vec::new();
-    let mut next_body = 0usize;
+    let mut next_event = 0usize;
     let mut rng = Xoshiro256PlusPlus::seed_from_u64(config.seed ^ 0xfeed);
     for (index, phase) in phases.iter().enumerate() {
         phase_now.store(index as u64, Ordering::Relaxed);
@@ -728,7 +728,7 @@ fn produce(
                     relays,
                     config,
                     &mut rng,
-                    &mut next_body,
+                    &mut next_event,
                     sent_total,
                     64,
                 );
@@ -751,7 +751,7 @@ fn produce(
                         relays,
                         config,
                         &mut rng,
-                        &mut next_body,
+                        &mut next_event,
                         sent_total,
                         now as usize,
                     );
@@ -779,7 +779,7 @@ fn send_tick(
     relays: &[RelayUrl],
     config: &Config,
     rng: &mut Xoshiro256PlusPlus,
-    next_body: &mut usize,
+    next_event: &mut usize,
     sent_total: &AtomicU64,
     count: usize,
 ) -> u64 {
@@ -788,7 +788,7 @@ fn send_tick(
         let draw = rng.random_range(0..1_000u64);
         let seq = sent_total.fetch_add(1, Ordering::Relaxed);
         let earlier = events[rng
-            .random_range(0..(*next_body).max(1))
+            .random_range(0..(*next_event).max(1))
             .min(events.len() - 1)]
         .clone();
         let fact = if draw < config.relay_known_per_mille {
@@ -815,8 +815,8 @@ fn send_tick(
                 source: Source::Local,
             }
         } else {
-            let event = events[*next_body % events.len()].clone();
-            *next_body += 1;
+            let event = events[*next_event % events.len()].clone();
+            *next_event += 1;
             // One in ten ordinary events is local input; the rest arrive
             // from a relay.
             let source = if rng.random_range(0..10u64) == 0 {
@@ -860,7 +860,7 @@ async fn events_worker(
         backlog: Histogram::new(),
         matched: Histogram::new(),
         delivered: Histogram::new(),
-        bodies_retained: 0,
+        events_retained: 0,
         current_entries: 0,
         peak_pending: 0,
     };
@@ -887,7 +887,7 @@ async fn events_worker(
         }
     }
     report.cpu_seconds = crate::metrics::thread_cpu_seconds() - cpu_started;
-    report.bodies_retained = support.known.len() as u64;
+    report.events_retained = support.known.len() as u64;
     for read in &reads {
         let state = read.state.lock().expect("read state poisoned");
         report.current_entries += state.current.len() as u64;
@@ -1145,8 +1145,8 @@ fn cache_worker(
     let mut report = CacheReport {
         cpu_seconds: 0.0,
         received: 0,
-        body_save_attempts: 0,
-        distinct_bodies: 0,
+        event_save_attempts: 0,
+        distinct_events: 0,
         not_offered_to_backend: 0,
         lost: 0,
         batches: 0,
@@ -1178,7 +1178,7 @@ fn cache_worker(
                 }
             }
         }
-        // This cache stores bodies. Attribution-only and withdrawal
+        // This cache stores events. Attribution-only and withdrawal
         // facts are received, counted, and acted on by nothing: a real
         // cache would have to apply them, and the timing below does not
         // include that work.
@@ -1204,7 +1204,7 @@ fn cache_worker(
             let started = Instant::now();
             for (source, events) in &grouped {
                 store.save(events, source).expect("cache save");
-                report.body_save_attempts += events.len() as u64;
+                report.event_save_attempts += events.len() as u64;
             }
             if extra_micros > 0 {
                 std::thread::sleep(Duration::from_micros(extra_micros));
@@ -1221,7 +1221,7 @@ fn cache_worker(
             break;
         }
     }
-    report.distinct_bodies = seen.len() as u64;
+    report.distinct_events = seen.len() as u64;
     report.cpu_seconds = crate::metrics::thread_cpu_seconds() - cpu_started;
     report
 }

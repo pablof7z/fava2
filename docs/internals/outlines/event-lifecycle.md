@@ -18,9 +18,9 @@ demand, routing and a read's own lifetime are Reading's.
 drain — a verified inbound relay event, or fava-publications emitting a new, restored, or
 later-changed record. The optional constructor cache supplies read snapshots (§6).
 
-## 1. One body, one relay map
+## 1. One event, one relay map
 
-Teaches: a signed body always wins over an unsigned one for the same id, regardless of which
+Teaches: a signed event always wins over an unsigned one for the same id, regardless of which
 arrived first; a relay's fact only ever gains information, never loses it. [Architecture
 overview](../architecture-overview.md) walks one id's ordinary arrival; this is the merge rule
 under it.
@@ -31,7 +31,7 @@ under it.
 ## 2. Combined selection: candidates, then support
 
 Teaches: direct state and the constructor cache contribute filter-matching candidates, with
-filter limits stripped. Direct state supplies supporting bodies, relay facts, deletions and newest
+filter limits stripped. Direct state supplies supporting events, relay facts, deletions and newest
 coordinate versions for the combined candidate names. The cache supplies one separate snapshot of
 its own matching candidates plus its own support, computed before the combined names exist. §6
 covers that shape.
@@ -47,12 +47,12 @@ Teaches: the read-side check — deleted, expired, or replaced, one combined pas
 promised order — runs once per call; scope admission and each filter's own `limit` apply
 after, in that order; `count` runs the identical pipeline with every limit stripped. A
 separate, earlier check inside `update` rejects an incoming record's own content when a
-deletion or a newer coordinate already covers it — its body and relay facts never enter
+deletion or a newer coordinate already covers it — its event and relay facts never enter
 direct state or the cache — independent of the observation refresh that same `update` call
 still triggers either way (§5). An expired record is dropped the same way unless it is itself
 a deletion or a coordinate winner, in which case direct state keeps only its causal fact —
 but the cache is still queued the full expired record together with the retirements it
-causes, not just that fact, so the old body can't resurface later.
+causes, not just that fact, so the old event can't resurface later.
 
 - Table: the three ways a candidate is dropped (deleted/expired/replaced) against the one
   way it survives that but is still excluded (not admitted).
