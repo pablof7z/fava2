@@ -91,12 +91,28 @@ pub struct EventRecord {
 /// Receives a full event record.
 pub type EventRecordCallback = Arc<dyn Fn(EventRecord) + Send + Sync>;
 
-/// Describes updated records and replaced, deleted or expired ids.
+/// An event and the relay URLs available for admission decisions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventWithRelays {
+    pub event: Arc<Event>,
+    pub relays: BTreeSet<RelayUrl>,
+}
+
+impl From<EventRecord> for EventWithRelays {
+    fn from(record: EventRecord) -> Self {
+        Self {
+            event: record.event,
+            relays: record.relays.into_keys().collect(),
+        }
+    }
+}
+
+/// Describes an admitted event and replaced, deleted or expired ids.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventChange {
-    /// The admitted record, present for a change produced by handling one input
+    /// The admitted event and relay URLs, present for a change produced by handling one input
     /// record; absent for a change produced by expiry alone.
-    pub event: Option<EventRecord>,
+    pub event: Option<EventWithRelays>,
     /// Ids that a newer version at the same coordinate replaced.
     pub replaced: BTreeSet<EventId>,
     /// Ids removed by NIP-09 deletion or NIP-40 expiration.

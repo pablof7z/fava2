@@ -1,13 +1,13 @@
-//! Event reads and source-neutral live selections.
+//! Incremental filtered event delivery.
 #![doc = include_str!("../README.md")]
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_event_model::{DeletionTarget, Event, EventChange, PreparedEvent, select_records};
-use fava_event_store::CacheRead;
-use fava_events::FavaEvents;
+use fava_event_model::{DeletionTarget, Event, EventChange, PreparedEvent};
+use fava_events::{FavaEvents, QueryResult};
 use fava_live::{Changes, Live, Value};
 use nostr::prelude::{Coordinate, EventId, Filter, RelayUrl};
 
@@ -16,28 +16,24 @@ mod selection;
 use routing::Routing;
 use selection::{Delta, Selection};
 
-/// What `observe` watches for its filters: either a fixed set that never changes, or the current
-/// snapshot of a `Live<Vec<Filter>>` that `observe` re-reads and refilters against every time it
-/// changes.
-///
-/// A bare `Filter`, `Vec<Filter>` or `[Filter; N]` converts into `FilterInput::Fixed`; build a
-/// `FilterInput::Live` through [`FilterInput::live`].
+/// One change to an observation's selected events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ObservationChange {
+    /// A newly selected event or a same-ID signature upgrade.
+    AddedOrUpdated(Arc<Event>),
+    /// An event no longer selected after replacement, deletion, expiry or refiltering.
+    Removed(EventId),
+}
+/// Receives changes for one observation, starting with its backfill.
+pub type ObservationChangeCallback = Arc<dyn Fn(ObservationChange) + Send + Sync>;
+
+/// Fixed filters or filters followed from a live value.
 #[derive(Clone)]
 pub enum FilterInput {
-    /// A filter set that stays the same for the whole life of the observation.
     Fixed(Arc<[Filter]>),
-    /// The current filters of a `Live<Vec<Filter>>`; `observe` re-reads it and refilters every
-    /// time it changes.
     Live(Live<Vec<Filter>>),
 }
-
 impl FilterInput {
-    /// Wraps `filters` so `observe` re-reads it and refilters the observation every time it
-    /// changes, instead of watching one fixed set for the observation's whole lifetime.
-    ///
-    /// See [`Observation::close`]'s example, which opens an observation through this
-    /// constructor, changes the underlying filters, observes the refiltered result, then closes
-    /// it.
     pub fn live(filters: Live<Vec<Filter>>) -> Self {
         Self::Live(filters)
     }
@@ -54,41 +50,28 @@ impl FilterInput {
         }
     }
 }
-/// Wraps one fixed `Filter` as a `FilterInput::Fixed` of length one.
 impl From<Filter> for FilterInput {
     fn from(filter: Filter) -> Self {
         Self::Fixed(Arc::from([filter]))
     }
 }
-/// Wraps a fixed set of filters as `FilterInput::Fixed`.
 impl From<Vec<Filter>> for FilterInput {
     fn from(filters: Vec<Filter>) -> Self {
         Self::Fixed(Arc::from(filters))
     }
 }
-/// Wraps a fixed, const-sized array of filters as `FilterInput::Fixed`.
 impl<const N: usize> From<[Filter; N]> for FilterInput {
     fn from(filters: [Filter; N]) -> Self {
         Self::Fixed(Arc::from(filters))
     }
 }
 
-/// The shared registry of every still-live observation an app has open: a cheap `Clone` handle
-/// that holds no filters or records of its own, only the registry every `observe`'d view
-/// registers itself in and every incoming change is matched against.
-///
-/// Backfills come from the [`FavaEvents`] it was created over: `observe`, `query` and live filter
-/// changes call `FavaEvents::query` with each filter's `limit` stripped. Admission and
-/// per-filter limits select the stored backfill or one-shot result afterward. Matching held events
-/// survive refiltering independently of backfill limits.
-///
-/// Cloning an existing `FavaObservations` shares that one registry.
+/// Shared observation registry and its retained query source.
 #[derive(Clone)]
 pub struct FavaObservations {
     inner: Arc<Mutex<Registry>>,
     events: FavaEvents,
 }
-
 #[derive(Default)]
 struct Registry {
     next: usize,
@@ -97,16 +80,9 @@ struct Registry {
     coordinates: BTreeMap<Coordinate, BTreeSet<usize>>,
     routing: Routing,
 }
-
 impl FavaObservations {
-    /// Creates an empty registry over `events` and installs, through
-    /// [`FavaEvents::on_change`], the callback that delivers every resolved change to affected
-    /// views. Create one `FavaObservations` per `FavaEvents`; a second one panics.
-    ///
-    /// The callback holds the registry only weakly: open observations, not the callback, keep
-    /// it alive after the last `FavaObservations` clone drops. See
-    /// [`FavaObservations::observe`]'s example, which delivers two changes to open
-    /// observations through `FavaEvents::accept`.
+    /// Installs the resolved-change callback on `events`. Create one registry per source;
+    /// cloning this handle shares its registry. A second installation panics.
     pub fn new(events: FavaEvents) -> Self {
         let inner = Arc::new(Mutex::new(Registry::default()));
         let registry = Arc::downgrade(&inner);
@@ -117,74 +93,14 @@ impl FavaObservations {
         }));
         Self { inner, events }
     }
-
-    /// Opens a live, filtered view over matching records: an initial backfill read from
-    /// `FavaEvents::query` now, kept fresh afterward by every later matching resolved change,
-    /// beyond the backfill's limits, and, for a `FilterInput::Live` filter set, every filter change
-    /// too.
-    ///
-    /// `admitted_relays` fixes, for this observation's whole lifetime, which
-    /// relays count towards a record being included (`None` admits every combined record
-    /// regardless of its relays). Dropping the returned `Observation`, or calling its
-    /// `close()`, ends the view — see the crate documentation for exactly how a later refresh
-    /// decides what a view returns.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # #[tokio::main]
-    /// # async fn main() {
-    /// use std::sync::{Arc, Mutex};
-    /// use fava_event_model::EventRecord;
-    /// use fava_event_store::EventStore;
-    /// use fava_event_store_sqlite::SqliteStoreBackend;
-    /// use fava_events::FavaEvents;
-    /// use fava_observations::FavaObservations;
-    /// use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
-    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
-    /// # #[derive(Default)]
-    /// # struct MemoryStore(Mutex<Vec<PublicationRecord>>);
-    /// # impl PublicationStore for MemoryStore {
-    /// #     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-    /// #         Ok(self.0.lock().unwrap().clone())
-    /// #     }
-    /// #     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
-    /// #         self.0.lock().unwrap().push(publication.clone());
-    /// #         Ok(())
-    /// #     }
-    /// # }
-    ///
-    /// let keys = Keys::generate();
-    /// let profile = |at: u64| {
-    ///     let event = EventBuilder::new(Kind::Metadata, at.to_string())
-    ///         .custom_created_at(Timestamp::from_secs(at))
-    ///         .finalize(&keys)
-    ///         .unwrap();
-    ///     EventRecord::new(Arc::new(event.into()), Default::default())
-    /// };
-    /// let first = profile(1);
-    /// let second = profile(2);
-    /// let cache = Arc::new(EventStore::new(SqliteStoreBackend::open(":memory:").unwrap()));
-    /// let events = FavaEvents::new(FavaPublications::open(MemoryStore::default()).unwrap(), cache);
-    /// let views = FavaObservations::new(events.clone());
-    /// let latest = views.observe(Filter::new().kind(Kind::Metadata), None);
-    /// let exact = views.observe(Filter::new().id(first.id()), None);
-    /// let mut changes = latest.events().changes();
-    /// events.accept(first.clone());
-    /// events.accept(second.clone());
-    /// while latest.events().snapshot().first().map(|event| event.id) != Some(second.id()) {
-    ///     changes.changed().await.unwrap();
-    /// }
-    /// // `latest` tracks the current kind:0; `exact` keeps the id it asked for even though a
-    /// // newer version replaced it.
-    /// assert_eq!(latest.events().snapshot()[0].id, second.id());
-    /// assert_eq!(exact.events().snapshot()[0].id, first.id());
-    /// # }
-    /// ```
+    /// Registers a callback before selecting a limited stored backfill. Backfill delivery
+    /// completes before this returns. Later matching events join beyond the backfill limits.
+    /// Relay admission is fixed for the observation's lifetime; `None` admits every relay.
     pub fn observe(
         &self,
         filter_input: impl Into<FilterInput>,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
+        on_change: ObservationChangeCallback,
     ) -> Observation {
         let filter_input = filter_input.into();
         let mut changes = filter_input.changes();
@@ -199,8 +115,9 @@ impl FavaObservations {
             id,
             registry: Arc::clone(&self.inner),
             selection: Mutex::new(Selection::default()),
+            delivery: Mutex::new(()),
+            on_change,
             filters: Value::new(filters.clone()),
-            events: Value::new(Arc::from([])),
             source: self.events.clone(),
             admitted_relays,
             task: Mutex::new(None),
@@ -226,72 +143,21 @@ impl FavaObservations {
         }
         Observation { inner: view }
     }
-
-    /// Reads matching events for `filters` right now, applying each filter's limit
-    /// as a one-shot selection — this retains no view and registers nothing in the
-    /// shared registry, so a later change is never delivered for this call the way it would be
-    /// for an open `Observation`.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::{Arc, Mutex};
-    /// use fava_event_model::EventRecord;
-    /// use fava_event_store::{CacheWrite, EventCache, EventStore};
-    /// use fava_event_store_sqlite::SqliteStoreBackend;
-    /// use fava_events::FavaEvents;
-    /// use fava_observations::FavaObservations;
-    /// use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
-    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
-    /// # #[derive(Default)]
-    /// # struct MemoryStore(Mutex<Vec<PublicationRecord>>);
-    /// # impl PublicationStore for MemoryStore {
-    /// #     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-    /// #         Ok(self.0.lock().unwrap().clone())
-    /// #     }
-    /// #     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
-    /// #         self.0.lock().unwrap().push(publication.clone());
-    /// #         Ok(())
-    /// #     }
-    /// # }
-    ///
-    /// let keys = Keys::generate();
-    /// let event = EventBuilder::new(Kind::TextNote, "gm")
-    ///     .custom_created_at(Timestamp::from_secs(1))
-    ///     .finalize(&keys)
-    ///     .unwrap();
-    /// let record = EventRecord::new(Arc::new(event.into()), Default::default());
-    ///
-    /// let cache = Arc::new(EventStore::new(SqliteStoreBackend::open(":memory:").unwrap()));
-    /// cache.write(CacheWrite {
-    ///     records: vec![record.clone()],
-    ///     ..Default::default()
-    /// });
-    /// let events = FavaEvents::new(FavaPublications::open(MemoryStore::default()).unwrap(), cache);
-    /// let views = FavaObservations::new(events);
-    /// assert_eq!(
-    ///     views.query(&[Filter::new().kind(Kind::TextNote)], None)[0].id,
-    ///     record.id()
-    /// );
-    /// ```
+    /// Selects stored events once, independently applying each filter's limit and ordering
+    /// results by descending `created_at`, then ascending event ID.
     pub fn query(
         &self,
         filters: &[Filter],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<Arc<Event>> {
-        let candidates = read(&self.events, filters);
-        select_records(
-            candidates.records,
-            filters,
-            admitted_relays,
-            &candidates.replaced,
-            &candidates.removed,
-        )
-        .into_iter()
-        .map(|record| Arc::clone(record.event()))
-        .collect()
+        Selection::default()
+            .backfilled(
+                filters.iter().cloned().map(Arc::new).collect(),
+                read(&self.events, filters),
+                admitted_relays,
+            )
+            .into_events()
     }
-
     #[cfg(test)]
     fn update(&self, change: EventChange) {
         deliver(&self.inner, change);
@@ -299,51 +165,49 @@ impl FavaObservations {
 }
 
 fn deliver(inner: &Mutex<Registry>, change: EventChange) {
-    let prepared = change
-        .event
-        .as_ref()
-        .map(|record| PreparedEvent::new(record.event()));
+    let prepared = OnceCell::new();
     let views = {
-        let registry = inner.lock().expect("observations lock poisoned");
-        let mut affected = change
-            .event
-            .as_ref()
-            .zip(prepared.as_ref())
-            .map(|(record, prepared)| registry.routing.matching(record.event(), prepared))
-            .unwrap_or_default();
-        for id in change.replaced.iter().chain(&change.removed) {
-            if let Some(holders) = registry.holders.get(id) {
-                for id in holders {
-                    affected.entry(*id).or_default();
-                }
+        let mut registry = inner.lock().expect("observations lock poisoned");
+        let mut affected = BTreeMap::<usize, Vec<usize>>::new();
+        if let Some(record) = &change.event {
+            let contexts = registry.routing.pending(record.event.id, &record.relays);
+            if !contexts.is_empty() {
+                #[cfg(test)]
+                burst::work(|work| work.preparations += 1);
+                let event = prepared.get_or_init(|| PreparedEvent::new(&record.event));
+                affected = registry.routing.matching(
+                    &record.event,
+                    event,
+                    &contexts,
+                    registry.holders.get(&record.event.id),
+                );
+                // Completion precedes user callbacks. A callback changing registrations clears it.
+                registry.routing.complete(record.event.id, &contexts);
             }
         }
-        if let Some(record) = &change.event {
-            if let Some(holders) = registry.holders.get(&record.id()) {
-                for id in holders {
-                    affected.entry(*id).or_default();
+        let mut add_holders = |holders: Option<&BTreeSet<usize>>| {
+            if let Some(holders) = holders {
+                for view in holders {
+                    affected.entry(*view).or_default();
                 }
             }
-            if let Some(coordinate) = record.event().coordinate()
-                && let Some(holders) = registry.coordinates.get(&coordinate)
-            {
-                for id in holders {
-                    affected.entry(*id).or_default();
-                }
+        };
+        for id in change.replaced.iter().chain(&change.removed) {
+            add_holders(registry.holders.get(id));
+        }
+        if let Some(record) = &change.event {
+            add_holders(registry.holders.get(&record.event.id));
+            if let Some(coordinate) = record.event.coordinate() {
+                add_holders(registry.coordinates.get(&coordinate));
             }
         }
         for deletion in &change.deletions {
-            let holders = match deletion {
+            add_holders(match deletion {
                 DeletionTarget::Id { id, .. } => registry.holders.get(id),
                 DeletionTarget::Coordinate { coordinate, .. } => {
                     registry.coordinates.get(coordinate)
                 }
-            };
-            if let Some(holders) = holders {
-                for id in holders {
-                    affected.entry(*id).or_default();
-                }
-            }
+            });
         }
         affected
             .into_iter()
@@ -359,216 +223,143 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
     for (view, slots, generation) in views {
         #[cfg(test)]
         burst::work(|work| work.updates += 1);
-        view.apply(&change, &slots, generation, prepared.as_ref());
+        view.apply(&change, &slots, generation, &prepared);
     }
 }
 
-/// One `observe`d view: its currently selected events, its current filters, and the means to
-/// end it. Not `Clone` — one `Observation` is the one strong owner of its view; the shared
-/// registry only references it weakly.
+/// Owns one observation's registrations and delivery lifetime.
 pub struct Observation {
     inner: Arc<View>,
 }
-
 impl Observation {
-    /// The events this observation currently selects, kept live: it updates on every later
-    /// change this view is affected by, and, for a `FilterInput::Live` request, on every filter
-    /// change too.
-    ///
-    /// See [`FavaObservations::observe`]'s example, which reads this after two arrivals reach
-    /// `FavaEvents::accept`.
-    pub fn events(&self) -> Live<Arc<[Arc<Event>]>> {
-        self.inner.events.live()
-    }
-    /// The filters currently in effect for this observation — the fixed set it was given, or
-    /// the `FilterInput::Live` snapshot most recently refiltered against.
-    ///
-    /// See [`Observation::close`]'s example, which reads this after a live filter change.
+    /// The filters currently committed for this observation.
     pub fn filters(&self) -> Live<Vec<Filter>> {
         self.inner.filters.live()
     }
-    /// Ends this observation now: aborts its live-refilter task if `observe` was given a
-    /// `FilterInput::Live` filter set, closes `events()` and `filters()` so an outstanding
-    /// `changes()` waiter on either ends rather than hanging, and removes it from the shared
-    /// registry so a later change never considers it again. `Drop` runs this same logic; calling
-    /// it again, or dropping afterward, has no further effect. There is no way to reopen a
-    /// closed `Observation` — call `observe` again for the same filters.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # #[tokio::main]
-    /// # async fn main() {
-    /// use std::sync::{Arc, Mutex};
-    /// use fava_event_model::EventRecord;
-    /// use fava_event_store::{CacheWrite, EventCache, EventStore};
-    /// use fava_event_store_sqlite::SqliteStoreBackend;
-    /// use fava_events::FavaEvents;
-    /// use fava_live::Value;
-    /// use fava_observations::{FilterInput, FavaObservations};
-    /// use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
-    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
-    /// # #[derive(Default)]
-    /// # struct MemoryStore(Mutex<Vec<PublicationRecord>>);
-    /// # impl PublicationStore for MemoryStore {
-    /// #     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-    /// #         Ok(self.0.lock().unwrap().clone())
-    /// #     }
-    /// #     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
-    /// #         self.0.lock().unwrap().push(publication.clone());
-    /// #         Ok(())
-    /// #     }
-    /// # }
-    ///
-    /// let keys = Keys::generate();
-    /// let note = EventRecord::new(
-    ///     Arc::new(
-    ///         EventBuilder::new(Kind::TextNote, "note")
-    ///             .custom_created_at(Timestamp::from_secs(1))
-    ///             .finalize(&keys)
-    ///             .unwrap()
-    ///             .into(),
-    ///     ),
-    ///     Default::default(),
-    /// );
-    /// let profile = EventRecord::new(
-    ///     Arc::new(
-    ///         EventBuilder::new(Kind::Metadata, "profile")
-    ///             .custom_created_at(Timestamp::from_secs(2))
-    ///             .finalize(&keys)
-    ///             .unwrap()
-    ///             .into(),
-    ///     ),
-    ///     Default::default(),
-    /// );
-    ///
-    /// let cache = Arc::new(EventStore::new(SqliteStoreBackend::open(":memory:").unwrap()));
-    /// cache.write(CacheWrite {
-    ///     records: vec![note.clone(), profile.clone()],
-    ///     ..Default::default()
-    /// });
-    /// let events = FavaEvents::new(FavaPublications::open(MemoryStore::default()).unwrap(), cache);
-    /// let views = FavaObservations::new(events);
-    /// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
-    /// let view = views.observe(FilterInput::live(filters.live()), None);
-    /// assert_eq!(view.events().snapshot()[0].id, note.id());
-    ///
-    /// // Changing the live filters refilters this same view...
-    /// let mut changed = view.events().changes();
-    /// filters.set(vec![Filter::new().kind(Kind::Metadata)]).unwrap();
-    /// changed.changed().await.unwrap();
-    /// assert_eq!(view.events().snapshot()[0].id, profile.id());
-    /// assert_eq!(view.filters().snapshot().as_slice(), &[Filter::new().kind(Kind::Metadata)]);
-    ///
-    /// // ...and `close()` ends its signals for good.
-    /// view.close();
-    /// assert!(changed.changed().await.is_err());
-    /// # }
-    /// ```
+    /// Stops delivery and live refiltering, closes `filters()`, and removes registrations.
+    /// Dropping the observation performs the same operation.
     pub fn close(&self) {
         self.inner.close();
     }
 }
-
 impl Drop for Observation {
     fn drop(&mut self) {
         self.inner.close();
     }
 }
-
 struct View {
     id: usize,
     registry: Arc<Mutex<Registry>>,
     selection: Mutex<Selection>,
+    delivery: Mutex<()>,
+    on_change: ObservationChangeCallback,
     filters: Value<Vec<Filter>>,
-    events: Value<Arc<[Arc<Event>]>>,
     source: FavaEvents,
     admitted_relays: Option<BTreeSet<RelayUrl>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
 }
-
 impl View {
     fn refilter(&self, filters: &[Filter]) {
-        let mut selection = self
-            .selection
+        let _delivery = self
+            .delivery
             .lock()
-            .expect("observation transition lock poisoned");
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
-        // Publish routing before the source read: arrivals wait on this transition
-        // instead of falling between the source snapshot and initial registration.
-        let prepared_filters: Vec<_> = filters.iter().cloned().map(Arc::new).collect();
-        self.registry
-            .lock()
-            .expect("observations lock poisoned")
-            .routing
-            .insert(self.id, selection.generation() + 1, &prepared_filters);
-        let next = selection.backfilled(
-            prepared_filters,
-            read(&self.source, filters),
-            self.admitted_relays.as_ref(),
-        );
-        let touched = selection.memberships().chain(next.memberships()).collect();
-        *selection = next;
-        {
-            let mut registry = self.registry.lock().expect("observations lock poisoned");
-            registry.memberships(self.id, &selection, touched);
-        }
-        self.publish(&mut selection);
-        if self.filters.live().snapshot().as_slice() != filters {
-            let _ = self.filters.set(filters.to_vec());
-        }
-    }
-
-    fn apply(
-        &self,
-        change: &EventChange,
-        slots: &[usize],
-        generation: usize,
-        prepared: Option<&PreparedEvent<'_>>,
-    ) {
-        let mut selection = self
-            .selection
-            .lock()
-            .expect("observation transition lock poisoned");
-        if self.closed.load(Ordering::Acquire) {
-            return;
-        }
-        // A refilter may complete after routing released the registry lock.
-        let rematched;
-        let slots = if generation != selection.generation() {
-            rematched = prepared
-                .map(|prepared| selection.matching(prepared))
-                .unwrap_or_default();
-            rematched.as_slice()
-        } else {
-            slots
-        };
-        let Delta { touched, visible } =
-            selection.apply(change, slots, self.admitted_relays.as_ref());
-        if !touched.is_empty() {
+            .expect("observation delivery lock poisoned");
+        let delta = {
+            let mut selection = self
+                .selection
+                .lock()
+                .expect("observation transition lock poisoned");
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
+            let prepared_filters: Vec<_> = filters.iter().cloned().map(Arc::new).collect();
+            // Arrivals can route while the source read is in flight, then wait for this commit.
+            self.registry
+                .lock()
+                .expect("observations lock poisoned")
+                .routing
+                .insert(
+                    self.id,
+                    selection.generation() + 1,
+                    &prepared_filters,
+                    self.admitted_relays.as_ref(),
+                );
+            let next = selection.backfilled(
+                prepared_filters,
+                read(&self.source, filters),
+                self.admitted_relays.as_ref(),
+            );
+            let delta = selection.difference(&next);
+            let touched = selection
+                .memberships()
+                .chain(next.memberships())
+                .collect::<BTreeMap<_, _>>();
+            *selection = next;
             self.registry
                 .lock()
                 .expect("observations lock poisoned")
                 .memberships(self.id, &selection, touched);
+            delta
+        };
+        if self.filters.live().snapshot().as_slice() != filters {
+            let _ = self.filters.set(filters.to_vec());
         }
-        if visible {
-            self.publish(&mut selection);
+        self.emit(delta);
+    }
+    fn apply<'a>(
+        &self,
+        change: &'a EventChange,
+        slots: &[usize],
+        generation: usize,
+        prepared: &OnceCell<PreparedEvent<'a>>,
+    ) {
+        let _delivery = self
+            .delivery
+            .lock()
+            .expect("observation delivery lock poisoned");
+        let delta = {
+            let mut selection = self
+                .selection
+                .lock()
+                .expect("observation transition lock poisoned");
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
+            let rematched;
+            let slots = if generation != selection.generation()
+                && change.event.as_ref().is_some_and(|record| {
+                    !selection.contains(&record.event.id)
+                        && selection::admits(record, self.admitted_relays.as_ref())
+                }) {
+                let event = &change.event.as_ref().unwrap().event;
+                let event = prepared.get_or_init(|| PreparedEvent::new(event));
+                rematched = selection.matching(event);
+                rematched.as_slice()
+            } else {
+                slots
+            };
+            let delta = selection.apply(change, slots, self.admitted_relays.as_ref());
+            let mut registry = self.registry.lock().expect("observations lock poisoned");
+            registry.memberships(
+                self.id,
+                &selection,
+                delta
+                    .effects()
+                    .filter_map(|effect| effect.membership.clone()),
+            );
+            delta
+        };
+        self.emit(delta);
+    }
+    fn emit(&self, delta: Delta) {
+        for change in delta.into_changes() {
+            if self.closed.load(Ordering::Acquire) {
+                break;
+            }
+            (self.on_change)(change);
         }
     }
-
-    fn publish(&self, selection: &mut Selection) {
-        let records = selection.snapshot();
-        let previous = self.events.live().snapshot();
-        if previous.as_ref() != &records {
-            let _ = self.events.set(records);
-        } else {
-            selection.reuse_snapshot(Arc::clone(previous.as_ref()));
-        }
-    }
-
     fn close(&self) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
@@ -585,28 +376,24 @@ impl View {
         {
             task.abort();
         }
-        self.events.close();
         self.filters.close();
-        {
-            let mut registry = self.registry.lock().expect("observations lock poisoned");
-            registry.views.remove(&self.id);
-            registry.routing.remove(self.id);
-            for (id, coordinate) in selection.memberships() {
-                unregister(&mut registry.holders, &id, self.id);
-                if let Some(coordinate) = coordinate {
-                    unregister(&mut registry.coordinates, &coordinate, self.id);
-                }
+        let mut registry = self.registry.lock().expect("observations lock poisoned");
+        registry.views.remove(&self.id);
+        registry.routing.remove(self.id);
+        for (id, coordinate) in selection.memberships() {
+            unregister(&mut registry.holders, &id, self.id);
+            if let Some(coordinate) = coordinate {
+                unregister(&mut registry.coordinates, &coordinate, self.id);
             }
         }
     }
 }
-
 impl Registry {
     fn memberships(
         &mut self,
         view: usize,
         selection: &Selection,
-        touched: BTreeMap<EventId, Option<Coordinate>>,
+        touched: impl IntoIterator<Item = (EventId, Option<Coordinate>)>,
     ) {
         for (id, coordinate) in touched {
             if selection.contains(&id) {
@@ -624,7 +411,6 @@ impl Registry {
         }
     }
 }
-
 fn unregister<K: Ord>(index: &mut BTreeMap<K, BTreeSet<usize>>, key: &K, view: usize) {
     if let Some(holders) = index.get_mut(key) {
         holders.remove(&view);
@@ -633,11 +419,9 @@ fn unregister<K: Ord>(index: &mut BTreeMap<K, BTreeSet<usize>>, key: &K, view: u
         }
     }
 }
-
-fn read(events: &FavaEvents, filters: &[Filter]) -> CacheRead {
+fn read(events: &FavaEvents, filters: &[Filter]) -> QueryResult {
     events.query(&without_limits(filters))
 }
-
 fn without_limits(filters: &[Filter]) -> Vec<Filter> {
     filters
         .iter()
@@ -648,7 +432,6 @@ fn without_limits(filters: &[Filter]) -> Vec<Filter> {
         })
         .collect()
 }
-
 #[cfg(test)]
 mod burst;
 #[cfg(test)]

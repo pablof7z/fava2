@@ -708,6 +708,7 @@ dependencies = [
  "fava-events",
  "fava-live",
  "fava-publications",
+ "lru",
  "nostr",
  "tokio",
 ]

@@ -2,20 +2,18 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::ObservationChange;
 use fava_event_model::{
-    DeletionTarget, Event, EventChange, EventRank, EventRecord, PreparedEvent, expired,
+    DeletionTarget, Event, EventChange, EventRank, EventWithRelays, PreparedEvent, expired,
 };
-use fava_event_store::CacheRead;
+use fava_events::QueryResult;
 use nostr::prelude::{Coordinate, EventId, Filter, RelayUrl, Timestamp};
 
-type Position = (Reverse<Timestamp>, EventId);
-
 struct Held {
-    index: usize,
+    event: Arc<Event>,
     filters: Vec<usize>,
     replaced: bool,
 }
-
 struct Candidate {
     event: Arc<Event>,
     held: bool,
@@ -27,23 +25,46 @@ pub(super) struct Selection {
     generation: usize,
     filters: Vec<Arc<Filter>>,
     held: BTreeMap<EventId, Held>,
-    order: BTreeSet<Position>,
     coordinates: BTreeMap<Coordinate, BTreeSet<EventId>>,
-    events: Arc<[Arc<Event>]>,
-    pending: BTreeMap<EventId, Arc<Event>>,
 }
-
+pub(super) struct Effect {
+    pub change: ObservationChange,
+    pub membership: Option<(EventId, Option<Coordinate>)>,
+}
+/// The common single-output path needs no container allocation.
 #[derive(Default)]
 pub(super) struct Delta {
-    pub touched: BTreeMap<EventId, Option<Coordinate>>,
-    pub visible: bool,
+    first: Option<Effect>,
+    more: Vec<Effect>,
 }
-
+impl Delta {
+    fn push(
+        &mut self,
+        change: ObservationChange,
+        membership: Option<(EventId, Option<Coordinate>)>,
+    ) {
+        let effect = Effect { change, membership };
+        if self.first.is_none() {
+            self.first = Some(effect);
+        } else {
+            self.more.push(effect);
+        }
+    }
+    pub fn effects(&self) -> impl Iterator<Item = &Effect> {
+        self.first.iter().chain(&self.more)
+    }
+    pub fn into_changes(self) -> impl Iterator<Item = ObservationChange> {
+        self.first
+            .into_iter()
+            .chain(self.more)
+            .map(|effect| effect.change)
+    }
+}
 impl Selection {
     pub fn backfilled(
         &self,
         filters: Vec<Arc<Filter>>,
-        backfill: CacheRead,
+        backfill: QueryResult,
         admitted: Option<&BTreeSet<RelayUrl>>,
     ) -> Self {
         let mut replaced = backfill.replaced;
@@ -52,7 +73,7 @@ impl Selection {
             candidates.insert(
                 *id,
                 Candidate {
-                    event: Arc::clone(self.event(id)),
+                    event: Arc::clone(&held.event),
                     held: true,
                     backfill_admitted: false,
                 },
@@ -61,18 +82,18 @@ impl Selection {
                 replaced.insert(*id);
             }
         }
-        for record in backfill.records {
+        for record in backfill.events {
             let eligible = admits(&record, admitted);
             candidates
-                .entry(record.id())
+                .entry(record.event.id)
                 .and_modify(|known| {
-                    if known.event.sig.is_none() && record.event().sig.is_some() {
-                        known.event = Arc::clone(record.event());
+                    if known.event.sig.is_none() && record.event.sig.is_some() {
+                        known.event = Arc::clone(&record.event);
                     }
                     known.backfill_admitted |= eligible;
                 })
-                .or_insert_with(|| Candidate {
-                    event: Arc::clone(record.event()),
+                .or_insert(Candidate {
+                    event: record.event,
                     held: false,
                     backfill_admitted: eligible,
                 });
@@ -98,9 +119,9 @@ impl Selection {
         };
         let mut counts = vec![0; selected.filters.len()];
         let mut candidates: Vec<_> = candidates.into_values().collect();
-        candidates.sort_by_key(|candidate| position(&candidate.event));
+        candidates
+            .sort_by_key(|candidate| (Reverse(candidate.event.created_at), candidate.event.id));
         let now = Timestamp::now();
-        let mut delta = Delta::default();
         for candidate in candidates {
             let event = candidate.event;
             if backfill.removed.contains(&event.id) || expired(&event, now) {
@@ -116,26 +137,56 @@ impl Selection {
                 .iter()
                 .enumerate()
                 .filter_map(|(slot, filter)| {
-                    if (is_replaced && !exact(filter, event.id)) || !prepared.matches(filter) {
-                        return None;
-                    }
-                    let backfilled = candidate.backfill_admitted
-                        && filter.limit.is_none_or(|limit| counts[slot] < limit);
-                    if backfilled {
-                        counts[slot] += 1;
-                    }
-                    (candidate.held || backfilled).then_some(slot)
+                    ((!is_replaced || exact(filter, event.id)) && prepared.matches(filter))
+                        .then_some(slot)
                 })
                 .collect();
-            selected.insert(&event, is_replaced, &slots, &mut delta);
+            let mut included = candidate.held && !slots.is_empty();
+            for slot in &slots {
+                if candidate.backfill_admitted
+                    && selected.filters[*slot]
+                        .limit
+                        .is_none_or(|limit| counts[*slot] < limit)
+                {
+                    counts[*slot] += 1;
+                    included = true;
+                }
+            }
+            if included {
+                selected.add(event, is_replaced, slots);
+            }
         }
         selected
     }
-
+    pub fn difference(&self, next: &Self) -> Delta {
+        let mut delta = Delta::default();
+        for (id, held) in &self.held {
+            if !next.held.contains_key(id) {
+                delta.push(
+                    ObservationChange::Removed(*id),
+                    Some((*id, held.event.coordinate())),
+                );
+            }
+        }
+        for (id, held) in &next.held {
+            match self.held.get(id) {
+                None => delta.push(
+                    ObservationChange::AddedOrUpdated(Arc::clone(&held.event)),
+                    Some((*id, held.event.coordinate())),
+                ),
+                Some(previous) if previous.event.sig.is_none() && held.event.sig.is_some() => delta
+                    .push(
+                        ObservationChange::AddedOrUpdated(Arc::clone(&held.event)),
+                        None,
+                    ),
+                _ => {}
+            }
+        }
+        delta
+    }
     pub fn generation(&self) -> usize {
         self.generation
     }
-
     pub fn matching(&self, prepared: &PreparedEvent<'_>) -> Vec<usize> {
         self.filters
             .iter()
@@ -147,44 +198,26 @@ impl Selection {
             })
             .collect()
     }
-
     pub fn memberships(&self) -> impl Iterator<Item = (EventId, Option<Coordinate>)> + '_ {
         self.held
-            .keys()
-            .map(|id| (*id, self.event(id).coordinate()))
+            .iter()
+            .map(|(id, held)| (*id, held.event.coordinate()))
     }
-
     pub fn contains(&self, id: &EventId) -> bool {
         self.held.contains_key(id)
     }
     pub fn holds_coordinate(&self, coordinate: &Coordinate) -> bool {
         self.coordinates.contains_key(coordinate)
     }
-
-    fn event(&self, id: &EventId) -> &Arc<Event> {
-        self.pending
-            .get(id)
-            .unwrap_or_else(|| &self.events[self.held[id].index])
-    }
-
-    pub fn snapshot(&mut self) -> Arc<[Arc<Event>]> {
-        let events: Arc<[Arc<Event>]> = self
-            .order
-            .iter()
-            .map(|(_, id)| Arc::clone(self.event(id)))
-            .collect();
-        for (index, (_, id)) in self.order.iter().enumerate() {
-            self.held.get_mut(id).unwrap().index = index;
-        }
-        self.pending.clear();
-        self.events = Arc::clone(&events);
+    pub fn into_events(self) -> Vec<Arc<Event>> {
+        let mut events: Vec<_> = self.held.into_values().map(|held| held.event).collect();
+        events.sort_by_key(|event| (Reverse(event.created_at), event.id));
         events
     }
-
-    pub fn reuse_snapshot(&mut self, events: Arc<[Arc<Event>]>) {
-        self.events = events;
+    #[cfg(test)]
+    pub fn events(&self) -> impl Iterator<Item = &Arc<Event>> {
+        self.held.values().map(|held| &held.event)
     }
-
     pub fn apply(
         &mut self,
         change: &EventChange,
@@ -198,7 +231,11 @@ impl Selection {
         for target in &change.deletions {
             match target {
                 DeletionTarget::Id { id, author } => {
-                    if self.held.contains_key(id) && self.event(id).pubkey == *author {
+                    if self
+                        .held
+                        .get(id)
+                        .is_some_and(|held| held.event.pubkey == *author)
+                    {
                         self.remove(*id, &mut delta);
                     }
                 }
@@ -211,7 +248,7 @@ impl Selection {
                     for id in ids {
                         #[cfg(test)]
                         super::burst::work(|work| work.held_checks += 1);
-                        if self.event(&id).created_at <= *before {
+                        if self.held[&id].event.created_at <= *before {
                             self.remove(id, &mut delta);
                         }
                     }
@@ -222,7 +259,19 @@ impl Selection {
             self.replace(*id, &mut delta);
         }
         if let Some(record) = &change.event {
-            let event = record.event();
+            let event = &record.event;
+            if change.removed.contains(&event.id)
+                || change.deletions.iter().any(|target| target.applies(event))
+            {
+                return delta;
+            }
+            if let Some(held) = self.held.get_mut(&event.id) {
+                if held.event.sig.is_none() && event.sig.is_some() {
+                    held.event = Arc::clone(event);
+                    delta.push(ObservationChange::AddedOrUpdated(Arc::clone(event)), None);
+                }
+                return delta;
+            }
             let mut replaced = change.replaced.contains(&event.id);
             if let Some(coordinate) = event.coordinate() {
                 let incoming = EventRank::of(event);
@@ -234,7 +283,7 @@ impl Selection {
                 {
                     #[cfg(test)]
                     super::burst::work(|work| work.held_checks += 1);
-                    let rank = EventRank::of(self.event(&id));
+                    let rank = EventRank::of(&self.held[&id].event);
                     if incoming.newer_than(rank) {
                         self.replace(id, &mut delta);
                     }
@@ -243,73 +292,39 @@ impl Selection {
                     }
                 }
             }
-            if !change.removed.contains(&event.id)
-                && !change.deletions.iter().any(|target| target.applies(event))
-                && (self.held.contains_key(&event.id) || admits(record, admitted))
-            {
-                self.insert(event, replaced, slots, &mut delta);
+            if admits(record, admitted) {
+                let slots: Vec<_> = slots
+                    .iter()
+                    .copied()
+                    .filter(|slot| !replaced || exact(&self.filters[*slot], event.id))
+                    .collect();
+                if !slots.is_empty() {
+                    self.add(Arc::clone(event), replaced, slots);
+                    delta.push(
+                        ObservationChange::AddedOrUpdated(Arc::clone(event)),
+                        Some((event.id, event.coordinate())),
+                    );
+                }
             }
         }
         delta
     }
-
-    fn insert(
-        &mut self,
-        event: &Arc<Event>,
-        mut replaced: bool,
-        slots: &[usize],
-        delta: &mut Delta,
-    ) {
-        let id = event.id;
-        if let Some(held) = self.held.get(&id) {
-            replaced |= held.replaced;
-            let signature = self.event(&id).sig.is_none() && event.sig.is_some();
-            if !signature
-                && slots.iter().all(|slot| {
-                    held.filters.contains(slot) || (replaced && !exact(&self.filters[*slot], id))
-                })
-            {
-                return;
-            }
-            if signature {
-                self.pending.insert(id, Arc::clone(event));
-                delta.visible = true;
-            }
+    fn add(&mut self, event: Arc<Event>, replaced: bool, filters: Vec<usize>) {
+        if let Some(coordinate) = event.coordinate() {
+            self.coordinates
+                .entry(coordinate)
+                .or_default()
+                .insert(event.id);
         }
-        let slots: Vec<_> = slots
-            .iter()
-            .copied()
-            .filter(|slot| !replaced || exact(&self.filters[*slot], id))
-            .collect();
-        if slots.is_empty() {
-            return;
-        }
-        if !self.held.contains_key(&id) {
-            delta.touched.insert(id, event.coordinate());
-            delta.visible = true;
-            if let Some(coordinate) = event.coordinate() {
-                self.coordinates.entry(coordinate).or_default().insert(id);
-            }
-            self.order.insert(position(event));
-            self.pending.insert(id, Arc::clone(event));
-            self.held.insert(
-                id,
-                Held {
-                    index: 0,
-                    filters: Vec::new(),
-                    replaced,
-                },
-            );
-        }
-        let held = self.held.get_mut(&id).unwrap();
-        held.replaced |= replaced;
-        for slot in slots {
-            if !held.filters.contains(&slot) {
-                held.filters.push(slot);
-            }
-        }
+        self.held.insert(
+            event.id,
+            Held {
+                event,
+                filters,
+                replaced,
+            },
+        );
     }
-
     fn replace(&mut self, id: EventId, delta: &mut Delta) {
         if let Some(held) = self.held.get_mut(&id) {
             held.replaced = true;
@@ -319,15 +334,9 @@ impl Selection {
             }
         }
     }
-
     fn remove(&mut self, id: EventId, delta: &mut Delta) {
-        if self.held.contains_key(&id) {
-            let event = self.event(&id);
-            let position = position(event);
-            let coordinate = event.coordinate();
-            self.held.remove(&id);
-            self.pending.remove(&id);
-            self.order.remove(&position);
+        if let Some(held) = self.held.remove(&id) {
+            let coordinate = held.event.coordinate();
             if let Some(coordinate) = &coordinate {
                 let ids = self.coordinates.get_mut(coordinate).unwrap();
                 ids.remove(&id);
@@ -335,18 +344,13 @@ impl Selection {
                     self.coordinates.remove(coordinate);
                 }
             }
-            delta.touched.insert(id, coordinate);
-            delta.visible = true;
+            delta.push(ObservationChange::Removed(id), Some((id, coordinate)));
         }
     }
 }
-
-fn admits(record: &EventRecord, admitted: Option<&BTreeSet<RelayUrl>>) -> bool {
-    admitted.is_none_or(|relays| record.relays().keys().any(|relay| relays.contains(relay)))
+pub(super) fn admits(record: &EventWithRelays, admitted: Option<&BTreeSet<RelayUrl>>) -> bool {
+    admitted.is_none_or(|relays| !record.relays.is_disjoint(relays))
 }
 fn exact(filter: &Filter, id: EventId) -> bool {
     filter.ids.as_ref().is_some_and(|ids| ids.contains(&id))
-}
-fn position(event: &Event) -> Position {
-    (Reverse(event.created_at), event.id)
 }

@@ -1,8 +1,10 @@
+use lru::LruCache;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use fava_event_model::{Event, PreparedEvent};
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, SingleLetterTag};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 
 type FilterKey = (usize, usize);
 type Posting = BTreeSet<FilterKey>;
@@ -48,9 +50,35 @@ impl Anchor {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Routing {
     filters: BTreeMap<usize, Registration>,
+    next_context: usize,
+    scopes: BTreeMap<Option<BTreeSet<RelayUrl>>, usize>,
+    contexts: BTreeMap<usize, Context>,
+    relay_contexts: BTreeMap<RelayUrl, BTreeSet<usize>>,
+    unscoped: Option<usize>,
+    completed: LruCache<(EventId, usize), ()>,
+}
+struct Context {
+    scope: Option<BTreeSet<RelayUrl>>,
+    references: usize,
+    index: Index,
+}
+impl Default for Routing {
+    fn default() -> Self {
+        Self {
+            filters: BTreeMap::new(),
+            next_context: 0,
+            scopes: BTreeMap::new(),
+            contexts: BTreeMap::new(),
+            relay_contexts: BTreeMap::new(),
+            unscoped: None,
+            completed: LruCache::new(NonZeroUsize::new(16_384).unwrap()),
+        }
+    }
+}
+#[derive(Default)]
+struct Index {
     ids: BTreeMap<EventId, Posting>,
     authors: BTreeMap<PublicKey, Posting>,
     kinds: BTreeMap<Kind, Posting>,
@@ -60,22 +88,60 @@ pub(super) struct Routing {
 
 struct Registration {
     generation: usize,
+    context: usize,
     filters: Vec<(Arc<Filter>, Anchor)>,
 }
 
 impl Routing {
-    pub fn insert(&mut self, view: usize, generation: usize, filters: &[Arc<Filter>]) {
+    pub fn insert(
+        &mut self,
+        view: usize,
+        generation: usize,
+        filters: &[Arc<Filter>],
+        scope: Option<&BTreeSet<RelayUrl>>,
+    ) {
         self.remove(view);
+        self.completed.clear();
+        let scope = scope.cloned();
+        let context = if let Some(id) = self.scopes.get(&scope) {
+            *id
+        } else {
+            let id = self.next_context;
+            self.next_context += 1;
+            if let Some(relays) = &scope {
+                for relay in relays {
+                    self.relay_contexts
+                        .entry(relay.clone())
+                        .or_default()
+                        .insert(id);
+                }
+            } else {
+                self.unscoped = Some(id);
+            }
+            self.scopes.insert(scope.clone(), id);
+            self.contexts.insert(
+                id,
+                Context {
+                    scope,
+                    references: 0,
+                    index: Index::default(),
+                },
+            );
+            id
+        };
+        let context_state = self.contexts.get_mut(&context).unwrap();
+        context_state.references += 1;
         let mut entries = Vec::with_capacity(filters.len());
         for (slot, filter) in filters.iter().enumerate() {
             let anchor = Anchor::of(filter);
-            self.edit((view, slot), &anchor, true);
+            context_state.index.edit((view, slot), &anchor, true);
             entries.push((Arc::clone(filter), anchor));
         }
         self.filters.insert(
             view,
             Registration {
                 generation,
+                context,
                 filters: entries,
             },
         );
@@ -87,12 +153,92 @@ impl Routing {
 
     pub fn remove(&mut self, view: usize) {
         if let Some(entries) = self.filters.remove(&view) {
+            self.completed.clear();
+            let context = self.contexts.get_mut(&entries.context).unwrap();
             for (slot, (_, anchor)) in entries.filters.into_iter().enumerate() {
-                self.edit((view, slot), &anchor, false);
+                context.index.edit((view, slot), &anchor, false);
+            }
+            context.references -= 1;
+            if context.references == 0 {
+                let context = self.contexts.remove(&entries.context).unwrap();
+                self.scopes.remove(&context.scope);
+                if let Some(relays) = context.scope {
+                    for relay in relays {
+                        let ids = self.relay_contexts.get_mut(&relay).unwrap();
+                        ids.remove(&entries.context);
+                        if ids.is_empty() {
+                            self.relay_contexts.remove(&relay);
+                        }
+                    }
+                } else {
+                    self.unscoped = None;
+                }
             }
         }
     }
 
+    pub fn pending(&mut self, event: EventId, relays: &BTreeSet<RelayUrl>) -> Vec<usize> {
+        let mut eligible = BTreeSet::new();
+        eligible.extend(self.unscoped);
+        for relay in relays {
+            if let Some(contexts) = self.relay_contexts.get(relay) {
+                eligible.extend(contexts);
+            }
+        }
+        eligible
+            .into_iter()
+            .filter(|context| self.completed.get(&(event, *context)).is_none())
+            .collect()
+    }
+    pub fn complete(&mut self, event: EventId, contexts: &[usize]) {
+        for context in contexts {
+            self.completed.put((event, *context), ());
+        }
+    }
+    #[cfg(test)]
+    pub fn memo_state(&self) -> (usize, usize) {
+        (self.completed.len(), self.contexts.len())
+    }
+
+    pub fn matching(
+        &self,
+        event: &Event,
+        prepared: &PreparedEvent<'_>,
+        contexts: &[usize],
+        holders: Option<&BTreeSet<usize>>,
+    ) -> BTreeMap<usize, Vec<usize>> {
+        let mut matching = BTreeMap::<usize, Vec<usize>>::new();
+        for context in contexts {
+            let candidates = self.contexts[context].index.candidates(event, prepared);
+            #[cfg(test)]
+            {
+                let mut previous = None;
+                for (view, _) in &candidates {
+                    if !holders.is_some_and(|holders| holders.contains(view))
+                        && previous != Some(*view)
+                    {
+                        super::burst::work(|work| work.candidates += 1);
+                        previous = Some(*view);
+                    }
+                }
+            }
+            for (view, slot) in candidates {
+                if holders.is_some_and(|holders| holders.contains(&view)) {
+                    continue;
+                }
+                let filter = &self.filters[&view].filters[slot].0;
+                #[cfg(test)]
+                super::burst::work(|work| work.predicates += 1);
+                if prepared.matches(filter) {
+                    matching.entry(view).or_default().push(slot);
+                }
+            }
+        }
+        matching
+    }
+}
+
+impl Index {
     fn edit(&mut self, key: FilterKey, anchor: &Anchor, insert: bool) {
         match anchor {
             Anchor::Ids(ids) => edit(&mut self.ids, ids.iter().copied(), key, insert),
@@ -117,11 +263,7 @@ impl Routing {
         }
     }
 
-    pub fn matching(
-        &self,
-        event: &Event,
-        prepared: &PreparedEvent<'_>,
-    ) -> BTreeMap<usize, Vec<usize>> {
+    fn candidates(&self, event: &Event, prepared: &PreparedEvent<'_>) -> Posting {
         let mut candidates = self.broad.clone();
         for posting in [
             self.ids.get(&event.id),
@@ -138,26 +280,7 @@ impl Routing {
                 candidates.extend(posting);
             }
         }
-        #[cfg(test)]
-        {
-            let mut previous = None;
-            for (view, _) in &candidates {
-                if previous != Some(*view) {
-                    super::burst::work(|work| work.candidates += 1);
-                    previous = Some(*view);
-                }
-            }
-        }
-        let mut matching = BTreeMap::<usize, Vec<usize>>::new();
-        for (view, slot) in candidates {
-            let filter = &self.filters[&view].filters[slot].0;
-            #[cfg(test)]
-            super::burst::work(|work| work.predicates += 1);
-            if prepared.matches(filter) {
-                matching.entry(view).or_default().push(slot);
-            }
-        }
-        matching
+        candidates
     }
 }
 

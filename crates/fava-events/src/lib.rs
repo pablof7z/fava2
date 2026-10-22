@@ -3,9 +3,9 @@
 
 use fava_event_model::{
     CoordinateState, DeletionTarget, EventChange, EventChangeCallback, EventRank, EventRecord,
-    EventRecordCallback, deletion_targets, expired, select_records,
+    EventRecordCallback, EventWithRelays, deletion_targets, expired, select_records,
 };
-use fava_event_store::{CacheRead, CacheWrite, EventCache};
+use fava_event_store::{CacheWrite, EventCache};
 use fava_publications::FavaPublications;
 use nostr::prelude::{Coordinate, EventId, Filter, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,14 @@ struct Inner {
     cache: Arc<dyn EventCache>,
     input: mpsc::Sender<Input>,
     output: Arc<OnceLock<EventChangeCallback>>,
+}
+
+/// Matching events and relay URLs, with the resolved decisions constraining their selection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueryResult {
+    pub events: Vec<EventWithRelays>,
+    pub replaced: BTreeSet<EventId>,
+    pub removed: BTreeSet<EventId>,
 }
 enum Input {
     Record(EventRecord),
@@ -83,7 +91,7 @@ impl FavaEvents {
     /// Queries the installed cache and publications, resolves event relationships,
     /// and returns matching current events, newest first.
     /// Explicit ids retain replaced events; deletion and expiry still apply.
-    pub fn query(&self, filters: &[Filter]) -> CacheRead {
+    pub fn query(&self, filters: &[Filter]) -> QueryResult {
         let cached = self.inner.cache.query(filters);
         let additional = self.publications.query(&[Filter::new()]);
         let mut records: Vec<_> = cached
@@ -112,8 +120,8 @@ impl FavaEvents {
         if !expirations.is_empty() {
             self.inner.send(Input::Expirations(expirations));
         }
-        CacheRead {
-            records,
+        QueryResult {
+            events: records.into_iter().map(EventWithRelays::from).collect(),
             replaced,
             removed,
         }
@@ -215,7 +223,7 @@ impl Worker {
             });
             // Expired deletion/replacement records still carry causal facts.
             EventChange {
-                event: Some(record),
+                event: Some(record.into()),
                 replaced,
                 removed,
                 deletions,
