@@ -1250,7 +1250,7 @@ Adapter-local acceleration and indexed pending visibility keep those checks loca
 Deletion checks use exact author-scoped target metadata and coordinate time cutoffs, not every
 stored deletion event. fava-events retrieves only named deletion targets/affected coordinate versions,
 checks authorship and time bounds, and sends explicit deleted IDs plus interpreted target
-effects.Cold metadata verification may retract a briefly visible event; an acceleration miss is not proof
+effects. Cold metadata verification may retract a briefly visible event; an acceleration miss is not proof
 that backing deletion knowledge does not exist. Retention of the bounded memory adapter remains
 its own limit. No Bloom filter, shortened key or second unbounded cache is required.
 
