@@ -298,15 +298,6 @@ Work: doc, S: delete pad pending 14 and the notes-dx "Fix" proposal, or mark it 
 Optional and the agent's call: fold the e2e apps' identical loops into one helper in
 `examples/crates/e2e-support` (app code, not library API).
 
-### pad 16 fragment: "`count` is not reachable via `fava`"
-
-Today: `Fava::count` (`crates/fava/src/lib.rs:265`) and `FavaHandle::count` (`:345`) exist and run
-through `Subscriptions::count` (`crates/fava-subscriptions/src/lib.rs:1138`).
-
-Verdict: NOT-A-THING (stale line).
-
-Work: doc, S: drop that clause from pad pending 16.
-
 ### fava-subscriptions A29: authentication as a relay status
 
 Owned by Authentication A18. Not reviewed here.
@@ -337,7 +328,7 @@ Owned by Authentication A18. Not reviewed here.
   Work: `Subscriptions` takes `&ResolvedScope`; `exclusive_relays` to sources (with `Local`, above)
   is computed in one place. M; shared with the fava-scope and fava-publications reviewers.
 - Two error types for one level: `subscribe`/`watch` return `SubscribeError::Store(String)`, a
-  stringified `EventStoreError`, while `query`/`count` return `EventStoreError`
+  stringified `EventStoreError`, while `query` returns `EventStoreError`
   (`lib.rs:396-408, 1118-1147`). One error type (keep `EventStoreError`, or one enum) is simpler. S.
   Rule: one way of querying (2026-08-19 21:01 above).
 - `#[doc(hidden)] pub fn begin_sync_hold_measurement` / `end_sync_hold_measurement` (`lib.rs:37-50`)
@@ -345,8 +336,8 @@ Owned by Authentication A18. Not reviewed here.
   tests": move the probe behind `cfg(test)` in-crate or drop the assertion. S.
 - Search stripping is repeated: `Subscriptions::open` strips (`lib.rs:1180`) and then opens the level
   with `Events::watch_with_options` (`:1206`), which strips again (`crates/fava-events/src/lib.rs:712`),
-  as do `Watch::refilter` (`:292`), `Events::query` (`:780`) and `count` (`:796`). `Events::watch`,
-  `query` and `count` have no non-test caller (`crates/fava/src/lib.rs:1275` is in its test module;
+  as do `Watch::refilter` (`:292`) and `Events::query` (`:780`). `Events::watch`
+  and `query` have no non-test caller (`crates/fava/src/lib.rs:1275` is in its test module;
   the rest are `fava-events` tests and README). Keep one strip per public entry that apps reach
   (`Subscriptions::open`, the relay wire at `crates/fava-relay/src/wire.rs:84`); the rest go with the
   fava-events reviewer's test-only doors. S, after that item.
@@ -359,11 +350,10 @@ Owned by Authentication A18. Not reviewed here.
 
 SETTLED 6 (RelayReply::eose; EOSE as a per-relay status; exclusive shows own events; NIP-50
 leftovers; load-older; live-wait-for). RULE-DECIDED 2 (placeholder signature; finding-relays).
-OPEN 1 (how the scope reaches nested reads: mechanism only). NOT-A-THING 2 (Match sources; `count`
-not reachable). Deferred to other areas: A29 (Authentication), the publication input path (fava-events).
+OPEN 1 (how the scope reaches nested reads: mechanism only). NOT-A-THING 1 (Match sources). Deferred to other areas: A29 (Authentication), the publication input path (fava-events).
 
 Order, smallest first, dependencies noted:
-1. Doc-only: delete pad items 6, 8, 14 and the pad-16 clause; reword item 5 as the routing hand-off
+1. Doc-only: delete pad items 6, 8 and 14; reword item 5 as the routing hand-off
    (item 8 below); A17 and A6 spec updates.
 2. Delete `RelayReply::eose` (S).
 3. Exclusive scope admits `Source::Local` (S).

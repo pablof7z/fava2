@@ -46,20 +46,17 @@ Size S-M. Risk low: a relay can still claim a source by replaying the exact sign
 what "sent a good event" means. Depends on nothing; touches the same lines as the cache-off item,
 so land it first. Plain change, no OpenSpec.
 
-### fava-events A13: `Events::query` and `Events::count` still present (not met)
+### fava-events A13: `Events::query` still present (not met)
 
-Today: `pub fn query` (`crates/fava-events/src/lib.rs:771-785`) and `pub fn count` (`:787-801`)
-forward to the store. Callers across `crates` and `examples`
-(`events\(\)\.(query|count)|Events::(query|count)|events\.(query|count)\(`): only
-`fava-events/src/lib.rs:1346` (unit test) and `fava-events/tests/batch.rs:53`. `Fava::query` and
-`Fava::count` do not use them: they go through `Subscriptions::query/count`
+Today: `pub fn query` (`crates/fava-events/src/lib.rs:771-785`) forwards to the store. Callers
+across `crates` and `examples` (`events\(\)\.query|Events::query|events\.query\(`): only
+`fava-events/src/lib.rs:1346` (unit test) and `fava-events/tests/batch.rs:53`. `Fava::query` does
+not use it: it goes through `Subscriptions::query`
 (`crates/fava/src/lib.rs:261-266`, `:340-347`; `crates/fava-subscriptions/src/lib.rs:1118-1146`).
-The pad's claim that `Fava::count` sits on `Events::count` (`notes-dx.md` line 42) and that `count` "is
-not reachable via fava" (`default.md` item 16) are both stale.
 
 His words:
 
-> what's "Events::{query,count}" for?
+> what's "Events::{query,[...]}" for?
 
 2026-09-14 16:23, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`.
 
@@ -72,9 +69,7 @@ Verdict: SETTLED.
 
 Work: delete. `crates/fava-events/src/lib.rs:771-801`, the unit test at `:1334-1352`
 (`query_strips_filter_search_before_store`), `tests/batch.rs:53` (read through a watch opening
-instead). Size S, risk none (no production caller). After it, `EventStore::count` has no caller
-outside the stores and their conformance suite; that belongs to the fava-event-store reviewer (the store
-spec records he asked to keep `count`). Plain change.
+instead). Size S, risk none (no production caller). Plain change.
 
 ### fava-events A12: `WatchOptions.sources` unused
 
@@ -86,7 +81,7 @@ relays itself (`:823-828`, `:1885-1890`), fed by `fava` (`crates/fava/src/lib.rs
 
 His words:
 
-> fava.query/count having the "restricted to sources" -- isn't that what .scoped() is for? that sounds like a different way of expressing the same thing which is something we explicitly dont want
+> fava.query[...] having the "restricted to sources" -- isn't that what .scoped() is for? that sounds like a different way of expressing the same thing which is something we explicitly dont want
 
 2026-09-15 07:36, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
 
@@ -107,7 +102,7 @@ passes `None`. If `include_history` is the only field left, replace `WatchOption
 
 Today: `fava-events` strips `search` in four places (`lib.rs:292`, `:712`, `:780`, `:796`);
 fava-subscriptions strips it on every open (`crates/fava-subscriptions/src/lib.rs:1180`); `fava-relay`
-strips it when encoding REQ/COUNT (`crates/fava-relay/src/wire.rs:84`). The store still matches it:
+strips it when encoding REQ (`crates/fava-relay/src/wire.rs:84`). The store still matches it:
 conformance cases `crates/fava-event-store/tests/conformance.rs:641`, `:650`, `:833` (case named
 `filters_time_limits_distinct_ties_and_search`, `:763`, `:1178`) and the benchmark "search limit
 20" (`crates/fava-event-store/tests/bench.rs:154-221`, `:317`). Positive control: the same grep
@@ -122,9 +117,9 @@ His words:
 Verdict: SETTLED.
 
 Work: delete. Store side: the search conformance cases and the bench case (fava-event-store files).
-fava-events side: the four strips go with `Events::query/count` (two of them) and with a single strip
+fava-events side: the four strips go with `Events::query` (one of them) and with a single strip
 point; fava-subscriptions is the only way filters reach `fava-events` and relays, so its strip
-(`:1180`) is the one kept, and `wire.rs:84` stays only if `Relay::count`/`req` stay public to apps
+(`:1180`) is the one kept, and `wire.rs:84` stays only if `Relay::req` stays public to apps
 (relays reviewer). Size S. Plain change.
 
 ### fava-events cache-off write: a cache-off scope still writes to the cache (not met)
@@ -379,7 +374,7 @@ His words:
 
 2026-09-15 09:10, Pi session `01a09ed6-b4fd-75ed-9258-8a0c6138cfdd`.
 
-> there is no special path for watch/query/count.... everything is the same! exceptions are ALWAYS a tell that you are overcomplicating things
+> there is no special path for watch/query/[...].... everything is the same! exceptions are ALWAYS a tell that you are overcomplicating things
 
 2026-09-19 07:26, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
 
@@ -402,7 +397,7 @@ contradicts a rule. No work.
 
 ## Simplify / cohesion
 
-- `Events::query`, `Events::count` (`lib.rs:771-801`): second door to the store, tests only. Rule:
+- `Events::query` (`lib.rs:771-801`): second door to the store, tests only. Rule:
   one door; no API for tests; his "remove". (Item A13.)
 - `WatchOptions.sources` and `matches_sources` (`lib.rs:65-81`, `:153-160`): second way to restrict
   sources; the scope does it in fava-subscriptions. (Item A12.) With it gone, fold `watch` and
@@ -427,21 +422,21 @@ contradicts a rule. No work.
   own contract. Rule: no safety machinery unasked. Goes with the fava-event-store decision on what `save`
   returns (hedged there), so hand to event-store.
 - Adjacent, not events' to change: `examples/e2e/publish-as-account/main.rs:118-121` reads
-  `Events::watch` directly to count stored events, although apps read only through `fava`
+  `Events::watch` directly to read stored events, although apps read only through `fava`
   ("THERE ARE NO DIRECT CONSUMERS", 2026-09-14 18:35). Hand to e2e-apps.
-- Adjacent: after A12 and A13, `EventStore::query`'s `sources` argument and `EventStore::count`
-  have no production caller (`fava-events` passes `None` at `lib.rs:683`, `:836`, `:871`, `:887`).
+- Adjacent: after A12 and A13, `EventStore::query`'s `sources` argument
+  has no production caller (`fava-events` passes `None` at `lib.rs:683`, `:836`, `:871`, `:887`).
   Hand to event-store.
 
 ## Summary
 
-Counts: SETTLED 5 (A3 held copy, A13 query/count, A17 NIP-50, cache-off write, A24 repost check);
+Counts: SETTLED 5 (A3 held copy, A13 query, A17 NIP-50, cache-off write, A24 repost check);
 RULE-DECIDED 4 (A12 sources, A11 expiry, `Watch::current`, A16 matcher); OPEN 3 (A19 unsigned
 through `fava-events`, A20 forged-event relay, `Fava::accept`); NOT-A-THING 3 (`Watch::refilter`,
 A5/A8 capacities, A23/A25 group).
 
 Order (smallest and independent first):
-1. Delete `Events::query/count` and `Watch::current`; drop `WatchOptions.sources` and fold the two
+1. Delete `Events::query` and `Watch::current`; drop `WatchOptions.sources` and fold the two
    `watch` doors (S, one plain change in `fava-events`).
 2. NIP-50: remove the store's search cases and bench, and the `fava-events` strips (S; strips
    partly vanish with step 1).

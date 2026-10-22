@@ -189,11 +189,7 @@ Work: delete. Remove `Fava::{log_in, switch_account, log_out, current_account, a
 
 Today: `pub fn accept(&self, event: Event) -> Result<(), AcceptError>` hands one event to fava-events as `Source::Local` (`crates/fava/src/lib.rs:247-254`). An agent design (save-before-delivery) planned to remove it in favour of `PublicationInput::signed`, which never existed (`git grep PublicationInput master -- crates` empty per the 2026-09-24 audit; rechecked: `git grep -n -E 'PublicationInput' master -- crates` returns nothing, while `git grep -n -E 'pub enum EventInput' master -- crates` hits `fava-publications/src/lib.rs:79`). Only `fava`'s own tests call `Fava::accept` (`git grep -n -E 'fava\.accept\(' master -- examples crates` hits only `crates/fava/src/lib.rs:695-1870` test code; `crates/fava/tests/multiplexing.rs:687-689` calls it across a line break; no example, router or protocol crate does).
 
-His words: none on `Fava::accept` as an app door. The one line in the corpus that names it (2026-09-15 12:01, Pi session `01a0a4f1-7973-70af-84a6-cad927c65df2`, "Fava::accept(event) is the separate app-facing local-event entry") is agent text he pasted after `prime-context`, not his statement. His rule on unused public API:
-
-> Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it
-
-2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+His words: none on `Fava::accept` as an app door. The one line in the corpus that names it (2026-09-15 12:01, Pi session `01a0a4f1-7973-70af-84a6-cad927c65df2`, "Fava::accept(event) is the separate app-facing local-event entry") is agent text he pasted after `prime-context`, not his statement.
 
 Verdict: RULE-DECIDED: keep it; it is not a second door. The nearest other door, a scoped publish with relays off (`EventInput::Event`, `Sources::relays: Some(false)`), creates a retained Publication with delivery state; `accept` puts an event into the cache as an ordinary event. Different jobs. The removal plan was an agent's and its replacement never existed, so the leftover is stale.
 
@@ -219,7 +215,7 @@ Work: none.
 
 ### fava A8: `Fava`'s operations are the default handle's
 
-Today: `sign`, `publish`, `watch`, `query`, `count`, `subscribe` each call `self.default_handle().<op>` (`crates/fava/src/lib.rs:232-273`); `default_handle` is private (`:157`).
+Today: `sign`, `publish`, `watch`, `query`, `subscribe` each call `self.default_handle().<op>` (`crates/fava/src/lib.rs:232-273`); `default_handle` is private (`:157`).
 
 His words:
 

@@ -248,7 +248,7 @@ h.watch(filter)?;     // Ok either way
 ```
 
 Recommendation: fail on `subscribe` only (new `SubscribeError` variant), matching his 09-07 words
-and the publish rule; `watch`, `query`, `count` unaffected. Work if yes: code S
+and the publish rule; `watch`, `query` unaffected. Work if yes: code S
 (`crates/fava-subscriptions/src/lib.rs` or `FavaHandle::subscribe`), check that
 `fava_simple_groups::events_in` with an empty group set is not relied on to succeed.
 
@@ -304,7 +304,7 @@ Work: pad edit only.
   (`crates/fava-events/src/lib.rs:67-72`, `745`) and the store `query(…, sources)` also accept one,
   but every production call passes `None` (`crates/fava-subscriptions/src/lib.rs:1208-1218`;
   `fava-events` internal queries at 683, 836, 871 pass `None`; no non-test caller of
-  `Events::query`/`count` in `fava`, routers, relay, publications, follows, simple-groups). Only
+  `Events::query` in `fava`, routers, relay, publications, follows, simple-groups). Only
   tests (`crates/fava-events/tests/watch.rs:206`, store conformance) set it. Rules: one door per
   thing; no API kept for tests. Hand off to the event-store/fava-events reviewers (stay in change scope).
 - `Subscriptions::subscribe` and `Subscriptions::watch` (default options,

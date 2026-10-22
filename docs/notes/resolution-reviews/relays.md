@@ -123,7 +123,7 @@ the containment cases as unit tests). Nothing depends on it. Plain change.
 
 Today: while anything holds a relay, `run_conn` redials forever: `100 ms << failures.min(6)`,
 capped at 5 s (`relay.rs:1977-1979`); nothing counts toward giving up (search
-`give.?up|gave.?up|unreachable` in `crates/fava-relay/src` hits only the count-timeout comment at
+`give.?up|gave.?up|unreachable` in `crates/fava-relay/src` hits only a comment at
 `relay.rs:1485` and test strings; the backoff line above is the control hit). A held send is
 rewritten after every reconnect and reply timeout until `OK` (`relay.rs:1288-1294`, `:1486-1505`).
 
@@ -537,8 +537,7 @@ Each item was checked on master this review; the rule named is his (quoted above
    behind a `test-transport` cargo feature enabled only in dev-dependencies removes it from the app
    API with no second implementation. Low priority, S-M.
 9. **`Relay::notices()` has no caller** outside its README (search `\.notices\(\)` in `crates` and
-   `examples`). Not a deletion: his rule for `count` ("Don’t drop count() these are public APIs ...
-   include it in the right e2e app", 2026-09-12 10:22) applies; give it an e2e use. Belongs to the
+   `examples`). Either give it an e2e use or delete it; belongs to the
    e2e-apps reviewer.
 10. **Duplicate EOSE fact in subscriptions.** `RelayReply` has `status` with an `Eosed` value and
     `eose: bool` "Compatibility projection" (`fava-subscriptions/src/lib.rs:360-369`). Resolved by

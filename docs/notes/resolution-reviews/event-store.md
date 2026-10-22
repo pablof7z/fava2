@@ -177,7 +177,7 @@ cache-interest tracking) and the verify-once rule needs its own id set.
 
 ### fava-event-store A3 (the store takes a set of sources, not the scope)
 
-Today: `query`/`count` take `(filters, Option<&BTreeSet<Source>>)`
+Today: `query` takes `(filters, Option<&BTreeSet<Source>>)`
 (`crates/fava-event-store/src/lib.rs:58-69`); `fava` turns the scope's exclusive relays into that
 set (`relay_sources`, `crates/fava/src/lib.rs:372-374`). The store reads nothing else from a scope.
 `fava-scope` depends only on `nostr` (its `Cargo.toml`), so passing the scope would add no heavy
@@ -256,14 +256,13 @@ asked in NMP ("measure things"). No compatibility: an old dev file is deleted, n
 `Json` error variant goes. Do after the materialization work below, so the benchmark isolates the
 format. Plain change; the representation is private to fava-event-store-sqlite.
 
-### fava-event-store pad 17 (query materialization: per-candidate `SELECT json`, `count` builds full records)
+### fava-event-store pad 17 (query materialization: per-candidate `SELECT json`)
 
 Today: for each index candidate the store runs a second `SELECT json` by rowid (with a `kind IN`
 re-check) (`crates/fava-event-store-sqlite/src/lib.rs:1182-1196`), parses JSON (`:1198`), runs
 `match_event` (`:1199`), then reads that event's sources with a statement prepared anew per
 candidate (`read_metadata`, `:1222-1231`), even when the read is not restricted to sources and the
-caller discards them. `count` runs the same path with limits off and returns `.len()` (`:685-695`,
-`:1101-1108`).
+caller discards them.
 
 His words:
 
@@ -271,44 +270,14 @@ His words:
 
 2026-09-11 12:21, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, about indexes serving
 every NIP-01 filter. Plus the 2026-09-15 09:30 and 10:34 messages quoted under A15 (the item
-"queries materialize only delivered results: remove N+1 reads, implement direct counting").
-
-> Keep count.
-
-2026-09-11 13:40, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+"queries materialize only delivered results: remove N+1 reads").
 
 Verdict: SETTLED.
 
 Work: code, M, in `fava-event-store-sqlite` only. Fetch the event in the index query (join, one
 statement per page, `prepare_cached`); read sources only when the read is restricted or the caller
-needs them; answer `count` with `SELECT COUNT` when the chosen index covers every field of the
-filter, and otherwise check candidates without building `EventRecord`s. Conformance
-`count_equals_query_without_limit` and `indexed_queries_equal_match_event_scan` already guard it;
-the benchmark measures it. Plain change. Before A15.
-
-### fava-event-store count path (`Fava::count` never reaches the store's `count`)
-
-Today: `Fava::count` → `Subscriptions::count`, which opens a subscription, materializes every
-record and returns `.len()` (`crates/fava-subscriptions/src/lib.rs:1138-1145`). `EventStore::count`
-is reached only through `Events::count` (`crates/fava-events/src/lib.rs:787-801`); no non-test code
-calls `Events::count` (searched `events\.count\(|Events::count|\.events\.count` in `crates` and
-`examples`: exit 1; the same search for `events\.query\(` hits two test lines). The pad's item 16
-records the same.
-
-His words: "Keep count." (2026-09-11 13:40, quoted under pad 17) keeps the store's `count`. His
-rule on two ways:
-
-> 1. there should (almost) never be two ways of doing the same thing -- for example in fava we had routing engines having a different way of querying relays that was different to how apps queried relays. That's an immediate tell of a bad design.
-
-2026-09-03 08:06, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`.
-
-Verdict: RULE-DECIDED.
-
-Work: code, M. `Subscriptions::count` asks the store's `count` (through `fava-events`) and adds the
-queued, not-yet-stored publications that match; it stops materializing. Depends on pad 17 (a real
-count) and on the fava-events reviewer's decision about `Events::query`/`count` (his "remove",
-2026-09-14 16:24): if `Events::count` goes, this becomes its one production caller or the store's
-`count` has none. Plain change.
+needs them. Conformance `indexed_queries_equal_match_event_scan` already guards it; the benchmark
+measures it. Plain change. Before A15.
 
 ### fava-event-store A18 (`SqliteEventStore::open` and its schema check)
 
@@ -410,12 +379,11 @@ Work: code, L, owned by the fava reviewer. For this area: the app hands fava a s
 
 ## Summary
 
-SETTLED 6 (A5, A4, A21, A15, pad 17, construction); RULE-DECIDED 2 (count path, A18); OPEN 2 (A24,
+SETTLED 6 (A5, A4, A21, A15, pad 17, construction); RULE-DECIDED 1 (A18); OPEN 2 (A24,
 A3); NOT-A-THING 0.
 
 Order: (1) A21 test/benchmark cleanup, S. (2) A18 delete `open`, S, with the stale-pointer doc
 fixes. (3) A4 `save` returns nothing, M. (4) A5 copies unverified, M (same function as 3; the
-signature comparison is cheapest after 6). (5) Pad 17 materialization and real `count`, M, with the
-LRU/writer-lock fix. (6) A15 binary form, measured against JSON, M. (7) Count path through the
-store, M (after 5 and the fava-events decision on `Events::count`). (8) Construction and `crates/stores/`,
-L, with the fava owner. A24 and A3 wait on him; neither blocks 1-7.
+signature comparison is cheapest after 6). (5) Pad 17 materialization, M, with the
+LRU/writer-lock fix. (6) A15 binary form, measured against JSON, M. (7) Construction and
+`crates/stores/`, L, with the fava owner. A24 and A3 wait on him; neither blocks 1-6.

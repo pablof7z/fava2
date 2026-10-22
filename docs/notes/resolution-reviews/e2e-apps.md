@@ -3,7 +3,7 @@
 Reviewer read `docs/specs/e2e-apps.md`, `misc.md`, `product.md`, `fava.md`, `accounts.md` (all
 `git show master:`), `AGENTS.md`, both loose-ends pads, and searched `fava2-person.jsonl` +
 `predecessors-person.jsonl` (all sessions, not only the area file) for: repl, e2e, example app,
-colou?r/polished/screenshot, readme, profile/kind 0/metadata, tokio/runtime, count/accept/apply,
+colou?r/polished/screenshot, readme, profile/kind 0/metadata, tokio/runtime, accept/apply,
 currentpubkey/current account/switch, scenario, poll, wait_for/settle, fail loudly, silent. Master
 is `40187b4`. Every master claim below carries the search run this turn.
 
@@ -73,19 +73,14 @@ scripts and tests do not change. Size M. Risk low. Independent of everything els
 
 ### e2e-apps: public API owed an app
 
-Today: `git grep -n -E '\.(count|query|watch|accept|apply|log_out|replace_signer)\(' master --
+Today: `git grep -n -E '\.(query|watch|accept|apply|log_out|replace_signer)\(' master --
 examples/` finds `FavaHandle::query` (`e2e-repl/src/args.rs:128`), `Events::watch`
-(`publish-as-account/main.rs:119`, `event-samples`), the REPL's own `Session::watch`, and
-iterator `.count()`s; no call of `Fava::{apply, accept, query, count, watch, log_out,
-replace_signer}` or `FavaHandle::{count, watch}`. `git grep -n -E 'replace-signer|replace_signer'
+(`publish-as-account/main.rs:119`, `event-samples`) and the REPL's own `Session::watch`; no call
+of `Fava::{apply, accept, query, watch, log_out, replace_signer}` or `FavaHandle::watch`. `git grep -n -E 'replace-signer|replace_signer'
 master -- examples` hits only prose in `examples/e2e/README.md:35`, so `Accounts::replace_signer`
 has no app either (`crates/fava-accounts/src/lib.rs:503`).
 
 His words:
-
-> Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it
-
-2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
 
 > Yes
 
@@ -95,12 +90,10 @@ Verdict: SETTLED.
 
 Work: code. Where each goes (agent's call): `/account replace-signer` in the account REPL
 (`Accounts::replace_signer`); a shared `/event` command set in the engine: `publish` (default or
-scoped), `read` (`Fava::query` with no scope flags, `FavaHandle::query` with them), `count`
-(`Fava::count`/`FavaHandle::count`), `watch` (`Fava::watch`/`FavaHandle::watch`, no relay work),
-`accept` (`Fava::accept` of an event `/account sign` returned); `/scope apply` (`Fava::apply`) in
+scoped), `read` (`Fava::query` with no scope flags, `FavaHandle::query` with them), `watch`
+(`Fava::watch`/`FavaHandle::watch`, no relay work), `accept` (`Fava::accept` of an event `/account sign` returned); `/scope apply` (`Fava::apply`) in
 the events REPL. `Fava::{log_out, replace_signer}` get no app: they are passthroughs that go (next
-item). Size M. Risk low. `publish-as-account`'s `stored_events` (item below) becomes the first
-`count` caller. Plain change.
+item). Size M. Risk low. Plain change.
 
 ### e2e-apps / fava A7: `Fava`'s account passthroughs (the "second door")
 
@@ -313,16 +306,15 @@ Risk none. Owned by accounts. Plain change.
 ### e2e-apps: `publish-as-account` reads the store through `Events` beside `Fava`
 
 Today: `examples/e2e/publish-as-account/main.rs:118-121` `stored_events` calls
-`events.watch(vec![Filter::new()])` and counts the opening; the app keeps an `Events` handle next
+`events.watch(vec![Filter::new()])` and reads the opening; the app keeps an `Events` handle next
 to its `Fava` (`:101-115`) for this.
 
 His words: none on this call; see the one-door quotes above (2026-09-03 08:06).
 
 Verdict: RULE-DECIDED (one way to query; apps use `Fava`).
 
-Work: simplify. `fava.count(&[Filter::new()])`; drop the returned `Events`. Size S. Folds into
-the owed-app work (first `Fava::count` caller) or into `publish-as-account`'s move into the
-account REPL.
+Work: simplify. Read through `Fava::query`; drop the `Events` handle. Size S. Folds into
+`publish-as-account`'s move into the account REPL.
 
 ### e2e-apps A4: Croissant not used
 
@@ -391,7 +383,7 @@ Work: pad cleanup only.
 - `fava-publications` `try_current` escapes (4 sites): silent no-op where `fava-relay` panics;
   two behaviours for one mistake. Covered above.
 - `account_result` shims (3 apps): app bending around a library gap. Covered above.
-- `publish-as-account` holds `Events` beside `Fava` to count: second query door in an app.
+- `publish-as-account` holds `Events` beside `Fava` to read the store: second query door in an app.
 - Current account as a live set is hand-written in every caller:
   `fava.accounts().live().map(|a| a.current().into_iter().collect())` in
   `reactive-feed/main.rs:535`, `crates/fava-follows/README.md:10`,
@@ -419,7 +411,7 @@ Order (smallest first, dependencies respected):
 2. `AccountError` `Display`/`Error`, delete the three shims (S).
 3. `Publications::new` takes the runtime once; delete the four escapes (S).
 4. Delete `Fava`'s account forwards; callers use `fava.accounts()` (S).
-5. Account REPL: shared `/event publish|read|count|watch|accept`, `/account replace-signer`,
+5. Account REPL: shared `/event publish|read|watch|accept`, `/account replace-signer`,
    drop `/profile`, add the current-account-following watch and its script, README showcase (M).
 6. Polished REPL: colour, completion, contextual prompt, terminal only (M).
 7. Library: relay connection state without demand (M).

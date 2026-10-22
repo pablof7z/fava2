@@ -230,7 +230,7 @@ relay. Plain change.
 ### authentication A6: a challenge nothing waits on
 
 Today: `auth_wanted` (relay.rs:1537-1550) does not ask the policy on a connection with no required
-account, no send and no open REQ or COUNT; the challenge is kept until one appears.
+account, no send and no open REQ; the challenge is kept until one appears.
 
 His words:
 

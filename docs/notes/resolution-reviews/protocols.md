@@ -12,7 +12,7 @@ Today: every protocol read takes `&Fava<P>` and subscribes under fava's shared d
 `follow_lists` and `follows` (`crates/fava-follows/src/lib.rs:12-29`), `saved_by`, `events_in`,
 `state_of` (`crates/fava-simple-groups/src/lib.rs:227,265,287`). `Fava::scoped` returns a
 `FavaHandle` (`crates/fava/src/lib.rs:146`), and none of these functions accepts one. `FavaHandle`
-has `sign`, `publish`, `query`, `count`, `watch`, `subscribe` only (`crates/fava/src/lib.rs:323-370`):
+has `sign`, `publish`, `query`, `watch`, `subscribe` only (`crates/fava/src/lib.rs:323-370`):
 no `scoped` and no `relays`, and `state_of` needs `fava.relays()` for NIP-11
 (`crates/fava-simple-groups/src/lib.rs:293`).
 
@@ -356,7 +356,7 @@ fava.publish(fava_profiles::set_name(&my_current_profile, "pablo"))?;
 
 Recommendation: none until an app needs one; if you want one now, profiles (kind 0): every app shows
 names and pictures, it needs no encryption, and it exercises the same read/edit shape as follows.
-Reactions next (a builder plus a count).
+Reactions next (a builder).
 
 ### protocols A22 / verifier item: how a protocol crate registers its edit handling
 
@@ -380,17 +380,15 @@ does not rebase, so there is nothing to register.
 
 Work: none (A22 already says this).
 
-### protocols pad item 16 (rest): `count` not reachable via `fava`; `reply` does not accept a `Match`
+### protocols pad item 16 (rest): `reply` does not accept a `Match`
 
-Today: `Fava::count` exists (`crates/fava/src/lib.rs:265`) and `FavaHandle::count` (`:345`).
-`git grep -n -E 'pub (struct|enum) Match' master -- crates` is empty, while
+Today: `git grep -n -E 'pub (struct|enum) Match' master -- crates` is empty, while
 `pub struct EventTarget` hits `crates/fava-publications/src/lib.rs:125`.
 
-Verdict: NOT-A-THING for `count` (stale). The `Match` half belongs to publications/subscriptions,
+Verdict: NOT-A-THING. The `Match` half belongs to publications/subscriptions,
 not protocols: there is no `Match` type to accept.
 
-Work: doc, S. Delete the `count` clause from pad item 16; hand the `Match` clause to the
-fava-publications reviewer.
+Work: doc, S. Hand the `Match` clause of pad item 16 to the fava-publications reviewer.
 
 ### protocols parked: encrypted list items, private mutes, direct messages
 
@@ -438,13 +436,12 @@ Work: none now. The pad's "Blocked by parked" list already names these.
 Counts: SETTLED 10 (scope reaches nested reads; engine passing; who saved; first follow list; several
 relays / "group1" value; A1 no wrapper; A10 names; A13 scope not builder; A21a no NIP-51 crate;
 parked encryption), RULE-DECIDED 1 (malformed rows: raw event is the diagnostic), OPEN 2 (A21b next
-crate; the 10009 same-id-two-relays sub-point of A9), NOT-A-THING 2 (A22 registration; pad `count`
-clause).
+crate; the 10009 same-id-two-relays sub-point of A9), NOT-A-THING 2 (A22 registration; pad item 16
+`Match` clause).
 
 Order for the SETTLED/RULE-DECIDED work, smallest and independent first:
 
-1. Spec/doc edits: close A1, A13, A22-hedge, diagnostics; rewrite pad item 16 (no lists crate, no
-   `count` clause). S.
+1. Spec/doc edits: close A1, A13, A22-hedge, diagnostics; rewrite pad item 16 (no lists crate). S.
 2. `follow(Option<&EventRecord>, keys)` (first list). S, independent.
 3. Delete `apply`, fix the duplicate doc line. S.
 4. Protocol reads take the handle; `FavaHandle::scoped` and relay-pool access for `state_of`. M.
