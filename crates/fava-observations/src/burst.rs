@@ -109,12 +109,13 @@ impl Measurement {
     fn record(&mut self, started: Instant) {
         self.samples.push(started.elapsed().as_nanos() as u64);
     }
-    fn finish(mut self, scenario: &str, observers: usize, phase: &str, changes: u64) {
+    fn finish(mut self, scenario: &str, observers: usize, phase: &str, changes: impl FnOnce() -> u64) {
         let elapsed = self.start.elapsed();
         let retained = LIVE_BYTES.load(Ordering::Relaxed).saturating_sub(self.live);
         let peak = PEAK_BYTES.load(Ordering::Relaxed).saturating_sub(self.live);
         let allocated = TOTAL_BYTES.load(Ordering::Relaxed) - self.allocated;
         let calls = TOTAL_CALLS.load(Ordering::Relaxed) - self.calls;
+        let changes = changes();
         let arrival_phases: Vec<_> = if phase == "arrivals" {
             ["new_event", "new_relay", "duplicate"]
                 .into_iter()
@@ -259,7 +260,7 @@ fn observation_burst() {
                     measurement.record(started);
                 }
             }
-            measurement.finish(scenario, observers, "arrivals", revisions(&views) - initial);
+            measurement.finish(scenario, observers, "arrivals", || revisions(&views) - initial);
             // Signature and removal stages exercise effects on already-held events.
             for phase in ["signatures", "removals"] {
                 let initial = revisions(&views);
@@ -281,7 +282,7 @@ fn observation_burst() {
                     registry.update(change);
                     measurement.record(started);
                 }
-                measurement.finish(scenario, observers, phase, revisions(&views) - initial);
+                measurement.finish(scenario, observers, phase, || revisions(&views) - initial);
             }
             // Exact membership parity against a plain workload oracle, outside measurements.
             for (view, filters) in views.iter().zip(&filters) {
