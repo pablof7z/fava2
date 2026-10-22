@@ -583,7 +583,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A28. **Indexed observation burst evidence (2026-10-21).** The release-only
   `fava-observations` diagnostic compares full-scan and indexed routing over the same
   640-stored/1,024-live-event/3,072-arrival workload at 128, 1,024 and 4,096 observers. Both paths
-  use the same event-only selection/output and seed-only limits, with identical growing results
+  use the same event-only selection/output and backfill-only limits, with identical growing results
   checked after each case. It measures
   predicate/candidate work separately from view fanout, synchronous arrival latency, steady-state
   new-event/relay/duplicate phases, actual published changes and requested live allocation bytes. The
@@ -878,7 +878,7 @@ fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subsc
 `Subscription::demands` point to that example instead of each re-deriving their own copy of it
 (see [fava-subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
 --doc -p fava-subscriptions`. `fava-observations` applies that entry-point pattern to
-`FilterInput`, `Seed`, `FavaObservations` and `Observation`: opening/resolved delivery/event-only
+`FilterInput`, `FavaObservations` and `Observation`: opening/resolved delivery/event-only
 output, query, live refiltering and close. Its README examples and per-symbol examples run
 through `//crates/fava-observations:doc`; getters refer to the relevant example instead of
 duplicating its setup. A25 governs the broader rollout.

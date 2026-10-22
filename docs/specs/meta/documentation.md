@@ -54,6 +54,14 @@ some.
 - A1. An open entry preserves an undecided product fact; it is not a prompt for a human decision.
   A human-facing request uses the decision-request form in [Miscellaneous](../misc.md#assumptions)
   A3.
+- State a rule once. Do not add a sentence that applies a stated general rule to a specific case,
+  or that gives an obvious example of it, when the case follows the rule: it adds nothing, and
+  reads as if the case were an exception. Write a specific case only when it is a genuine
+  exception. The user, 2026-10-22, current Codex conversation (exact session unavailable):
+  "if a specific scenario works in the same way as a general scenario then there is literally no
+  fucking reason to call out that the specific scenario works in that special fucking manner! …
+  \"all buttons can be pushed with a finger. Blue buttons can also be pushed with a finger\"....
+  it's not an exception ... not adding ANYTHING NEW".
 - Design describes only what holds now. The history of how it got there lives in Requested.
 - Refer to nothing that no longer exists. A quote that names a retired document elides the name
   with `…`.

@@ -1,12 +1,12 @@
 # fava-observations
 
 `fava-observations` keeps filtered Nostr event selections live. Each observation delivers added
-or updated events and removed event IDs, starting with a limited stored seed. It owns filter
+or updated events and removed event IDs, starting with a limited stored backfill. It owns filter
 matching, relay admission and the events each observation holds.
 
 ## How it works
 
-Opening an observation registers its filters and selects its seed. New events are routed to
+Opening an observation registers its filters and selects its backfill. New events are routed to
 candidate filters by event ID, author, kind or tag, then checked against the complete filter.
 Held-event ID and coordinate membership route effects to the observations that already hold
 the affected events.
@@ -26,12 +26,11 @@ through `FavaEvents::on_change`, the callback that delivers its resolved changes
 `FilterInput::live(Live<Vec<Filter>>)`. Each filter selects independently; their union contains
 each event ID once.
 
-Opening seeds from `FavaEvents::query` for the requested filters: candidate events, their relay
+Opening backfills from `FavaEvents::query` for the requested filters: candidate events, their relay
 URLs for admission, and resolved replaced/removed event IDs.
 
-Each filter's limit bounds its stored seed. Later matching arrivals join regardless
-of that limit, including arrivals older than the seed and observations opened with `limit(0)`.
-For example, a seed of 20 events can grow to 21 and beyond.
+Each filter's limit bounds its stored backfill. Later matching arrivals join regardless
+of that limit, including arrivals older than the backfill and observations opened with `limit(0)`.
 
 ```rust,ignore
 let events = FavaEvents::new(publications.clone(), cache);
@@ -55,8 +54,7 @@ An observation delivers two kinds of information:
 - Added or updated events, identified by event ID.
 - Removed event IDs.
 
-The initial seed is delivered as additions through this same change path. Apply removals by ID
-and use additions or updates to insert or replace the corresponding event:
+Apply removals by ID and use additions or updates to insert or replace the corresponding event:
 
 ```text
 Pseudocode — maintaining an event map from observation changes:
@@ -68,21 +66,17 @@ on change:
         events[event.id] = event
 ```
 
-A signature upgrade is delivered as an updated event under the same ID.
-
 An exact-ID filter keeps its named version through replacement. Other filters remove that version
 even when its replacement has different tags or fails their other predicates. Deletion and expiry
 remove the event even from exact-ID observations. Interpreted deletion effects also reach held
 events after cache eviction.
 
-Deleting one of 20 events leaves 19. Later matching arrivals can grow the selection again.
-
 ## Change filters
 
 `FilterInput::live` follows a supplied `Live<Vec<Filter>>` and requires a Tokio runtime. Changing it
 updates the observation's registered filters, rematches held events and requests a new limited
-seed. Still-matching held events survive, including events evicted from the cache; the limit
-applies to the new seed rather than their combined membership.
+backfill. Still-matching held events survive, including events evicted from the cache; the limit
+applies to the new backfill rather than their combined membership.
 
 ```rust,ignore
 let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);

@@ -217,7 +217,7 @@ fn observation_burst() {
                         let snapshot = view.events().snapshot();
                         assert!(
                             snapshot.len() > 20,
-                            "live results must exceed the seed limit"
+                            "live results must exceed the backfill limit"
                         );
                         if scenario == "partitioned" {
                             assert_eq!(snapshot.len(), 52);

@@ -1269,7 +1269,7 @@ without a read-only source requirement.
 > … when seeding, fava-observations asks fava-events for events matching the requested filter, fava-events retrieves from the event cache and the publications. … fava-publications would have to have something like it, but since it would have a lot less events (i.e. those whose publishing hasn't completed yet) …
 
 2026-10-17 12:43 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Unfinished
-fava-publications supplies matching ordinary records for seeding; the cache supplies stored records.
+fava-publications supplies matching ordinary records for backfilling; the cache supplies stored records.
 The synchronous input choice describes the earlier implementation. The later nonblocking
 producer outcome and target fava-events worker are recorded in [fava-events](events.md) A40.
 

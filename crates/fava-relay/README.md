@@ -89,7 +89,7 @@ until the relay stops using it — on a failed initial write, no remaining work,
 `incoming` ending or erroring. It reflects whether the relay currently has a usable session, not
 whether that session's own background work (such as a `Transport`'s reader/writer tasks) has
 actually finished; a `Transport` implementation's own cleanup, if any, happens independently and is
-not awaited here. Observing `connected()` opens nothing. Both it and `nip11()` close the same way
+not awaited here. Both it and `nip11()` close the same way
 every `Live` here does — when their own producer drops — which for these two happens only when
 the relay's whole shared state finally drops (see [State](#state)), not from any call of their own.
 

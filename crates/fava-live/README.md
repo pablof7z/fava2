@@ -273,9 +273,7 @@ assert_eq!(*retained, 0); // held separately: unaffected by the later set/close
 
 ### Derive values: map, zip, and consistent reads across a switch
 
-`visible` below reads `follows` and `mutes`, both derived from the same `account`. A derived read
-never mixes two different values of a shared input, so switching accounts mid-flight never
-produces Bob's follows minus Alice's mutes.
+`visible` below reads `follows` and `mutes`, both derived from the same `account`.
 
 ```rust
 use std::collections::BTreeSet;

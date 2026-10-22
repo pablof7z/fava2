@@ -1086,7 +1086,7 @@ The shape is illustrative. The current event-valued field already is `event`; th
 - A14. **Scoped coherent event queries (2026-10-20), implemented.** fava-events combines cache and
   caller-supplied query records into coherent event results. Equivalent source queries return
   ordinary records; their lifecycle stays with their owner. fava-observations keeps scoped
-  admission and live state, sharing the pure model selector. This corrects A13's seed-only query
+  admission and live state, sharing the pure model selector. This corrects A13's backfill-only query
   split without implementing the separate future worker/metadata target.
 
 - A13. **Bounded event-flow composition (2026-10-17).** fava-events owns shared event facts;

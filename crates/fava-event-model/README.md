@@ -116,8 +116,7 @@ own `nostr` dependency.
 
 ### Build an event and read its coordinate
 
-A replaceable/addressable event's `coordinate()` identifies the versions `replaces` compares;
-an ordinary event (like a text note) has none.
+A replaceable/addressable event's `coordinate()` identifies the versions `replaces` compares.
 
 ```rust
 use fava_event_model::Event;

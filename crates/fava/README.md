@@ -87,12 +87,12 @@ assert_eq!(records.snapshot().len(), 1);
 ```
 
 `Scoped::query` and `subscribe` use fava-observations' one selection implementation. fava-observations
-seeds by asking fava-events directly to combine the cache with unfinished publications. A
+backfills by asking fava-events directly to combine the cache with unfinished publications. A
 subscription combines an Observation handle with a relay-demand handle; its `events()` and
 `requests()` retain that composition independently of the original `Fava` handle.
 
 `Scoped::query` returns `Vec<Arc<Event>>`; `Subscription::events()` exposes
-`Live<Arc<[Arc<Event>]>>`. Filter limits bound stored seeds, including seeds fetched on refilter;
+`Live<Arc<[Arc<Event>]>>`. Filter limits bound stored backfills, including backfills fetched on refilter;
 still-matching held events remain, and later matches can grow the live list beyond those limits. Relay association changes alone
 do not change the event list.
 

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Live filtered event observations seeded from fava-events"
+description = "Live filtered event observations backfilled from fava-events"
 
 [dependencies]
 fava-event-model.workspace = true

@@ -48,7 +48,7 @@ parts of this design that master does not build yet.
 | `fava-event-model` | the `Event` and `EventRecord` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
 | `fava-scope` | `Scope`/`Sources`, and the resolved context derived from them | — |
 | `fava-events` | event replacement/deletion/expiry decisions and coherent queries over ordinary source records. Submits each arrival contribution to the cache and emits event changes | fava-event-model, the cache boundary |
-| `fava-observations` | live filtered views: final selection, relay admission, ordering, limits, and the records each observation holds. Seeds from fava-events; does not route or retain REQs | fava-event-model, fava-event-store, fava-live |
+| `fava-observations` | live filtered views: final selection, relay admission, ordering, limits, and the records each observation holds. Backfills from fava-events; does not route or retain REQs | fava-event-model, fava-event-store, fava-live |
 | `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | fava-event-model |
 | `fava-accounts` | known accounts, the current account, attached signers, and signing — the one signing door, for publications and relay AUTH events alike | fava-live |
 | `fava-routing` | which relays answer a read or a publish | fava-event-model, fava-live |
@@ -91,7 +91,7 @@ fava-router-fallback              ──►  fava-routing
 Dependencies point down. `fava-events`' own dependencies are fava-event-model and the cache boundary
 (`fava-event-store`); `fava-observations` depends on fava-event-model, the cache boundary and fava-live, but
 not on `fava-events` itself. `fava` is the only crate that connects the two: it builds fava-events with
-fava-observations' callback as its output, and hands fava-observations a seed function that closes over
+fava-observations' callback as its output, and hands fava-observations a backfill function that closes over
 fava-events — no owner imports the other. fava-relay, fava-routing, fava-subscriptions and fava-publications all sit beside
 this pair rather than beneath it.
 
@@ -184,7 +184,7 @@ reaching the app:
 app: scoped.subscribe(request)
   │
   ├─ fava-observations → FavaObservations::observe(request, admitted relays)
-  │      seeds from fava-events' query, which combines matching records;
+  │      backfills from fava-events' query, which combines matching records;
   │      fava-observations applies scoped admission and selection and
   │      keeps that view live
   │

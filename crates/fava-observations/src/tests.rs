@@ -64,7 +64,7 @@ fn replacement_moves_tag_views_but_preserves_explicit_ids_per_filter() {
 }
 
 #[test]
-fn removal_keeps_limit_unfilled_and_unrelated_input_does_not_reseed() {
+fn removal_keeps_limit_unfilled_and_unrelated_input_does_not_rebackfill() {
     let source = Source::new();
     let views = source.views.clone();
     let author = Keys::generate();
@@ -279,7 +279,7 @@ fn alternatives_are_indexed_once_and_residual_constraints_still_apply() {
 }
 
 #[test]
-fn seed_limits_apply_independently_before_combining_filters() {
+fn backfill_limits_apply_independently_before_combining_filters() {
     let source = Source::new();
     let views = source.views.clone();
     let author = Keys::generate();
@@ -504,7 +504,7 @@ fn routed_slots_are_rematched_after_a_concurrent_refilter() {
     assert_eq!(ids(&view), vec![event.id()]);
 }
 
-/// Blocks every cache read until released, to hold a seed read open.
+/// Blocks every cache read until released, to hold a backfill read open.
 struct GatedReads {
     captured: mpsc::Sender<()>,
     resume: Mutex<mpsc::Receiver<()>>,
@@ -529,7 +529,7 @@ impl EventCache for GatedReads {
 }
 
 #[test]
-fn initial_seed_read_has_routing_before_its_snapshot_returns() {
+fn initial_backfill_read_has_routing_before_its_snapshot_returns() {
     let (captured, snapshot) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     let registry = observations(Arc::new(GatedReads {
@@ -566,7 +566,7 @@ fn initial_seed_read_has_routing_before_its_snapshot_returns() {
 }
 
 #[test]
-fn limits_cap_seed_only_and_older_live_events_join_without_eviction() {
+fn limits_cap_backfill_only_and_older_live_events_join_without_eviction() {
     let source = Source::new();
     let registry = source.views.clone();
     let keys = Keys::generate();
@@ -589,7 +589,7 @@ fn limits_cap_seed_only_and_older_live_events_join_without_eviction() {
 }
 
 #[test]
-fn refilter_preserves_matching_held_events_and_limits_only_new_seed() {
+fn refilter_preserves_matching_held_events_and_limits_only_new_backfill() {
     let source = Source::new();
     let registry = source.views.clone();
     let keys = Keys::generate();

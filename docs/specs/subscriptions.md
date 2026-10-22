@@ -855,12 +855,12 @@ An agent proposed renaming five owner types the way `Events` became `FavaEvents`
 `fava_subscriptions::Subscriptions` is now `fava_subscriptions::FavaSubscriptions`. This renames
 the type only; behavior is unchanged.
 
-### Observation seeds and continued delivery
+### Observation backfills and continued delivery
 
 > of course not!!! a limit:20 means "give me up to 20 stored events", but new events after EOSE continue to arrive!!!! FUCKING OF COURSE! the events that the observer is seeded with from events we already had when the observation started should respect that limit that was provided, but, as new events come in, the observe OF COURSE receives them and grows past fucking 20!!!!!
 
 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
-unavailable. fava-observations owns seed-only limits and live event results; fava-subscriptions
+unavailable. fava-observations owns backfill-only limits and live event results; fava-subscriptions
 reports relay progress. EOSE does not finish or gate the live observation.
 
 ### Event terminology
@@ -941,7 +941,7 @@ The wording correction and illustrative event shape are recorded in
   signed/unsigned result variant.
 - A3. **Historical read ownership, replaced by A33 and the 2026-10-21 limit correction.**
   fava-observations owns result ordering and selection. Ordinary queries apply each filter's
-  limit. Observation limits bound stored seeds only, and matching live
+  limit. Observation limits bound stored backfills only, and matching live
   arrivals continue beyond them ([fava-observations](observations.md) A13–A14).
 - A4. A subscription is read two ways: `next()`, a stream of `Item`s, and `live()`, a
   `Live<Results>` current value. The items are `Event(EventRecord)` (entered or changed),

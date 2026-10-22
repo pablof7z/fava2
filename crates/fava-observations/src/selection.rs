@@ -19,7 +19,7 @@ struct Held {
 struct Candidate {
     event: Arc<Event>,
     held: bool,
-    seed_admitted: bool,
+    backfill_admitted: bool,
 }
 
 #[derive(Default)]
@@ -40,13 +40,13 @@ pub(super) struct Delta {
 }
 
 impl Selection {
-    pub fn seeded(
+    pub fn backfilled(
         &self,
         filters: Vec<Arc<Filter>>,
-        seed: CacheRead,
+        backfill: CacheRead,
         admitted: Option<&BTreeSet<RelayUrl>>,
     ) -> Self {
-        let mut replaced = seed.replaced;
+        let mut replaced = backfill.replaced;
         let mut candidates = BTreeMap::<EventId, Candidate>::new();
         for (id, held) in &self.held {
             candidates.insert(
@@ -54,14 +54,14 @@ impl Selection {
                 Candidate {
                     event: Arc::clone(self.event(id)),
                     held: true,
-                    seed_admitted: false,
+                    backfill_admitted: false,
                 },
             );
             if held.replaced {
                 replaced.insert(*id);
             }
         }
-        for record in seed.records {
+        for record in backfill.records {
             let eligible = admits(&record, admitted);
             candidates
                 .entry(record.id())
@@ -69,12 +69,12 @@ impl Selection {
                     if known.event.sig.is_none() && record.event().sig.is_some() {
                         known.event = Arc::clone(record.event());
                     }
-                    known.seed_admitted |= eligible;
+                    known.backfill_admitted |= eligible;
                 })
                 .or_insert_with(|| Candidate {
                     event: Arc::clone(record.event()),
                     held: false,
-                    seed_admitted: eligible,
+                    backfill_admitted: eligible,
                 });
         }
         let mut latest = BTreeMap::<Coordinate, EventRank>::new();
@@ -103,7 +103,7 @@ impl Selection {
         let mut delta = Delta::default();
         for candidate in candidates {
             let event = candidate.event;
-            if seed.removed.contains(&event.id) || expired(&event, now) {
+            if backfill.removed.contains(&event.id) || expired(&event, now) {
                 continue;
             }
             let is_replaced = replaced.contains(&event.id)
@@ -119,12 +119,12 @@ impl Selection {
                     if (is_replaced && !exact(filter, event.id)) || !prepared.matches(filter) {
                         return None;
                     }
-                    let seeded = candidate.seed_admitted
+                    let backfilled = candidate.backfill_admitted
                         && filter.limit.is_none_or(|limit| counts[slot] < limit);
-                    if seeded {
+                    if backfilled {
                         counts[slot] += 1;
                     }
-                    (candidate.held || seeded).then_some(slot)
+                    (candidate.held || backfilled).then_some(slot)
                 })
                 .collect();
             selected.insert(&event, is_replaced, &slots, &mut delta);

@@ -6,7 +6,7 @@ The scan and indexed cases ran sequentially in one binary, with no concurrent
 repository builds during the captured run. These are individual captured cases,
 not confidence intervals or a service-level guarantee.
 
-Both paths obey the corrected contract: event results, seed-only limits, growing
+Both paths obey the corrected contract: event results, backfill-only limits, growing
 live lists and no relay-only publications. The previously capped measurements cannot
 establish throughput under these semantics and are replaced by this comparison.
 
@@ -32,13 +32,13 @@ indexes. This comparison isolates routing, rather than contrasting different res
 
 The corpus contains 640 stored text notes plus 1,024 distinct live text notes, with
 32 authors, 64 topic tags, an additional shared tag and ascending timestamps. Signing
-and seeding happen before burst timing. Each live note arrives from relay A, then relay
+and backfilling happen before burst timing. Each live note arrives from relay A, then relay
 B, then relay B again with unchanged metadata: 3,072 arrivals per case.
 
 - **Partitioned:** each observer selects one of 32 authors and text-note kind, with
-  seed limit 20. Each view starts with 20 events and ends with 52.
-- **Overlap/broad:** each observer also selects one of 64 topic tags, with seed limit
-  20. Every sixteenth observer has an unconstrained filter with seed limit 20.
+  backfill limit 20. Each view starts with 20 events and ends with 52.
+- **Overlap/broad:** each observer also selects one of 64 topic tags, with backfill limit
+  20. Every sixteenth observer has an unconstrained filter with backfill limit 20.
   The tag selection overlaps that observer's author selection. Broad views start with
   39 or 40 events across their filters and grow to 1,063 or 1,064.
 - **Candidate views:** distinct views reached before residual predicate checks.
@@ -53,7 +53,7 @@ B, then relay B again with unchanged metadata: 3,072 arrivals per case.
   and measurement bookkeeping. Arrivals are driven as fast as this path permits;
   throughput is 3,072 divided by elapsed time, including duplicate relay arrivals.
 - **Observer bytes:** requested live allocation increase across registration, including
-  held seed events and excluding the prebuilt corpus.
+  held backfill events and excluding the prebuilt corpus.
 - **Peak burst bytes:** maximum requested live allocation bytes during the timed burst,
   minus the preburst live baseline. It includes retained state and temporary work.
   Neither metric is RSS or cumulative allocation; allocator bookkeeping/fragmentation
@@ -61,7 +61,7 @@ B, then relay B again with unchanged metadata: 3,072 arrivals per case.
 
 The private test-only allocation counter adds common measurement overhead. Correctness
 checks run after timing and peak capture. Every case verifies equal ordered event IDs
-between paths, growth beyond seed limits and exactly one published change per matching
+between paths, growth beyond backfill limits and exactly one published change per matching
 new-event arrival. Both relay-only phases produce zero publications.
 
 ## Aggregate results

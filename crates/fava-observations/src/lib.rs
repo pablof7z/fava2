@@ -77,10 +77,10 @@ impl<const N: usize> From<[Filter; N]> for FilterInput {
 /// that holds no filters or records of its own, only the registry every `observe`'d view
 /// registers itself in and every incoming change is matched against.
 ///
-/// Seeds come from the [`FavaEvents`] it was created over: `observe`, `query` and live filter
+/// Backfills come from the [`FavaEvents`] it was created over: `observe`, `query` and live filter
 /// changes call `FavaEvents::query` with each filter's `limit` stripped. Admission and
-/// per-filter limits select the stored seed or one-shot result afterward. Matching held events
-/// survive refiltering independently of seed limits.
+/// per-filter limits select the stored backfill or one-shot result afterward. Matching held events
+/// survive refiltering independently of backfill limits.
 ///
 /// Cloning an existing `FavaObservations` shares that one registry.
 #[derive(Clone)]
@@ -118,9 +118,9 @@ impl FavaObservations {
         Self { inner, events }
     }
 
-    /// Opens a live, filtered view over matching records: an initial seed read from
+    /// Opens a live, filtered view over matching records: an initial backfill read from
     /// `FavaEvents::query` now, kept fresh afterward by every later matching resolved change,
-    /// beyond the seed's limits, and, for a `FilterInput::Live` filter set, every filter change
+    /// beyond the backfill's limits, and, for a `FilterInput::Live` filter set, every filter change
     /// too.
     ///
     /// `admitted_relays` fixes, for this observation's whole lifetime, which
@@ -279,13 +279,13 @@ impl FavaObservations {
         filters: &[Filter],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<Arc<Event>> {
-        let seed = read(&self.events, filters);
+        let candidates = read(&self.events, filters);
         select_records(
-            seed.records,
+            candidates.records,
             filters,
             admitted_relays,
-            &seed.replaced,
-            &seed.removed,
+            &candidates.replaced,
+            &candidates.removed,
         )
         .into_iter()
         .map(|record| Arc::clone(record.event()))
@@ -505,7 +505,7 @@ impl View {
             .expect("observations lock poisoned")
             .routing
             .insert(self.id, selection.generation() + 1, &prepared_filters);
-        let next = selection.seeded(
+        let next = selection.backfilled(
             prepared_filters,
             read(&self.source, filters),
             self.admitted_relays.as_ref(),
