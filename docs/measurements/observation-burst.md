@@ -18,8 +18,8 @@ tools/cargow test -p fava-observations --release observation_burst -- \
   --ignored --nocapture --test-threads=1
 ```
 
-The snapshot baseline is commit `e3bc8e3`, with the same command. Incremental production source
-is `77b7097`; the commit containing this report supplies its adapted diagnostic and correctness
+The snapshot baseline is commit `5e19fce`, with the same command. Incremental production source
+is `77a7a15`; the commit containing this report supplies its adapted diagnostic and correctness
 checks. The diagnostic generates its corpus and uses an in-memory SQLite cache; it needs no
 network or external services. Captured values are in [aggregate results](observation-burst.csv)
 and [steady phases](observation-burst-steady.csv).
