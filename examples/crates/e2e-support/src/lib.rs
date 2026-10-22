@@ -14,6 +14,7 @@ pub struct MemoryPublicationStore {
 
 impl MemoryPublicationStore {
     /// Creates an empty test store.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
