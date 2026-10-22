@@ -68,7 +68,7 @@ An exact-ID filter keeps its named version through replacement. Other filters re
 even when its replacement has different tags or fails their other predicates. Deletion and expiry
 remove the event even from exact-ID observations. Interpreted deletion effects also reach held
 events after cache eviction.
-Removal leaves the remaining selection in place without filling the vacancy.
+Deleting a held event does not fetch another event to refill the backfill count.
 
 ## Change filters
 
