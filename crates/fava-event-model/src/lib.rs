@@ -81,7 +81,7 @@ impl From<nostr::prelude::Event> for Event {
     }
 }
 
-/// One event and the relay facts known about it.
+/// One event, its intended relay destinations, and when relays reported it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventRecord {
     event: Arc<Event>,
@@ -145,7 +145,7 @@ impl EventRecord {
         self.event.id
     }
 
-    /// The relay facts known about this record's event.
+    /// Intended relay destinations and the times relays reported this event.
     pub fn relays(&self) -> &BTreeMap<RelayUrl, Option<Timestamp>> {
         &self.relays
     }

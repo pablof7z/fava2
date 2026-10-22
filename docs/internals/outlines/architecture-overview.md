@@ -42,7 +42,7 @@ separate things, and each gets its own short passage.
 
 Teaches fava-events as owner of merging, provenance and the replacement/deletion/expiry facts, with
 fava-observations as the sole owner of matching, admission and limits built on those facts; the
-relay-fact map as the one provenance vocabulary, with an observed timestamp coming from an
+relay map as the one provenance vocabulary, with an observed timestamp coming from an
 arriving event or from that relay's `OK` true; ephemeral events as ordinary retained records
 whose cache write the shared runtime excludes before enqueueing, with no backend-specific
 exclusion left to any adapter; the cache as a required contributor to a read.
@@ -51,7 +51,7 @@ exclusion left to any adapter; the cache as a required contributor to a read.
   connection → the shared callback → quick fava-events handoff → fava-events-owned processing → fava-observations'
   `change_callback` → wake → the app's bound records view.
 - Selection figure — one-shot and live reads meeting at one combined selection.
-- Relay-fact table (absent / intended / observed), ordinary versus exclusive read.
+- Relay table (absent / intended / observed), ordinary versus exclusive read.
 - One id, three arrivals: unsigned → signed → observed.
 - Rule-ownership table.
 
@@ -68,7 +68,7 @@ this buys.
 ## 5. Publishing
 
 Teaches acceptance as durable intent before any network operation, signing and routing proceeding
-independently, delivery as a relay fact only, and the shared synchronous callback carrying both
+independently, delivery confirmed by the relay, and the shared synchronous callback carrying both
 producers.
 
 - Accept → sign → route → send figure.
@@ -92,7 +92,7 @@ way.
 ## 7. Offline
 
 Teaches offline as an ordinary state and the three limits that follow from the mechanics: each
-read's own admission still applies, confirmation takes a relay fact, a cache is one source of
+read's own admission still applies, confirmation takes a relay's acknowledgment or returned event, a cache is one source of
 history. A failed cache read contributes nothing — no candidates and no supporting facts. Separates
 the in-process queued-write guarantee from crash durability and from the publication store's
 contract.

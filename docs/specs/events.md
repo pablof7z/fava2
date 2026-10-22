@@ -665,7 +665,7 @@ query or observation error channel.
 > * Intended -> not needed, just call passing the event, the relay and observed_at: null, when it is accepted call again with observed_at: now()
 > * Observed -> why? the publisher does have the event, so it doesn't need to just send the id, otherwise, for example, if this is the first time the event is stored by the cache and all we're giving it is the id then the event cache won't have the event to keep it even though it knows the event is in some relay and that the event should be stored! absurd!
 
-2026-10-12, current conversation. Relay facts accompany the full event; a listed relay without an
+2026-10-12, current conversation. Relay information accompanies the full event; a listed relay without an
 observation time expresses intention. This rejects the redundant bool and id-only forms without
 approving an entire replacement API.
 
@@ -931,6 +931,12 @@ Authorizes the worker and targeted-metadata replacement, not a new observation f
 2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
 The shared vocabulary is specified in [Product](product.md#event-terminology).
 
+> "relay facts" is another stupid fucking bullshit term
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The wording correction and illustrative event shape are recorded in
+[Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A44. **Targeted event state (2026-10-21), implemented with the worker slice.**
@@ -1060,7 +1066,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   excludes those facts, while direct input still uses the same selection. Refresh,
   ordinary input, replacement, deletion and expiry reduce this fava-events-held state and queue physical
   work without rereading or waiting for SQLite. A full input whose id was seeded from cache merges
-  its event and relay facts; an input already replaced or deleted is not queued to the cache.
+  its event and relay information; an input already replaced or deleted is not queued to the cache.
 - A33. **Read snapshot and admission implementation decision (2026-10-14).** This replaces
   A32's shared retained cache candidates. A cache read produces one complete snapshot for the
   calling query or observation only; a failed read is that caller's empty snapshot and cannot reuse
@@ -1074,8 +1080,8 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   combined record; `Some` admits it only when its merged relay keys intersect the set, including an
   intended relay represented by `None`. Direct supporting deletion/newest facts decide whether
   incoming input is useful; only fava-events makes that decision (A37).
-- A34. Replaced by A36. Same-id event and relay facts now combine through ordinary record
-  admission and selection, including intended (`None`) and observed relay facts.
+- A34. Replaced by A36. Same-id events and relay information now combine through ordinary record
+  admission and selection, including intended destinations (`None`) and relay observation times.
 - A35. **Expired causal-input implementation decision (2026-10-14).** fava-events rejects an expired
   noncausal event. For an expired deletion or coordinate winner, it retains only the causal support,
   retires affected held events, refreshes observations, and queues the full record plus retired ids
@@ -1255,7 +1261,7 @@ the logical cache excludes their events/associations before physical writes.
 
 ### Shared values (`fava-event-model`)
 
-- `EventRecord` is one event with its known relay facts. Relay updates use the
+- `EventRecord` is one event with its intended and observed relays. Relay updates use the
   full event, relay and optional observation time: no time denotes intended publication and a time
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.

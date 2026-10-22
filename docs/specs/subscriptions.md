@@ -868,6 +868,12 @@ reports relay progress. EOSE does not finish or gate the live observation.
 2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
 The shared vocabulary is specified in [Product](product.md#event-terminology).
 
+> "relay facts" is another stupid fucking bullshit term
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The wording correction and illustrative event shape are recorded in
+[Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A34. **Per-symbol Rustdoc pilot (2026-10-18).** Every public item this crate exports — `Demand`
@@ -895,7 +901,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   event result map, final matcher or fava-events dependency. fava-observations owns the app-facing live
   view and its selected records. This replaces A28's combined owner and earlier assumptions
   assigning query/count selection, record queues, aggregate results or atomic record/demand
-  snapshots to fava-subscriptions. Existing progress remains a relay fact; it is not an event-delivery
+  snapshots to fava-subscriptions. Existing progress reports relay work; it is not an event-delivery
   barrier. Request and result type spellings are agent interface choices.
 
 - A32. **Ordinary ephemeral observations (2026-10-17).** fava-subscriptions presents every kind through

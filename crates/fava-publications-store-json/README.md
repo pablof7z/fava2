@@ -114,7 +114,7 @@ reopened.on_event(emitted);
 let publication = reopened.publication(id).unwrap();
 
 assert_eq!(publication.scope, scope);
-assert_eq!(publication.event_record.relays().get(&relay), Some(&None)); // the intended-relay fact survived
+assert_eq!(publication.event_record.relays().get(&relay), Some(&None)); // the intended destination survived
 
 std::fs::remove_dir_all(directory).unwrap();
 ```

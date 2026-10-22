@@ -10,7 +10,7 @@ what a subscription exposes to read and exactly what keeps it alive.
 **Depth:** the three operations, request mechanics, scope-driven demand/admission, per-relay
 demand and wire sharing, the real subscription readers, retention and release.
 **Not covered:** ground [the architecture overview](../architecture-overview.md) and
-[offline-first](../offline-first.md) already teach (the owners, the event-level relay-fact
+[offline-first](../offline-first.md) already teach (the owners, the event-level relay
 vocabulary, `Live` itself, cache-off/offline behavior, and REQ debounce/union/coverage's
 built-vs-not-built split) — referenced, not repeated. A relay's own wire framing beyond what a
 subscription's demand looks like from outside it.

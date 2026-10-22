@@ -253,7 +253,7 @@ one-shot (query / count)          live (subscribe)
        fava-observations applies the same pure selector to these records
                        │
                        ▼
-       admit by the record's relay-fact map, against the resolved scope
+       admit by the record's relay map, against the resolved scope
                        │
                        ▼
        apply each filter's limit   (a count drops the limits)
@@ -286,11 +286,11 @@ fava-events, not a claim that nothing in fava runs in the background.
 
 ### Where a record came from
 
-An event record is an event plus one map of relay facts, and that map is the whole provenance
+An event record is an event plus one map of intended and observed relays, and that map is the whole provenance
 vocabulary. Admission — fava-observations' decision, against the resolved scope — is an intersection
 against it.
 
-| Relay fact | Meaning | Ordinary read | Exclusive read naming that relay |
+| Relay entry | Meaning | Ordinary read | Exclusive read naming that relay |
 |---|---|---|---|
 | absent | this record knows nothing about that relay | admitted (no restriction) | not admitted |
 | present, no timestamp | intended — something meant to send it there | admitted | admitted |
@@ -309,10 +309,10 @@ id move through the level:
 2. **Signed.** The same id, now with a signature, replaces the event in place. Matching reads see an
    ordinary update.
 3. **Observed at a relay.** That relay answers `OK` true for the send, or the event turns up in a
-   REQ result from it. Either way that relay's fact moves from intended to observed, stamped with
+   REQ result from it. Either way that relay's entry moves from intended to observed, stamped with
    the time, and the event does not change.
 
-An intention never erases an observation, and a newer event never discards a relay fact it does not
+An intention never erases an observation, and a newer event never discards relay information it does not
 contradict. The combination only adds information.
 
 ### Ephemeral events
@@ -653,7 +653,7 @@ admission like anything else. An exclusive read admits it once one of the relays
 among the event's own intended or observed relays; a publication with no destination yet has not
 earned a place in that read.
 
-**Confirmation takes a relay fact.** `OK` true, or the event observed back from that relay (§5).
+**Confirmation comes from the relay.** `OK` true, or the event observed back from that relay (§5).
 
 **A cache is one source of history, and it is never absent.** What it contributes depends on the
 backend: a durable store such as SQLite keeps matching history across a restart; the bounded

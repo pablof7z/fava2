@@ -130,8 +130,8 @@ impl FavaObservations {
     ///
     /// `seed` supplies current records and replacement/removal IDs;
     /// `admitted_relays` fixes, for this observation's whole lifetime, which
-    /// relay facts count towards a record being included (`None` admits every combined record
-    /// regardless of its relay facts). Dropping the returned `Observation`, or calling its
+    /// relays count towards a record being included (`None` admits every combined record
+    /// regardless of its relays). Dropping the returned `Observation`, or calling its
     /// `close()`, ends the view — see the crate documentation for exactly how a later refresh
     /// decides what a view returns.
     ///

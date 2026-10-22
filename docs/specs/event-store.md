@@ -797,6 +797,12 @@ remains a separate design discussion; typed SQLite event storage remains the lat
 2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
 The shared vocabulary is specified in [Product](product.md#event-terminology).
 
+> "relay facts" is another stupid fucking bullshit term
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The wording correction and illustrative event shape are recorded in
+[Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A42. **Targeted metadata and pending visibility (2026-10-21), implemented.**
@@ -986,7 +992,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A31. **Historical cache-read implementation decision (2026-10-14), API replaced by A41.** One `EventStore::read` first obtains
   candidates and then their named support. If either physical call fails, its entire cache
   contribution is empty and only the store status changes. fava-events uses this complete cache read.
-  The named support request carries no candidate ids: candidate events and relay facts already
+  The named support request carries no candidate ids: candidate events and relay information already
   came from the candidate read, so support only supplies what candidates cannot — deletion facts
   and coordinate winners. The backend's named-id lookup remains available and unconditional for
   backend callers that pass their own ids.

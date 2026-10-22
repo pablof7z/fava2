@@ -492,6 +492,12 @@ The user decided these; master does not do them.
   Firm. The runnable apps cover part of the current public surface
   ([Public API coverage](#public-api-coverage)).
 
+> "relay facts" is another stupid fucking bullshit term
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The wording correction and illustrative event shape are recorded in
+[Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A36. **Finish the current example surface (2026-10-18).** Keep the four meaningful REPLs supported
@@ -634,7 +640,7 @@ The user decided these; master does not do them.
   fava-router-outbox then fava-router-fallback against ordinary local relays. Its separate seeder keeps routing-discovery
   input out of the session cache until relay demand brings it in. It uses the required SQLite
   cache. Requested relay work is explicit and continues even when cached records match;
-  actual relay facts are checked in records. EOSE remains a relay fact; selected records and
+  actual relay observations are checked in records. EOSE reports relay progress; selected records and
   demand/progress are independent samples.
 - A35. The account REPL covers key generation, signer attachment, selection and inspection,
   signing without publishing, publishing the retained signed event, counting, explicit-relay

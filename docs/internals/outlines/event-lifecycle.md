@@ -31,7 +31,7 @@ under it.
 ## 2. Combined selection: candidates, then support
 
 Teaches: direct state and the constructor cache contribute filter-matching candidates, with
-filter limits stripped. Direct state supplies supporting events, relay facts, deletions and newest
+filter limits stripped. Direct state supplies supporting events, relay information, deletions and newest
 coordinate versions for the combined candidate names. The cache supplies one separate snapshot of
 its own matching candidates plus its own support, computed before the combined names exist. §6
 covers that shape.
@@ -46,8 +46,8 @@ covers that shape.
 Teaches: the read-side check — deleted, expired, or replaced, one combined pass with no
 promised order — runs once per call; scope admission and each filter's own `limit` apply
 after, in that order; `count` runs the identical pipeline with every limit stripped. A
-separate, earlier check inside `update` rejects an incoming record's own content when a
-deletion or a newer coordinate already covers it — its event and relay facts never enter
+separate, earlier check inside `update` rejects an incoming record's event when a
+deletion or a newer coordinate already covers it — its event and relay information never enter
 direct state or the cache — independent of the observation refresh that same `update` call
 still triggers either way (§5). An expired record is dropped the same way unless it is itself
 a deletion or a coordinate winner, in which case direct state keeps only its causal fact —

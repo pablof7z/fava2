@@ -35,7 +35,7 @@ coordinate versions; removed IDs represent deletion/expiry. `deletions` carries 
 author-qualified effects even when the target event is absent. `DeletionTarget::applies` matches
 that effect against an event; `deletion_targets` interprets an incoming NIP-09 event once.
 
-`merge_record` combines optional signatures and monotonic relay facts without losing a known
+`merge_record` combines optional signatures and relay information without losing a known
 signature or observed relay time.
 
 ## NIP-09 and versioning rules
@@ -152,7 +152,7 @@ assert_eq!(unsigned.to_signed_event(), None);
 assert_eq!(unsigned.coordinate(), None); // TextNote is neither replaceable nor addressable
 ```
 
-### Track relay facts on a record
+### Track intended and observed relays
 
 ```rust
 use std::collections::BTreeMap;

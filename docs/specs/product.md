@@ -1055,10 +1055,29 @@ decisions; the assembly role called `fava-core` here is the existing fava crate.
 2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
 This corrects event terminology throughout the repository and agent explanations.
 
+> "relay facts" is another stupid fucking bullshit term
+>
+> EventRecord having "content" as the property that holds the fucking event... also insanely stupid; how on earth is that not just called "event"???
+>
+> EventWithRelay { event: FavaEvent, relay, seen_at: timestamp }
+>
+> or something like that
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The shape is illustrative. The current event-valued field already is `event`; the separate
+`Event::content` is the Nostr content string.
+
 ## Assumptions
 
+- A16. **Relay wording (2026-10-22).** Describe which relays should receive the event and when
+  each reported it. `EventRecord` keeps its existing `event: Arc<Event>` and
+  `relays: BTreeMap<RelayUrl, Option<Timestamp>>`: a relay without a timestamp is an intended
+  destination; a timestamp records an observation. The example selects no change to the type
+  name, relay cardinality or field visibility. `Event::content: String` keeps its Nostr meaning.
+
 - A15. **Event vocabulary (2026-10-22).** An `Event` is an event, signed or unsigned.
-  `EventRecord` pairs an event with known relay facts; `content` names the event's content field.
+  `EventRecord` pairs an event with its intended and observed relays; `Event::content` is the
+  Nostr content string.
   Prose, identifiers and measurement labels use those names. Historical quotations retain the
   user's exact words; HTTP responses and function implementations keep their own vocabulary.
 
@@ -1229,7 +1248,8 @@ Each crate's README says what the crate is for and what it owns, and shows real 
   relay list, EOSE); invented jargon is not used. Bech32 appears only where a value is shown to or
   read from a person, such as `SimpleGroupReference::encode` and `SimpleGroupReference::decode` in
   `fava-simple-groups`.
-  Events are called events; `EventRecord` names an event together with its relay facts (A15).
+  Events are called events; `EventRecord` names an event together with its intended and observed
+  relays (A15).
 - **Dead code is removed.** An API is not kept because a test uses it, and not removed because
   nothing in the repository calls it: an unused public API gets an e2e app that uses it
   ([E2E apps](e2e-apps.md)).

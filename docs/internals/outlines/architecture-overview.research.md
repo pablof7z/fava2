@@ -85,7 +85,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   (2026-07-26), restated 2026-09-19 as "everything is the same."
 - [target/current] `events.md:844-859`: `update` takes direct full records, `add_source` adds
   read-only sources, `query`/`count`/`observe` use one combined selection; sources select then
-  *support* selected names with events/relay facts/deletions/newest coordinate versions. Also
+  *support* selected names with events/relay information/deletions/newest coordinate versions. Also
   `events.md:709-734` (A33-A35, 2026-10-14): one cache snapshot per caller, a failed cache read
   being an empty snapshot, the admission rule, expiry keeping deletion/newest facts.
 - [do not cite as current] `events.md:869` onward ("Replaced one-store implementation") and its
@@ -241,7 +241,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   exclusive read admits a record whose actual source or intended destination is a listed relay;
   bare local acceptance has no matching intent. `publications.md:1502-1504` concurs.
 - [target] confirmation limit: `product.md:1149-1151` ("Say what is"). Confirmation needs an actual
-  relay fact — `OK` true or an observed event; a refusal is a fact that isn't success
+  relay confirmation — `OK` true or an observed event; a refusal is an answer that isn't success
   (`publications.md:1287-1300`; `relays.md:969-971`, A16).
 - [target/current] local-history limit: cache is optional (`fava.md:393-400`); within a running
   process writes are queued and not dropped (`crates/fava-event-store/src/lib.rs:62-95, 160-180`);

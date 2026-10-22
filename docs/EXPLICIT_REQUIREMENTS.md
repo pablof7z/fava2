@@ -8,6 +8,16 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
 - On 2026-10-22: “agents keep referring to events as "event bodies"... I absolutely hate it;
   where the fuck is this "body" word coming from; I want to fucking obliterate it”.
+- Later on 2026-10-22, the user further rejected the terminology and gave an illustrative shape:
+
+  > "relay facts" is another stupid fucking bullshit term
+  >
+  > EventRecord having "content" as the property that holds the fucking event... also insanely stupid; how on earth is that not just called "event"???
+  >
+  > EventWithRelay { event: FavaEvent, relay, seen_at: timestamp }
+  >
+  > or something like that
+
 - fava2 is a new Rust Nostr library, started 2026-09-03 as a blank repository beside Fava (Rust,
   Bazel, "only a hello world"), to rewrite the earlier libraries (NMP, Fava) "from a complete MVP
   standpoint, only focusing on what I wanna be able to do as a consumer of the fucking API". Its
@@ -1386,7 +1396,7 @@ explanations of the other three proposals:
   time (2026-08-17, predecessor). A "sent" state is "kinda worthless" (2026-08-17, predecessor); the
   user asked whether a write that was evicted would be "no found" when looked up (2026-08-17,
   predecessor). Knowing that signing is failing is in fava-accounts.
-- The user rejected adding an `intended` boolean to a relay fact and rejected id-only
+- The user rejected adding an `intended` boolean to a relay entry and rejected id-only
   `Intended`/`Observed` reports:
 
   > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?

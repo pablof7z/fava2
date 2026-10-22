@@ -1311,6 +1311,12 @@ through its ordinary query path.
 2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
 The shared vocabulary is specified in [Product](product.md#event-terminology).
 
+> "relay facts" is another stupid fucking bullshit term
+
+2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
+The wording correction and illustrative event shape are recorded in
+[Product](product.md#event-terminology).
+
 ## Assumptions
 
 - A36. **Silent loading and fixed event delivery (2026-10-21), implemented.**
@@ -1528,13 +1534,13 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A29. A publication's relay update carries the full event, the relay and an optional observation
   time. No time means the relay is an intended destination; an accepted answer updates the same
   facts with the observation time. There is no redundant intended bool and no id-only
-  `Intended`/`Observed` update: the cache needs the event when that relay fact first arrives.
+  `Intended`/`Observed` update: the cache needs the event when that relay entry first arrives.
 - A30. **Producer implementation decision (2026-10-14).** fava-publications retains ordinary full
   `EventRecord`s with the resolved scope that directed each intent. It emits those full records through the ordinary record input;
   signing and relay delivery remain independent producers and do not call a concrete fava-events instance.
 - A31. **Producer execution decision (2026-10-14).** Opening fava-publications with its assembled
   signing, routing and relay producers resumes saved intents immediately. The saved scope supplies
-  explicit targets and routing adds targets as it resolves; observed relay facts are never made
+  explicit targets and routing adds targets as it resolves; observed relays are never made
   into targets. A completed signature replaces the retained event, and an accepted relay answer
   records its observation time in that full record.
 - A32. **Producer runtime decision (2026-10-14).** fava-routing opens from the retained ordinary event
@@ -1616,12 +1622,12 @@ keeps the relay connected, writes the event again after a lost connection, handl
 the app's policy, and completes with the relay's `OK` as `SendOutcome::Accepted { message }` or
 `SendOutcome::Refused { message }` ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)). An intended
 destination is updated with the full event, relay and no observation time; acceptance updates the
-same full-event relay fact with its observation time. Successful acceptance also puts that full
+same full-event relay entry with its observation time. Successful acceptance also puts that full
 event in the event cache, regardless of the publication scope's cache flag (A29). The first relay
 answer is recorded with its exact message and settles that destination (A11). A destination with
 no relay answer is given up locally only when another destination accepted the intent and its active
 send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
-its intended relay fact stays unchanged and a later factual answer remains recordable. Otherwise it
+its intended relay destination stays unchanged and a later answer remains recordable. Otherwise it
 remains waiting.
 
 ### Stop, wait and list
