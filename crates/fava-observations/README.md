@@ -11,8 +11,8 @@ candidate filters by event ID, author, kind or tag, then checked against the com
 Held-event ID and coordinate membership route effects to the observations that already hold
 the affected events.
 
-Signature updates and removals reuse held event-ID membership. Relay-only changes match eligible
-observations that do not yet hold the event.
+Signature updates and removals reuse held event-ID membership. A relay-only update tests matching
+only for observations that its new relay URL makes eligible and that do not hold the event.
 Replacement removes the old version where appropriate and matches the new event against filters.
 
 ## Open an observation
@@ -24,8 +24,10 @@ Replacement removes the old version where appropriate and matches the new event 
 `FilterInput::live(Live<Vec<Filter>>)`. Each filter selects independently; their union contains
 each event ID once.
 
-The supplied `Seed` function provides matching stored events and resolved replacement/removal
-decisions. Each filter's limit bounds its stored seed. Later matching arrivals join regardless
+The supplied `Seed` query receives the requested filters and returns candidate events, their
+relay URLs for admission, and resolved replaced/removed event IDs.
+
+Each filter's limit bounds its stored seed. Later matching arrivals join regardless
 of that limit, including arrivals older than the seed and observations opened with `limit(0)`.
 For example, a seed of 20 events can grow to 21 and beyond.
 
@@ -42,9 +44,9 @@ let observation = observations.observe(
 matching event. `Some(set)` requires an intended or observed relay in that set. An event keeps
 its admission once held.
 
-`change_callback()` returns the registry's input callback for resolved `EventChange` values:
-event contributions, replaced IDs, removed IDs, and interpreted author-qualified deletion targets
-or coordinate cutoffs.
+`change_callback()` returns the registry's input callback for resolved event changes: events with
+relay URLs for admission, replaced IDs, removed IDs, and interpreted author-qualified deletion
+targets or coordinate cutoffs.
 
 ## Consume observation changes
 
@@ -90,8 +92,8 @@ filters.set(vec![Filter::new().kind(Kind::Metadata)])?;
 ```
 
 `filters()` exposes the filters currently in effect as `Live<Vec<Filter>>`.
-A replaced event retained by an exact-ID filter stays replaced; a refilter selects it only if a
-new filter explicitly names its ID.
+After a refilter, a held replaced event is retained only by filters that explicitly name its ID
+and whose other predicates still match.
 
 ## Query or count events
 
