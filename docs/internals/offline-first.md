@@ -151,32 +151,28 @@ today is the reconnect-and-rewrite mechanism above.
 
 Building `Fava` again — after a crash, a restart, or just the app choosing to shut down —
 assembles fresh owners every time; `Fava` itself holds no state between runs. The app supplies a
-required publication-store adapter and an optional cache adapter, re-adds its accounts and
+required publication-store adapter and event cache, re-adds its accounts and
 signers, and reinstalls its routers; `FavaPublications` persists its durable intent — which record
 exists, its destinations, its answers — through whichever store the app handed it (architecture
 overview §8). Two things follow from that for offline-first specifically.
 
 **Subscriptions are the app's to recreate.** fava2 holds no durable subscription of any kind —
 closing the process ends every open read, and nothing reopens on the next `Fava::new`. An app that
-wants the same read back issues the same `subscribe` call again. Its initial callback deliveries already
-contains the cache and whatever direct records — restored publications included — the drain has
-applied by then (§1); nothing guarantees that moment either way, so a record the drain hasn't
-reached yet simply arrives through an ordinary update instead.
+wants the same read back issues the same `subscribe` call again. Its initial callback deliveries
+come from fava-events' query over the cache and all unfinished publications loaded from the
+publication store. Restored publications are queryable without replaying them as arrivals.
 
 **A publication resumes from what its store actually saved**, not from what might really have
-happened on a relay in the meantime. `FavaPublications` loads every retained record and enqueues each
-one on the shared sink, in order, before starting any of their resumed signing, routing or sends —
-so a later signature or route update can't get ahead of a still-queued restored record. What
-resumes after that is only the work still outstanding by the saved record's own account: a missing
+happened on a relay in the meantime. `FavaPublications` loads every retained record silently before
+resuming delivery. What resumes is only the work still outstanding by the saved record's own account: a missing
 signature is asked for again, unfinished routing keeps discovering, and a send goes again to any
 destination with no saved answer. That last part is not the same as "any destination that never
 really got a reply": if a relay answered `OK` true and the process crashed before that answer was
 written to the store, the saved record still shows that destination unanswered, and restart sends
 to it again. Whatever the store actually has on disk is the only thing that decides what resumes.
 
-Past that one ordering fact — enqueued before resumed work begins — nothing else here has a fixed
-sequence: the drain applying a queued record, the app getting around to recreating a subscription,
-and resumed work producing its own further updates all proceed independently.
+Recreating a subscription and resumed work producing further updates proceed independently.
+Later signing, destination and answer changes enter the ordinary fava-events handoff.
 
 ```
 process restarts, two publications still outstanding
@@ -186,21 +182,17 @@ fava-publications loads both saved records
         │   one had reached Accepted on relay1 — but the process crashed before that
         │   answer was written, so the saved record still shows relay1 unanswered
         ▼
-both records enqueued on the shared sink, in order, before either one's resumed work begins
+saved records become queryable; outstanding work resumes
         │
-        ├───────────────────┬────────────────────────┐
-        ▼                   ▼                        ▼
-  the drain applies    Fava::new returns;      outstanding work resumes: the missing
-  each record through  the app recreates its    signature is asked for again, unfinished
-  fava-events' ordinary      subscriptions            routes keep discovering, relay1 is sent
-  selection, as in §2   whenever it does         to again
-        │                   │                        │
-        └───────────────────┴────────────────────────┘
-                             │
-                             ▼
-     a recreated read's current records update the ordinary way (§2) as the drain
-     catches up — not a guaranteed initial snapshot, just the same live update any
-     read gets
+        ├──────────────────────────────┐
+        ▼                              ▼
+  the app recreates its          the missing signature is asked for again,
+  subscriptions; backfill        unfinished routes keep discovering,
+  queries saved publications     relay1 is sent to again
+                                       │
+                                       ▼
+                         later changes reach open reads through
+                         the ordinary event callback
 ```
 
 Whether a crash loses the cache's or the publication store's very last write is each adapter's

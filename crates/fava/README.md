@@ -1,5 +1,7 @@
 # fava
 
+The Nostr SDK entry point for scoped signing, publishing, queries and live subscriptions.
+
 Assembles fava-accounts, fava-events, fava-observations, fava-routing, fava-publications and
 fava-subscriptions behind the app's scoped operations. fava-relay and fava-publications use the
 same fava-events handoff.

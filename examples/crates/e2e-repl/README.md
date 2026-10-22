@@ -288,10 +288,3 @@ impl CommandError {
 `fava_live`'s; `Event` is `fava_event_model`'s; `EventCache` is `fava_event_store`'s —
 each crate's own README documents its own contract. This crate only adds the REPL-facing
 plumbing around them.
-
-## Public surface
-
-`run`, `Commands`, `Session`, `States`, `Output`, `CommandError`, `event_output`, `tags_output`,
-`KeyCommand`, `AccountCommand`, `ScopeCommand`, `live_author_filters`, `subscribe_on`, `collect_events`,
-`wait_for_eose`, `wait_for_events`, `wait_until`. See
-the four [workspace E2E apps](../../e2e/README.md) for current consumers of this surface.

@@ -96,8 +96,7 @@ entry's held subscription. A later route naming the pubkey starts a fresh lookup
 
 The held subscription consumes added/updated events and removed IDs. Removing its current event
 marks the entry `NoList` while keeping the subscription open; a later replacement or reappearance
-can update it. Thus an old-version removal followed by a new-version addition preserves the
-ongoing lookup.
+can update it.
 
 A pubkey `Outbox` has not seen before is looked up two ways at once, both through ordinary scoped
 subscriptions (`fava.scoped`):
@@ -201,19 +200,3 @@ assert_eq!(live.snapshot().destinations()[0].relay().as_str(), "wss://alice-writ
 assert!(live.snapshot().finished());
 # }
 ```
-
-## API
-
-```text
-struct OutboxConfig { author_max_write_relays: Option<usize> } // Default, Clone, Copy, Debug, Eq, PartialEq
-
-impl Outbox {
-    fn new(fava: &Fava, indexers: impl IntoIterator<Item = RelayUrl>, config: OutboxConfig) -> Self
-}
-impl Router for Outbox { .. } // see fava-routing's README for the trait itself
-```
-
-`fava-router-outbox` re-exports nothing; an external crate names `Fava` from `fava`, and
-`Routers`/`Router` from `fava-routing`, on its own to install it. See
-[fava-routing](../../docs/specs/routing.md) for the built-in router table this crate's row belongs to,
-and the worked multi-router example beside it.

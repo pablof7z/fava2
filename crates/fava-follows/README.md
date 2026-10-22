@@ -49,30 +49,30 @@ use tokio::sync::{mpsc, oneshot};
 #         Ok(())
 #     }
 # }
-#[derive(Clone)]
-struct TestTransport {
-    connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
-}
-impl Transport for TestTransport {
-    fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-        let connects = self.connects.clone();
-        Box::pin(async move {
-            let (session, opened) = oneshot::channel();
-            connects.send(session).map_err(|_| TransportError::new("stopped"))?;
-            opened.await.map_err(|_| TransportError::new("refused"))
-        })
-    }
-    fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
-struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
-impl TransportWriter for TestWriter {
-    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-        let sent = self.0.send(frame);
-        Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
-    }
-}
+# #[derive(Clone)]
+# struct TestTransport {
+#     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
+# }
+# impl Transport for TestTransport {
+#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+#         let connects = self.connects.clone();
+#         Box::pin(async move {
+#             let (session, opened) = oneshot::channel();
+#             connects.send(session).map_err(|_| TransportError::new("stopped"))?;
+#             opened.await.map_err(|_| TransportError::new("refused"))
+#         })
+#     }
+#     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+#         Box::pin(async { Ok(None) })
+#     }
+# }
+# struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+# impl TransportWriter for TestWriter {
+#     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+#         let sent = self.0.send(frame);
+#         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
+#     }
+# }
 
 # #[tokio::main]
 # async fn main() {
