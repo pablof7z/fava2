@@ -275,11 +275,11 @@ newer list remain separate from the chosen-record edit demonstrated by `replacea
 
 2026-08-17 21:34, Claude Code session `1a41c8d1-2303-4932-9eb3-76e98c9f111d`.
 
-**Wants:** a reactions crate that builds the NIP-25 event and reads reactions ("give me the reactions to this event"), composing with the same publish door as any event; a counter is a reactive count over an arbitrary filter, not a bucket type; no reaction code inside NIP-01 or any other crate; a group reaction just takes the group's `h` tag through the group crate.
+**Wants:** a reactions crate that builds the NIP-25 event and reads reactions ("give me the reactions to this event"), composing with the same publish door as any event; counting reactions is deferred: the user wants no counting support yet (2026-10-22); no reaction code inside NIP-01 or any other crate; a group reaction just takes the group's `h` tag through the group crate.
 
 **Applies to fava2:** yes.
 
-**On master today:** no crate. Searched `Kind::Reaction|nip25` in `crates/`: only generic kind use in the store, relay COUNT examples and tests. `fava-relay` has `count`, the primitive a reactive count would need.
+**On master today:** no crate. Searched `Kind::Reaction|nip25` in `crates/`: only generic kind use in the store and tests. No count primitive exists anywhere (removed 2026-10-22).
 
 ## Threads and replies
 
@@ -1467,7 +1467,7 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 | Social graph | yes / adapt | `fava-follows`; web of trust: none | web of trust wanted as a client-side filter, not requested in fava2 |
 | Lists | adapt | saved-group implementation absent; bookmarks: none | one crate per list concept, no NIP-51 crate; encrypted items parked |
 | Mutes and blocks | adapt | none | mute list and blocked relays; blocked relays never connected |
-| Reactions | yes | none | builder and reactive count over any filter |
+| Reactions | yes | none | builder; counting deferred (2026-10-22) |
 | Threads and replies | yes | `fava-publications` `reply` and `repost` builders; reading: live query | NIP-10 or NIP-22 chosen from the target |
 | Feeds | adapt | generic live observations; query/routing explorer | full composed feed remains unimplemented |
 | Articles and content rendering | adapt | none | typed builder idea; rendering out of scope |

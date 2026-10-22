@@ -356,7 +356,7 @@ changed by the entries of 15:01 and 15:06 below: simple groups does not follow r
 > and adding exceptions to things
 
 2026-09-17 14:44, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`, rejecting an agent's timing
-rule for live relays (long-lived subscriptions follow changes; finite query, count and publish
+rule for live relays (long-lived subscriptions follow changes; finite query and publish
 sample the set when admitted; a stored publication cannot store the live value). Said of live
 relays, which the next two entries remove.
 

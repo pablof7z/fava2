@@ -4,13 +4,9 @@ $alice = /key generate
 /account add-signer $alice.secret_key
 /account select $alice.public_key
 $signed = /sign "signed first" --kind 7
-$before = /count --kind 7
-/expect $before 0
 $publication = /publish $signed.id --relay $env.FAVA_E2E_RELAY_URL
 /expect $publication.event_id $signed.id
 $received = /read $signed.id --relay $env.FAVA_E2E_RELAY_URL
 /expect $received.id $signed.id
 /expect $received.author $alice.public_key
 /expect $received.content "signed first"
-$after = /count --kind 7
-/expect $after 1

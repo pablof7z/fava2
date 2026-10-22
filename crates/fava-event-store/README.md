@@ -51,7 +51,7 @@ metadata and removals still apply.
 
 ## Supply a backend
 
-`StoreBackend` provides `write`, `read`, `latest`, `is_deleted`, `count` and `contains`. Physical
+`StoreBackend` provides `write`, `read`, `latest`, `is_deleted` and `contains`. Physical
 methods return the backend's error type. `write` receives one complete update, including event
 removals; its transaction and encoding are the backend's responsibility.
 

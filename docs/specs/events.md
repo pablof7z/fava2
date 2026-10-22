@@ -1012,7 +1012,7 @@ The wording correction and illustrative event shape are recorded in
   when cold process-local state cannot decide an incoming event's relationship. Cache visibility
   is independent of disk flush. This replaces the direct-event seed matcher, optional-cache,
   cache-bypass and observation mechanics in A28-A37. Ephemeral records still use ordinary
-  query/count/snapshot behavior through fava-events' own direct state and fava-observations; the cache
+  query/snapshot behavior through fava-events' own direct state and fava-observations; the cache
   never holds one, so none is ever seeded or read back from it.
 
 - A37. **Runtime-source removal (2026-10-17).** fava-events receives ordinary full records through
@@ -1024,7 +1024,7 @@ The wording correction and illustrative event shape are recorded in
 
 - A36. **Ordinary ephemeral records (2026-10-17, implemented 2026-10-19).** With today's
   requirements, fava-events has one admission, selection and snapshot path for every kind. A direct
-  ephemeral record participates in queries, counts, same-id merging, relay admission, deletion
+  ephemeral record participates in queries, same-id merging, relay admission, deletion
   and expiry the same way any other kind does; none is ever sourced from the cache, since the
   cache excludes every ephemeral write before enqueueing and so never holds one to read back.
   Notifications may coalesce; no arrival queue or occurrence handle remains. fava-events submits
@@ -1037,7 +1037,7 @@ The wording correction and illustrative event shape are recorded in
   `Watch` design. A2 and A3 remain the input-edge boundary: fava-events receives an ordinary admitted
   event and performs no validation. The current inputs are direct event records and the optional
   constructor cache (A37);
-  they make one combined selection for `query`, `count`, and `observe`.
+  they make one combined selection for `query` and `observe`.
 
 - A29. **Current event-core correction (2026-10-13).** Direct retained records supply
   deletion and newest-coordinate support even when their events do not match the requested filters;
@@ -1075,7 +1075,7 @@ The wording correction and illustrative event shape are recorded in
   remains in its first result. Routine input, replacement, deletion and expiry alter direct state
   and existing observation snapshots without cache reads or writer waits. Expiry removes events but
   retains deletion and newest-coordinate facts, so expiry cannot resurrect an obsolete record.
-  `query`, `count`, `observe` and `refilter` take `cache` plus
+  `query`, `observe` and `refilter` take `cache` plus
   `Option<BTreeSet<RelayUrl>>` admission directly from the resolved `Scope`. `None` admits every
   combined record; `Some` admits it only when its merged relay keys intersect the set, including an
   intended relay represented by `None`. Direct supporting deletion/newest facts decide whether
@@ -1138,7 +1138,7 @@ The wording correction and illustrative event shape are recorded in
   objection to source-restricted reads besides the scope and his 2026-09-11 rule that no API is
   kept because of a test. Folding `watch` and `watch_with_options` into one `watch(filters,
   include_history)` is still to do.
-- A13. `FavaEvents` has no `query` or `count`: `new`, `accept`, `watch` and
+- A13. `FavaEvents` has no `query`: `new`, `accept`, `watch` and
   `watch_with_options` are its operations. A test that needs the current records opens a watch and reads its
   opening records. A `Watch` has no `current()` either: `drain().current` returns the same map.
 - A14. A watch registers before it reads the store, so nothing accepted in between is lost, and its
@@ -1278,7 +1278,7 @@ fava-events emits event changes. fava-observations finds affected
 views, retains explicit IDs when replaced, applies final relay admission, and
 publishes event snapshots. Its observation limits apply only to stored seed results;
 matching live arrivals continue beyond them, independently of EOSE
-([fava-observations](observations.md) A12–A14). Its scoped query/count operations apply the shared
+([fava-observations](observations.md) A12–A14). Its scoped query operation applies the shared
 pure selector to fava-events query results. fava-subscriptions manages the
 relay work those views request; neither owner repeats fava-events' replacement/deletion decisions.
 

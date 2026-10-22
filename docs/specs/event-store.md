@@ -344,6 +344,8 @@ policy and change log with expiry applied by the store; (4) flush to disk on eve
 recommended yes). The user kept `count`, agreed to replace the policies, and left durability to
 each store, with no flush on every commit for redb or SQLite.
 
+Superseded on 2026-10-22: the user had counting deleted from the product (see the requirements ledger); the store keeps no `count`.
+
 > I had talked to you many times about the concept of using fava.scoped(…) as a way to set stuff like
 >
 > Cache use true/false
@@ -405,6 +407,8 @@ results in hand. The others belong to [fava-scope](scope.md) and
 
 2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, answering an agent
 that proposed dropping `count()` because no app used it.
+
+Superseded on 2026-10-22, when the user said “complete delete the event counting `count` code from everywhere, like fava, fava-events, etc etc shouldn't support .count({ some filter ... }) -- I don't want to have support for that yet, so delete from docs, specs, readme, structs, code, etc etc etc”. `count` is no longer required.
 
 > … Adopt side-thread design …
 
@@ -627,7 +631,7 @@ event is not to be excluded by a type refusing to hold one.
 > should be a concern of the individual adapters
 
 2026-10-10, current conversation. `count` remains a store capability, but its runtime work belongs
-to each adapter. This does not decide a shared trait signature or an adapter algorithm.
+to each adapter. This does not decide a shared trait signature or an adapter algorithm. Superseded on 2026-10-22: the user had counting deleted; the store has no `count`.
 
 > so fava-events grew an entire "Feed" concept and supporting machinery which only purpose is for
 > the event cache store to read and see what it needs to store? that sounds pretty stupid
@@ -859,7 +863,7 @@ The wording correction and illustrative event shape are recorded in
   reads over received records and their supporting facts independently of physical write timing.
   fava-events always receives this cache; there is no absent-cache or scope read-bypass branch. Named
   support supplies the facts needed for cold-cache incoming relationship decisions. An ephemeral
-  record is excluded before it reaches the cache (A35) and never participates in a query or count.
+  record is excluded before it reaches the cache (A35) and never participates in a query.
   fava-events combines coherent query results; fava-observations owns scoped admission and live
   membership. Both use the pure model selector for ordering and limits (A41).
   This replaces A24's cache flag, A30-A31's physical-only visibility and A34's proposal status.
@@ -884,11 +888,11 @@ The wording correction and illustrative event shape are recorded in
 
 - A1. SQLite is the only engine, pinned as `rusqlite` 0.40.2 with its bundled SQLite 3.53.2. The
   user asked for "the latest"; the exact pin is the agent's.
-- A2. The trait may declare `has_event_id`, `save`, `query` and `count`; there is no `get` (a read by
-  id is a query on `ids`). The user asked for `has_event_id` and to keep `count`, and spoke of
-  `store.put(event)`; the exact set and the names `save` and `query` are the agent's. Declaring
-  `count` does not supply shared runtime counting work: each adapter implements its own count.
-- A3. `query` and `count` take the filters and an optional set of sources, not the scope. The
+- A2. The trait may declare `has_event_id`, `save` and `query`; there is no `get` (a read by
+  id is a query on `ids`) and no `count` (removed on the user's instruction, 2026-10-22). The user
+  asked for `has_event_id` and spoke of `store.put(event)`; the exact set and the names `save` and
+  `query` are the agent's.
+- A3. `query` takes the filters and an optional set of sources, not the scope. The
   user said on 2026-09-11 "the store should use this same scope"; the store reads only the part
   of the resolved scope it needs, the exclusive relays, handed to it as sources by
   [fava-events](events.md) and [fava-scope](scope.md). This departs from the user's words and from an agent's
@@ -917,12 +921,11 @@ The wording correction and illustrative event shape are recorded in
   `Clock` abstraction ([fava-events](events.md) A23, A29, A30).
 - A11. An ephemeral event (kinds 20000–29999) is reported `Dropped`.
 - A12. Each held event records every source that supplied it: `Source::Local` or
-  `Source::Relay(url)`. Saving an event already held adds the batch's source. A query or count
+  `Source::Relay(url)`. Saving an event already held adds the batch's source. A query
   restricted to a set of sources returns only events with at least one of them; a set naming
   only relays the store has never recorded returns nothing.
 - A13. A query returns each matching event once, newest `created_at` first and then lowest id.
-  Its filters are alternatives; each filter's `limit` keeps that filter's first matches. Each
-  adapter's `count` gives the number of its distinct matches and ignores `limit`.
+  Its filters are alternatives; each filter's `limit` keeps that filter's first matches.
 - A14. Indexes: events by rank (newest first), by author, by kind and by author and kind; one
   row per single-letter tag with a value, with the event's kind; one row per source. A filter is
   read from one index, chosen in this order: `ids`; the smallest of its `#e`, `#p`, `#a`, `#q`
@@ -933,8 +936,7 @@ The wording correction and illustrative event shape are recorded in
   as 32-byte values, tag values as text. Open: the user objected to storing events as JSON in
   NMP's store (2026-07-12, 2026-08-17) and asked on 2026-09-15 whether SQLite stores JSON;
   whether fava2's store should keep a binary form instead is undecided.
-- A16. fava-event-store-sqlite's `count` reads every match; other adapters choose their own implementation
-  under the contract's result semantics.
+- A16. Removed on 2026-10-22: the store has no `count`.
 - A17. Durability: WAL journal, `synchronous = NORMAL`. The database stays structurally sound
   after a crash; the most recent saves may be lost. The store is a rebuildable cache.
 - A18. `SqliteEventStore::create` makes or opens the file with the one current layout. There is
@@ -969,8 +971,8 @@ The wording correction and illustrative event shape are recorded in
   there.
 - A27. The ignored release benchmark in `fava-event-store/tests/bench.rs` fills the store to
   10,000, 100,000 and 1,000,000 events from a signed corpus (`tmp/bench/signed-1m.jsonl` by
-  default; `FAVA_BENCH_EVENTS` and `FAVA_BENCH_SIZES` override) and times saves, queries and
-  counts.
+  default; `FAVA_BENCH_EVENTS` and `FAVA_BENCH_SIZES` override) and times saves and
+  queries.
 - A28. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** fava-events may
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful. The source-neutral behavior remains valuable. This does not approve r33's two
@@ -978,7 +980,7 @@ The wording correction and illustrative event shape are recorded in
 
 - A29. **Physical-backend implementation decision (2026-10-13).** `StoreBackend` is below the
   future cache/fava-events composition and returns its own ordinary errors. It writes and reads full
-  `EventRecord`s, reads named events and `EventFacts` facts, and physically counts, contains and
+  `EventRecord`s, reads named events and `EventFacts` facts, and physically contains and
   removes current records. fava-event-store-sqlite retains deletion events and the coordinate fact last directed by
   fava-events when their current record rows are retired; it makes no visibility, replacement, deletion,
   validation or trust decision of its own.
@@ -986,7 +988,7 @@ The wording correction and illustrative event shape are recorded in
   `EventStore<B>` owns one physical backend and implements `EventCache`: a failed physical `read` or
   `read_facts` contributes an empty complete cache read and increments only its own `EventStoreStatus` failure
   count. It queues fava-events-selected full records and retired ids in order; a failed write skips that
-  command's retirements. The runtime does not forward `count`, expose a physical error through an
+  command's retirements. The runtime does not expose a physical error through an
   event read, or decide replacement, deletion, visibility or trust. Ephemeral write eligibility
   is owned by this runtime (A35).
 - A31. **Historical cache-read implementation decision (2026-10-14), API replaced by A41.** One `EventStore::read` first obtains
@@ -1052,7 +1054,7 @@ update.
 The logical cache excludes ephemeral records entirely: `EventStore::write` drops any record whose
 kind is ephemeral before it reaches the pending queue or a backend, while still applying every
 submitted retirement unchanged, including when a batch holds only ephemeral records. No backend
-ever stores, answers a read for, or counts an ephemeral record, signed or unsigned, and no backend
+ever stores, or answers a read for an ephemeral record, signed or unsigned, and no backend
 carries ephemeral-specific code of its own; the one check lives where records are handed to the
 cache. The same exclusion applies to ephemeral event–relay associations. There is no separate
 ephemeral app surface. Targeted metadata supports fava-events' decisions after a cold start without
@@ -1100,7 +1102,7 @@ An app constructs a store and hands it to `Fava` as `event_cache`, which builds 
 fava-events always has one, and only `fava-events` calls it ([fava-events](events.md)). Relays, subscriptions, publications and the `fava`
 facade never see the store's type.
 
-The contract names the `has_event_id`, `save`, `query` and `count` capabilities (A2). Its concrete
+The contract names the `has_event_id`, `save` and `query` capabilities (A2). Its concrete
 Rust signatures are not settled here; in particular, `save` takes no `VerifiedEvent` or other type
 that carries a validation judgment (A5). `Source`, `EventRecord` and `Clock` come from
 `fava-event-model`, shared with [fava-events](events.md).
@@ -1120,8 +1122,6 @@ that carries a validation judgment (A5). `Source`, `EventRecord` and `Clock` com
   single-letter tag, `since`, `until`, `limit`, several filters at once (A13, A14). It can be
   restricted to events received from given sources (A3, A12). It returns `EventRecord`s, each
   with every source of its event.
-- **`count`** counts distinct matches, ignoring `limit` (A13, A16). It is runtime work of each
-  adapter, not a shared `fava-event-store` implementation.
 
 Reads and saves are synchronous: a query returns its results in hand. Each read sees one
 committed state (A19). Expired events never come out of a read (A10). The store knows Nostr's
@@ -1140,7 +1140,7 @@ cache store (A1). It is cheap to clone; clones share one database.
 
 - `SqliteEventStore::create(path, clock)` creates or opens the file with the current layout, in
   WAL mode (A18). It takes the clock the store reads (A25).
-- One writer connection applies saves; read-only pooled connections serve queries and counts
+- One writer connection applies saves; read-only pooled connections serve queries
   (A19). `synchronous = NORMAL` (A17).
 - Tables: `events` (id, rank, author, kind, expiration, JSON), `tags`, `sources` with `relays`,
   `winners` (one per coordinate), `deletions` (id and author), `deleted_until` (per coordinate)
@@ -1155,7 +1155,7 @@ cache store (A1). It is cheap to clone; clones share one database.
 
 A store is correct when it passes the conformance suite in `fava-event-store` (A26): rules in any
 arrival order, every filter field and combination checked against a plain scan, source
-restrictions, `count` against `query`, batches, concurrent reads and saves, reopening a file and
+restrictions, batches, concurrent reads and saves, reopening a file and
 recovering after an aborted process. Adding an engine means a new crate that implements
 `EventStore`, plus its fixture and a `conformance!` invocation in `fava-event-store`'s
 conformance test (A26); nothing else in fava changes. Store performance is

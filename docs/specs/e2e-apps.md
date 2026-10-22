@@ -466,6 +466,8 @@ exist yet.
 2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. An agent had proposed dropping `count()` because no app used it. *Adjacent*
 ([Product](product.md), [fava](fava.md)): no caller is no reason to delete a public API.
 
+Superseded on 2026-10-22, when the user said “complete delete the event counting `count` code from everywhere, like fava, fava-events, etc etc shouldn't support .count({ some filter ... }) -- I don't want to have support for that yet, so delete from docs, specs, readme, structs, code, etc etc etc”. `count` is no longer required.
+
 - An agent recommended, among other cleanups, rewording the `e2e-account-repl` plan to use
   `FavaHandle` in place of a retired type; the user answered "ok" (2026-09-24 17:44, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`).
 
@@ -573,7 +575,7 @@ The wording correction and illustrative event shape are recorded in
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
   is derived from fava-accounts' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its
-  own `/status`, `/sign`, `/publish`, `/count`, `/read`, `/follow` and `/changed`. Signing takes an
+  own `/status`, `/sign`, `/publish`, `/read`, `/follow` and `/changed`. Signing takes an
   explicit kind and may name another account for that operation. Publishing takes an event
   retained by `/sign` and explicit relays. The user's `/login new alice`, `/login switch` were
   illustrations, not fixed command spellings.
@@ -643,7 +645,7 @@ The wording correction and illustrative event shape are recorded in
   actual relay observations are checked in records. EOSE reports relay progress; selected records and
   demand/progress are independent samples.
 - A35. The account REPL covers key generation, signer attachment, selection and inspection,
-  signing without publishing, publishing the retained signed event, counting, explicit-relay
+  signing without publishing, publishing the retained signed event, explicit-relay
   readback, and a live author request that follows current-account switches. It preserves the
   distinction between signing, admission and relay observation. The former AUTH, direct-accept
   and cache-off commands are removed rather than adapted through obsolete APIs.

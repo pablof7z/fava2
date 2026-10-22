@@ -225,18 +225,6 @@ impl StoreBackend for SqliteStoreBackend {
             .contains(&(*id, *author)))
     }
 
-    fn count(&self) -> Result<u64, Self::Error> {
-        let connection = self
-            .connection
-            .lock()
-            .expect("SQLite event store lock poisoned");
-        Ok(
-            connection.query_row("SELECT COUNT(*) FROM records", [], |row| {
-                row.get::<_, i64>(0)
-            })? as u64,
-        )
-    }
-
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
         let connection = self
             .connection
@@ -381,7 +369,7 @@ mod tests {
                 .unwrap();
         }
         let reopened = SqliteStoreBackend::open(&path).unwrap();
-        assert_eq!(reopened.count().unwrap(), 0);
+        assert!(!reopened.contains(&record.id()).unwrap());
         assert_eq!(
             reopened.latest(&coordinate).unwrap(),
             CoordinateState {

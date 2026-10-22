@@ -164,7 +164,7 @@ cool to have, what those would cost" (11:54).
 > Make the call.
 
 2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. The same message's
-first paragraph, on keeping `count()`, is in [E2E apps](e2e-apps.md).
+first paragraph, on keeping `count()` (superseded 2026-10-22), is in [E2E apps](e2e-apps.md).
 
 > obviously continue, don't stop mid way, give me something I can use to decide what to do next,
 > not asking for permission before investigating further.... be more autonomous you fucking shit

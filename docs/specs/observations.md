@@ -128,7 +128,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   supplied filter limit bounds that filter's stored seed results. Matching live arrivals add
   beyond that count; they are neither rejected nor used to evict an older match merely because
   the seed limit was reached. Delivery is live before, at and after EOSE. Ordinary one-shot
-  queries still apply each filter's limit; count ignores limits.
+  queries still apply each filter's limit.
 
 - A12. **Event-only observation results (2026-10-21 user correction; implemented).**
   Observation results contain relevant events. Relay associations remain cache-owned
@@ -179,7 +179,6 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 
 - A1. fava-observations owns filters, held membership, final relay admission, ordering, limits and
   notification. Seed and one-shot selection apply filter limits; live matching does not (A13).
-  Count ignores filter limits.
 - A2. Incoming records use A11's indexed registrations and prepared model matcher. Replacement, deletion and expiry also find actual
   holders by event ID. Only affected views are reselected or notified. Deletion removes the held
   result without fetching another event to refill a limit. The prior permission to reseed a
@@ -205,7 +204,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18; interfaces updated 2026-10-21).**
   Public `FilterInput`, `Seed`, `FavaObservations` and `Observation` interfaces carry standalone
   Rustdoc. Examples exercise opening, resolved changes, event-only `events()` output, one-shot
-  query/count, live filter changes and close through this crate's own interfaces and injected
+  query, live filter changes and close through this crate's own interfaces and injected
   `CacheRead`/`Seed` test doubles. Getters and constructors refer to the relevant entry-point
   example instead of repeating setup. README samples and those doctests compile through the
   crate's Bazel `doc` target. [Verification](verification.md) A24–A26 govern the broader rollout.

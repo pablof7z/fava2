@@ -18,6 +18,13 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   >
   > or something like that
 
+- On 2026-10-22 the user ordered event counting removed from the whole product: “complete delete
+  the event counting `count` code from everywhere, like fava, fava-events, etc etc shouldn't
+  support .count({ some filter ... }) -- I don't want to have support for that yet, so delete from
+  docs, specs, readme, structs, code, etc etc etc”. No `count` exists on `Fava`, the event store,
+  fava-observations or a relay (NIP-45 `COUNT`). This changes the earlier rulings to keep
+  `count()` (2026-09-11, 2026-09-12, 2026-10-10) and the want for a reactive count over any
+  filter (2026-06-28): counting is not wanted yet.
 - fava2 is a new Rust Nostr library, started 2026-09-03 as a blank repository beside Fava (Rust,
   Bazel, "only a hello world"), to rewrite the earlier libraries (NMP, Fava) "from a complete MVP
   standpoint, only focusing on what I wanna be able to do as a consumer of the fucking API". Its
@@ -573,7 +580,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   (2026-08-31), and then one change in which the session speaks NIP-01 both ways (2026-08-31).
 - Verbs, in order: the user asked for "the other nip01 verbs like relay.count, relay.search"
   (2026-09-10). On 2026-09-15 the user had NIP-50 search removed completely, everywhere: "it's too
-  early to support that". `count()` stays (see fava-event-store).
+  early to support that". `count()` was kept at first (2026-09-12) and deleted on 2026-10-22 (see Product).
 - Sends: if the EVENT was written and the websocket died, the send fires again when the relay
   reconnects (2026-09-10). What an app sees of a relay's answer, and retrying by publishing again,
   are in fava-publications.
@@ -671,10 +678,10 @@ explanations of the other three proposals:
   it. The ingester is not coupled to the store (2026-09-11).
 - An agent proposed replacing the "settled" expiry policy and change log with expiry the store
   applies; the user agreed ("replace whatever policy", 2026-09-11).
-- `count` stays (2026-09-11). An agent proposed dropping `count()` because no app used it; the user
+- `count` stayed at first (2026-09-11), and the 2026-10-22 deletion of all counting changes this. An agent proposed dropping `count()` because no app used it; the user
   refused: a public API without an app gets an e2e app, "a reason to include it in the right e2e
   app, not to delete it" (2026-09-12).
-- The `EventStore` interface may require `count`, but the count work belongs to each storage
+- Changed by the 2026-10-22 deletion of counting (see Product): the `EventStore` interface required no `count` after it. Earlier, the `EventStore` interface could require `count`, but the count work belonged to each storage
   adapter: "the count() code should be a concern of the individual adapters" (2026-10-10,
   current conversation). This settles ownership of the runtime work, not an adapter algorithm or
   an interface spelling.
@@ -883,7 +890,7 @@ explanations of the other three proposals:
   This records adoption of the agent-written plan in response to the earlier challenge.
 - On 2026-10-17 the user authorized the supplied "Remove separate ephemeral-event handling" plan
   with "Treat the plan as the source of user intent". Ephemeral events use ordinary in-memory
-  records, queries, counts and snapshot notifications; remove the separate Occurrences API outright.
+  records, queries and snapshot notifications; remove the separate Occurrences API outright.
   Same-id merging and notification coalescing use ordinary snapshot semantics, without an arrival
   queue. The store alone excludes ephemeral writes. This replaces the occurrence-only design.
 
@@ -938,7 +945,7 @@ explanations of the other three proposals:
   saved-versus-delivered result ("wtf is events.accept saved vs delivered?") and a "refused" result
   (2026-09-14).
 - An agent recommended removing `Events::query` and `Events::count`, two reading methods only tests
-  used; the user said "remove" (2026-09-14). `Request::from` is not kept because a test uses it
+  used (counting is gone entirely since 2026-10-22); the user said "remove" (2026-09-14). `Request::from` is not kept because a test uses it
   (2026-09-11).
 - `fava-events` knows nothing about the network (2026-09-15).
 - The app's own events: on 2026-09-15 the user said something, perhaps `fava-events`, asks
@@ -1223,8 +1230,7 @@ explanations of the other three proposals:
   "there is no 'pending_projection', there is no 'shiould this publication be shown' -- that's
   always a YES!", signed or not a publication is "the exact same code", and "there is no special
   path for watch/query/count.... everything is the same!" (2026-09-19). An agent restated this as
-  one event level that every admitted publication enters at once, which `query` reads, `count`
-  counts, `watch` follows and subscriptions follow while adding relay demand; the user agreed and
+  one event level that every admitted publication enters at once, which `query` reads, `watch` follows and subscriptions follow while adding relay demand; the user agreed and
   said to simplify and delete the unneeded machinery ("simplify all this garbage", 2026-09-19).
 - One way of querying (see Product): the only one-off read path serves every caller, a publisher
   included, with the same semantics as subscriptions (2026-08-15); a live read and a one-off read
@@ -1791,7 +1797,7 @@ writes:
   user put it the other way: `fava.publish()` without `scoped()` "literally takes a FavaHandle with
   the default values", so `Fava`'s own methods are the handle's with the defaults, and operations do
   not care whether `scoped` was used. The later statement holds; in both, there is one path.
-  `fava.watch` is sugar over subscribe (see fava-subscriptions). `query`/`count` do not get their own way
+  `fava.watch` is sugar over subscribe (see fava-subscriptions). `query` does not get its own way
   to restrict sources, which would be a second way of saying the same thing: "isn't that what
   .scoped() is for?" (2026-09-15).
 - Naming: an agent proposed a cloneable scoped handle called "View" and said the name was open; the

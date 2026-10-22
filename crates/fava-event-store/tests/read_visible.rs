@@ -31,9 +31,6 @@ impl StoreBackend for Gated {
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
         self.backend.is_deleted(id, author)
     }
-    fn count(&self) -> Result<u64, Self::Error> {
-        self.backend.count()
-    }
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
         self.backend.contains(id)
     }
@@ -67,7 +64,7 @@ fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
         ..Default::default()
     });
     started.recv().unwrap();
-    assert_eq!(backend.count().unwrap(), 0);
+    assert!(!backend.contains(&record.id()).unwrap());
     assert_eq!(
         store.query(&[Filter::new().id(record.id())]),
         vec![record.clone()]
@@ -82,7 +79,7 @@ fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
     );
     permit.send(()).unwrap();
     done.recv().unwrap();
-    assert_eq!(backend.count().unwrap(), 1);
+    assert!(backend.contains(&record.id()).unwrap());
 }
 
 #[test]
@@ -129,7 +126,6 @@ fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
 
     assert!(!backend.contains(&ephemeral.id()).unwrap());
     assert!(backend.contains(&ordinary.id()).unwrap());
-    assert_eq!(backend.count().unwrap(), 1);
 }
 
 #[test]

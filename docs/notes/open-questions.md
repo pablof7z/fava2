@@ -51,7 +51,7 @@ relay has its signature checked again.
 
 > Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it
 
-2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`.
+2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Superseded on 2026-10-22: the user had `count` deleted everywhere (see the ledger).
 
 > publish with relays=false or empty on_relays and routing false should immediately error out for publication
 

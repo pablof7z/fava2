@@ -3,7 +3,7 @@
 An account REPL using current fava operations: attach signers, select an account, sign without
 publishing, publish the exact signed event, and keep a read whose author follows account selection.
 
-Run `cargo run -p fava2-account` for local `/key`, `/account`, `/status`, `/sign` and `/count`.
+Run `cargo run -p fava2-account` for local `/key`, `/account`, `/status`, and `/sign`.
 For relay-backed reads, use the shared ordinary fixture:
 
 ```sh

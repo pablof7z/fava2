@@ -169,7 +169,7 @@ fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) ->
 
 /// A snapshot of configured operation context. All app operations enter here.
 ///
-/// See the [crate-level example](crate) for `query`, `count`, `subscribe`, `sign`, `publish`
+/// See the [crate-level example](crate) for `query`, `subscribe`, `sign`, `publish`
 /// and `publication` used together in one flow.
 #[derive(Clone)]
 pub struct Scoped {
@@ -186,11 +186,6 @@ impl Scoped {
     pub fn query(&self, filters: &[Filter]) -> Vec<Arc<Event>> {
         self.observations
             .query(filters, &self.seed(), self.scope.admitted_relays().as_ref())
-    }
-    /// The number of events `query` would return for `filters`, ignoring filter limits.
-    pub fn count(&self, filters: &[Filter]) -> u64 {
-        self.observations
-            .count(filters, &self.seed(), self.scope.admitted_relays().as_ref())
     }
     /// Opens a live observation for `filter_input`, with relay demand on this scope's work
     /// relays (and routers' incremental destinations, unless an exclusive set was supplied).

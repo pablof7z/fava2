@@ -72,10 +72,6 @@ impl StoreBackend for MemoryCache {
         Ok(false)
     }
 
-    fn count(&self) -> Result<u64, Self::Error> {
-        Ok(self.0.lock().unwrap().len() as u64)
-    }
-
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
         Ok(self.0.lock().unwrap().contains_key(id))
     }

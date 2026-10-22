@@ -1,6 +1,6 @@
 # fava-relay and fava-relay-pools
 
-One relay: its connection while something needs it, the REQs, counts and sends on it, its NIP-11
+One relay: its connection while something needs it, the REQs and sends on it, its NIP-11
 document, and the pool that keeps one relay per URL and account. Which relays to ask is
 [fava-routing](routing.md); what an app observes is [fava-subscriptions](subscriptions.md); accepted events
 are [fava-events](events.md); AUTH decisions are [Authentication](authentication.md); durable sends are
@@ -104,7 +104,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > in my mind, reconnecting to r2 should have as a side effect the attempt to publish anything that we is in the publishing queue (and for that matter REQing queue) waiting for r2 to become available.
 > …
 
-2026-08-15 09:13, Codex session `019ffcc9-3998-74f0-871d-50085de385d7`. Said of NMP. In fava2 a relay writes its held REQs, counts and sends on every new connection (A5, A14, A16).
+2026-08-15 09:13, Codex session `019ffcc9-3998-74f0-871d-50085de385d7`. Said of NMP. In fava2 a relay writes its held REQs and sends on every new connection (A5, A16).
 
 > the relay retry is global, right? if two events are waiting to be published against r1 we don't try to reconnect twice per cycle, right?
 
@@ -658,7 +658,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > …
 > we also need the other nip01 verbs like relay.count, relay.search, etc
 
-2026-09-10 20:15, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Asking what the agent's `RelayReq` and `RelaySend` were. The search part is changed on 2026-09-15 15:06 (below); `Relay::count` exists (A14).
+2026-09-10 20:15, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Asking what the agent's `RelayReq` and `RelaySend` were. The search part is changed on 2026-09-15 15:06 (below); `Relay::count` was removed on 2026-10-22 with all counting (A14).
 
 > …
 > so these relay.req() will... wait? wait for what? this shit doesn't need to wait for fucking anything, it just needs to stream whatever fucking thing the relay sends back, like the fucking events, or signal when the fucking thing eoses or whatever
@@ -686,6 +686,8 @@ Pasted agent text inside a message is not quoted as the user's.
 > …
 
 2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent that proposed dropping `count()` for lack of an app using it (A14).
+
+Superseded on 2026-10-22, when the user said “complete delete the event counting `count` code from everywhere, like fava, fava-events, etc etc shouldn't support .count({ some filter ... }) -- I don't want to have support for that yet, so delete from docs, specs, readme, structs, code, etc etc etc”. `count` is no longer required.
 
 > I don’t want REQ merging after they’ve been executed!!!! They only get into a single REQ when they are accumulating before they get executed (a few millisecond debounce) I think this is the 5th I say this. Why does this fucking shit keep coming up??! Once a subscription fucking executed IT IS NOT DUCKING REPLACED!!!! MAN YOU LOVE ADDING COMPLEXITY FOR NO REASON!!!!
 
@@ -896,20 +898,20 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   reopens the same demand; sharing, covering and batching are deliberately not restored here.
 
 - A1. Two crates share the relay work. `fava-relay` is one relay: its connection while it is
-  needed, its REQs, counts, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
+  needed, its REQs, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
   frames and their codec, and the `Transport` contract. `fava-transport-websocket` does the
   socket I/O and the NIP-11 HTTP fetch. `Fava::relay(url, required_account)` keeps exactly one
   `Relay` per `(URL, required account)` pair, where the account is only the one a relay's AUTH
   must be answered as. The registry never connects or disconnects anything and receives no demand:
   each `Relay` it returns counts what holds it and connects or disconnects itself.
-  A relay's connection handling, REQ sharing, sends and counts, AUTH and NIP-11 fetch are separate
+  A relay's connection handling, REQ sharing, sends, AUTH and NIP-11 fetch are separate
   modules of `fava-relay` (A34); only socket I/O is a separate crate.
 - A2. What holds a relay's connection: a `RelayConnection` from `Relay::connect`, a `Req`, a
-  `Notices` stream, and a `count` or `send` future that has not settled. Holding, cloning or
+  `Notices` stream, and a `send` future that has not settled. Holding, cloning or
   observing a `Relay` (`connected`, `nip11`) holds nothing. When the last holder drops, the
   connection closes; there is no idle timer. The word "demand" is not in the public API.
 - A3. Connecting starts when the first holder appears and runs in the background: `req`,
-  `count`, `send` and `notices` return at once, and what they ask waits for the connection.
+  `send` and `notices` return at once, and what they ask waits for the connection.
 - A4. A relay reconnects while anything holds it, as one loop per connection however many
   operations wait: after an open connection drops it waits 100 ms before connecting again; after
   failed attempts it waits 200 ms, then 400 ms, doubling up to 5 min; a success resets the count.
@@ -918,7 +920,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   while held: giving up is the holder dropping its demand ([fava-publications](publications.md) A12
   for a send's destination). Backoff is not observable.
 - A5. On every new connection the relay writes again each relay subscription already sent, with
-  the same id and filters, every open count, and every send still waiting for its answer. A
+  the same id and filters, and every send still waiting for its answer. A
   relay subscription still pending is written once its deadline has passed.
 - A6. New relay subscriptions wait up to 5 ms before being written. The deadline is set by the
   first pending relay subscription and later REQs do not extend it. If the relay is not
@@ -948,7 +950,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   one drops. One never written is removed without a frame. A REQ that references a relay
   subscription that has already sent `EOSE` reads `eosed` at once; the events that subscription
   delivered before are in the cache, which is [fava-subscriptions](subscriptions.md)' to read.
-- A10. The relay mints subscription ids: `fava-<n>` for REQs and `fava-count-<n>` for counts,
+- A10. The relay mints subscription ids: `fava-<n>`,
   from one counter per `Relay`.
 - A11. A REQ's state is `ReqState { phase, eosed }`. The phase is `ReqPhase::Pending` (a relay
   subscription it holds is not written on the current connection), `Active` (all are written), or
@@ -968,11 +970,8 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
 - A13. Each connection gets a number. An `EOSE` or `CLOSED` from an earlier connection is
   ignored; events from it are still accepted. The number is not on `Relay`; the AUTH policy
   sees it as `AuthenticationChallenge::attempt`.
-- A14. `Relay::count(filters)` asks NIP-45 `COUNT` and resolves to `Ok(Count { count,
-  approximate })`, `Err(message)` on the relay's `CLOSED`, or `Err("no answer")` when nothing comes
-  within the reply timeout. An open count is asked again on a new
-  connection. Dropping the future stops it.
-- A15. The reply timeout for counts and sends is 30 s from the moment the frame is written; it is
+- A14. Removed on 2026-10-22: a relay has no `count` and sends no NIP-45 `COUNT`.
+- A15. The reply timeout for sends is 30 s from the moment the frame is written; it is
   a constant, not settable.
 - A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(SendOutcome::Accepted { message })`
   or `Some(SendOutcome::Refused { message })`, with the relay's message. It gives `None` only when a
@@ -999,7 +998,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
 - A19. `Relay::connected()` is a live `bool`, true while the connection is open: it is how
   anything learns the connection was reset. There is no public connection number or
   authentication state on a `Relay`.
-- A20. A relay has one main connection for REQs, counts, notices and sends, plus one connection
+- A20. A relay has one main connection for REQs, notices and sends, plus one connection
   per additional author a send must authenticate as; neither is capped. A relay with a required
   account answers AUTH on its main connection only as that account; REQs use the scope's account
   as that required account. The AUTH event the signer returns is written as given, with no check
@@ -1028,7 +1027,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   read from and relays written to.
 - A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
   or ranking, keeps no memory of recent checks, and never gives up on a relay.
-- A27. fava2 has no NIP-50 search (a filter's `search` field is dropped when a REQ or COUNT is
+- A27. fava2 has no NIP-50 search (a filter's `search` field is dropped when a REQ is
   written), no negentropy (NIP-77 messages are ignored), and does not read a relay's
   `supported_nips`.
 - A28. `relay.req([])` opens a relay subscription of its own with no filters.
@@ -1081,7 +1080,6 @@ let relay = fava.relay("wss://relay.example".parse()?, None);
 let connection = relay.connect();                       // holds the connection
 let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
 let state = req.state();                                // Live<ReqState>
-let count = relay.count([Filter::new().kind(Kind::Reaction)]).await; // Result<Count, String>
 let sent = relay.send(signed_note).await;               // Option<SendOutcome>
 let document = relay.nip11();                           // Live<Option<Result<RelayDocument, String>>>
 let connected = relay.connected();                      // Live<bool>
@@ -1123,9 +1121,8 @@ source, and everything that shows events reads them from [fava-events](events.md
 reports the relay's answer as `Req::state()`, a live `ReqState` (A11). Replies from a dropped
 connection do not change it (A13). Subscription ids are the relay's own (A10).
 
-### COUNT and sends
+### Sends
 
-`relay.count(filters)` asks NIP-45 `COUNT` and gives the count or the relay's reason (A14).
 `relay.send(event)` gives the relay's `OK` answer with its message; until then the event is
 written again after a reconnect. `send.progress()` counts real connection attempts while that send
 is held; what a publication does with that count or the answer is [fava-publications](publications.md)'.

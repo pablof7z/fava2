@@ -84,7 +84,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   a separate reader "creates a second path"; pending publications behave "exactly like a relay"
   (2026-07-26), restated 2026-09-19 as "everything is the same."
 - [target/current] `events.md:844-859`: `update` takes direct full records, `add_source` adds
-  read-only sources, `query`/`count`/`observe` use one combined selection; sources select then
+  read-only sources, `query`/`observe` use one combined selection; sources select then
   *support* selected names with events/relay information/deletions/newest coordinate versions. Also
   `events.md:709-734` (A33-A35, 2026-10-14): one cache snapshot per caller, a failed cache read
   being an empty snapshot, the admission rule, expiry keeping deletion/newest facts.
@@ -95,8 +95,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
 - [current] `crates/fava-event-model/src/lib.rs:25` (`sig: Option<Signature>`), `:281-291` (test
   fixing the unsigned→signed behavior), `:18-26`, `:77-99` (`EventRecord`), `:100-105` (`Source`),
   `:123-156` (`deletes`/`replaces`/`expired`).
-- [current] `crates/fava-events/src/lib.rs:156-189` (`update`), `:191-258` (`select`), `:263-279`
-  (`count`), `fn admitted`.
+- [current] `crates/fava-events/src/lib.rs:156-189` (`update`), `:191-258` (`select`), `fn admitted`.
 - [current] `crates/fava-event-store/src/lib.rs:25-33` (`EventCache` boundary), `:41-47` +
   `:135-180` (failure handling).
 - [target] `fava.md:393-400` (A16, 2026-10-14): cache is `Option`; `cache: false` never suppresses

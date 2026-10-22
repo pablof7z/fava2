@@ -1186,7 +1186,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   fava-observations applies each supplied limit to stored seed candidates and accepts later
   matching arrivals beyond that count. Refiltering preserves still-matching held events rather
   than capping them to a new seed limit ([fava-observations](observations.md) A13–A14). Ordinary
-  one-shot query limits and limit-free counts are unchanged. No owner turns EOSE into an event
+  one-shot query limits are unchanged. No owner turns EOSE into an event
   delivery barrier, and deletion does not request a replacement to refill the seed count.
 
 - A17. **Event-only observation output (2026-10-21 user correction; implemented).**
@@ -1289,7 +1289,7 @@ entries used only in tests.
 | `fava-observations` | live views, affected-reader matching and final selection ([fava-observations](observations.md)) | `fava-event-model`, `fava-event-store`, `fava-live` | physical storage, signing, wire frames |
 | `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live` | storage of secrets, login policy |
 | `fava-signer-local` | one local `Keys` as a `Signer` | `fava-accounts` | account selection |
-| `fava-relay` | one relay: connection, REQ/COUNT/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
+| `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
 | `fava-relay-pools` | one `Relay` per `(URL, required account)` | `fava-relay` | a relay's transport or protocol |
 | `fava-routing` | the routing engine and `Route` ([fava-routing](routing.md)) | `fava-live` | any router, fava-subscriptions, fava-publications |

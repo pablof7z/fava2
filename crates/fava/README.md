@@ -78,7 +78,6 @@ let signed = fava.default().sign(EventBuilder::new(Kind::TextNote, "hello"))?;
 let publication = fava.default().publish(EventRecord::new(Arc::new(signed.into()), Default::default()))?;
 assert!(fava.default().publication(publication).is_some());
 assert_eq!(fava.default().query(&[filter.clone()]).len(), 1);
-assert_eq!(fava.default().count(&[filter]), 1);
 while records.snapshot().is_empty() {
     changes.changed().await?;
 }
@@ -87,8 +86,8 @@ assert_eq!(records.snapshot().len(), 1);
 # }
 ```
 
-`Scoped::query`, `count` and `subscribe` use fava-observations' one selection implementation. Seeding
-asks fava-events to combine the cache with unfinished publications. Count ignores filter limits. A
+`Scoped::query` and `subscribe` use fava-observations' one selection implementation. Seeding
+asks fava-events to combine the cache with unfinished publications. A
 subscription combines an Observation handle with a relay-demand handle; its `events()` and
 `requests()` retain that composition independently of the original `Fava` handle.
 

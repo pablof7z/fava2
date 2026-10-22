@@ -552,6 +552,8 @@ recent-check idea of 2026-08-23, 2026-08-24, 2026-09-03, 2026-09-07 and 2026-09-
 proposal to drop a `count()` for having no app caller. The message does not say which `count()`;
 it applies to `count` here as to any public API. *Adjacent* (e2e apps).
 
+Superseded on 2026-10-22, when the user said “complete delete the event counting `count` code from everywhere, like fava, fava-events, etc etc shouldn't support .count({ some filter ... }) -- I don't want to have support for that yet, so delete from docs, specs, readme, structs, code, etc etc etc”. `count` is no longer required.
+
 > The main performance measure im interested in is the multiplexing of incoming events from different su subscriptions to different observers
 
 2026-09-14 06:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (events,
@@ -755,7 +757,7 @@ above: relay inputs are fixed; only filter set fields are live.
 
 2026-09-19 07:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`. An agent restated the model as
 one event level: every admitted publication enters it immediately, signing and acceptance update
-the same entry, and `query` reads it, `count` counts it, `watch` follows it, and subscriptions
+the same entry, and `query` reads it, `watch` follows it, and subscriptions
 follow it while adding relay demand; the separate pending machinery goes. The user agreed.
 
 > local events should only qualify if they want to publish in that relay when exclusive_relays is set -- send a subagent to $openspec-propose it
@@ -900,7 +902,7 @@ The wording correction and illustrative event shape are recorded in
   REQs and their progress, and accepts the request from fava-observations. It has no observation,
   event result map, final matcher or fava-events dependency. fava-observations owns the app-facing live
   view and its selected records. This replaces A28's combined owner and earlier assumptions
-  assigning query/count selection, record queues, aggregate results or atomic record/demand
+  assigning query selection, record queues, aggregate results or atomic record/demand
   snapshots to fava-subscriptions. Existing progress reports relay work; it is not an event-delivery
   barrier. Request and result type spellings are agent interface choices.
 
@@ -931,15 +933,15 @@ The wording correction and illustrative event shape are recorded in
   This replaces the removed pre-event-core consumer state machine; no matcher or domain forwarding
   path is restored.
 
-- A1. The four reads are `query`, `count`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
-  (both through `FavaSubscriptions`). `query` and `count` take fixed `&[Filter]` and return at once;
+- A1. The three reads are `query`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
+  (both through `FavaSubscriptions`). `query` takes fixed `&[Filter]` and returns at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
 - A2. Every result is an `EventRecord`: one `Event` and a relay map — `None` for an
   intended relay, `Some(timestamp)` for one that observed it ([fava-events](events.md)). There is no
   signed/unsigned result variant.
 - A3. **Historical read ownership, replaced by A33 and the 2026-10-21 limit correction.**
   fava-observations owns result ordering and selection. Ordinary queries apply each filter's
-  limit; count ignores limits. Observation limits bound stored seeds only, and matching live
+  limit. Observation limits bound stored seeds only, and matching live
   arrivals continue beyond them ([fava-observations](observations.md) A13–A14).
 - A4. A subscription is read two ways: `next()`, a stream of `Item`s, and `live()`, a
   `Live<Results>` current value. The items are `Event(EventRecord)` (entered or changed),
@@ -1026,11 +1028,11 @@ The wording correction and illustrative event shape are recorded in
   store. The user left this "up to the cache" (2026-09-11).
 - A21. Dropping the last holder of a subscription, and of every value derived from it, releases
   its REQs and route at once, not through a task or timer.
-- A22. All four reads (`subscribe`, `watch`, `query`, `count`) fail only with `EventStoreError`;
+- A22. All three reads (`subscribe`, `watch`, `query`) fail only with `EventStoreError`;
   there is no `SubscribeError`. `FavaSubscriptions::subscribe` and `watch` always take
   the canonical `ResolvedScope` (no copied options), and the crate exports no timing probe.
 - A23. `watch` is `subscribe` with relay work disabled, whatever the scope; `query`
-  and `count` open the same level without relay work and drop it. All four run through one
+  opens the same level without relay work and drops it. All three run through one
   `FavaSubscriptions::open` path.
 - A24. The scope's account is used only to take relay connections that answer AUTH as that
   account ([Authentication](authentication.md)); it never filters results.
@@ -1068,7 +1070,7 @@ The wording correction and illustrative event shape are recorded in
 fava-observations owns the app's filtered records. When the operation enables relay work, it asks
 fava-subscriptions to retain the filters under the resolved `Scope`. fava-subscriptions uses fava-scope's
 explicit relay work set and, without exclusivity, fava-routing's incremental destinations. A passive
-observation opens no route, task or REQ for network work. One-shot query and count select records
+observation opens no route, task or REQ for network work. One-shot query selects records
 in fava-observations and do not request relays.
 
 Stored matches do not suppress requested network work. A request for Alice's current kind 0 can

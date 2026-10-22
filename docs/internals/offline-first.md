@@ -26,7 +26,7 @@ let drafts = offline.subscribe(Filter::new().kind(Kind::TextNote).author(me));
 let current = drafts.events().snapshot();   // whatever's already accepted, cache included
 ```
 
-`query` and `count` take the same scope and answer once, synchronously, with no REQ either:
+`query` takes the same scope and answers once, synchronously, with no REQ either:
 
 ```rust
 let notes = offline.query(&[Filter::new().kind(Kind::TextNote).author(me)]);
@@ -138,7 +138,7 @@ every send still held is written again
 ```
 
 Authentication belongs to the connection that was challenged, not to whatever is waiting on it:
-only a REQ, a COUNT or a send the relay actually refuses with an `auth-required:` message waits on
+only a REQ or a send the relay actually refuses with an `auth-required:` message waits on
 that challenge, with no deadline; anything else already open on the connection keeps running
 unaffected. The design the architecture overview lays out (§6) has the connection build its AUTH
 event, ask the app's policy which account (if any) should answer, sign through fava-accounts, and let

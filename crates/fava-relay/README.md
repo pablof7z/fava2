@@ -133,10 +133,10 @@ to fetch again once connected. See [State](#state).
 
 ## Scope
 
-- **NIP-42 AUTH, NIP-45 COUNT, observing `NOTICE`.** These belong to `Relay` — answering AUTH,
-  asking NIP-45 `COUNT`, and surfacing `NOTICE` are all part of what a relay connection does — but
-  none is built yet: the wire codec and relay runtime carry no `AUTH` frame handling and no
-  `Relay::count`; `InboundFrame::Notice` is decoded by `decode`, but the relay runtime's `receive()`
+- **NIP-42 AUTH, observing `NOTICE`.** These belong to `Relay` — answering AUTH and surfacing
+  `NOTICE` are part of what a relay connection does — but
+  none is built yet: the wire codec and relay runtime carry no `AUTH` frame handling;
+  `InboundFrame::Notice` is decoded by `decode`, but the relay runtime's `receive()`
   has no match arm for it, so nothing surfaces it publicly yet. Which account authenticates a
   connection, and what happens when AUTH fails, is [Authentication](../../docs/specs/authentication.md)'s
   to decide; answering AUTH on the connection itself is still `fava-relay`'s unfinished work.

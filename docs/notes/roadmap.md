@@ -330,7 +330,7 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 
 **P1. Deletions that need no design (S each, independent).**
 1. Relay AUTH: delete the `generation` field and the challenge-replacement guard, and the check on the AUTH event the signer returns (authentication and relays reviews). Basis: "You mean not using meaningless words like “generation” yes I want that done" (2026-08-31 21:26) and "Rather under validate than over validate. Always" (2026-09-02 05:12). Master: `generation` is present in `crates/fava-relay/src/relay.rs`.
-2. `Events::query` and `Events::count` (fava-events review). Basis: "remove" (2026-09-14 16:24). Master: both are present in `crates/fava-events/src/lib.rs`.
+2. `Events::query` (fava-events review). Basis: "remove" (2026-09-14 16:24). Master: present in `crates/fava-events/src/lib.rs`. `Events::count` is gone with all counting (2026-10-22).
 3. NIP-50 leftovers in the store's conformance suite and benchmark, and the strips in `fava-events` and `fava-subscriptions` (event-store, events, fava-subscriptions reviews). Basis: "completely remove from everything anything related to nip-50 search" (2026-09-15 15:06).
 4. `RelayReply::eose` and the per-relay status rework (subscriptions and relays reviews; M for the status rework). Basis: repo rule "add no compatibility code" (AGENTS.md). Master: `pub eose: bool` is present in `crates/fava-subscriptions/src/lib.rs`.
 5. `Fava::log_in` and the eleven other account passthroughs (fava-accounts, fava, e2e-apps reviews). Basis: "remove the seocnd door, fine" (2026-09-24) and one way of doing a thing. Master: `Fava::log_in` is present in `crates/fava/src/lib.rs`.

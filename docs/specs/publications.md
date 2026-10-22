@@ -947,7 +947,7 @@ reads through [fava-subscriptions](subscriptions.md) (A21).
 2026-09-19 07:26, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
 
 - An agent agreed there is one event level that every admitted publication enters at once, which
-  signing and acceptance update in place and which `query`, `count`, `watch` and `subscribe` all
+  signing and acceptance update in place and which `query`, `watch` and `subscribe` all
   read; the user answered "well simplify all this garbage, delete unneeded machinery -- don't leave
   shit behind" (2026-09-19 07:27, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`) (A21).
 

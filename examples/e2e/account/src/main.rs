@@ -34,11 +34,6 @@ enum AccountApp {
         #[arg(long = "relay", required = true)]
         relays: Vec<RelayUrl>,
     },
-    /// Counts local events of this kind.
-    Count {
-        #[arg(long)]
-        kind: u16,
-    },
     /// Reads this exact event from a relay.
     Read {
         event: EventId,
@@ -129,12 +124,6 @@ impl Commands for AccountApp {
                     ("publication", id.to_string().into()),
                 ]))
             }
-            Self::Count { kind } => Ok(Output::Number(
-                session
-                    .fava()
-                    .default()
-                    .count(&[Filter::new().kind(Kind::from(kind))]),
-            )),
             Self::Read { event, relay } => {
                 let subscription =
                     subscribe_on(session.fava(), relay.clone(), Filter::new().id(event));

@@ -1,7 +1,7 @@
 # Authentication
 
 NIP-42: how fava answers a relay that asks a connection to authenticate, who decides, and as
-whom. Connections, REQs, COUNTs and sends are in [fava-relay and fava-relay-pools](relays.md); accounts and signing in
+whom. Connections, REQs and sends are in [fava-relay and fava-relay-pools](relays.md); accounts and signing in
 [fava-accounts](accounts.md); the scope that names an account in [fava-scope](scope.md); what a publication
 records per relay in [fava-publications](publications.md); rules that hold everywhere, such as signals
 instead of polling, in [Product](product.md).
@@ -578,7 +578,7 @@ an account by its public key ([fava-accounts](accounts.md)).
   connection to that relay this is, counting from 1) and `required_account` (the account the
   connection must authenticate as, if any).
 - A6. Every challenge a connection receives reaches the policy, whether or not a required
-  account, a pending send, an open REQ or a COUNT is waiting. The user said "we should always
+  account, a pending send or an open REQ is waiting. The user said "we should always
   be listening for auth challenges and applying the auth policy the app wants for it"
   (2026-08-31 10:29) and "even if the app had no signers, we would still need to run the
   authentication policy of the app" (2026-08-31 10:32). The only exception is A8's: after the
@@ -620,18 +620,17 @@ an account by its public key ([fava-accounts](accounts.md)).
   the author and closes when the author has no sends left.
   Which account a send authenticates as, and the first write on a connection authenticated as
   another account, go against the user's words ([Requested, not met by master](#requested-not-met-by-master)).
-- A13. Authenticating the main connection as a send's author also authenticates it for the REQs and
-  COUNTs it carries. The user called this case obscure and not worth stalling on (2026-08-31 10:39,
+- A13. Authenticating the main connection as a send's author also authenticates it for the REQs it carries. The user called this case obscure and not worth stalling on (2026-08-31 10:39,
   2026-09-01 15:05).
 - A14. When AUTH does not happen (the policy declines, signing fails, or the relay answers the AUTH
   with `OK` false), what was refused on that connection ends with a message: a REQ reads
-  `ReqState::Closed(message)`, a COUNT fails with the message, and a send is answered
+  `ReqState::Closed(message)`, and a send is answered
   `SendOutcome::Refused { message }`. The message is the relay's `auth-required:` text, or its refusal of
   the AUTH. Nothing else marks the ending as authentication. A REQ the relay did not refuse stays
   open. A decline for one author ends only that author's sends.
 - A15. When the relay accepts the AUTH, every open REQ on that connection is written again under its
-  id, not only the refused ones, and waiting COUNTs and sends are written again.
-- A16. A send or COUNT waiting for authentication has no reply deadline; it waits as long as the
+  id, not only the refused ones, and waiting sends are written again.
+- A16. A send waiting for authentication has no reply deadline; it waits as long as the
   decision and the AUTH take.
 - A17. The AUTH event is signed through fava-accounts' `wait_and_sign`, which waits for the account's
   signer without a timer. It is written only as an `AUTH` frame on the connection: it is not
@@ -670,16 +669,16 @@ completes leaves what waits waiting (A3).
 ### When a challenge is answered
 
 AUTH is handled inside the relay connection that received the challenge ([fava-relay and fava-relay-pools](relays.md));
-REQs, COUNTs, sends and publications do not handle it (A19). A relay's `AUTH` frame stores the
+REQs, sends and publications do not handle it (A19). A relay's `AUTH` frame stores the
 challenge on its connection. The policy is asked at once (A6), without waiting for a refusal (A7). A `CLOSED` or `OK` false with an
-`auth-required:` message makes the refused REQ, COUNT or send wait for authentication when the
+`auth-required:` message makes the refused REQ or send wait for authentication when the
 connection can still authenticate; otherwise it ends with the relay's message (A14).
 
 When the policy agrees, the relay builds the kind 22242 event and its signer signs it as that account through fava-accounts (A17); the relay
 writes it as an `AUTH` frame (A10). The relay's `OK` for that event settles it:
 
 - `OK` true: the connection is authenticated as that account. Every open REQ on it is written
-  again, and the COUNTs and sends that waited are written again (A15).
+  again, and the sends that waited are written again (A15).
 - `OK` false: what waited on the connection ends with the relay's message (A14).
 
 A decline or an unsignable account ends what waited the same way (A14). A new challenge only
@@ -702,7 +701,7 @@ is not limited. Authenticating the main connection for a send also covers the RE
 
 ### What waits, and how it ends
 
-Nothing that waits for authentication knows about it: a REQ stays open, a COUNT or send stays
+Nothing that waits for authentication knows about it: a REQ stays open, a send stays
 unanswered, with no deadline (A16), until the connection authenticates and writes it again, or
 authentication does not happen and it ends with the relay's message (A14). A publication records
 that relay's answer as refused ([fava-publications](publications.md)). A REQ's state has no

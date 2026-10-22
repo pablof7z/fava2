@@ -53,7 +53,7 @@ decisions (what to send, when to reconnect, how REQs share a subscription) — a
 `fava-relay`'s. A registry does exist in this workspace — `Fava::relay(url, required_account)` — it
 is simply nowhere in either of these two crates; see `fava-relay`'s README "Scope" for where it
 lives and what remains unsettled about it, and "Implementing `Transport`" for the contract this
-crate fulfills (also covering what genuinely isn't built yet: NIP-42 AUTH, NIP-45 COUNT).
+crate fulfills (also covering what genuinely isn't built yet: NIP-42 AUTH).
 
 ## API
 

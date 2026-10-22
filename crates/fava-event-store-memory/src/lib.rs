@@ -165,16 +165,6 @@ impl StoreBackend for MemoryStoreBackend {
             .is_some())
     }
 
-    fn count(&self) -> Result<u64, Infallible> {
-        Ok(self
-            .entries
-            .lock()
-            .expect("memory cache lock poisoned")
-            .iter()
-            .filter(|(_, value)| matches!(value, Entry::Record(_)))
-            .count() as u64)
-    }
-
     fn contains(&self, id: &EventId) -> Result<bool, Infallible> {
         Ok(self
             .entries

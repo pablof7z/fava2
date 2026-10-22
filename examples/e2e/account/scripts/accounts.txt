@@ -13,5 +13,3 @@ $signed = /sign "hello world" --kind 1 --as $bob.public_key
 /expect $signed.content "hello world"
 $after = /status
 /expect $after.current $alice.public_key
-$count = /count --kind 1
-/expect $count 0

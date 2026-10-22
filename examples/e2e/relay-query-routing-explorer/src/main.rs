@@ -768,10 +768,6 @@ mod tests {
             self.inner.is_deleted(id, author)
         }
 
-        fn count(&self) -> Result<u64, Self::Error> {
-            self.inner.count()
-        }
-
         fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
             self.inner.contains(id)
         }

@@ -548,10 +548,6 @@ mod tests {
             }
         }
 
-        fn count(&self) -> Result<u64, Self::Error> {
-            Ok(0)
-        }
-
         fn contains(&self, _: &EventId) -> Result<bool, Self::Error> {
             Ok(false)
         }

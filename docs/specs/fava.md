@@ -195,7 +195,9 @@ is the agent's text, which the user pasted. A relay's operations belong on a rel
 
 2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, rejecting an agent's
 proposal to drop `count()` because no app used it. *Adjacent* (product, subscriptions, e2e-apps):
-`Fava::count` is one of the entry point's public methods (A8).
+`Fava::count` was one of the entry point's public methods (A8); removed 2026-10-22.
+
+Superseded on 2026-10-22, when the user said “complete delete the event counting `count` code from everywhere, like fava, fava-events, etc etc shouldn't support .count({ some filter ... }) -- I don't want to have support for that yet, so delete from docs, specs, readme, structs, code, etc etc etc”. `count` is no longer required.
 
 > why would fava-router-* talk to fava-events instead of using fava.subscribe(.... like any other caller???
 
@@ -414,7 +416,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   thing), so all twelve were deleted, and `FavaAccounts::replace_signer` and `FavaAccounts::can_sign_as`
   went with them (`add_signer` reattaches; a snapshot's `Account::can_sign()` answers availability). Callers use `fava.accounts()`; what `log_in` did is
   `add_signer` then `select_account` ([fava-accounts](accounts.md) A18).
-- A8. `Fava` exposes no direct `sign`, `publish`, `query`, `count`, `watch` or `subscribe` methods.
+- A8. `Fava` exposes no direct `sign`, `publish`, `query`, `watch` or `subscribe` methods.
   An app performs those operations through a handle made from an explicit scope or
   `fava.default()`, which returns the currently configured scope's handle. Exact signatures beyond
   that direction, and later convenience methods, remain open.
@@ -522,14 +524,14 @@ The app installs its routers on `fava.routing()` after construction. A router th
 
 `Fava` is cloneable; clones share everything (A5).
 
-- Operations: `sign`, `publish`, `query`, `count` and `subscribe` are handle operations
+- Operations: `sign`, `publish`, `query` and `subscribe` are handle operations
   ([fava-scope](scope.md)); fava itself has no second direct door (A8).
 - Publishing state: `publications` (the current snapshot) and `publication`
   ([fava-publications](publications.md)).
 - Context: fava holds the configured defaults. An app selects a handle with an explicit scope or
   `fava.default()` before operating. Later convenience methods remain out for now.
 - Relays: `relay(url, required_account)` returns that exact managed `Relay`; its own operations
-  (REQ, COUNT, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
+  (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 - fava-accounts: `accounts()` only (A6, A7; [fava-accounts](accounts.md)).
 
 `fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`) and the

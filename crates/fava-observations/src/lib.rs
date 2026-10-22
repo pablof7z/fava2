@@ -76,7 +76,7 @@ impl<const N: usize> From<[Filter; N]> for FilterInput {
 
 /// Supplies current records and resolved replacement/removal IDs for a filter set.
 ///
-/// `observe`, `query`, `count` and live filter changes strip each filter's `limit` before
+/// `observe`, `query` and live filter changes strip each filter's `limit` before
 /// calling this closure. Admission and per-filter limits select the stored seed or one-shot
 /// result afterward. Matching held events survive refiltering independently of seed limits.
 pub type Seed = Arc<dyn Fn(&[Filter]) -> CacheRead + Send + Sync>;
@@ -270,53 +270,6 @@ impl FavaObservations {
         .into_iter()
         .map(|record| Arc::clone(record.event()))
         .collect()
-    }
-
-    /// Counts every currently matching record for `filters`, the same selection `query` returns
-    /// — except every filter's `limit` is stripped first, so a `limit`-bounded filter does not
-    /// undercount how many records actually match.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use std::sync::Arc;
-    /// use fava_event_model::EventRecord;
-    /// use fava_event_store::CacheRead;
-    /// use fava_observations::{FavaObservations, Seed};
-    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
-    ///
-    /// let keys = Keys::generate();
-    /// let record = |at: u64| {
-    ///     let event = EventBuilder::new(Kind::TextNote, at.to_string())
-    ///         .custom_created_at(Timestamp::from_secs(at))
-    ///         .finalize(&keys)
-    ///         .unwrap();
-    ///     EventRecord::new(Arc::new(event.into()), Default::default())
-    /// };
-    /// let records = vec![record(1), record(2)];
-    ///
-    /// let views = FavaObservations::new();
-    /// let seeded = records.clone();
-    /// let seed: Seed = Arc::new(move |_| CacheRead {
-    ///     records: seeded.clone(),
-    ///     ..Default::default()
-    /// });
-    /// let filters = [Filter::new().kind(Kind::TextNote).limit(1)];
-    ///
-    /// // `observe` with this same limited filter holds only the newest record...
-    /// let view = views.observe(filters.to_vec(), seed.clone(), None);
-    /// assert_eq!(view.events().snapshot().len(), 1);
-    /// // ...but `count` reports every record that matches, limit or not.
-    /// assert_eq!(views.count(&filters, &seed, None), 2);
-    /// ```
-    pub fn count(
-        &self,
-        filters: &[Filter],
-        seed: &Seed,
-        admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    ) -> u64 {
-        self.query(&without_limits(filters), seed, admitted_relays)
-            .len() as u64
     }
 
     fn update(&self, change: EventChange) {
@@ -790,7 +743,6 @@ mod tests {
         let filters = vec![Filter::new().kind(Kind::TextNote).limit(1)];
         let view = views.observe(filters.clone(), source.seed(), None);
         assert_eq!(ids(&view), vec![second.id()]);
-        assert_eq!(views.count(&filters, &source.seed(), None), 2);
         let reads = source.reads.load(Ordering::Relaxed);
         source.put(&views, record(&author, Kind::Metadata, 3, None));
         assert_eq!(source.reads.load(Ordering::Relaxed), reads);
@@ -878,14 +830,6 @@ mod tests {
         );
         source.put(&views, signed);
         assert!(view.events().snapshot()[0].sig.is_some());
-        assert_eq!(
-            views.count(
-                &[Filter::new().kind(Kind::from(20000))],
-                &source.seed(),
-                None
-            ),
-            1
-        );
     }
 
     #[tokio::test]

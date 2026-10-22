@@ -45,7 +45,7 @@ covers that shape.
 
 Teaches: the read-side check — deleted, expired, or replaced, one combined pass with no
 promised order — runs once per call; scope admission and each filter's own `limit` apply
-after, in that order; `count` runs the identical pipeline with every limit stripped. A
+after, in that order. A
 separate, earlier check inside `update` rejects an incoming record's event when a
 deletion or a newer coordinate already covers it — its event and relay information never enter
 direct state or the cache — independent of the observation refresh that same `update` call
@@ -61,7 +61,7 @@ causes, not just that fact, so the old event can't resurface later.
 
 ## 4. Ephemeral events: ordinary records, excluded cache writes
 
-Teaches: ephemeral records use direct state and §3's ordinary reduction, queries, counts and
+Teaches: ephemeral records use direct state and §3's ordinary reduction, queries and
 observation snapshots. The shared `EventStore::write` runtime excludes their writes before
 enqueueing, preserving all retirements. Reads and physical adapters remain unchanged.
 
@@ -94,7 +94,7 @@ case promises what a given first caller read will or won't show.
 
 Teaches: the optional cache is read once per observation, at `observe`/`refilter`, never on
 an ordinary `update`; that one read's own support covers only its own matching candidates'
-coordinates plus its blanket deletion set, never the full combined candidate names (§2). A one-shot `query`/`count` rereads the cache fresh on every call
+coordinates plus its blanket deletion set, never the full combined candidate names (§2). A one-shot `query` rereads the cache fresh on every call
 instead. Once read, an observation's snapshot isn't reread before the next refilter, but still
 retires and expires in place as later updates land.
 

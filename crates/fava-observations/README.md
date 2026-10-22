@@ -95,20 +95,17 @@ filters.set(vec![Filter::new().kind(Kind::Metadata)])?;
 After a refilter, a held replaced event is retained only by filters that explicitly name its ID
 and whose other predicates still match.
 
-## Query or count events
+## Query events
 
 `query(filters, &seed, admitted_relays) -> Vec<Arc<Event>>` performs a one-shot selection.
 Each filter applies its own limit before results are combined by event ID. Results are ordered
 by descending `created_at`, then ascending event ID on ties.
-
-`count` returns the distinct matching-event count as `u64`, ignoring filter limits.
 
 ```rust,ignore
 let filters = [Filter::new().kind(Kind::TextNote).limit(20)];
 for event in observations.query(&filters, &seed, None) {
     println!("{}: {}", event.id, event.content);
 }
-println!("total: {}", observations.count(&filters, &seed, None));
 ```
 
 ## Close an observation

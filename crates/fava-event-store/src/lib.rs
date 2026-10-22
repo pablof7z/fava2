@@ -17,7 +17,6 @@ pub trait StoreBackend {
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error>;
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error>;
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;
-    fn count(&self) -> Result<u64, Self::Error>;
     fn contains(&self, id: &EventId) -> Result<bool, Self::Error>;
 }
 

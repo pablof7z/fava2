@@ -3,11 +3,11 @@
 Plans `docs/internals/reading.md`. For each section: what it teaches, and the illustrations it
 uses.
 
-**Teaches:** `Scoped::query`/`count`/`subscribe` as the one real entry point into one combined
+**Teaches:** `Scoped::query`/`subscribe` as the one real entry point into one combined
 selection; `FilterInput` as fixed or live filters; what a scope's fields change about one read's
 demand and admission; one relay demand per URL and what sharing is actually built at the relay;
 what a subscription exposes to read and exactly what keeps it alive.
-**Depth:** the three operations, request mechanics, scope-driven demand/admission, per-relay
+**Depth:** the two operations, request mechanics, scope-driven demand/admission, per-relay
 demand and wire sharing, the real subscription readers, retention and release.
 **Not covered:** ground [the architecture overview](../architecture-overview.md) and
 [offline-first](../offline-first.md) already teach (the owners, the event-level relay
@@ -15,26 +15,25 @@ vocabulary, `Live` itself, cache-off/offline behavior, and REQ debounce/union/co
 built-vs-not-built split) — referenced, not repeated. A relay's own wire framing beyond what a
 subscription's demand looks like from outside it.
 
-**Opening.** Three calls read one combined selection: `Scoped::query` and `Scoped::count` take
-fixed filters and return once; `Scoped::subscribe` takes a `FilterInput` and stays open, adding
+**Opening.** Two calls read one combined selection: `Scoped::query` takes
+fixed filters and returns once; `Scoped::subscribe` takes a `FilterInput` and stays open, adding
 relay demand only when the scope's `use_relays` field is on. With it off, `subscribe` is a purely
 local, no-REQ read, fed by whatever other reads bring into that same selection.
 
 ---
 
-## 1. Three operations
+## 1. Two operations
 
-Teaches `Scoped::query`, `Scoped::count` and `Scoped::subscribe` as the whole read surface:
-`query` and `count` both call straight into `FavaEvents::query`/`FavaEvents::count` under the scope's
-`cache` flag and admitted-relays set and return at once; `count` strips each filter's `limit`
-first and reports the size of the same combined selection `query` would return. `subscribe` is
+Teaches `Scoped::query` and `Scoped::subscribe` as the whole read surface:
+`query` calls straight into `FavaEvents::query` under the scope's
+`cache` flag and admitted-relays set and returns at once. `subscribe` is
 the only one that can add relay demand, and only when the scope's `uses_relays()` is true and the
 request's filters are non-empty.
 
 - Real signatures: `Scoped::query(&self, filters: &[Filter]) -> Vec<EventRecord>`,
-  `count(&self, filters: &[Filter]) -> u64`, `subscribe(&self, filter_input: impl
+  `subscribe(&self, filter_input: impl
   Into<FilterInput>) -> Subscription`.
-- Table: the three calls against what they take, whether they can add relay demand, and lifetime.
+- Table: the two calls against what they take, whether they can add relay demand, and lifetime.
 
 ## 2. FilterInput: fixed or live
 

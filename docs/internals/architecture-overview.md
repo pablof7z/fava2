@@ -21,7 +21,7 @@ traffic back into state the app can watch.
 The design rests on four mechanisms:
 
 - **One scope per operation.** An app resolves a scope once and gets a handle; signing, publishing,
-  queries, counts and live reads are all methods on that handle, and each one takes its account and
+  queries and live reads are all methods on that handle, and each one takes its account and
   its relays from the scope rather than from the call.
 - **One event level, two owners.** Every read of every shape resolves against the same selection.
   `fava-events` settles replacement, deletion and expiry and returns coherent query results;
@@ -230,7 +230,7 @@ anything else, and nothing downstream checks it again.
 
 ### One selection, two owners
 
-A one-shot `query` or `count` and a live `subscribe` both go through `fava-observations`, which
+A one-shot `query` and a live `subscribe` both go through `fava-observations`, which
 owns the complete admission model: NIP-01 matching, final relay admission, ordering and limits.
 `fava-events` sits beneath it and combines coherent query records, interpreting
 replaceable/addressable replacement, NIP-09 deletion and NIP-40 expiry. The cache and held views
@@ -240,7 +240,7 @@ read's relay demand, its progress and its lifetime — a parallel concern, not a
 passes through.
 
 ```
-one-shot (query / count)          live (subscribe)
+one-shot (query)                  live (subscribe)
         │                                │
         └──────────────┬─────────────────┘
                        ▼
@@ -256,7 +256,7 @@ one-shot (query / count)          live (subscribe)
        admit by the record's relay map, against the resolved scope
                        │
                        ▼
-       apply each filter's limit   (a count drops the limits)
+       apply each filter's limit
                        │
                        ▼
        (subscribe only) fava-subscriptions: relay demand + progress,
@@ -270,7 +270,6 @@ one-shot (query / count)          live (subscribe)
 | replaceable/addressable replacement, NIP-09 deletion, NIP-40 expiry (which version is current) | fava-events |
 | NIP-01 matching and record selection | shared pure fava-event-model helper, called by fava-events and fava-observations |
 | relay admission, driven by the resolved scope | fava-observations |
-| counts | fava-observations — the same selection, limits removed |
 | a live read's demand, progress and lifetime | fava-subscriptions |
 
 An observation whose filter names an id directly keeps that exact version once a newer one
@@ -317,7 +316,7 @@ contradict. The combination only adds information.
 
 ### Ephemeral events
 
-Ephemeral events (NIP-01's 20000–29999 range) use the ordinary retained level, queries, counts and
+Ephemeral events (NIP-01's 20000–29999 range) use the ordinary retained level, queries and
 record snapshots, the same way any other kind does, as direct input. Same-id records merge and
 wakes may coalesce, so a reader catches up by reading the latest snapshot. Relay admission,
 deletion and expiry apply to them in the same way. None is ever sourced from the cache: the cache

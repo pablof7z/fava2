@@ -879,7 +879,7 @@ fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subsc
 (see [fava-subscriptions](subscriptions.md) A34). The three resulting doctests pass under `cargo test
 --doc -p fava-subscriptions`. `fava-observations` applies that entry-point pattern to
 `FilterInput`, `Seed`, `FavaObservations` and `Observation`: opening/resolved delivery/event-only
-output, query/count, live refiltering and close. Its README examples and per-symbol examples run
+output, query, live refiltering and close. Its README examples and per-symbol examples run
 through `//crates/fava-observations:doc`; getters refer to the relevant example instead of
 duplicating its setup. A25 governs the broader rollout.
 

@@ -815,7 +815,7 @@ the cache-read choice. Relay work remains independently requestable even when st
   `FavaHandle` instead of `&Fava`) is not chosen; the user's requirement is only that the outer
   scope applies to them ([Requested, not met by master](#requested-not-met-by-master)).
 - A14. `watch` is `subscribe` with relay work disabled, through the same code path.
-  `query` and `count` read the current event level once and never open relay work.
+  `query` reads the current event level once and never opens relay work.
 - A15. A protocol crate that needs relays expresses them as a `Scope` and its event content as a
   transform of the unsigned event; the app publishes with both. A helper covering several groups
   returns one `Scope` whose `exclusive_relays` is their host union, so fixed-host work does not
@@ -877,7 +877,7 @@ without normalization or rejection (A4, A5). `fava-scope` depends only on
 
 `Fava` holds configurable defaults and exposes no direct operation doors. `Scoped` is the
 cloneable handle returned by `fava.scoped(scope)` or `fava.default()`. It provides `sign`,
-`publish`, `query`, `count`, `subscribe` and publication inspection, with no `apply` or field shorthand.
+`publish`, `query`, `subscribe` and publication inspection, with no `apply` or field shorthand.
 `scoped` is the only way to vary one operation's context: there is no `with_account`,
 `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input
 is an ordinary `EventRecord`.
@@ -900,7 +900,7 @@ the canonical `ResolvedScope` to fava-subscriptions.
 `subscribe` asks fava-scope's work relays and, without exclusivity, routers' incremental destinations.
 With relay work off it opens no REQ or route, and still receives matching admitted events other
 operations bring in (A9). A passive live read uses `subscribe` with relay work disabled. `query`
-and `count` read the current event level without opening relay work.
+reads the current event level without opening relay work.
 Results use the admission union under exclusivity (A6); all reads include available stored matches
 and unfinished publications (A20). A scoped account's reads use relay connections
 that require that account, one connection per (relay URL, required account)

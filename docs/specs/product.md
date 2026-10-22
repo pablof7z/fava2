@@ -923,6 +923,8 @@ up review loops and the e2e REPL work ([Miscellaneous](misc.md), [E2E apps](e2e-
 2026-09-12 10:22, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`, rejecting an agent's
 proposal to drop `count()` because no app used it. *Adjacent* (e2e-apps, subscriptions).
 
+Superseded on 2026-10-22, when the user said “complete delete the event counting `count` code from everywhere, like fava, fava-events, etc etc shouldn't support .count({ some filter ... }) -- I don't want to have support for that yet, so delete from docs, specs, readme, structs, code, etc etc etc”. `count` is no longer required.
+
 > The main performance measure im interested in is the multiplexing of incoming events from different su subscriptions to different observers
 
 2026-09-14 06:09, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (events,
@@ -1173,7 +1175,7 @@ connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 | `FavaObservations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([fava-observations](observations.md)) |
 | `FavaPublications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
 | Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([fava-publications](publications.md) A18, A19) |
-| `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, counts, AUTH, NIP-11 ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) |
+| `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, AUTH, NIP-11 ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) |
 | `FavaRouting` | `fava-routing` | The installed routers and each request's route ([fava-routing](routing.md)) |
 | `FavaSubscriptions` | `fava-subscriptions` | Relay routing and per-relay demand and progress ([fava-subscriptions](subscriptions.md)) |
 | `Scope` | `fava-scope` | The defaults an operation runs under ([fava-scope](scope.md)) |
@@ -1197,7 +1199,7 @@ no domain state of its own ([fava](fava.md)).
 | `fava-observations` | Filtered views and delivery to affected readers |
 | `fava-publications` | Durable publishing intentions, destinations and answers |
 | `fava-publications-store-json` | JSON publication storage in an app-provided directory |
-| `fava-relay` | One relay: connection, REQ, COUNT, EVENT, NOTICE, AUTH, NIP-11 |
+| `fava-relay` | One relay: connection, REQ, EVENT, NOTICE, AUTH, NIP-11 |
 | `fava-relay-pools` | One relay per (URL, required account) |
 | `fava-transport-websocket` | The WebSocket and NIP-11 HTTP transport |
 | `fava-routing` | The router contract and the ordered pass over routers |
