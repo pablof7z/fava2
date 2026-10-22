@@ -608,9 +608,6 @@ async fn fetch_until_done(
         }
     };
 
-    while let Ok((relay, event)) = events.try_recv() {
-        appender.append(&event, &relay);
-    }
     let default_outcome = if timed_out {
         "timed out"
     } else if appender.total() >= limit {
@@ -633,6 +630,10 @@ async fn fetch_until_done(
             };
             outcomes.insert(demand.relay.clone(), outcome);
         }
+    }
+    drop(subscriptions);
+    while let Ok((relay, event)) = events.try_recv() {
+        appender.append(&event, &relay);
     }
     (timed_out, outcomes)
 }
