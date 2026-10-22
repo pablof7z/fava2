@@ -235,7 +235,9 @@ fava-observations finds views matching the incoming event and views already hold
 then updates that set once. A view which follows current versions removes an older event even
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
 when replaced. Relay contributions update admission; they change the event list only when selection changes.
-Each filter's limit applies after cache and fava-publications candidates are combined.
+Each filter's limit applies to its stored backfill and one-shot query results after cache and
+fava-publications candidates are combined; later matching arrivals join the live view without a
+count cap (A13).
 
 Held event-ID and coordinate indexes route relationship effects even when the new event matches
 no filter. fava-observations may coalesce its own work. It matches fava-events-resolved deletion

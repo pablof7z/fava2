@@ -927,7 +927,8 @@ The wording correction and illustrative event shape are recorded in
   individual REQ, not the subscription owner, route or fava-events observation. A CLOSED REQ remains
   its own progress result while a still-open route keeps discovering other relay demand.
   A zero-filter request is the owner's no-read representation: it selects no fava-events records and
-  holds neither a route nor a relay REQ.
+  holds neither a route nor a relay REQ. A `Filter` whose `authors` field is explicitly empty keeps
+  its own meaning.
   This replaces the removed pre-event-core consumer state machine; no matcher or domain forwarding
   path is restored.
 
@@ -1062,7 +1063,8 @@ fava-observations owns the app's filtered records. When the operation enables re
 fava-subscriptions to retain the filters under the resolved `Scope`. fava-subscriptions uses fava-scope's
 explicit relay work set and, without exclusivity, fava-routing's incremental destinations.
 
-Stored matches do not suppress requested network work.
+Stored matches do not suppress requested network work. The scoped account selects the relay
+runtime required for AUTH; it never acts as an implicit author filter.
 
 ### Requests and progress
 

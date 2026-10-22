@@ -902,6 +902,7 @@ exclusive work consults no routers. fava-scope owns selection and read admission
 - A19. Management builders exist for kinds 9000, 9001, 9002, 9005, 9007, 9008, 9009, 9010, 9021 and
   9022, each with the group's `h` tag and no author. `put_users` keeps each user's roles,
   `update_pin_list` replaces the whole list, and `edit_metadata` writes a complete metadata edit.
+  None refuses empty input.
 - A20. `SimpleGroup` implements `TagValue` as its `h` tag, so it goes through the builder's one
   tagging door ([fava-publications](publications.md)).
 - A21. Open: which further protocol crates to build. fava-follows is implemented and fava-simple-groups is pending; the user has
