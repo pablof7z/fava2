@@ -370,7 +370,8 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 ## Assumptions
 
 - A19. **Scoped query wiring (2026-10-20), updated 2026-10-21.** fava installs the supplied cache
-  and fava-publications once in `FavaEvents::new`, then delegates reads to `FavaEvents::query(filters)`.
+  and fava-publications once in `FavaEvents::new`, then creates `FavaObservations::new(events)`, which
+  reads `FavaEvents::query(filters)` itself (2026-10-22; [Observations](observations.md) A5).
   fava-events returns coherent `CacheRead` records with existing `EventFacts`;
   fava-observations retains scoped admission and live state. fava owns only this wiring; A18's
   separate future worker/metadata target remains unimplemented.

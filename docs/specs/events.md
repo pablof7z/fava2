@@ -939,6 +939,13 @@ The wording correction and illustrative event shape are recorded in
 
 ## Assumptions
 
+- A45. **Change callback installed after construction (2026-10-22).** `FavaEvents::new(publications,
+  cache)` takes no callback. `FavaEvents::on_change(callback)` installs it once for all clones
+  (`OnceLock`, read by the worker); a second install panics. fava-observations installs it from
+  `FavaObservations::new(events)` because it depends on fava-events to seed (observations A5).
+  No change can precede the install: nothing feeds events until the facade finishes assembly.
+  This replaces A43's "installs ... the change callback once" for the constructor.
+
 - A44. **Targeted event state (2026-10-21), implemented with the worker slice.**
   Compact `EventRank` and `CoordinateState` replace full winning events. `DeletionTarget`
   describes author-qualified IDs or same-author coordinate cutoffs interpreted by fava-events.
@@ -950,7 +957,8 @@ The wording correction and illustrative event shape are recorded in
   refill on deletion. Active-filter matching/index optimization is outside this implementation.
 
 - A43. **Fixed read dependencies and silent loading (2026-10-21), implemented.**
-  `FavaEvents::new` installs fava-publications, the cache and the change callback once.
+  `FavaEvents::new` installs fava-publications and the cache once; A45 installs the change callback
+  through `FavaEvents::on_change`.
   `query(filters)` reads all eligible publication records before resolving relationships and
   applying the requested filters. The public handle retains fava-publications; the shared
   processing input retains cache access and the worker sender; the worker owns the cache,

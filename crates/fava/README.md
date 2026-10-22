@@ -86,8 +86,8 @@ assert_eq!(records.snapshot().len(), 1);
 # }
 ```
 
-`Scoped::query` and `subscribe` use fava-observations' one selection implementation. Seeding
-asks fava-events to combine the cache with unfinished publications. A
+`Scoped::query` and `subscribe` use fava-observations' one selection implementation. fava-observations
+seeds by asking fava-events directly to combine the cache with unfinished publications. A
 subscription combines an Observation handle with a relay-demand handle; its `events()` and
 `requests()` retain that composition independently of the original `Fava` handle.
 

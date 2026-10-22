@@ -9,12 +9,12 @@ use fava_event_store::{CacheRead, CacheWrite, EventCache};
 use fava_publications::FavaPublications;
 use nostr::prelude::{Coordinate, EventId, Filter, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 /// Decides which event is current for a coordinate and reports NIP-09 deletion and
 /// NIP-40 expiration. `FavaEvents` is cheap to `Clone`: every clone shares the
-/// same cache, output callback and background processing worker.
+/// same cache, change callback and background processing worker.
 #[derive(Clone)]
 pub struct FavaEvents {
     inner: Arc<Inner>,
@@ -23,6 +23,7 @@ pub struct FavaEvents {
 struct Inner {
     cache: Arc<dyn EventCache>,
     input: mpsc::Sender<Input>,
+    output: Arc<OnceLock<EventChangeCallback>>,
 }
 enum Input {
     Record(EventRecord),
@@ -30,30 +31,41 @@ enum Input {
 }
 struct Worker {
     cache: Arc<dyn EventCache>,
-    output: EventChangeCallback,
+    output: Arc<OnceLock<EventChangeCallback>>,
     deadlines: BTreeMap<Timestamp, BTreeSet<EventId>>,
 }
 
 impl FavaEvents {
-    /// Installs publication and cache reads and the output callback once, then starts
-    /// one worker for incoming records and expiry deadlines.
-    pub fn new(
-        publications: FavaPublications,
-        cache: Arc<dyn EventCache>,
-        on_change: EventChangeCallback,
-    ) -> Self {
+    /// Installs publication and cache reads once, then starts one worker for incoming
+    /// records and expiry deadlines. Resolved changes reach the callback installed by
+    /// [`FavaEvents::on_change`].
+    pub fn new(publications: FavaPublications, cache: Arc<dyn EventCache>) -> Self {
         let (input, receiver) = mpsc::channel();
+        let output = Arc::new(OnceLock::new());
         let worker = Worker {
             cache: Arc::clone(&cache),
-            output: on_change,
+            output: Arc::clone(&output),
             deadlines: BTreeMap::new(),
         };
-        let inner = Arc::new(Inner { cache, input });
+        let inner = Arc::new(Inner {
+            cache,
+            input,
+            output,
+        });
         std::thread::spawn(move || worker.run(receiver));
         Self {
             inner,
             publications,
         }
+    }
+
+    /// Installs the callback that receives every resolved change, once for all clones.
+    /// Calls it on the worker, in order. Panics when a callback is already installed.
+    pub fn on_change(&self, callback: EventChangeCallback) {
+        assert!(
+            self.inner.output.set(callback).is_ok(),
+            "FavaEvents already has a change callback"
+        );
     }
 
     /// Queues an arrival without waiting for cache work or the output callback.
@@ -209,7 +221,13 @@ impl Worker {
                 deletions,
             }
         };
-        (self.output)(change);
+        self.emit(change);
+    }
+
+    fn emit(&self, change: EventChange) {
+        if let Some(output) = self.output.get() {
+            output(change);
+        }
     }
 
     fn schedule(&mut self, expirations: Vec<(EventId, Timestamp)>) {
@@ -233,7 +251,7 @@ impl Worker {
                 removed: removed.clone(),
                 ..Default::default()
             });
-            (self.output)(EventChange {
+            self.emit(EventChange {
                 removed,
                 ..Default::default()
             });
@@ -350,16 +368,11 @@ mod tests {
     fn owner(backend: SqliteStoreBackend) -> (FavaEvents, mpsc::Receiver<EventChange>) {
         let cache = Arc::new(EventStore::new(backend));
         let (sender, receiver) = mpsc::channel();
-        (
-            FavaEvents::new(
-                publications(&[]),
-                cache,
-                Arc::new(move |change| {
-                    sender.send(change).unwrap();
-                }),
-            ),
-            receiver,
-        )
+        let events = FavaEvents::new(publications(&[]), cache);
+        events.on_change(Arc::new(move |change| {
+            sender.send(change).unwrap();
+        }));
+        (events, receiver)
     }
 
     struct GatedCache {
@@ -402,8 +415,8 @@ mod tests {
                 entered,
                 release: Mutex::new(gate),
             }),
-            Arc::new(move |change| output.send(change).unwrap()),
         );
+        events.on_change(Arc::new(move |change| output.send(change).unwrap()));
         let keys = Keys::generate();
         let first = record(&keys, 1, vec![]);
         let second = record(&keys, 2, vec![]);
@@ -442,11 +455,11 @@ mod tests {
             Arc::new(EventStore::new(
                 SqliteStoreBackend::open(":memory:").unwrap(),
             )),
-            Arc::new(move |change| {
-                output.send(change).unwrap();
-                gate.lock().unwrap().recv().unwrap();
-            }),
         );
+        events.on_change(Arc::new(move |change| {
+            output.send(change).unwrap();
+            gate.lock().unwrap().recv().unwrap();
+        }));
         let keys = Keys::generate();
         let first = record(&keys, 1, vec![]);
         let second = record(&keys, 2, vec![]);
@@ -498,9 +511,10 @@ mod tests {
             .unwrap();
         input.send(Input::Record(second.clone())).unwrap();
         drop(input);
+        let callback: EventChangeCallback = Arc::new(move |change| output.send(change).unwrap());
         Worker {
             cache: cache.clone(),
-            output: Arc::new(move |change| output.send(change).unwrap()),
+            output: Arc::new(OnceLock::from(callback)),
             deadlines: BTreeMap::new(),
         }
         .run(receiver);
@@ -582,11 +596,7 @@ mod tests {
             .unwrap()
             .into();
         let deletion = EventRecord::new(Arc::new(deletion), Default::default());
-        let events = FavaEvents::new(
-            publications(&[additional.clone(), deletion.clone()]),
-            cache,
-            Arc::new(|_| {}),
-        );
+        let events = FavaEvents::new(publications(&[additional.clone(), deletion.clone()]), cache);
         let result = events.query(&[Filter::new()]);
         drop(release);
         (cached, additional, deletion, result)
@@ -630,11 +640,7 @@ mod tests {
             records: vec![signed],
             ..Default::default()
         });
-        let events = FavaEvents::new(
-            publications(std::slice::from_ref(&unsigned)),
-            cache.clone(),
-            Arc::new(|_| {}),
-        );
+        let events = FavaEvents::new(publications(std::slice::from_ref(&unsigned)), cache.clone());
         let result = events.query(&[Filter::new()]);
         assert_eq!(result.records, vec![unsigned]);
         assert!(result.replaced.is_empty());
@@ -761,7 +767,6 @@ mod tests {
             Arc::new(EventStore::new(
                 SqliteStoreBackend::open(":memory:").unwrap(),
             )),
-            Arc::new(|_| {}),
         );
         let result = events.query(&[Filter::new()]);
         assert_eq!(result.records, vec![record]);
@@ -804,11 +809,8 @@ mod tests {
 
         let publications = FavaPublications::open(store).unwrap();
         let (sender, received) = mpsc::channel();
-        let events = FavaEvents::new(
-            publications.clone(),
-            Arc::new(EventStore::new(backend)),
-            Arc::new(move |change| sender.send(change).unwrap()),
-        );
+        let events = FavaEvents::new(publications.clone(), Arc::new(EventStore::new(backend)));
+        events.on_change(Arc::new(move |change| sender.send(change).unwrap()));
         publications.on_event(events.event_callback());
         assert!(received.try_recv().is_err());
         assert!(
@@ -951,11 +953,8 @@ mod tests {
             }
         }
         let (output, changes) = mpsc::channel();
-        let events = FavaEvents::new(
-            publications(&[]),
-            Arc::new(NoHistory),
-            Arc::new(move |change| output.send(change).unwrap()),
-        );
+        let events = FavaEvents::new(publications(&[]), Arc::new(NoHistory));
+        events.on_change(Arc::new(move |change| output.send(change).unwrap()));
         let event: Event = EventBuilder::new(Kind::TextNote, "ordinary")
             .finalize(&Keys::generate())
             .unwrap()
@@ -1045,8 +1044,8 @@ mod tests {
             Arc::new(EventStore::new(
                 SqliteStoreBackend::open(":memory:").unwrap(),
             )),
-            Arc::new(move |change| output.send(change).unwrap()),
         );
+        events.on_change(Arc::new(move |change| output.send(change).unwrap()));
         for _ in 0..10 {
             assert!(events.query(&[Filter::new()]).records.is_empty());
         }

@@ -49,7 +49,7 @@ exclusion left to any adapter; the cache as a required contributor to a read.
 
 - Cross-crate trace: `subscribe` → observation + route → REQ → verification at the receiving
   connection → the shared callback → quick fava-events handoff → fava-events-owned processing → fava-observations'
-  `change_callback` → wake → the app's bound records view.
+  change callback → wake → the app's bound records view.
 - Selection figure — one-shot and live reads meeting at one combined selection.
 - Relay table (absent / intended / observed), ordinary versus exclusive read.
 - One id, three arrivals: unsigned → signed → observed.

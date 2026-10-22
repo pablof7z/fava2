@@ -4,11 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Source-neutral event selections and live observations"
+description = "Live filtered event observations seeded from fava-events"
 
 [dependencies]
 fava-event-model.workspace = true
 fava-event-store.workspace = true
+fava-events.workspace = true
 fava-live.workspace = true
 nostr.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+fava-event-store-sqlite.workspace = true
+fava-publications.workspace = true

@@ -160,8 +160,11 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   an earlier generation recheck the current predicates under that transition, reusing the
   arrival's prepared tags. This keeps initial seed capture and concurrent refiltering coherent.
 
-- A10. **Coherent source query (2026-10-20, metadata updated 2026-10-21), implemented.** The injected `Seed` closure may call
-  `FavaEvents::query`, returning coherent records plus resolved replaced/removed IDs in `CacheRead`.
+- A10. **Coherent source query (2026-10-20, metadata updated 2026-10-21, direct call 2026-10-22), implemented.**
+  fava-observations calls `FavaEvents::query` itself, per the user's 2026-10-17 ruling ("when
+  seeding, fava-observations asks fava-events for events matching the requested filter … KISS"),
+  receiving coherent records plus resolved replaced/removed IDs in `CacheRead`. No injected
+  closure stands between them.
   fava-observations applies scope relay admission and one-shot selection with the same pure
   `fava_event_model::select_records` used by fava-events. A11 applies the matching, ordering and
   per-filter predicates incrementally to live membership; A13 limits only stored seeds.
@@ -189,9 +192,14 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   including ephemeral events, uses this surface. No arrival queue or separate occurrence API is
   introduced. Coalescing work for the same observation belongs here and does not justify fava-events
   batching; no new chunking mechanism is selected by that owner ruling.
-- A5. An observation obtains records through the supplied `Seed` closure, which delegates to
-  fava-events' coherent query. fava-observations applies scope admission and its own live result
-  selection. `CacheRead` supplies explicit replaced/removed decisions; live `EventChange.deletions`
+- A5. **Direct fava-events dependency (2026-10-22), implemented.** `FavaObservations::new(events)`
+  takes the `FavaEvents` it observes, holds it strongly, and seeds every observation, one-shot
+  query and live filter change with `events.query(filters)` (the user's ruling quoted under
+  A10). The same constructor installs a weak change callback through `FavaEvents::on_change`,
+  so fava-events reports resolved changes to the registry with no cycle. One `FavaObservations`
+  exists per `FavaEvents`; `on_change` installs once, and nothing feeds events until assembly
+  finishes, so no change precedes the callback. fava-observations applies scope admission and its
+  own live result selection. `CacheRead` supplies explicit replaced/removed decisions; live `EventChange.deletions`
   carries interpreted author-qualified targets and coordinate cutoffs (A9–A10).
   Registration and seeding add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
@@ -202,17 +210,17 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   dependency at construction and has no dependency on fava-observations. The facade composes an observation with fava-subscriptions'
   network demand; neither lower owner imports the other.
 - A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18; interfaces updated 2026-10-21).**
-  Public `FilterInput`, `Seed`, `FavaObservations` and `Observation` interfaces carry standalone
+  Public `FilterInput`, `FavaObservations` and `Observation` interfaces carry standalone
   Rustdoc. Examples exercise opening, resolved changes, event-only `events()` output, one-shot
-  query, live filter changes and close through this crate's own interfaces and injected
-  `CacheRead`/`Seed` test doubles. Getters and constructors refer to the relevant entry-point
+  query, live filter changes and close through this crate's own interfaces over a real
+  `FavaEvents` on an in-memory SQLite cache. Getters and constructors refer to the relevant entry-point
   example instead of repeating setup. README samples and those doctests compile through the
   crate's Bazel `doc` target. [Verification](verification.md) A24–A26 govern the broader rollout.
 
 ## Design
 
 The app opens an observation through its scoped operation handle. fava-observations records its
-filters, queries fava-events through the supplied closure, applies scoped admission and selection,
+filters, queries fava-events directly (A5), applies scoped admission and selection,
 and keeps that view live. Its published result is a list of relevant events; relay
 associations are admission inputs, with provenance obtained through a separate mechanism whose
 API remains unspecified (A12). The cache and fava-publications expose equivalent `query(filters)`

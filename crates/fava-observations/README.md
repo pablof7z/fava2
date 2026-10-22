@@ -17,36 +17,36 @@ Replacement removes the old version where appropriate and matches the new event 
 
 ## Open an observation
 
-`FavaObservations::new()` creates a registry; cloning it shares that registry.
-`observe(filters, seed, admitted_relays)` returns an `Observation`.
+`FavaObservations::new(events)` creates a registry over a `fava_events::FavaEvents` and installs,
+through `FavaEvents::on_change`, the callback that delivers its resolved changes. Create one per
+`FavaEvents`; cloning it shares that registry. `observe(filters, admitted_relays)` returns an
+`Observation`.
 
 `filters` accepts a single `nostr::Filter`, a vector or array of filters, or
 `FilterInput::live(Live<Vec<Filter>>)`. Each filter selects independently; their union contains
 each event ID once.
 
-The supplied `Seed` query receives the requested filters and returns candidate events, their
-relay URLs for admission, and resolved replaced/removed event IDs.
+Opening seeds from `FavaEvents::query` for the requested filters: candidate events, their relay
+URLs for admission, and resolved replaced/removed event IDs.
 
 Each filter's limit bounds its stored seed. Later matching arrivals join regardless
 of that limit, including arrivals older than the seed and observations opened with `limit(0)`.
 For example, a seed of 20 events can grow to 21 and beyond.
 
 ```rust,ignore
-let observations = FavaObservations::new();
-let observation = observations.observe(
-    Filter::new().kind(Kind::TextNote).limit(20),
-    Arc::clone(&seed),
-    None,
-);
+let events = FavaEvents::new(publications.clone(), cache);
+let observations = FavaObservations::new(events.clone());
+let observation = observations.observe(Filter::new().kind(Kind::TextNote).limit(20), None);
 ```
 
 `admitted_relays` fixes relay admission for the observation's lifetime. `None` accepts every
 matching event. `Some(set)` requires an intended or observed relay in that set. An event keeps
 its admission once held.
 
-`change_callback()` returns the registry's input callback for resolved event changes: events with
-relay URLs for admission, replaced IDs, removed IDs, and interpreted author-qualified deletion
-targets or coordinate cutoffs.
+The registry receives resolved event changes from `FavaEvents`: events with relay URLs for
+admission, replaced IDs, removed IDs, and interpreted author-qualified deletion targets or
+coordinate cutoffs. The installed callback holds the registry weakly; open observations keep it
+alive.
 
 ## Consume observation changes
 
@@ -86,7 +86,7 @@ applies to the new seed rather than their combined membership.
 
 ```rust,ignore
 let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
-let observation = observations.observe(FilterInput::live(filters.live()), Arc::clone(&seed), None);
+let observation = observations.observe(FilterInput::live(filters.live()), None);
 
 filters.set(vec![Filter::new().kind(Kind::Metadata)])?;
 ```
@@ -97,13 +97,13 @@ and whose other predicates still match.
 
 ## Query events
 
-`query(filters, &seed, admitted_relays) -> Vec<Arc<Event>>` performs a one-shot selection.
+`query(filters, admitted_relays) -> Vec<Arc<Event>>` performs a one-shot selection.
 Each filter applies its own limit before results are combined by event ID. Results are ordered
 by descending `created_at`, then ascending event ID on ties.
 
 ```rust,ignore
 let filters = [Filter::new().kind(Kind::TextNote).limit(20)];
-for event in observations.query(&filters, &seed, None) {
+for event in observations.query(&filters, None) {
     println!("{}: {}", event.id, event.content);
 }
 ```

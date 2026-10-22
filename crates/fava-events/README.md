@@ -23,17 +23,19 @@ One `fava-events` worker processes incoming records and scheduled expiry deadlin
 
 ## Create a fava-events instance
 
-`FavaEvents::new(publications, cache, on_change)` installs three dependencies once:
+`FavaEvents::new(publications, cache)` installs two dependencies once:
 
 - A `fava_publications::FavaPublications` for querying unfinished publication records.
 - An `Arc<dyn fava_event_store::EventCache>` for querying records, obtaining coordinate ranks
   and deletion-target information, and submitting accepted changes.
-- A `fava_event_model::EventChangeCallback`: an `Arc<dyn Fn(EventChange) + Send + Sync>` invoked
-  with resolved changes.
-
 ```rust,ignore
-let events = fava_events::FavaEvents::new(publications.clone(), cache, on_change);
+let events = fava_events::FavaEvents::new(publications.clone(), cache);
 ```
+
+`on_change(callback)` installs, once, the `fava_event_model::EventChangeCallback`
+(`Arc<dyn Fn(EventChange) + Send + Sync>`) that receives resolved changes. `fava-observations`
+installs it from `FavaObservations::new(events)`. Install it before feeding events; changes
+resolved earlier are not replayed.
 
 `FavaEvents` clones share processing, expiry scheduling, cache and callback. Each `FavaEvents::new`
 creates a separate instance.
@@ -69,7 +71,7 @@ publications.on_event(on_record.clone());
 
 ## Consume resolved changes
 
-`on_change` receives `EventChange` values:
+The `on_change` callback receives `EventChange` values:
 
 - `event`: the incoming record, for either a new event or an update to a known event; absent
   for expiry-only changes.
@@ -95,6 +97,7 @@ let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
         println!("deletion target: {target:?}");
     }
 });
+events.on_change(on_change);
 ```
 
 Callbacks run on the processing worker; each callback finishes before the next change is

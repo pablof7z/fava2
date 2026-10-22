@@ -3,6 +3,7 @@
 use super::*;
 use fava_event_model::Event;
 use fava_event_model::EventRecord;
+use fava_event_store::{CacheWrite, EventCache};
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -133,10 +134,6 @@ fn observation_burst() {
         .iter()
         .map(|event| EventRecord::new(Arc::clone(event), Default::default()))
         .collect();
-    let seed: Seed = Arc::new(move |_| CacheRead {
-        records: stored.clone(),
-        ..Default::default()
-    });
     let events = &corpus[640..];
     let relay_a = RelayUrl::parse("wss://a.example").unwrap();
     let relay_b = RelayUrl::parse("wss://b.example").unwrap();
@@ -148,7 +145,12 @@ fn observation_burst() {
             let mut expected = None;
             for implementation in ["scan", "indexed"] {
                 let before = LIVE_BYTES.load(Ordering::Relaxed);
-                let registry = FavaObservations::new();
+                let cache = support::TestCache::new();
+                cache.write(CacheWrite {
+                    records: stored.clone(),
+                    ..Default::default()
+                });
+                let registry = support::observations(cache);
                 let views: Vec<_> = (0..observers)
                     .map(|index| {
                         let mut filters = vec![
@@ -167,7 +169,7 @@ fn observation_burst() {
                                 filters.push(Filter::new().limit(20));
                             }
                         }
-                        registry.observe(filters, seed.clone(), None)
+                        registry.observe(filters, None)
                     })
                     .collect();
                 if implementation == "scan" {

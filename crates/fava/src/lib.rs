@@ -10,7 +10,7 @@ use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Capture, Live};
 pub use fava_observations::FilterInput;
-use fava_observations::{FavaObservations, Observation, Seed};
+use fava_observations::{FavaObservations, Observation};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationRecord, PublicationStore, PublishError,
     StoreFailure,
@@ -35,7 +35,6 @@ struct RelayRegistry {
 
 struct Inner {
     accounts: FavaAccounts,
-    events: FavaEvents,
     observations: FavaObservations,
     routing: FavaRouting,
     registry: Arc<RelayRegistry>,
@@ -57,13 +56,9 @@ impl Fava {
         event_cache: Arc<dyn EventCache>,
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
-        let observations = FavaObservations::new();
         let publications = FavaPublications::open(publication_store)?;
-        let events = FavaEvents::new(
-            publications.clone(),
-            event_cache,
-            observations.change_callback(),
-        );
+        let events = FavaEvents::new(publications.clone(), event_cache);
+        let observations = FavaObservations::new(events.clone());
         let records = events.event_callback();
         publications.on_event(Arc::clone(&records));
         let registry = Arc::new(RelayRegistry {
@@ -73,7 +68,6 @@ impl Fava {
         });
         let inner = Arc::new(Inner {
             accounts: FavaAccounts::new(),
-            events: events.clone(),
             observations,
             routing: FavaRouting::new(),
             registry: Arc::clone(&registry),
@@ -128,7 +122,6 @@ impl Fava {
         resolved.apply(&scope);
         Scoped {
             subscriptions: self.subscriptions.clone(),
-            events: self.inner.events.clone(),
             observations: self.inner.observations.clone(),
             accounts: self.accounts(),
             publications: self.publications.clone(),
@@ -139,7 +132,6 @@ impl Fava {
     pub fn default(&self) -> Scoped {
         Scoped {
             subscriptions: self.subscriptions.clone(),
-            events: self.inner.events.clone(),
             observations: self.inner.observations.clone(),
             accounts: self.accounts(),
             publications: self.publications.clone(),
@@ -174,7 +166,6 @@ fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) ->
 #[derive(Clone)]
 pub struct Scoped {
     subscriptions: FavaSubscriptions,
-    events: FavaEvents,
     observations: FavaObservations,
     accounts: FavaAccounts,
     publications: FavaPublications,
@@ -185,14 +176,14 @@ impl Scoped {
     /// Requests no relay work.
     pub fn query(&self, filters: &[Filter]) -> Vec<Arc<Event>> {
         self.observations
-            .query(filters, &self.seed(), self.scope.admitted_relays().as_ref())
+            .query(filters, self.scope.admitted_relays().as_ref())
     }
     /// Opens a live observation for `filter_input`, with relay demand on this scope's work
     /// relays (and routers' incremental destinations, unless an exclusive set was supplied).
     pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> Subscription {
-        let observation =
-            self.observations
-                .observe(filter_input, self.seed(), self.scope.admitted_relays());
+        let observation = self
+            .observations
+            .observe(filter_input, self.scope.admitted_relays());
         let demand = self
             .subscriptions
             .subscribe(observation.filters(), self.scope.clone());
@@ -218,11 +209,6 @@ impl Scoped {
     /// The current state of a publication started from any scope, by its id.
     pub fn publication(&self, id: PublicationId) -> Option<PublicationRecord> {
         self.publications.publication(id)
-    }
-
-    fn seed(&self) -> Seed {
-        let events = self.events.clone();
-        Arc::new(move |filters| events.query(filters))
     }
 }
 
