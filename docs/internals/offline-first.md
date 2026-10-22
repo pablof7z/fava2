@@ -32,9 +32,7 @@ let current = drafts.events().snapshot();   // whatever's already accepted, cach
 let notes = offline.query(&[Filter::new().kind(Kind::TextNote).author(me)]);
 ```
 
-The event cache is optional at every step of this. An app that never configured one still gets
-the full read: direct records and every other attached source answer the same way, just without
-whatever the cache would have contributed from before this process started. A cache that's
+The event cache is optional at every step of this. A cache that's
 configured can still fail one particular read — its own disk access, a lock, whatever the
 backend's reason — and that failure stays local to that read: the caller gets an ordinary result
 built from everything else, the cache owner's own status counts the failure, and the next read
@@ -47,11 +45,6 @@ contribution:
 | this read's cache turned off (`sources.cache = Some(false)`) | the cache's contribution, for this one read | the same cache answers a different read with `cache: true` |
 | a configured cache's read failing | that call's cache records and facts; `read_facts: None` is failure, `Some(empty)` succeeds | ordinary records from the additional query still answer; a later call tries the cache again |
 | no relay reachable | new relay-sourced records, new relay confirmation | everything already accepted — direct, cached, or relay-sourced from before the relay went unreachable, provenance included |
-
-An exclusive read (an explicit relay set, naming no routers) applies the same admission rule
-offline as online: a record qualifies by an intended destination or an actual relay observation,
-never by existing locally alone. A publication with no destination yet has not earned a place in
-that kind of read (architecture overview §7).
 
 ## 2. Publishing as durable intent
 
@@ -102,9 +95,7 @@ The committed record reaches fava-events through the same one shared sink a rela
 its own inbound events — fava's one ordered full-record drain (architecture overview §5, "One
 sink, two producers"). A read becomes able to see it once that drain applies it through fava-events'
 ordinary selection and admission; that hop is asynchronous, with no scheduling or latency
-guarantee either way. Matching a read's filter is necessary but not sufficient — the same
-replacement, deletion, expiry and admission rules that apply to any other record still decide
-whether it actually survives into that read's result. A signature arriving
+guarantee either way. A signature arriving
 later, or a destination's answer landing, re-emits the same record the same way.
 
 ## 3. Reconnecting
@@ -149,12 +140,7 @@ previous answer.
 
 None of that challenge/policy/sign/answer flow exists in `fava-relay` yet — no AUTH frame
 handling, no policy, nothing for it in the wire protocol (architecture overview §9). What's built
-today is the reconnect-and-rewrite mechanism above, which runs the same regardless: a REQ or send
-that was never refused for authentication has nothing to wait on either way.
-
-fava-routing is unaffected by any of this. A route keeps growing as its routers learn more, independent
-of which relay in its destination set happens to be mid-reconnect at any moment (architecture
-overview §6).
+today is the reconnect-and-rewrite mechanism above.
 
 ## 4. Starting and restoring
 
@@ -170,8 +156,7 @@ closing the process ends every open read, and nothing reopens on the next `Fava:
 wants the same read back issues the same `subscribe` call again. Its initial snapshot already
 contains the cache and whatever direct records — restored publications included — the drain has
 applied by then (§1); nothing guarantees that moment either way, so a record the drain hasn't
-reached yet simply arrives through an ordinary update instead, the same way any other update
-does (§2).
+reached yet simply arrives through an ordinary update instead.
 
 **A publication resumes from what its store actually saved**, not from what might really have
 happened on a relay in the meantime. `FavaPublications` loads every retained record and enqueues each
@@ -213,34 +198,5 @@ both records enqueued on the shared sink, in order, before either one's resumed 
      read gets
 ```
 
-fava-events' own submission to the cache is what's guaranteed ordered and never dropped: every write
-it decides to make is handed to the adapter, in the order decided, without waiting on it. Whether
-the write itself succeeds is a different question — a physical write can still fail for the
-backend's own reasons, and that failure is recorded locally while the worker continues with
-whatever comes next (architecture overview §7). The cache stays a rebuildable cache either way.
 Whether a crash loses the cache's or the publication store's very last write is each adapter's
 own backend-specific durability question, not fava2's.
-
-## 5. Implementation status
-
-These are the same points the architecture overview's own status section already names (§9),
-repeated here, split out, because they bear directly on offline-first:
-
-**Settled design, not built yet:**
-
-- **One asynchronous, scope-respecting signing door.** `FavaAccounts::wait_and_sign` already exists
-  and is what fava-publications uses for its own delivery; it isn't reachable through a scoped handle,
-  and it takes an explicit author instead of resolving the scope's account. A scoped `sign` call
-  exists today, but it's the immediate-fail one.
-- **The AUTH challenge/policy/sign/answer chain (§3 above).** Settled as a design; nothing of it
-  exists in `fava-relay` today.
-- **A publication's app-facing surface.** `publication(id)` is a one-shot snapshot read of the
-  record; there's no handle that wakes a caller when a destination's answer lands, the way a
-  subscription's results or a relay's connected state do.
-
-**Undecided:**
-
-- The interface a real signing failure — a signer that declined, a remote signer that couldn't be
-  reached — uses to reach the app. Today it's tracked apart from waiting and from a relay's own
-  refusal, but nothing surfaces it; waiting and a genuine failure both show up the same way, as an
-  unsigned event with no error.

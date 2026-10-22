@@ -951,10 +951,7 @@ The wording correction and illustrative event shape are recorded in
   describes author-qualified IDs or same-author coordinate cutoffs interpreted by fava-events.
   `EventChange.deletions` carries those effects to held events absent from the cache. Storage
   exposes `latest(coordinate)` and `is_deleted(id, author)`; no broad event-facts lookup remains.
-  `CacheRead` carries coherent records plus explicit replaced/removed ID sets. Queries still
-  gather all unfinished-publication context before filtering, and restoration remains silent.
-  The observer adaptation applies these decisions to its existing held events without a cache
-  refill on deletion. Active-filter matching/index optimization is outside this implementation.
+  `CacheRead` carries coherent records plus explicit replaced/removed ID sets. Active-filter matching/index optimization is outside this implementation.
 
 - A43. **Fixed read dependencies and silent loading (2026-10-21), implemented.**
   `FavaEvents::new` installs fava-publications and the cache once; A45 installs the change callback
@@ -970,7 +967,7 @@ The wording correction and illustrative event shape are recorded in
   fava-publications each expose `query(filters) -> Vec<EventRecord>`. `FavaEvents::query` invokes the
   cache and installed fava-publications dependency (updated by A43), combines records and
   retained `EventFacts`, and returns coherent ordered/limited records in `CacheRead`. Shared pure
-  selection lives in fava-event-model; using it here adds no observation registry or live state.
+  selection lives in fava-event-model.
   fava only wires callbacks. Same-ID ingestion submits each arrival contribution without loading
   stored events/relays to premerge or suppress duplicates; the cache owns stored-data merging.
   `EventCache::read_facts` returns `Option<EventFacts>`: `None` discards the whole cache contribution
@@ -1019,9 +1016,7 @@ The wording correction and illustrative event shape are recorded in
   through injected callbacks; fava has no forwarding queue. Named cache support is available
   when cold process-local state cannot decide an incoming event's relationship. Cache visibility
   is independent of disk flush. This replaces the direct-event backfill matcher, optional-cache,
-  cache-bypass and observation mechanics in A28-A37. Ephemeral records still use ordinary
-  query/snapshot behavior through fava-events' own direct state and fava-observations; the cache
-  never holds one, so none is ever backfilled or read back from it.
+  cache-bypass and observation mechanics in A28-A37.
 
 - A37. **Runtime-source removal (2026-10-17).** fava-events receives ordinary full records through
   `update` and an optional `EventCache` at construction. There is no runtime source registration
@@ -1031,13 +1026,11 @@ The wording correction and illustrative event shape are recorded in
   cache-off behavior, relay admission, merging, expiry and persistence retain their current shape.
 
 - A36. **Ordinary ephemeral records (2026-10-17, implemented 2026-10-19).** With today's
-  requirements, fava-events has one admission, selection and snapshot path for every kind. A direct
-  ephemeral record participates in queries, same-id merging, relay admission, deletion
-  and expiry the same way any other kind does; none is ever sourced from the cache, since the
-  cache excludes every ephemeral write before enqueueing and so never holds one to read back.
-  Notifications may coalesce; no arrival queue or occurrence handle remains. fava-events submits
-  useful full records and all retirements to the cache; `EventStore::write` owns ephemeral write
-  exclusion before enqueueing. Reads and physical adapters are unchanged. This replaces A29/A34's
+  requirements, fava-events has one admission, selection and snapshot path for every kind. No
+  ephemeral record is ever sourced from the cache: `EventStore::write` excludes every ephemeral
+  write before enqueueing. Notifications may coalesce; no arrival queue or occurrence handle
+  remains. fava-events submits useful full records and all retirements to the cache. Reads and
+  physical adapters are unchanged. This replaces A29/A34's
   occurrence-only behavior and A31's ephemeral exclusion at fava-events.
 
 - A28. `begin` authorizes the first event-core implementation slice, not every sketch method or a
@@ -1051,14 +1044,13 @@ The wording correction and illustrative event shape are recorded in
   deletion and newest-coordinate support even when their events do not match the requested filters;
   a combined result applies each filter's limit after incoming and cached records are combined.
   An ordinary replaceable coordinate is `(kind, pubkey)` and ignores `d`; an
-  addressable coordinate also includes `d`. All kinds use ordinary retained selection (A36).
-  fava-events schedules refresh at a
+  addressable coordinate also includes `d`. fava-events schedules refresh at a
   retained record's expiry, so an open records view changes without later input. This replaces
   A8 and A11's old watch/store delivery mechanics and A23's claim that fava-events reads no clock.
 
 - A30. **Expiry scheduling implementation decision (2026-10-13).** An fava-events owner has one expiry
   worker and one next deadline, calculated from the retained snapshots of its open observations.
-  Direct and cached visible records therefore use the same expiry refresh. Repeated full
+  Repeated full
   record updates replace that deadline; they do not create another sleeping worker.
 
 - A31. **Cache-runtime assembly decision (2026-10-14).** `FavaEvents::new(cache)` receives
@@ -1086,8 +1078,7 @@ The wording correction and illustrative event shape are recorded in
   `query`, `observe` and `refilter` take `cache` plus
   `Option<BTreeSet<RelayUrl>>` admission directly from the resolved `Scope`. `None` admits every
   combined record; `Some` admits it only when its merged relay keys intersect the set, including an
-  intended relay represented by `None`. Direct supporting deletion/newest facts decide whether
-  incoming input is useful; only fava-events makes that decision (A37).
+  intended relay represented by `None`.
 - A34. Replaced by A36. Same-id events and relay information now combine through ordinary record
   admission and selection, including intended destinations (`None`) and relay observation times.
 - A35. **Expired causal-input implementation decision (2026-10-14).** fava-events rejects an expired
@@ -1191,7 +1182,7 @@ The wording correction and illustrative event shape are recorded in
   `include_history` is false). If that read fails, the watch keeps its old filters.
 - A26. Cache-off changes only a watch's historical read. It makes no save decision. A successful
   relay publication saves its full event even when its scope has cache off; cache writes do not
-  gate observation delivery. Ephemeral events remain the store's exclusion.
+  gate observation delivery.
 - A27. **Proposed direction, not an approved API (Pad r33, reconsidered 2026-10-12).** fava-events may
   know about and coordinate with an optional cache, and may centrally decide whether an incoming
   event is useful (for example, not an older version of one already known). This keeps source
@@ -1250,19 +1241,15 @@ Adapter-local acceleration and indexed pending visibility keep those checks loca
 Deletion checks use exact author-scoped target metadata and coordinate time cutoffs, not every
 stored deletion event. fava-events retrieves only named deletion targets/affected coordinate versions,
 checks authorship and time bounds, and sends explicit deleted IDs plus interpreted target
-effects. Cold metadata verification may retract a briefly visible event; an acceleration miss is not proof
-that backing deletion knowledge does not exist. Retention of the bounded memory adapter remains
+effects. Retention of the bounded memory adapter remains
 its own limit. No Bloom filter, shortened key or second unbounded cache is required.
 
 Resolved cache changes become logically visible before a later decision consults them and before
 fava-events reports them to fava-observations. Physical persistence follows independently. The change
 retains sufficient author/coordinate/time information to apply a deletion to a held event even
 after cache eviction; fava-observations applies that resolved effect to its holders.
-Queries retain coherent source combination with targeted metadata instead of the broad facts
-exchange. Only returned, unexpired records register query-derived expiry deadlines, so repeatedly
+Only returned, unexpired records register query-derived expiry deadlines, so repeatedly
 querying an expired unfinished publication does not re-enqueue its past deadline.
-Cached matches never suppress requested relay work. Ephemeral events use ordinary event changes;
-the logical cache excludes their events/associations before physical writes.
 
 ### Shared values (`fava-event-model`)
 
@@ -1271,8 +1258,7 @@ the logical cache excludes their events/associations before physical writes.
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
 - `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
 - `EventRank` contains a winner ID and `created_at`; `CoordinateState` adds its deletion cutoff.
-- `DeletionTarget` carries an interpreted author-qualified ID or coordinate cutoff;
-  `EventChange.deletions` lets held events receive those effects after cache eviction.
+- `DeletionTarget` carries an interpreted author-qualified ID or coordinate cutoff.
 
 The 2026-10-18 naming review describes the pre-redesign implementation; its broad fact-envelope
 names are replaced by A41, rather than a compatibility surface to preserve.
@@ -1281,12 +1267,8 @@ names are replaced by A41, rather than a compatibility surface to preserve.
 
 fava-events emits event changes. fava-observations finds affected
 views, retains explicit IDs when replaced, applies final relay admission, and
-publishes event snapshots. Its observation limits apply only to stored backfill results;
-matching live arrivals continue beyond them, independently of EOSE
-([fava-observations](observations.md) A12–A14). Its scoped query operation applies the shared
-pure selector to fava-events query results. fava-subscriptions manages the
+publishes event snapshots ([fava-observations](observations.md)). fava-subscriptions manages the
 relay work those views request; neither owner repeats fava-events' replacement/deletion decisions.
 
-Nonblocking handoff, worker-owned expiry, targeted metadata and indexed pending visibility are
-implemented by A40/A44. Parsed typed SQLite events and separate event–relay storage remain the
+Parsed typed SQLite events and separate event–relay storage remain the
 later adapter slice; observation matching optimization remains separate discussion.

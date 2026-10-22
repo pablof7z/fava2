@@ -1,10 +1,7 @@
 # fava-publications-store-json
 
 An app-provided `fava_publications::PublicationStore` that keeps each publication intent as one
-JSON file: `<directory>/<publication-id>.json`. Core `fava-publications` has no filesystem
-implementation or encoding of its own; this is the crate that supplies one, so an app hands a
-`JsonPublicationStore` to `FavaPublications::open` to get durable, resumable
-publications at all.
+JSON file: `<directory>/<publication-id>.json`.
 
 ## `JsonPublicationStore`
 
@@ -17,25 +14,13 @@ let store = JsonPublicationStore::new("/path/to/publications");
 `new(directory)` takes any `impl Into<PathBuf>`; it does nothing with the filesystem yet — the
 directory is created lazily, on the first `save`.
 
-It implements `fava_publications::PublicationStore`:
-
-```text
-trait PublicationStore: Send + Sync + 'static {
-    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure>;
-    fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure>;
-}
-```
-
 - **`load`** reads every `*.json` file in the directory and deserializes each into a
   `PublicationRecord`. A missing directory is not a failure: `load` returns an empty `Vec` the same
   as an empty one. Errors opening the directory, reading a file or decoding its contents become
   `StoreFailure`; unreadable directory entries are skipped.
-- **`save`** creates the directory if needed (`create_dir_all`), then writes the publication's
-  current, complete state to `<directory>/<id>.json`, overwriting whatever was there. `FavaPublications`
-  calls `save` on admission and on every later transition of that publication, including terminal
-  ones — this adapter has no retention or garbage-collection policy of its own: a publication's
-  file stays on disk, at its last-saved state, for the life of the directory. Deleting or pruning
-  terminal files is an app-level concern this crate does not perform.
+- **`save`** creates the directory if needed (`create_dir_all`), then writes
+  `<directory>/<id>.json`. This adapter has no retention or garbage-collection policy: a
+  publication's file stays on disk, at its last-saved state, for the life of the directory.
 
 Non-`.json` entries in the directory are ignored by `load`, so an app is free to keep other files
 alongside the store's.
@@ -73,9 +58,7 @@ std::fs::remove_dir_all(directory).unwrap();
 
 ## Composing with `FavaPublications`
 
-The usual way an app meets this crate is indirectly, through `fava_publications::FavaPublications`,
-which loads every record on `open` and calls `save` again on every admitted
-publication and later transition. Reopening with the same directory restores the full record,
+Reopening with the same directory restores the full record,
 including the `ResolvedScope` that directed it:
 
 ```rust

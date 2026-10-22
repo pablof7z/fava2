@@ -15,9 +15,8 @@ The user has stated the boundary rules many times, in NMP and the first Fava bef
 replaces both, so the rules are quoted here as directions for this product. Statements that are
 about NMP code fava2 does not have (Chirp, Swift, the kernel) say so, and say how the rule carries.
 Where a theme holds a rule the user repeated, the clearest statements are quoted and the count is
-in the prose after them; counts are of the messages found, so they are lower bounds. The owning
-areas quote the same words where the words constrain them; the ledger's statements on ownership
-are in `docs/EXPLICIT_REQUIREMENTS.md` under Product, fava and Protocols.
+in the prose after them; counts are of the messages found, so they are lower bounds. The ledger's
+statements on ownership are in `docs/EXPLICIT_REQUIREMENTS.md` under Product, fava and Protocols.
 
 ### One owner per fact
 
@@ -1185,8 +1184,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A18. **Backfill-only observation limits (2026-10-21 user correction; implemented).**
   fava-observations applies each supplied limit to stored backfill candidates and accepts later
   matching arrivals beyond that count. Refiltering preserves still-matching held events rather
-  than capping them to a new backfill limit ([fava-observations](observations.md) A13–A14). Ordinary
-  one-shot query limits are unchanged. No owner turns EOSE into an event
+  than capping them to a new backfill limit ([fava-observations](observations.md) A13–A14). No owner turns EOSE into an event
   delivery barrier, and deletion does not request a replacement to refill the backfill count.
 
 - A17. **Event-only observation output (2026-10-21 user correction; implemented).**
@@ -1211,8 +1209,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   associations and indexed pending visibility (fava-event-store A39–A40). fava-events sends ordinary
   event/association updates without reading prior existence or relays. Targeted rank/deletion
   metadata replaces broad `EventFacts`. fava-observations owns direct held updates and coalescing;
-  it applies fava-events-resolved effects to events held past cache eviction, with deletion20→19
-  and no refill. fava-event-store-sqlite owns physical transactions; its typed representation remains
+  it applies fava-events-resolved effects to events held past cache eviction. fava-event-store-sqlite owns physical transactions; its typed representation remains
   a later storage slice. This
   updates A14's merge/inline mechanism; fava remains callback assembly with no forwarding worker.
 
@@ -1261,14 +1258,13 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   payload finalization and id calculation; fava-accounts owns signer selection and waiting. fava-publications
   does not re-finalize payloads or re-check those owners' outputs. Verification of external input
   remains with its ingest owner; the exact local/signer source trust boundary is open in
-  [fava-accounts](accounts.md) A8 and [fava-publications](publications.md) A8. No speculative validation
-  or bypass surface is selected by this open question.
+  [fava-accounts](accounts.md) A8 and [fava-publications](publications.md) A8.
 - A12. Open: how the existing owners' public contracts compose for relay builders as well as
   clients. The user's 2026-10-07 request does not authorize a separate relay product or choose
   replacement owners. The owner map below records current code, not a limit on possible consumers.
 - A13. Open: how the subscription input represents events from different places without a
   publication-specific event category, following the 2026-10-07 correction. The common input
-  contract and affected owner boundaries remain to be designed; no replacement interface is chosen.
+  contract and affected owner boundaries remain to be designed.
 
 ## Design
 
@@ -1322,16 +1318,14 @@ current Rust; A15 distinguishes implemented worker/metadata from later typed SQL
   depends only on `fava-live`.
 - Owners do not import each other except where the table says so. `fava` is the only crate that
   connects them.
-- Protocol crates and fava-router-outbox use scoped/default operation handles as an app does; `fava` does not
-  import them. fava-router-hints receives the existing fava-event-store provider and reads cached
+- `fava` does not import protocol crates or fava-router-outbox. fava-router-hints receives the existing fava-event-store provider and reads cached
   provenance once at route open, as clarified on 2026-10-09 ([fava-routing](routing.md) A12). It adds
   no new owner or special facade lookup interface.
 - A read and a write reach a relay only through `fava-relay`; besides it, only the transport
   adapter handles wire frames ([fava-relay and fava-relay-pools](relays.md)).
 - Input validation is decided once by the receiver that accepts an event into fava2. That receiver
   may be the relay-facing path for a wire event, but this is not a blanket assignment of every
-  source to `fava-relay`; a locally built event need not be rechecked. `fava-events`, stores,
-  observers and downstream consumers do not repeat the decision.
+  source to `fava-relay`; a locally built event need not be rechecked.
 
 ### Master vs rulings
 

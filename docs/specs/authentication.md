@@ -626,8 +626,7 @@ an account by its public key ([fava-accounts](accounts.md)).
   with `OK` false), what was refused on that connection ends with a message: a REQ reads
   `ReqState::Closed(message)`, and a send is answered
   `SendOutcome::Refused { message }`. The message is the relay's `auth-required:` text, or its refusal of
-  the AUTH. Nothing else marks the ending as authentication. A REQ the relay did not refuse stays
-  open. A decline for one author ends only that author's sends.
+  the AUTH. Nothing else marks the ending as authentication. A decline for one author ends only that author's sends.
 - A15. When the relay accepts the AUTH, every open REQ on that connection is written again under its
   id, not only the refused ones, and waiting sends are written again.
 - A16. A send waiting for authentication has no reply deadline; it waits as long as the
@@ -649,8 +648,7 @@ an account by its public key ([fava-accounts](accounts.md)).
   it. `AuthenticationSigner` is the relay's seam to signing: `fava-relay` builds the kind 22242
   event (`relay` and `challenge` tags) and hands the builder to `sign(account, builder)`, and
   `fava` supplies the signer that signs that builder through fava-accounts.
-- A20. fava-events read on an authenticated connection enter fava-events like any relay's events, with source
-  `Source::Relay(url)`; which account read them is not recorded.
+- A20. Which account read an event on an authenticated connection is not recorded.
 
 ## Design
 
@@ -663,7 +661,7 @@ policy is a trait, not a required closure: `decide(AuthenticationChallenge)` ret
 `AuthenticationDecision::{Decline, Authenticate { account }}` (A3, A4). The challenge says which
 relay, the challenge text, which connection to it this is, and the account the connection
 requires, if any (A5). A policy that asks the user completes its future when the user answers;
-nothing polls, and the connection keeps reading and writing meanwhile. A policy that never
+the connection keeps reading and writing meanwhile. A policy that never
 completes leaves what waits waiting (A3).
 
 ### When a challenge is answered

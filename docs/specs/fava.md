@@ -431,7 +431,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   or `build()`/install step. `fava` assembles the ordinary full-record drain into fava-events without
   domain interpretation.
 - A11. `fava` re-exports the owner types an app names in ordinary calls, so an app can import
-  them from `fava`. Apps publish through `scoped`; the owner takes the canonical `ResolvedScope`.
+  them from `fava`.
 - A12. `Fava` and `FavaHandle` are not generic. fava-publications holds its store as a trait object,
   as fava-events does.
 - A13. Router and store crates sit flat under `crates/` (`crates/fava-router-outbox`,
@@ -449,7 +449,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A16. **Optional cache assembly decision (2026-10-14).** `Fava::new(publication_store,
   event_cache, transport)` receives `Option<Arc<dyn EventCache>>` and passes it unchanged to
   `FavaEvents::new`. `FavaEvents` alone selects that cache for reads and submits its already-selected
-  updates for asynchronous persistence. `None` means there is no physical cache. `Fava` neither
+  updates for asynchronous persistence. `Fava` neither
   selects cache data nor supplies a separate read-only assembly: all reads use the ordinary
   `Scoped` handle. A scope with cache off excludes only cache reads; it does not suppress the
   cache's automatic writes. The cache boundary is the existing `fava_event_store::EventCache`,
@@ -462,8 +462,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   scope's cache choice and admitted-relay projection directly to fava-events; fava adds no selection or
   admission rule. Scoped subscription demand and fava-publications delivery acquire a relay with the
   retained scope account. `Fava::relay(url, required_account)` is the app's same lookup: fava keys
-  a runtime by relay URL and that account, so work as Alice never reuses a URL runtime acquired as
-  Bob.
+  a runtime by relay URL and that account.
 - A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
   fava-publications-owned record. The facade does not retain or reconstruct a second publication view.
 
@@ -504,7 +503,7 @@ The app supplies its required cache and publication store at assembly (A18). `Fa
 builds fava-accounts, fava-events, fava-observations, fava-routing, fava-publications and fava-subscriptions. It connects fava-relay
 and fava-publications to fava-events' nonblocking handoff; its callback invocation is synchronous, but
 fava-events processes the record on its own worker before sending resolved changes to fava-observations.
-The producer's return does not signal observation consumption. Observation
+Observation
 queries pass through fava-events with its fixed cache and fava-publications dependencies.
 Construction loads fava-publications silently, creates fava-events, attaches its processing-only
 event callback to producers, then resumes publication delivery. fava applies no event interpretation.
@@ -514,8 +513,7 @@ its own connection work. What a policy decides is in [Authentication](authentica
 
 This is the target ingestion assembly. Current Rust still processes fava-events inline and passes
 `EventFacts` through query/cache contracts. A19's coherent query wiring is implemented separately;
-the processing worker remains future work. Ordinary live observation delivery follows fava-events
-processing.
+the processing worker remains future work.
 
 The app installs its routers on `fava.routing()` after construction. A router that reads, such as
 `Outbox`, receives `&Fava` and uses the same scoped subscriptions as an app

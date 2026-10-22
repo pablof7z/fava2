@@ -609,8 +609,8 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A23. **Complete the migrated example graph (2026-10-18).** The current example cleanup restores
   the supported account, replacement, publication-record and query/routing programs to the same
   Cargo/Bazel graph. Executable shells for absent group/auth implementations are removed; their
-  product requirements remain. The full repository commands below remain the completion checks;
-  a successful Cargo run does not establish that the Bazel gates passed. Report any outstanding
+  product requirements remain. The full repository commands below remain the completion checks.
+  Report any outstanding
   infrastructure failure explicitly rather than calling the work verified.
 - A1. Bazel is the only test runner. The gates are three `tools/bazelw` commands in
   `docs/testing.md`: `test //crates/... //examples/...` (unit, integration, end-to-end and doctests,
@@ -631,7 +631,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A3. Gates run offline against owned local fixtures only; the user never asked for this (searched
   for `no network|without network|offline`: every hit is about the app being offline). Network is used only to prepare: fetching
   locked dependencies and building fixture binaries, and fetching benchmark samples by hand.
-  No test talks to an external relay: the two opt-in tests that did
+  The two opt-in tests that talked to an external relay
   (`crates/fava/tests/autonomous_relay.rs`) were deleted in commit `cacb8b0`. The user rejected opt-in
   live tests (2026-08-26 14:46–14:48).
 - A4. The test runner owns deadlines and output (answering 2026-09-09 14:57): Bazel gives each test
@@ -654,7 +654,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   macOS answers `killpg(group, 0)` with `EPERM` for a group holding only zombies, so the launcher
   reads that as dead unless the process table shows a non-zombie member. These Python fixture scripts are part of
   the test suite, unlike the agent-side Python wrappers the user rejected on 2026-09-09.
-- A7. Tests and example apps generate their own keys (`Keys::generate`); nothing guards test secrets.
+- A7. Tests and example apps generate their own keys (`Keys::generate`).
 - A8. Benchmarks are release-only `#[ignore]` tests, run by hand from an idle checkout, not gates.
   `crates/fava/tests/multiplexing.rs` also holds two non-ignored checks of its own harness that run
   in the gates. The benchmark data is `tmp/bench/signed-1m.jsonl`: 1,000,000 events signed by
@@ -763,8 +763,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 - A20. The test gate is a pattern, not a list: `//crates/...` and `//examples/...` cover every declared
   test target, including each crate's `doc`.
   `//examples/crates/event-samples:{fetch-events,sign-events,tests,doc}` were repaired so those
-  targets build and test again. Current benchmark consumer capability is described in the
-  Benchmarks section below, not repeated here.
+  targets build and test again.
 - A21. fava2 has no gate against `_compat`, `_legacy` or deprecated code. Open: whether the user's
   2026-07-28 support for such a gate survives the user's 2026-08-15 demands to delete CI checks;
   recommendation: no gate, following the 2026-08-15 demands.
@@ -798,10 +797,8 @@ output root there and shares the disk cache from `.bazelrc` (A17). Those two scr
 Three Bazel commands must pass on one tree: the tests under `//crates/...` and `//examples/...`
 without cached results, `fmt-check`, and clippy with `-D warnings` (A1). Bazel builds the fixture
 binaries its tests need. They run offline with only local fixtures (A3). Bazel applies a timeout to
-each test target and keeps its log (A4). These are completion checks over the current workspace,
-including every retained example. Temporary red builds between architecture steps do not establish
-completion. A failed gate is reported with the actual cause and remains outstanding until resolved;
-a successful run through a different runner does not replace it.
+each test target and keeps its log (A4). These are completion checks over the current workspace
+(A23).
 
 ### Relay fixtures
 
@@ -854,7 +851,6 @@ FAVA_BENCH_EVENTS=tmp/bench/signed-1m.jsonl \
 It measured p50 1.881 ms, p99 12.302 ms and max 20.809 ms. A separate fresh 100-trial row
 measured p50 1.595 ms, p99 8.757 ms and max 9.162 ms. The isolation result rules out a
 combined-run-only explanation; no threshold was changed and no further investigation was recorded.
-The benchmark record therefore preserves a known historical limit rather than an acceptance result.
 
 ### Correctness checks beyond unit tests
 
@@ -880,8 +876,7 @@ fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subsc
 --doc -p fava-subscriptions`. `fava-observations` applies that entry-point pattern to
 `FilterInput`, `FavaObservations` and `Observation`: opening/resolved delivery/event-only
 output, query, live refiltering and close. Its README examples and per-symbol examples run
-through `//crates/fava-observations:doc`; getters refer to the relevant example instead of
-duplicating its setup. A25 governs the broader rollout.
+through `//crates/fava-observations:doc`. A25 governs the broader rollout.
 
 ### Requested, not yet verified
 

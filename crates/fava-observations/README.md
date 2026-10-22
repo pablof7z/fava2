@@ -42,19 +42,10 @@ let observation = observations.observe(Filter::new().kind(Kind::TextNote).limit(
 matching event. `Some(set)` requires an intended or observed relay in that set. An event keeps
 its admission once held.
 
-The registry receives resolved event changes from `FavaEvents`: events with relay URLs for
-admission, replaced IDs, removed IDs, and interpreted author-qualified deletion targets or
-coordinate cutoffs. The installed callback holds the registry weakly; open observations keep it
+The installed callback holds the registry weakly; open observations keep it
 alive.
 
 ## Consume observation changes
-
-An observation delivers two kinds of information:
-
-- Added or updated events, identified by event ID.
-- Removed event IDs.
-
-Apply removals by ID and use additions or updates to insert or replace the corresponding event:
 
 ```text
 Pseudocode — maintaining an event map from observation changes:
@@ -105,5 +96,4 @@ for event in observations.query(&filters, None) {
 ## Close an observation
 
 Dropping `Observation` or calling `close()` ends its delivery, removes its registrations and
-stops following its live filters. Open observations keep the registry alive after other
-`FavaObservations` handles are dropped.
+stops following its live filters.

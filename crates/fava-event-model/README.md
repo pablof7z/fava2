@@ -18,8 +18,8 @@ coordinate/time cutoff.
   `BTreeMap<RelayUrl, Option<Timestamp>>` where a missing entry means unknown, `None` means the
   relay is an intended destination (not yet confirmed), and `Some(timestamp)` means the relay
   reported the event at that time. `EventRecord::new(event, relays)` constructs one;
-  `event()`, `id()` and `relays()` read it back. `EventRecord` is `Clone` (it clones the
-  `BTreeMap` and the `Arc`, not the event) and compares by value (`PartialEq`/`Eq`).
+  `event()`, `id()` and `relays()` read it back. `EventRecord` is `Clone` and compares by value
+  (`PartialEq`/`Eq`).
 
 `created_at` is an immutable hashed event field. The time an event was observed on a relay belongs
 to that event–relay association, not to the event. A same-ID signature upgrade and additional
@@ -51,17 +51,15 @@ record means, independent of where the record came from:
   `held` at the same replaceable/addressable coordinate: same coordinate, and a newer
   `created_at`, or an equal `created_at` broken by the lower event id.
 - `expired(event: &Event, now: Timestamp) -> bool` — whether a NIP-40 `expiration` tag on `event`
-  is in the past at `now`. An event with no `expiration` tag never expires.
+  is in the past at `now`.
 - `matches_filter(event: &Event, filter: &Filter) -> bool` — whether `event` matches one NIP-01
   filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets
   (`filter.generic_tags`). It reads no other field: `limit` and the NIP-50 `search` string are
   both ignored. `limit` is a caller's job to apply itself, once, after combining cache and incoming records (as
-  `fava-observations` does); NIP-50 `search` is unsupported and ignored by this helper.
-  `ids`, `authors` and `kinds` each
+  `fava-observations` does). `ids`, `authors` and `kinds` each
   treat an *absent* field and an explicitly *empty* collection the same way — unconstrained,
-  matching anything — but a generic-tag entry with an empty value list is never satisfied: an
-  event needs an actual matching tag value, so a filter with `{'t': []}` in `generic_tags`
-  matches nothing, not everything (see Using it).
+  matching anything — but a generic-tag entry with an empty value list is never satisfied (see
+  Using it).
 
 ## API
 
@@ -69,7 +67,6 @@ record means, independent of where the record came from:
 applies explicit replaced/removed ID decisions and coordinate ranks among the supplied records,
 matches filters and relay admission, and orders
 and limits the result. Exact-ID filters retain a replaced event until deletion or expiry.
-Both fava-events and fava-observations call this pure helper; it owns no registry or live state.
 
 ```text
 pub struct Event {
@@ -132,8 +129,7 @@ assert!(event.to_signed_event().is_some()); // already has a signature
 assert_eq!(event.to_signed_event().unwrap().id, event.id);
 ```
 
-An event waiting on a remote signer has no `sig` yet, so `coordinate()` still answers (it never
-needs the signature), but `to_signed_event()` does not:
+An event waiting on a remote signer has no `sig` yet:
 
 ```rust
 use fava_event_model::Event;

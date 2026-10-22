@@ -6,15 +6,12 @@ application that deliberately holds a local key can attach it to `FavaAccounts` 
 ## State
 
 `LocalSigner` owns one `Arc<nostr::Keys>`. It is always `SignerAvailability::Available`: an
-in-process key pair has no "unavailable" state, so a `LocalSigner` account's
-`refresh_signer_availability` call never changes anything. `LocalSigner` is `Clone` (the `Arc`
-clones); every clone signs with the same key.
+in-process key pair has no "unavailable" state.
 
 ## Implementing `Signer`
 
 - `public_key()` returns the wrapped keys' public key — the account identity `FavaAccounts` uses for
   this signer.
-- `availability()` always returns `Available`.
 - `sign(event)` returns the wrapped key's Schnorr signature over `event.id`, as a hex `String`; it
   never returns `Err`, but it panics if `event.id` is `None` — it expects an already-finalized
   event, exactly what `FavaAccounts` always supplies (see [Calling `Signer` directly](#calling-signer-directly)
@@ -60,9 +57,6 @@ let _signature = signer.sign(unsigned)?;
 assert_eq!(signer.availability(), SignerAvailability::Available);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
-
-`Signer::sign` expects a finalized event (an id already set); `FavaAccounts` always does this
-finalization before calling any signer, including `LocalSigner`.
 
 ## Boundary
 

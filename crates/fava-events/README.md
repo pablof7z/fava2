@@ -37,8 +37,7 @@ let events = fava_events::FavaEvents::new(publications.clone(), cache);
 installs it from `FavaObservations::new(events)`. Install it before feeding events; changes
 resolved earlier are not replayed.
 
-`FavaEvents` clones share processing, expiry scheduling, cache and callback. Each `FavaEvents::new`
-creates a separate instance.
+`FavaEvents` clones share processing, expiry scheduling, cache and callback.
 
 ## Submit a record
 
@@ -135,4 +134,4 @@ completes and later report its removal if it is deleted.
 
 NIP-40 expiration is scheduled by `fava-events` for records received through `accept` or returned by
 `query`. When a deadline becomes due, `fava-events` removes the record and reports its ID through
-the callback, even when no further events arrive.
+the callback.

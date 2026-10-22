@@ -59,8 +59,7 @@ pub trait PublicationStore: Send + Sync + 'static {
 ```
 
 `load` runs once, at `FavaPublications::open`, to seed the ledger; a `load`
-failure aborts construction, with `open` returning `Err(StoreFailure)` instead
-of a `FavaPublications` value. `save` receives one publication's complete current record each time
+failure aborts construction. `save` receives one publication's complete current record each time
 anything about it changes durably, and replaces whatever it has stored for that id.
 `PublicationRecord`, `PublicationId` and `RelayAnswer` all derive `serde::{Serialize, Deserialize}`
 (so do `EventRecord` and `ResolvedScope`, the nested types a record carries); `fava-publications-
@@ -73,8 +72,8 @@ while the record's own lock is held, released only afterward, before the `EventR
 push: an implementation must return from `save` without calling back into the same `FavaPublications`
 value, which would deadlock on that lock.
 
-The first `save` failure reaches the caller as `PublishError::Store`. Later updates return
-`Ok(())` even when saving fails; in-memory progress and the record callback continue.
+Later updates return `Ok(())` even when saving fails; in-memory progress and the record callback
+continue.
 
 `answer` and `stop` leave an unknown `id` entirely unchanged; a known `id` always goes through
 `save` and the `EventRecordCallback`, even when the call itself changes nothing.
@@ -120,23 +119,17 @@ the originally admitted draft's, whenever `scope.account()` names a different ke
 A `SigningRequest` ends one of three ways:
 
 - a signer becomes available for `author` and signs successfully: `Ok(event)`. The now-signed event
-  replaces the unsigned one in the durable record (a real `save`, through the same path as
-  `answer`/`stop`), and sending proceeds.
+  replaces the unsigned one in the durable record, and sending proceeds.
 - a signer is available for `author` but its own `sign` call fails: `Err(SignError::Signer(error))`.
 - the request is released while still waiting (the caller drops its retaining handle): its `Live`
   closes without ever producing a value at all.
 
-Delivery waits until a signer for the selected author becomes available.
-
-Either of the last two outcomes ends the per-publication delivery task: the draft stays unsigned,
-exactly as admitted, and its durable record remains stored. `stop(id)` cancels a
-publication's delivery task outright, including a signing wait still in progress; `answer(id, ...)`
-keeps recording relay answers against it regardless of whether delivery is still running.
+Either of the last two outcomes ends the per-publication delivery task. `stop(id)` cancels a
+publication's delivery task outright, including a signing wait still in progress.
 
 ## Routing
 
-With an exclusive relay set in scope (`fava-scope`'s `ResolvedScope::uses_routers()` false, which an
-exclusive set forces regardless of `on_relays`), `targets` is exactly that exclusive set from the
+With an exclusive relay set in scope, `targets` is exactly that exclusive set from the
 start and `routing_finished` is `true` immediately. Otherwise `start_delivery` opens a fresh
 `fava_routing::Route` for *this* publication and adds every relay it names to `targets` as it
 reports them — including while the event is still unsigned or other relays already have answers —

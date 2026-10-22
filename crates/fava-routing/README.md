@@ -2,8 +2,7 @@
 
 `fava-routing` is the shared engine that turns an app's ordered list of routers into one retained,
 growing set of relay destinations per read or publication. It picks no relays itself, knows nothing
-about NIP-65, indexers or fallback policy, and imports no router crate — `fava-router-outbox` and
-`fava-router-fallback` are ordinary consumers of its `Router` trait, not special cases.
+about NIP-65, indexers or fallback policy, and imports no router crate.
 
 Two audiences use this crate differently:
 
@@ -39,12 +38,6 @@ assert!(publication.as_read().is_none());
 // `recipients` extracts the `p`-tagged public keys a publication router routes against.
 assert_eq!(fava_routing::recipients(publication.as_publication().unwrap()), [keys.public_key()].into());
 ```
-
-`RouteRequest::publication` takes the event by value at the moment the route opens — it is a fixed
-snapshot shared with every router, unaffected by anything that happens to the event afterward
-(including signing it later, if it was still unsigned when the route opened).
-`RouteRequest::Read`/`RouteRequest::Publication` are both public variants; `as_read`/`as_publication`
-are the ergonomic accessors, but matching on the enum directly works too.
 
 ## Writing a router
 
@@ -112,9 +105,7 @@ contract; fava2 has no built-in "app relays" router under `crates/` yet — see
 `Destination { relay, filters, covers }` names one pick: `filters` are the filters to send that
 relay for a read (publications leave it empty — a publication has one event, not per-relay
 filters); `covers` names the pubkeys this destination serves (authors for reads, the author or
-`p`-tagged recipients for publications) — an empty set covers no one in particular but the
-destination is still included (`FixedRelay` above always covers nobody specifically; it is still
-routed to). A later router in the same pass receives every earlier `Destination` and may use
+`p`-tagged recipients for publications). A later router in the same pass receives every earlier `Destination` and may use
 `covers` to avoid re-picking pubkeys already served — see `fava-router-fallback`, which is the
 built-in example of a router that reads `earlier` this way.
 
@@ -126,10 +117,7 @@ and go unnoticed before the first pass.
 
 ## Multiple passes
 
-The engine reruns every router, in order, each time any router's `changes()` wakes — not just
-once at open. Destinations only ever accumulate across passes (one router's earlier pick is never
-taken away by a later pass), but **`finished` is read fresh on every pass and can move in either
-direction**: it reports whatever the routers currently say, not a one-way latch.
+The engine reruns every router, in order, each time any router's `changes()` wakes.
 
 ```rust
 use std::collections::BTreeSet;
@@ -233,29 +221,25 @@ clones share the same underlying registration and router work); read it with:
   (e.g. in a query-source index) without keeping its router work alive; `WeakRoute::upgrade()`
   returns `Some(Route)` only while some other handle still retains it.
 
-`RouteState::destinations()` is ordered by relay URL, not by router or pick order — the engine
-keeps destinations in a map keyed by relay, so the order routers ran in is not the order a reader
-sees. A relay named by more than one router, or by the same router across more than one pass,
+`RouteState::destinations()` is ordered by relay URL, not by router or pick order. A relay named by more than one router, or by the same router across more than one pass,
 keeps exactly one `SelectedDestination`, whose `filters()` is the deduplicated union of every
-filter any router sent that relay (not a list with repeats, and not insertion order either — the
-union is a set, iterated in `Filter`'s own order). `RouteState::revision()` is a `RouteRevision`, a
-plain counter (`.get() -> u64`) that increases whenever `destinations` or `finished` actually
-changed since the last update; it carries no other meaning.
+filter any router sent that relay, iterated in `Filter`'s own order. `RouteState::revision()` is a
+`RouteRevision`, a plain counter (`.get() -> u64`) that increases whenever `destinations` or
+`finished` actually changed since the last update.
 
 A route's `destinations` only ever grow: a relay or filter one router adds is never later removed,
 even if that router's own answer stops including it. `finished()` does **not** share that
-one-way guarantee — it is recomputed from every router's current answer on every pass (see
-Multiple passes above), so it can report `true` and later `false` again for the same route if a
+one-way guarantee — it is recomputed from every router's current answer on every pass, so it can report `true` and later `false` again for the same route if a
 router's own completeness regresses (`fava-router-outbox` is a real example: an entry evicted from
 its cache goes back to unresolved, and a route naming that pubkey stops being finished until it
 resolves again).
 
 Dropping the last `Route`/`Live` handle that retains a route's registration drops that route's
-router work (and aborts its background wake task, if it has one); a REQ another route or
-subscription still holds open stays open — routing does not own relay connections.
+router work (and aborts its background wake task, if it has one); routing does not own relay
+connections.
 
 An app normally gets its one shared `FavaRouting` from `Fava::routing()` rather than constructing one
-directly with `FavaRouting::new()` (used standalone in this README's examples, and by `Fava` itself).
+directly with `FavaRouting::new()`.
 
 `FavaRouting::install(routers)` installs the app's routers exactly once; it **panics** if called twice.
 Install it right after building `Fava`, before opening any route whose correctness depends on

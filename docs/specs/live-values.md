@@ -402,8 +402,7 @@ primitive, payload, public method or replacement of readable current values.
 - A6. The derived operations are exactly `map`, `zip`, `all`, `fixed` (also `From<T>`) and the
   general `derived`, plus `ptr_eq` to tell two handles of one view apart from equal values. The set
   is the agent's; the user asked for "map/reduce style" richness in NMP (2026-08-12).
-- A7. Holding a derived value holds its inputs and whatever they hold; a value derived from a
-  subscription keeps that subscription and its REQs alive until the last holder drops it.
+- A7. Holding a derived value holds its inputs and whatever they hold.
 - A8. `Value::close`, or dropping every clone of a `Value`, closes it. Views keep the last value
   and `changed()` returns `Closed`; a derived view is closed once all its inputs are; a fixed value
   reads as closed.
@@ -480,8 +479,7 @@ whenever an input wakes. Functions are closures (A5).
 
 ### Lifetime
 
-A derived value holds its inputs, and what they hold, until it is dropped (A7): the set of keys
-`fava_follows::follows` returns keeps its subscription and REQs alive while held. `Value::close`,
+A derived value holds its inputs, and what they hold, until it is dropped (A7). `Value::close`,
 or dropping the last `Value` clone, closes a producer; views keep the last value, and a derived view
 closes when all its inputs have (A8).
 

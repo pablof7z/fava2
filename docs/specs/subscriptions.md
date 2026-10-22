@@ -925,11 +925,9 @@ The wording correction and illustrative event shape are recorded in
   Derived records and the outer demands observation retain that whole owner until
   the final outer handle releases it. A cloned demand progress observation retains only its
   individual REQ, not the subscription owner, route or fava-events observation. A CLOSED REQ remains
-  its own progress result while a still-open route keeps discovering other relay demand. Relay
-  EOSE stays a per-relay progress fact and never completes or barriers the observation.
+  its own progress result while a still-open route keeps discovering other relay demand.
   A zero-filter request is the owner's no-read representation: it selects no fava-events records and
-  holds neither a route nor a relay REQ. This does not change the meaning of a `Filter` whose
-  `authors` field is explicitly empty.
+  holds neither a route nor a relay REQ.
   This replaces the removed pre-event-core consumer state machine; no matcher or domain forwarding
   path is restored.
 
@@ -954,8 +952,8 @@ The wording correction and illustrative event shape are recorded in
 - A6. A relay's `RelayStatus` is `Pending`, `Active` or `Closed(message)`, folded from the states
   of the REQs the subscription holds there: Closed when none is open, Pending when every open one
   is unwritten on the current connection, Active otherwise. EOSE is a flag beside it
-  (`RelayReply::eosed`, A7), true when every open REQ has eosed; a Closed relay is not eosed. It
-  is a flag, not a status value ([fava-relay and fava-relay-pools](relays.md) A29).
+  (`RelayReply::eosed`, A7), true when every open REQ has eosed; a Closed relay is not eosed
+  ([fava-relay and fava-relay-pools](relays.md) A29).
 - A7. `RelayReply` carries `filters`, `status`, `eosed`, `closed` and `invalid_events`. `closed` is the last CLOSED message from
   the relay even while another REQ is open there, which `status` does not carry. `invalid_events` is the
   relay's lifetime count of events that failed id or signature verification ([fava-relay and fava-relay-pools](relays.md) A36).
@@ -987,9 +985,7 @@ The wording correction and illustrative event shape are recorded in
   Combining, covering and sharing REQs
   on a relay is [fava-relay and fava-relay-pools](relays.md)' work.
 - A12. When a request changes it is routed again. Every REQ the new request wants is held before
-  any unwanted one is released, with no timer between; a REQ both want is kept. A relay whose
-  REQs changed first acquires the replacement and only then releases the previous REQ. It does not
-  read `eosed` until the new REQs send EOSE. While a request is unchanged,
+  any unwanted one is released, with no timer between; a REQ both want is kept. While a request is unchanged,
   its route only grows.
 - A13. A REQ the relay closed is not asked again while the request still wants that filter; if
   the request stops wanting it and later wants it again, it is asked again.
@@ -1004,10 +1000,8 @@ The wording correction and illustrative event shape are recorded in
 - A17. A publication's full record — event and relay map — is emitted on the shared sink from
   admission and on every later change; fava's drain forwards it into fava-events, which holds that
   event and does the one combined selection every read shares ([fava-publications](publications.md)
-  A8). An exclusive read requires a relay-map entry, intended (`None`) or observed
-  (`Some(timestamp)`), in the admitted set ([fava-scope](scope.md) A6); a destination found later
-  re-emits the record with a new intended entry, which is what changes membership (agent
-  design).
+  A8). A destination found later re-emits the record with a new intended entry, which is what
+  changes its exclusive-read membership ([fava-scope](scope.md) A6; agent design).
   An unsigned event carries an absent signature: `fava_event_model::Event.sig: Option<Signature>`
   holds `None` before signing ([fava-accounts](accounts.md) A20, [fava-publications](publications.md) A4).
   The user asked for an event with an empty signature (2026-09-15) and earlier preferred null, ""
@@ -1017,9 +1011,8 @@ The wording correction and illustrative event shape are recorded in
   level through that same drain, not a direct read of fava-publications; the user's 2026-09-15 11:27
   words had fava-publications send each new publication to `Events::accept` before its signature
   arrives, and the 2026-09-19 agreement does not say which path.
-- A18. Replacement, deletion (NIP-09) and expiry (NIP-40) apply to the whole level, queued
-  publications included; an expired record leaves every open read. Ephemeral records use this same
-  current-state path (A32).
+- A18. Replacement, deletion (NIP-09) and expiry (NIP-40) apply to the whole level; an expired
+  record leaves every open read.
 - A19. A filter's NIP-50 `search` field is silently set to `None` when any of the four reads
   opens (`FavaSubscriptions::open`), so no app read searches and none is refused. This is the one
   place it is cleared, because `nostr::Filter` carries the field. The store's suite and benchmark
@@ -1041,10 +1034,8 @@ The wording correction and illustrative event shape are recorded in
   not pass its scope to the observations behind its inputs. This is master's behavior, not the
   user's requirement ([Requested, not met by master](#requested-not-met-by-master)).
 - A26. Pagination is out of scope: the user excluded it from the first API contract on
-  2026-09-07, and no later message raises it (searched the fava2 corpus for "paginat"). No read
-  has a load-older operation.
-- A27. Observing several requests as one feed (2026-08-24) is not built; an app opens one
-  subscription per request.
+  2026-09-07, and no later message raises it (searched the fava2 corpus for "paginat").
+- A27. Observing several requests as one feed (2026-08-24) is not built.
 - A28. Results do not say which router chose a relay; the user's 2026-09-10 "cherry-on-top" wish
   for a runtime explanation is not built ([fava-routing](routing.md)).
 - A29. A subscription has no authentication status of its own. A REQ the relay answers with
@@ -1069,13 +1060,9 @@ The wording correction and illustrative event shape are recorded in
 
 fava-observations owns the app's filtered records. When the operation enables relay work, it asks
 fava-subscriptions to retain the filters under the resolved `Scope`. fava-subscriptions uses fava-scope's
-explicit relay work set and, without exclusivity, fava-routing's incremental destinations. A passive
-observation opens no route, task or REQ for network work. One-shot query selects records
-in fava-observations and do not request relays.
+explicit relay work set and, without exclusivity, fava-routing's incremental destinations.
 
-Stored matches do not suppress requested network work. A request for Alice's current kind 0 can
-therefore show its available cached record and still ask relay1. The scoped account selects the
-relay runtime required for AUTH; it never acts as an implicit author filter.
+Stored matches do not suppress requested network work.
 
 ### Requests and progress
 
@@ -1085,23 +1072,19 @@ requests, and keeps unchanged demand. Route discoveries start work incrementally
 destination never delays the relays already known.
 
 The live demand projection exposes each relay, the filters asked there and that REQ's own
-progress. EOSE and CLOSED are relay replies. They do not close an observation, wait for record
-matching or cache work, or certify that an app has consumed records. Selected records and relay
+progress. EOSE and CLOSED are relay replies. Selected records and relay
 progress are sampled independently, without a cross-owner transaction.
 
 ### Relay work
 
 fava-subscriptions obtains managed relays from the assembly using the resolved account. fava-relay owns
 connection attempts, REQ sharing, wire frames, reconnect and AUTH. Its accepted full records go
-directly to the injected fava-events input, never back through fava-subscriptions. Route completion closes
-discovery, not permission to begin reading. Demand changes react to signals; nothing polls.
+directly to the injected fava-events input, never back through fava-subscriptions. Demand changes react to signals; nothing polls.
 
 ### Release
 
 The observation retains its network demand handle for as long as that operation needs relay
-work. Releasing the final handle releases the held route and REQs. A retained REQ progress view
-retains that REQ's lifetime independently; it does not retain another observation's event state.
-A relay connects or closes according to the work its own retained handles require.
+work. A relay connects or closes according to the work its own retained handles require.
 
 ### Requested, not met by master
 

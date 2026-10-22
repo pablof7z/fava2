@@ -554,8 +554,6 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   existing typed Nostr signature field and attaches it to the same payload. The event builder owns
   payload construction; fava-accounts fixes its id once before passing it to the signer. fava-accounts does
   not compare a returned event, verify the id, or verify the signature; neither does the next owner.
-  Do not preserve checks just because master had them, or add a second consumer signing path to
-  bypass them.
 - A9. Removing an account also drops its signer and, if it was current, leaves no account current.
   Logging out is removing. Clearing the current account without removing it is a separate call.
 - A10. Selecting an unknown account is refused; selecting the already current account changes
@@ -634,8 +632,7 @@ same calls; fava2 stores nothing and chooses no storage (A3).
 A signer implements `Signer`: `public_key()`, `availability()` returning
 `SignerAvailability::{Available, Unavailable}`, and `sign(UnsignedEvent)` returning only a
 signature `String` or a `SignerError` (A5, A8). The signer is the app's; fava-accounts attaches it and
-never exposes it. An account whose signer is unavailable stays known; it cannot sign until the
-signer is back.
+never exposes it.
 
 Each kind of signer is its own crate. `fava-signer-local` provides `LocalSigner`, built from
 in-memory `nostr` keys (A17). No encrypting or remote signer exists yet; both are parked (A16,
@@ -656,9 +653,6 @@ The existing builder-taking signature is implementation evidence, not a requirem
 the publication's payload twice. The settled signer contract passes the once-fixed payload through
 signing and returns only its signature string (A8).
 
-The payload is fixed once by its builder. fava-accounts requests its signature, attaches that string to
-the fixed payload, and returns the result through the same signing path; fava-publications does not
-compare or verify it again (A8).
 [fava-publications](publications.md) waits on a `SigningRequest` for each publication built from an
 `EventBuilder`, and shows the event with its signature absent meanwhile (A20); relay authentication
 signs its AUTH event the same way ([Authentication](authentication.md)).

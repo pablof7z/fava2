@@ -3,15 +3,13 @@
 The user's demands about fava2 that belong to no area spec: how agents work with the user, how work
 is delegated, reviewed and landed, how the user's words are recorded, and the documentation's own
 history. Product rules that span every area (one owner per state, no legacy, names) are in
-[Product](product.md); tests and gates are in [Verification](verification.md). One-off work
-requests, and messages about other tools, are accounted for in the corpus record, not quoted.
+[Product](product.md); tests and gates are in [Verification](verification.md).
 
 ## Requested
 
 Quotes before 2026-09-03 were typed in the predecessor repositories (`~/Work/nmp`, `~/Work/fava`),
-which fava2 replaced. They are kept where they are directions on how agents work with the user;
-they did not change when the repository did. Each subsection is in time order. Repeats of a demand
-are not quoted again; the strongest statement and every change of direction are.
+which fava2 replaced. Repeats of a demand are not quoted again; the strongest statement and every
+change of direction are.
 
 ### Asking and deciding
 
@@ -1873,8 +1871,7 @@ authentication.
 
 The record of what the user asked for is the ledger `docs/EXPLICIT_REQUIREMENTS.md`; the design is
 in `docs/specs/`. Both are kept as [Requirements](meta/requirements.md) and
-[Documentation](meta/documentation.md) describe. Specs state the target design, not a changelog;
-open questions are marked in them. Material product changes are reviewed in their owning area spec
+[Documentation](meta/documentation.md) describe. Material product changes are reviewed in their owning area spec
 before or with code (A6). This file holds the demands no area spec covers.
 
 A crate's `README.md` is written in plain language, with no jargon, for the agreed target design of
@@ -1882,8 +1879,7 @@ that crate, not only its current source: what state the crate owns, what changin
 so other named crates can react, what external state it observes from other named crates, its
 public API, and, named plainly, what of this is not built yet (A9). It reads as an ordinary crate
 README: its own headings, not the request's wording or order; a structured API reference (types and
-signatures), not prose; what the crate does not do as a short bullet list, not narrated exceptions
-(A10). Every public function, method, trait and type an external crate touches gets a usable code
+signatures), not prose (A10); no other crate's responsibilities (A11). Every public function, method, trait and type an external crate touches gets a usable code
 example showing what it is for, not just a signature; a reference without an example of use does
 not satisfy this. It is written by a Sonnet subagent and checked by a separate Opus review for
 target-design authority, completeness, plain language, and no invented behavior or API, before the

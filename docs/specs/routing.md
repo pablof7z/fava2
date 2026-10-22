@@ -740,7 +740,7 @@ is unchanged.
   rather than withheld until the final destination set is known.
 - A5. A pick is `Destination { relay, filters, covers }`: for reads, the filters to send on that
   relay; `covers`, the pubkeys it serves (authors for reads, the author or `p`-tagged recipients for
-  publications). Empty `covers` covers no one and is still included.
+  publications). A destination with empty `covers` is still included.
 - A6. A read request, `RouteRequest::read(filters, event_references)`, carries every filter unsplit
   and the read's NIP-19 event references (`nevent`, from `Request::event_references`). A
   publication request carries the retained `Event` as a shared, fixed route-opening snapshot,
@@ -771,7 +771,7 @@ is unchanged.
   publication's `e` and `a` tags, and the relays where the event cache saw the events named by
   a read's `ids`, `#e` or `#q` values or a publication's `e` tags. It takes no relays of its own:
   always-included relays are `AppRelays`. It queries the supplied existing `EventStore` once in
-  `open`, without a source restriction. A missing cached event contributes no relay. Its work
+  `open`, without a source restriction. Its work
   retains that snapshot: later arrivals or source changes do not change its destinations.
   It asks no relay and covers no one. This replaces the agent's shared live watch, id set and
   reference counts under the user's 2026-10-09 clarification. Literal cache lookup also replaces
@@ -787,7 +787,7 @@ is unchanged.
   per recipient shared across recipients, with earlier picks kept. The author's write candidates
   are all used by default. `Outbox::new` accepts an `OutboxConfig` whose optional
   `author_max_write_relays` takes that many publication candidates in the selected relay-list
-  order, without ranking. It does not change author-read routing. For kinds
+  order, without ranking. For kinds
   0, 3 and 10000-19999 every indexer is added, covering no one. The user asked for intersections,
   ideally two relays per pubkey; the greedy order, the tie-break, keeping a limited filter whole,
   `#p` reads only when there are no authors, and a `#p` read's destination covering no one (so
@@ -811,10 +811,8 @@ is unchanged.
   relay. The built-in routers follow this rule; the engine does not enforce it.
 - A18. `Fallback` covers, on its relays, every pubkey no earlier destination covers: read authors
   (the filter narrowed to them unless it has a `limit`) and a publication's author and recipients.
-  It also takes an authorless read filter no earlier destination carries. It does so in every pass,
-  without waiting for other routers to finish discovery.
-- A19. Router order is the app's policy and is not checked: a `Fallback` listed before other
-  routers covers everyone.
+  It also takes an authorless read filter no earlier destination carries.
+- A19. Router order is the app's policy and is not checked.
 - A21. Reads that name pubkeys only in `#p` get outbox relays (A13); reads that name events in `#e`
   or `#q` get the relays where those events were seen (A12). The user said the gap is real and
   must be addressed (2026-09-24 08:17).
@@ -827,7 +825,7 @@ is unchanged.
   router contract.
 - A25. Relays are not filtered by address: local and private relay URLs route like any other.
 - A26. Only `RelayHints` sends a reply to relays where its parent was seen; `Outbox` reads only `p`
-  tags. An app that lists no `RelayHints` does not publish to the parent's relays.
+  tags.
 - A27. The observation's `finished` field says its destinations are everything
   the work will add. The engine combines destinations and completion from each returned
   observation in the same ordered pass. `RouteState::finished()` is true when every observation
@@ -840,8 +838,7 @@ is unchanged.
   failed subscribe); it decides this inside `routes`, under the lock that guards the map, so the
   destinations and completion come from that one read, with no stored completion flag. An
   indexer that never sends EOSE keeps the route
-  unfinished. `RelayHints` completes its cache lookup in `open`, so its first pass contains the
-  entire fixed snapshot and reports finished at once.
+  unfinished.
 - A28. **fava-router-fallback restoration decision (2026-10-14).** `fava-router-fallback` owns the specified
   last-plugin behavior in A18. It is an ordinary `Router` and `RouterWork`: it receives earlier
   destinations only through `routes(earlier)`, owns no engine state, and adds no fallback branch,
@@ -906,18 +903,13 @@ route.selected.add(earlier); // relay -> filters; nothing removed
 
 The first pass runs inside `FavaRouting::route`, so a new route already holds every relay the routers
 know from memory. Results stream in: when a router learns something (a relay list arrives, a
-referenced event is seen), its `changes()` fires and the route grows. A route only grows while
-held; a relay added once stays until the route is dropped. Dropping the last `Route` handle drops
-every router's work for it and releases the lookups it opened; a REQ another route or subscription
-still holds stays open.
+referenced event is seen), its `changes()` fires and the route grows. Dropping the last `Route`
+handle drops every router's work for it and releases the lookups it opened.
 
 Every `RouteState` update gives the destinations usable now plus whether discovery has finished.
-An unfinished update is usable. Reads place demands on its relays and
+Reads place demands on its relays and
 publications start its sends as soon as their event is accepted; neither waits for every router
-or pubkey to finish. For example, known own write relays can be used first, Alice's selected read
-relays when her cached list arrives, and Bob's when his slower lookup arrives. Bob's lookup holds
-up only the destinations it has yet to supply, not either earlier group. Where those lists are
-cached is not part of this requirement.
+or pubkey to finish.
 
 Consumers read `Route::snapshot()` or `Route::live()`: a `RouteState` with `revision` and
 `destinations()`, each a `SelectedDestination` with `relay()` and, for reads, `filters()`, and
@@ -934,17 +926,13 @@ through `Publication::route()` when it is routed.
 | `Outbox::new(fava, indexers, OutboxConfig { author_max_write_relays })` | reads: authors' write relays, or without authors the `#p` pubkeys' read relays, two per pubkey across all of them; publications: author's write relays, capped only by `author_max_write_relays` when set, recipients' read relays two per recipient, and the indexers for kinds 0, 3 and 1xxxx (A13) | the authors each relay serves (none for `#p` reads) | cache-only held subscriptions; one shared indexer lookup per unknown set (A15) | when its map changes |
 | `Fallback::new(relays)` | its relays for uncovered pubkeys and uncarried authorless read filters (A18) | the uncovered pubkeys | none | never (reruns with the others) |
 
-`Fallback` is the last router, not a role: listed earlier, it covers everyone (A19). `AppRelays` and
-`RelayHints` cover no pubkeys, so they do not stop fava-router-fallback's uncovered-pubkey choices. Separately,
-any earlier destination carrying an authorless filter exactly suppresses fava-router-fallback for that filter;
-`AppRelays` carries every read filter.
+`Fallback` is the last router, not a role (A19).
 
 `Outbox` holds one bounded map from pubkey to its selected relay list or to "looked up, none found"
 (A14). Once a pubkey has an entry, routing reads only the map for it: no indexer request and no
 cache read. Pubkeys without one are read from the event level and then asked of the indexers
 through one shared, fixed-relay, unrouted subscription (A15, A16, A17). Indexers are asked only
-for relay lists, and they receive a publication only when its kind is 0, 3 or 1xxxx (A13). The map
-holds at most 1,000 pubkeys, in an `lru` crate cache (A14). For a publication `Outbox` adds every
+for relay lists, and they receive a publication only when its kind is 0, 3 or 1xxxx (A13). For a publication `Outbox` adds every
 write relay of the author by default, or the configured number of candidates, and for the `p`-tagged
 recipients together, the relays the read rule picks (two per recipient, shared across recipients).
 The router keeps the map current from its relay-free scoped kind-10002 subscriptions, so a selected
@@ -967,8 +955,7 @@ when Alice's list arrives, and `F` stays.
 
 A router reports "finished" in its `RouterObservation` (A27). Once every router has, the route's
 `RouteState::finished()` is true and its destinations are complete; a routed publication then closes
-its destination set and can become terminal ([fava-publications](publications.md)). This completion
-closes discovery; the destinations of preceding unfinished updates were already usable.
+its destination set and can become terminal ([fava-publications](publications.md)).
 
 ### Requested, not met by master
 

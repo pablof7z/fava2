@@ -14,34 +14,17 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 
 `follows` opens one live subscription for kind-3 events authored by the current `authors` set,
 through the given `Scoped`, and maps its events into the union of every followed key found across
-them. It holds no state of its own beyond that mapping: the subscription's relay demand, its
-observation, and when either stops, are entirely `fava`'s (specifically `fava-subscriptions`')
-concern, not this crate's.
+them.
 
 `follows` always calls `scope.subscribe(FilterInput::live(..))` internally — never a fixed request — so
 it always needs an active Tokio runtime around it, with no exception: it spawns a background
 refresh task every time, unlike a plain `Scoped::subscribe` call with fixed filters under a
 non-router scope (see `fava-subscriptions`' README).
 
-`authors` changing — to a different, non-empty set, or to empty — refilters that same
-subscription, never opening a second one: a new contact-list request for the new authors replaces
-the old one (see `fava-subscriptions`' README for the exact no-gap replacement guarantee). An empty
-`authors` set is handled explicitly, not as an accidental edge case: `follows` requests with zero
-filters rather than one that matches nothing, which (per `fava-subscriptions`) means no relay demand
-at all — the underlying REQ is released, not just left asking for nothing — and the returned set is
-empty until `authors` becomes non-empty again.
+An empty `authors` set requests zero filters rather than one that matches nothing.
 
-**Lifetime:** `follows` never returns a handle to the `Subscription` it opens — only the derived
-`Live<BTreeSet<PublicKey>>` computed from its events. That derived `Live` is produced by
-`fava_live::Live::map`, and a mapped view retains whatever its source view retained (verified by
-reading `fava-live`'s `Live::clone`/`Live::map`/`keep_alive`: a derived view's closures
-hold a clone of its source view, and cloning a view preserves any retention already attached to it).
-`Subscription::events()` — what `follows` calls internally — already retains the subscription via
-`keep_alive` (see `fava-subscriptions`' README); that retention survives being cloned into
-the derived view `follows` returns. In practice this means: the `Live<BTreeSet<PublicKey>>` that
-`follows` hands back keeps the underlying subscription (and its relay demand) alive on its own —
-holding onto it is enough; there is no separate subscription handle a caller needs to keep alive
-alongside it, and no leak from discarding one.
+**Lifetime:** `follows` never returns a handle to the `Subscription` it opens; the returned `Live`
+alone keeps that subscription and its relay demand alive.
 
 ```rust
 use std::collections::BTreeSet;
@@ -295,17 +278,6 @@ assert_eq!(notes_demands[0].relay, relay);
 # }
 ```
 
-`following` is itself a `Live` input to a second `map`, which becomes the live filters of a second
-subscription (the notes feed) — so a change to the viewer's contact list flows through two layers of
-refiltering, proven above: the contact-list subscription re-selects, `following` recomputes, and the
-notes subscription refilters and moves its own relay demand to the new author set. What stays the
-same through all of that is the `notes` `Subscription` *handle* — the Rust value this function
-returns, and the retained registration behind it — not any wire-level NIP-01 subscription id: that
-id does change on a filter change, the same replacement-`Req`/new-id/old-id-closed mechanism
-`fava-subscriptions`' README already describes. `Live::fixed` here means the viewer never changes in
-this helper; using `follows(scope, viewers_live)` with a genuinely live `authors` (as in the example
-above) makes the viewer itself changeable too.
-
 ## `followed_keys`: reading one event's followed keys
 
 ```text
@@ -315,8 +287,7 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey>
 A pure decode: every readable kind-3 `p` row's key, in the rows' order, keeping duplicates if the
 event has any; any other kind yields an empty vec, since it names no contact-list rows at all. This
 is what `follows` itself calls internally to turn one selected record into keys before folding them
-into the union; it takes no scope and reads nothing live, so it's equally usable on an event read
-any other way (a one-shot `Scoped::query`, a relay fetch done elsewhere, a stored event).
+into the union.
 
 ```rust
 use fava_event_model::Event;
@@ -349,21 +320,12 @@ pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -
 pub fn unfollow(base: &Event, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder
 ```
 
-Both are pure builders over `base`'s existing content and tags — never a scope, never a relay,
-never a signature. `follow` with `base: None` starts a fresh, empty kind-3 list; with a `base`, it
+`follow` with `base: None` starts a fresh, empty kind-3 list; with a `base`, it
 preserves that event's content and every one of its tags, *in order*, including rows this crate
 can't itself read (malformed `p` rows, hinted ones, unrelated tag kinds), and appends each of `keys`
-that isn't already in the base's *readable* set, once each, at the end — so passing an
-already-followed key, or the same key twice, never produces a duplicate append. `unfollow` removes
+that isn't already in the base's *readable* set, once each, at the end. `unfollow` removes
 only the readable `p` rows matching `keys`, preserving every other row (malformed, hinted, unrelated)
-and the original order, including the case where removing the last key leaves an otherwise-unchanged,
-now-empty-of-follows list.
-
-Neither function signs, selects which base to start from, or rebases onto a newer list discovered
-later — an app resolves "what's the current list" and "whose key is this really" itself (typically
-via `follows`/`followed_keys` above, or a direct `Scoped::query`), then signs and publishes the
-returned builder through the ordinary `Scoped::sign`/`Scoped::publish` path from `fava`, the same
-way it would for any other event this crate knows nothing about.
+and the original order.
 
 ```rust
 use fava_event_model::Event;

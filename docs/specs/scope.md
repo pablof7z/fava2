@@ -761,11 +761,8 @@ the cache-read choice. Relay work remains independently requestable even when st
   `exclusive_relays`. With no account override an operation uses the
   current account.
 - A4. fava-scope applies supplied values without rewriting either relay set. `on_relays` is
-  additive for reads and writes. `exclusive_relays` suppresses routers, including when empty;
-  clearing it restores router participation whenever relay work is enabled. The 2026-10-07
+  additive for reads and writes. `exclusive_relays` suppresses routers, including when empty. The 2026-10-07
   answers replace the previous default-off normalization.
-- A5. Exclusive relays win. There is no routing flag to contradict them and no fava-scope rejection
-  for that combination. fava-scope application is infallible.
 - A6. With `exclusive_relays`, reads admit a record that has a relay-map entry — observed
   (`Some(timestamp)`) or intended (`None`) — for a relay in the union of the exclusive and
   on-relay sets. An empty relay map does not qualify: bare local acceptance, or a publication
@@ -782,10 +779,7 @@ the cache-read choice. Relay work remains independently requestable even when st
   discover incrementally. `on_relays` need not be inside
   `exclusive_relays`; an empty exclusive publication set is `PublishError::NoDeliveryPath` (A10).
   fava-scope owns this selection policy; the facade delegates the canonical `ResolvedScope`.
-  Read demand and read admission retain their distinct sets: with an exclusive set, reads query
-  that set but admit matching provenance or retained intent in its union with `on_relays`.
-- A7. Replaced by A20: the former `cache` read flag and its getter are removed. Reads always
-  consult the supplied event cache; relay demand remains a separate choice.
+- A7. Replaced by A20.
 - A8. fava-publications contributes matching ordinary query records alongside the cache, subject to A6's
   exclusive-relay membership. Later destination, signature and relay changes use the ordinary
   synchronous event input. The former open question about a no-cache query is replaced by A20.
@@ -821,8 +815,7 @@ the cache-read choice. Relay work remains independently requestable even when st
   returns one `Scope` whose `exclusive_relays` is their host union, so fixed-host work does not
   consult routers. Merging two Scopes replaces the supplied set. The user's 2026-08-17 sketch had the group crate publish itself; how protocol
   crates look is [Protocols](protocols.md)'.
-- A16. Relay sets in a scope are fixed values, never `Live`. A read over relays that change is
-  reopened by the app with a new scope.
+- A16. Relay sets in a scope are fixed values, never `Live`.
 - A17. A read with an empty exclusive set opens no REQ and no router, and still observes
   matching events admitted under A6. An empty exclusive publication set has no delivery path.
 
@@ -867,10 +860,10 @@ pub struct Sources {
 `Scope::merge` composes one `Scope` over another. A `ResolvedScope` starts at the root defaults (A3)
 and is read through `account()`, `uses_relays()`,
 `on_relays()` and `exclusive_relays()`, and changed only by
-`ResolvedScope::apply(&Scope)`. `ResolvedScope::from(Scope)` starts from root defaults.
+`ResolvedScope::apply(&Scope)`.
 `work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
 `admitted_relays()` derives the optional read admission union. fava-scope applies supplied values directly,
-without normalization or rejection (A4, A5). `fava-scope` depends only on
+without normalization or rejection (A4, A19). `fava-scope` depends only on
 `nostr` and owns no runtime.
 
 ### Defaults and handles
@@ -898,8 +891,7 @@ The facade composes a [fava-observations](observations.md) view with
 [fava-subscriptions](subscriptions.md) network demand. It passes read admission to fava-observations and
 the canonical `ResolvedScope` to fava-subscriptions.
 `subscribe` asks fava-scope's work relays and, without exclusivity, routers' incremental destinations.
-With relay work off it opens no REQ or route, and still receives matching admitted events other
-operations bring in (A9). A passive live read uses `subscribe` with relay work disabled. `query`
+A passive live read uses `subscribe` with relay work disabled. `query`
 reads the current event level without opening relay work.
 Results use the admission union under exclusivity (A6); all reads include available stored matches
 and unfinished publications (A20). A scoped account's reads use relay connections
@@ -915,8 +907,7 @@ on `&Fava` under the shared defaults, so a scoped subscription does not pass its
 
 `Scoped::publish` passes the canonical `ResolvedScope` to [fava-publications](publications.md).
 fava-scope chooses its first destinations: the entire exclusive set when supplied, otherwise
-`on_relays`. Without exclusivity, routers keep adding destinations incrementally. An exclusive
-set consults no routers and ignores `on_relays`. With no delivery path the publish returns
+`on_relays`. Without exclusivity, routers keep adding destinations incrementally. With no delivery path the publish returns
 `PublishError::NoDeliveryPath` (A10).
 
 ### Protocol helpers and routers
@@ -931,8 +922,7 @@ fava.scoped(fava_simple_groups::scope([&group]))
     .publish(fava_simple_groups::apply(&group, builder))?;
 ```
 
-An empty group set gives an empty exclusive set, so publishing under it is
-refused. Group reads capture their groups when opened (A16). Routers build their own handles with
+Routers build their own handles with
 `scoped` like any app code: the outbox router watches cached relay lists with relay work off and
 asks its indexers through a handle with an exclusive indexer set and cleared inherited on-relays
 ([fava-routing](routing.md)).

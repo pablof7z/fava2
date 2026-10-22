@@ -1075,7 +1075,7 @@ The shape is illustrative. The current event-valued field already is `event`; th
   each reported it. `EventRecord` keeps its existing `event: Arc<Event>` and
   `relays: BTreeMap<RelayUrl, Option<Timestamp>>`: a relay without a timestamp is an intended
   destination; a timestamp records an observation. The example selects no change to the type
-  name, relay cardinality or field visibility. `Event::content: String` keeps its Nostr meaning.
+  name, relay cardinality or field visibility.
 
 - A15. **Event vocabulary (2026-10-22).** An `Event` is an event, signed or unsigned.
   `EventRecord` pairs an event with its intended and observed relays; `Event::content` is the
@@ -1139,10 +1139,6 @@ The shape is illustrative. The current event-valued field already is `event`; th
   no generated list of symbols. Every public name is still reviewed by the user's name review
   (2026-08-25 16:33); the user signs acceptance of names in Symbol Gate (2026-09-06 13:20), and no
   gate makes a merge wait on it (2026-08-26, 2026-09-02).
-- A11. `.symbol-gate/` is the Symbol Gate configuration the user asked to install (2026-09-06
-  13:20). Its policy roots are kept in sync with the current workspace crates; the external tool
-  is at `../symbol-gate`. Whether it has been run or names have been signed is unverified. It
-  belongs to [Verification](verification.md), whose A14 records it.
 - A12. Open: the public-facing requirements and composition that let a consumer build a relay
   from fava's primitives. The 2026-10-07 request starts a requirements discussion; it selects no
   new owner, crate, constructor, serving API or change to existing event semantics.
@@ -1155,8 +1151,7 @@ current client assembly runs through the `fava` crate ([fava](fava.md)) and uses
 Nostr: accounts and signing, events
 from the local cache and from relays as live results, publishing that works offline, relay
 authentication, and routing. It is designed from the app's side: what an app asks for, what it
-gets back, and what it sees change. It is Rust only (A1) and keeps no compatibility with anything
-before it (A2).
+gets back, and what it sees change. It is Rust only (A1).
 
 ### Owners
 
@@ -1164,7 +1159,7 @@ Each piece of mutable state has one owner, in its own crate. An owner makes its 
 shows its current state as a live value with a change signal (`Live` from `fava-live`,
 [fava-live](live-values.md)), and uses only the public state and operations of other owners.
 A dependant woken by a signal reads the owner's current state and makes its own transition (A3).
-Nothing polls (A6). Work that needs a resource states the need, and the resource's owner decides
+Work that needs a resource states the need, and the resource's owner decides
 what to do with it: a publication or a subscription asks for a relay, and the relay decides to
 connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 
@@ -1213,7 +1208,7 @@ A crate exists for one of the reasons in A5. The crates sit flat under `crates/`
 on directories grouped by purpose (2026-09-07 08:58), which [fava](fava.md) records as not met by
 master. Dependencies point one way: `fava` depends on the
 owners and on no protocol or router crate; `fava-follows`, `fava-simple-groups` and
-`fava-router-outbox` depend on `fava` and use its public operations as an app does. fava-router-hints uses the
+`fava-router-outbox` depend on `fava`. fava-router-hints uses the
 existing fava-event-store provider for its fixed cache provenance lookup ([Protocols](protocols.md),
 [fava-routing](routing.md) A12). New requirements grow the product in
 the forms of A4.

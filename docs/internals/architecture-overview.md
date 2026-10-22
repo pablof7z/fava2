@@ -137,8 +137,7 @@ let reactions = bob_on_relay1.subscribe(request);   // reads as Bob, on relay1 p
 
 `fava.default()` returns a handle over the scope the app configured as its defaults, so
 `fava.default().publish(event)` and `fava.scoped(scope).publish(event)` run the same code — a
-default is a scope the app did not have to spell out again. A publish takes the event and nothing
-else; the signing account and the destinations come from the scope.
+default is a scope the app did not have to spell out again.
 
 | Field | Selects | Also true |
 |---|---|---|
@@ -153,9 +152,6 @@ destination list. For a read it is the complete *network demand* — the relays 
 Admission is a separate set: which already-known records may appear in the result. For a read it is
 the exclusive set together with `on_relays`, because a read can admit a record it already holds
 locally without having asked a relay for it.
-
-There is no scope field that turns the cache off. Every read consults it; `use_relays: false` only
-removes the network side of a read, never the locally known one.
 
 ### A scope reaches the reads an operation causes
 
@@ -225,9 +221,6 @@ app: let mut records = subscription.events();   bind the view once, then
          records.changed().await                  wait for the next wake on this view
 ```
 
-An event arriving from a relay is verified on the connection that received it, before it reaches
-anything else, and nothing downstream checks it again.
-
 ### One selection, two owners
 
 A one-shot `query` and a live `subscribe` both go through `fava-observations`, which
@@ -295,9 +288,6 @@ against it.
 | present, no timestamp | intended — something meant to send it there | admitted | admitted |
 | present, with a timestamp | observed — the event arrived from that relay, or that relay answered `OK` true for it | admitted | admitted |
 
-A publication's intended destination and a relay's confirmed delivery are therefore admitted by the
-same rule.
-
 ### One id, three arrivals
 
 An event waiting for its signature is an ordinary `Event` whose `sig` field is `None`. Watching one
@@ -316,13 +306,8 @@ contradict. The combination only adds information.
 
 ### Ephemeral events
 
-Ephemeral events (NIP-01's 20000–29999 range) use the ordinary retained level, queries and
-record snapshots, the same way any other kind does, as direct input. Same-id records merge and
-wakes may coalesce, so a reader catches up by reading the latest snapshot. Relay admission,
-deletion and expiry apply to them in the same way. None is ever sourced from the cache: the cache
-excludes every ephemeral write before it is enqueued, so it never holds one to read back.
-
-The shared cache runtime excludes them before enqueueing: `EventStore::write` drops any record
+Ephemeral events (NIP-01's 20000–29999 range) are never sourced from the cache. The shared cache
+runtime excludes them before enqueueing: `EventStore::write` drops any record
 whose kind is ephemeral before it reaches the pending queue or a backend. Neither backend — SQLite
 or the bounded in-memory LRU — ever sees an ephemeral record or carries its own exclusion logic.
 Every submitted retirement still runs unchanged, including when the batch contains only ephemeral
@@ -347,7 +332,7 @@ One producer holds one current immutable value. Any number of views observe it. 
 payload: it says only "read again". A value derived from other live values — a subscription's
 results, a follow set, a route's destinations, a REQ's progress — is itself a live value, read with
 the same two calls. No owner needs a notification type of its own, and no owner tracks who is
-listening. (A publication's facts are not a live value today — see the table below and §5.)
+listening.
 
 ```
 producer transition (locked, serialized)
@@ -402,11 +387,6 @@ last value it held stays readable through `snapshot()`.
 | a route's destinations | a router learned a relay, or finished discovering |
 | the current account, or an account's signer availability | the account picture changed |
 
-A publication's facts are deliberately absent from this table: `Scoped::publication(id)` gives a
-copied one-shot snapshot, not a live value with a wake (§5).
-
-Ephemeral records (§3) use that same current-state observation.
-
 This is what makes a filter reactive. A subscription whose filter is built from a live input — the
 current account, a follow list — tracks that input: when Alice follows Dave, the subscription starts
 receiving Dave's events with the app re-issuing nothing, and when she unfollows Eve, Eve's events
@@ -450,8 +430,7 @@ ordinary state, not a failure.
 ### Signing
 
 A signer is asked for a signature over an already-fixed payload and returns a signature string,
-which fava-accounts attaches to the event as it stands. A locally produced signature is not verified;
-verification happens on a relay connection, over events arriving from that relay (§3).
+which fava-accounts attaches to the event as it stands.
 
 `FavaAccounts::wait_and_sign` exposes the attempt's outcome as `Live<Option<Result<Event, SignError>>>`
 — a live value any caller could watch. fava-publications is today's one consumer, for its own delivery,
@@ -482,10 +461,7 @@ Two facts, both from the relay itself:
 - the event arriving back from that relay.
 
 Either one makes that relay observed on the record, stamped with the time it happened (§3): an `OK`
-true settles the destination's answer and stamps the record's relay map in the same step. A refusal
-is equally a fact; it is just not success. None of these is evidence of delivery: the
-event's id, an intended destination, a committed destination that has not been written to, or a
-REQ's `EOSE`. `EOSE` says one relay finished replaying its backlog for one request.
+true settles the destination's answer and stamps the record's relay map in the same step.
 
 A publication's per-destination answers and the event record's relay observations are two kinds of
 fact that usually agree. The publication knows what it asked and what came back for that ask; the
@@ -497,8 +473,7 @@ of this app's ever targeted.
 Relay connections and fava-publications both reach fava-events only through the one shared callback, by
 calling it with a full record. A connection calls it with a verified inbound event; fava-publications
 calls it on acceptance and again on every later change — a signature arriving, a destination's
-answer landing. Each call runs `FavaEvents::accept` inline, on the producer's own call stack; there is
-no queue and nothing drains it.
+answer landing.
 
 That hand-off is synchronous: by the time `publish` returns, or a relay connection's `EVENT`
 handling moves on, fava-events — and every observation already matching — has seen the record. What
@@ -645,19 +620,9 @@ unsigned through the same synchronous callback as any other event, and delivery 
 world allows it. Nothing in that path is a retry by the caller — each owner resumes when the input
 it was waiting on changes.
 
-Three limits follow from the same mechanics.
-
-**A read's own rules still apply.** An offline-accepted event has to match the filter and satisfy
-admission like anything else. An exclusive read admits it once one of the relays that read named is
-among the event's own intended or observed relays; a publication with no destination yet has not
-earned a place in that read.
-
-**Confirmation comes from the relay.** `OK` true, or the event observed back from that relay (§5).
-
 **A cache is one source of history, and it is never absent.** What it contributes depends on the
 backend: a durable store such as SQLite keeps matching history across a restart; the bounded
 in-memory LRU keeps none beyond the running process — the same gap an absent cache would have left.
-Restored publications (§8) answer the same regardless of which backend is in use.
 
 Reading the cache and writing to it fail independently. A cache query normally contributes two
 things to a selection: event records, and supporting facts about the records the selection is
@@ -736,8 +701,7 @@ only the work still outstanding resumes: signing / routing / sending
 ```
 
 fava-accounts and signers, subscriptions, routes and relay connections do not exist once a process ends,
-and are asked for again on the next one. Whether the cache's contents survive a crash is the
-backend's question: the SQLite adapter's do, the bounded in-memory LRU's never do. Durable
+and are asked for again on the next one. Durable
 publication intent is the one thing restart is built around.
 
 ## 9. Implementation status

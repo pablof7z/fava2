@@ -922,8 +922,7 @@ The wording correction and illustrative event shape are recorded in
 - A11. An ephemeral event (kinds 20000–29999) is reported `Dropped`.
 - A12. Each held event records every source that supplied it: `Source::Local` or
   `Source::Relay(url)`. Saving an event already held adds the batch's source. A query
-  restricted to a set of sources returns only events with at least one of them; a set naming
-  only relays the store has never recorded returns nothing.
+  restricted to a set of sources returns only events with at least one of them.
 - A13. A query returns each matching event once, newest `created_at` first and then lowest id.
   Its filters are alternatives; each filter's `limit` keeps that filter's first matches.
 - A14. Indexes: events by rank (newest first), by author, by kind and by author and kind; one
@@ -958,9 +957,7 @@ The wording correction and illustrative event shape are recorded in
   file.
 - A24. The scope's cache flag does not decide a save. It only controls whether the scoped operation
   reads stored history. A successful relay publication saves its complete event even when that
-  publication used cache off; the cache and its observers therefore receive the same current
-  version. The store has no scope flag. Any input check remains the receiver's concern, not the
-  store's or fava-events'.
+  publication used cache off. The store has no scope flag.
 - A25. **Removed (2026-10-19).** Described the replaced `Clock`-parameterized
   `SqliteEventStore::create` below. The current `SqliteStoreBackend::open` takes a path only;
   `Clock`, `SystemClock` and `ManualClock` are deleted from `fava-event-model`.
@@ -1048,15 +1045,11 @@ Targeted reads resolve compact coordinate ranks, named deletion targets and rele
 deletion metadata, replacing broad `EventFacts`/`read_facts` and global deletion scans. Exact keys
 and adapter-local acceleration keep the common negative check cheap. A cold acceleration miss
 can verify against backing storage and retract a briefly visible event; it is not proof that
-retained deletion metadata has disappeared. A physical completion cannot remove a newer pending
-update.
+retained deletion metadata has disappeared.
 
 The logical cache excludes ephemeral records entirely: `EventStore::write` drops any record whose
 kind is ephemeral before it reaches the pending queue or a backend, while still applying every
-submitted retirement unchanged, including when a batch holds only ephemeral records. No backend
-ever stores, or answers a read for an ephemeral record, signed or unsigned, and no backend
-carries ephemeral-specific code of its own; the one check lives where records are handed to the
-cache. The same exclusion applies to ephemeral event–relay associations. There is no separate
+submitted retirement unchanged, including when a batch holds only ephemeral records. The same exclusion applies to ephemeral event–relay associations. There is no separate
 ephemeral app surface. Targeted metadata supports fava-events' decisions after a cold start without
 requiring a broad event/relay/deletion envelope.
 

@@ -1324,7 +1324,7 @@ The wording correction and illustrative event shape are recorded in
   attaches a callback shared by clones; `start_delivery` installs the existing signing/routing/
   relay dependencies and resumes unfinished work. fava-events owns interpretation, including
   effects from publication records that do not match the requested filter. This replaces A8a's
-  restoration replay. New publication information continues through the ordinary callback.
+  restoration replay.
 
 - A35. **Neutral query boundary (2026-10-20), implemented.** `FavaPublications::query(filters)` returns
   ordinary matching `EventRecord` values with the same eligibility as the former `pending`
@@ -1386,19 +1386,16 @@ The wording correction and illustrative event shape are recorded in
   record through that same sender before delivery resumes. This restores fava-events' direct selection
   after fava reopens without making fava-publications a fava-events source.
 - A9. A publication owns its destinations and each destination's factual relay result: `Accepted`
-  or `Refused` with the relay's exact message. A destination with no relay result remains
-  unanswered, including when its current owner has given up retrying it locally. These factual
+  or `Refused` with the relay's exact message. These factual
   per-intent results remain separate from the full-event relay observations it
   emits (A29). For each send, fava-publications supplies the retained scope account to the assembly's
   relay factory, so delivery uses the same account-specific relay runtime as other scoped work.
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
   exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it
   observes, keeping a relay that a later level omits. A destination is sent to as soon as the
-  event is accepted and the destination is committed, even while routing is unfinished. Discovery
-  of another recipient's relays never gates those sends.
+  event is accepted and the destination is committed, even while routing is unfinished.
 - A11. A destination's first factual relay answer settles it: the event is not sent to that relay
-  again, and a later factual answer changes nothing (see Unsourced). Local give-up is not an
-  answer, so it cannot occupy this fact.
+  again, and a later factual answer changes nothing (see Unsourced).
 - A12. Each destination without a factual answer starts one `Relay::send` while the accepted,
   unstopped owner is live, keeping that relay wanted and connected. An explicit `OK false` records
   `Refused` and settles that destination. fava-relay exposes the count of actual connection attempts
@@ -1423,8 +1420,7 @@ The wording correction and illustrative event shape are recorded in
   done ("at least one relay"); its result stays in memory but is not in the durable queue (A19). There is no
   `all_destinations_accepted()`: it was a second "is it done" predicate and false for every routed
   publication. An app that means "every relay accepted" reads `answers()`.
-  A stop or failure is terminal immediately, independent of discovery completion. fava-publications
-  releases its owned route, signing and send handles; an app-retained route clone has its own lifetime.
+  An app-retained route clone has its own lifetime.
 - A13a. `PublicationState::published()` is the app's "done". The app supplies one function,
   `Fn(&PublicationState) -> bool`, when it constructs `Fava` (`FavaBuilder::done_when`, passed to
   `FavaPublications::new`), for every publication, recovered ones included. The default,
@@ -1435,8 +1431,7 @@ The wording correction and illustrative event shape are recorded in
   case only one relay was provided)"). The owner sets a private `published` field before every
   commit and for every state read back at startup; it is never written to the wire. There is no
   `Fava::published()`: `fava.publications()` and `fava.publication(id)` return the states.
-  `is_terminal()` stays: "nothing more will happen" is a different fact from "done". A finished
-  routed publication whose routers found no relay is terminal and never published.
+  `is_terminal()` stays: "nothing more will happen" is a different fact from "done".
 - A14. `Publication::stop()` records the stopped fact, then ends signing, routing and unsettled
   sends; stopping again changes nothing. The event, destinations and answers stay; an unsettled
   destination stays unsettled, and an answer arriving after the stop is not recorded. A stop has
@@ -1476,7 +1471,7 @@ The wording correction and illustrative event shape are recorded in
 - A19. fava-publications reports terminal transitions to the adapter; it does not choose an on-disk
   retention algorithm or filter a durable queue itself. Only unfinished work resumes. Terminal
   results remain in memory for the running process (A14, A21), and `published()` is not the
-  persistence cutoff. Terminal uses A13 and destination give-up uses A12. The user offered
+  persistence cutoff. The user offered
   immediate deletion or periodic GC of terminal files. Immediate
   deletion is the chosen initial JSON-adapter policy because it needs no timer; this is an agent
   implementation decision within the alternatives the user authorized.
@@ -1484,8 +1479,6 @@ The wording correction and illustrative event shape are recorded in
 - A20. On restart, `FavaPublications::new` loads the saved event and publication progress and resumes
   missing work. A missing signature is requested from fava-accounts; unfinished routing is requested
   again while keeping recorded destinations; events are sent again to unsettled destinations.
-  A saved settled result prevents another send to that destination; an unsaved result leaves it
-  unsettled.
   The 2026-10-10 ruling removes a separate admission-proof/restoration classification: neither the
   builder's id nor our own signer's signature is rechecked to restore observation. The replacement
   observation interface remains unapproved; no signing request itself is persisted.
@@ -1504,9 +1497,7 @@ The wording correction and illustrative event shape are recorded in
   `repost(&RepostTarget)` builds a kind-6 repost of a kind-1 target and kind 16 otherwise, and needs
   a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
   source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target whose `sig` is
-  `Some` — an unsigned local publication's `sig` is `None` — so a repost always embeds a signed
-  event; it does not verify the signature again, since events are verified once, at ingest
-  (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
+  `Some` (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
   methods of a fava builder type. No mention substitution in content exists.
 - A23. For a routed publication, fava-publications passes its existing event information through
   [fava-routing](routing.md)'s publication request as a fixed snapshot when the route opens, before
@@ -1544,9 +1535,7 @@ The wording correction and illustrative event shape are recorded in
   into targets. A completed signature replaces the retained event, and an accepted relay answer
   records its observation time in that full record.
 - A32. **Producer runtime decision (2026-10-14).** fava-routing opens from the retained ordinary event
-  before signing completes and saves each target as it is found. Each target sends independently,
-  so one offline relay cannot hold a later route. A finished route is saved and not reopened after
-  restart. Stopping an intent cancels its unfinished signing, route and send work without clearing
+  before signing completes and saves each target as it is found. Stopping an intent cancels its unfinished signing, route and send work without clearing
   its record or refusing a later factual relay answer. Stopping and giving up a destination retain
   the event, intended destinations and independent relay provenance.
 
@@ -1597,9 +1586,7 @@ A publication's event enters the ordinary flow through fava-events' quick handof
 signed; its callback return does not promise that a live view consumed it. Unfinished fava-publications
 also answers `query(filters)` while that processing proceeds (A34–A35). Current Rust processes fava-events inline;
 this target documentation changes neither the durable publication store nor delivery. An exclusive read
-requires a matching intended destination or actual relay source. A routed publication with no
-destination yet does not qualify on local provenance alone. Signing replaces it in place:
-same id, new signature. The event level and how reads combine it with stored events are
+requires a matching intended destination or actual relay source. The event level and how reads combine it with stored events are
 [fava-observations](observations.md)'.
 
 ### Destinations and answers
@@ -1613,22 +1600,18 @@ the route reports `finished()`, the set closes and the route is dropped (A13).
 
 fava-routing completion closes the destination set; it does not start delivery. Each destination is
 sent to as soon as it is committed and the event is accepted, including while routing remains
-unfinished. Own write relays found immediately and Alice's selected read relays found next are
-used without waiting for Bob's slower relay-list lookup. His selected relays are added when
-found. Signing and acceptance still precede every send.
+unfinished.
 
 For each destination without a settled result, fava-publications holds `relays.relay(url).send(event)`, which
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
 the app's policy, and completes with the relay's `OK` as `SendOutcome::Accepted { message }` or
 `SendOutcome::Refused { message }` ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)). An intended
 destination is updated with the full event, relay and no observation time; acceptance updates the
-same full-event relay entry with its observation time. Successful acceptance also puts that full
-event in the event cache, regardless of the publication scope's cache flag (A29). The first relay
+same full-event relay entry with its observation time (A29). The first relay
 answer is recorded with its exact message and settles that destination (A11). A destination with
 no relay answer is given up locally only when another destination accepted the intent and its active
 send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
-its intended relay destination stays unchanged and a later answer remains recordable. Otherwise it
-remains waiting.
+its intended relay destination stays unchanged and a later answer remains recordable.
 
 ### Stop, wait and list
 
@@ -1648,7 +1631,7 @@ per publication in the directory the app supplies; it is separate from `fava-pub
 `PublicationStore::save` receives one canonical record, including terminal transitions; the JSON
 adapter deletes terminal files (A18, A19). Restart restores the event and progress needed to resume signing, acceptance, routing
 and unsettled sends (A20), rather than reconstructing intent from a status label. A store
-failure fails admission or loses a later write without stopping in-memory progress (A17). Runtime terminal results stay readable regardless of adapter deletion.
+failure fails admission or loses a later write without stopping in-memory progress (A17).
 
 ### Building events
 

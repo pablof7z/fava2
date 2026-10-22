@@ -39,7 +39,6 @@ behavior, constraints, and process requirements.
 - Leave out agent decisions, proposals, and findings the user did not explicitly answer, even ones
   the user did not object to: cache keys, file locations, algorithms, measurements, purposes the
   agent attributed to a request. These belong in the specs, or nowhere.
-- A user's silence is not confirmation.
 - Keep no references to documents, files, or other things that no longer exist. Describe a
   retired artifact by what it was ("a single product specification file"), not by its name.
 - Organize entries by area, matching the files in `docs/specs/`. A demand that fits no area goes
@@ -53,8 +52,7 @@ Test for an entry: could the user point to where they said it? If not, it belong
    mark it as changed by the new one.
 2. Quote the user's words in the Requested section of every spec it affects: the area it is
    about, and every other area it constrains explicitly or implicitly. Something said about
-   adapters can constrain transformers; both specs quote it. A demand that fits no area goes in
-   `docs/specs/misc.md`, so nothing is lost for lack of an area file.
+   adapters can constrain transformers; both specs quote it.
 3. Update the affected specs' Assumptions and Design, or name the unresolved product decision in
    the spec before implementing.
 4. Check that the specs no longer contradict the ledger.

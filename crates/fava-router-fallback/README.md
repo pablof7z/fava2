@@ -1,16 +1,10 @@
 # fava-router-fallback
 
 `Fallback` is a `fava_routing::Router` (see that crate for the `Router`/`RouterWork` contract) that
-covers whoever earlier routers in the same pass left uncovered. It is not a special role the engine
-knows about — it is an ordinary router written entirely against `fava-routing`'s public `Router`
-boundary, using `earlier`'s `covers` the same way any other router could. Install it **last** in
-the app's router list; its only behavior depends on what the routers before it already picked in
-that same pass.
+covers whoever earlier routers in the same pass left uncovered. Install it **last** in the app's
+router list.
 
 ## What it picks
-
-Reading `FallbackWork::routes`'s own two cases (`fava-router-fallback`'s only `RouterWork`
-implementation, not part of its public API) plainly:
 
 - A **read filter naming `authors`**: `Fallback` picks its relays only for the authors not already
   in `covered` (every pubkey any earlier destination's `covers` named), sending each of its relays
@@ -18,13 +12,9 @@ implementation, not part of its public API) plainly:
   unnarrowed, same reasoning as `fava-router-outbox`'s own `limit` handling.
 - A **read filter with no `authors`** (an authorless filter, e.g. a tag-only or kind-only search):
   `Fallback` includes it, exactly as given, only if no earlier destination's own `filters` already
-  carries that *exact* filter — not merely one covering an overlapping set of pubkeys. `fava-router-
-  outbox`'s own `#p`-tagged picks, for instance, narrow the filter before sending it, so they don't
-  suppress `Fallback` here even though they picked relays for the same pubkeys (see that crate's
-  README). It covers nobody specific for an authorless filter (`covers` stays empty) — there is no
-  author set to subtract from.
+  carries that *exact* filter. Its `covers` stays empty.
 - A **publication**: `Fallback` picks its relays for the author and every `p`-tagged recipient not
-  already in `covered`, with no filters (publications are not filtered reads).
+  already in `covered`, with no filters.
 
 A composed example makes both rules concrete — `Stub` below stands in for whatever earlier router
 produced the `earlier` destinations `Fallback` reacts to:
@@ -109,24 +99,13 @@ let picked = state.destinations().iter().find(|d| d.relay() == &fallback_relay).
 assert_eq!(picked.filters(), &[authorless]);
 ```
 
-The same uncovered-only subtraction applies to a publication's author and `p`-tagged recipients —
-`covered` is read the same way regardless of request kind — but a publication destination carries
-no `filters` to inspect independently, so it isn't shown as a separate assertion here; the rule is
-one `FallbackWork::routes` match arm away from the read case above, not a different mechanism.
-
 `Fallback` always reports `finished: true` — it answers once from the `earlier` it is handed and
 the fixed relay set it was built with; it has nothing further to learn, so it starts no lookups,
-makes no connections, and never wakes the route on its own. Because `RouterWork::changes()` is not
-overridden, it defaults to `None`: a later pass (triggered by some other router's own wake) will
-still include `Fallback` and reflect whatever is newly covered by then — "a relay added once stays
-until the route is dropped" (routes only grow) holds for `Fallback`'s own picks exactly as it does
-for every other router.
+makes no connections, and never wakes the route on its own.
 
 ## Scope
 
-`Fallback` carries no cache, no configuration beyond its relay set, and no error type: every answer
-it gives is a synchronous function of its fixed relays and the `earlier` destinations it's handed,
-so there is nothing in it that can fail. It has no built-in understanding of NIP-65, indexers, or
+`Fallback` has no built-in understanding of NIP-65, indexers, or
 any other discovery mechanism — pair it with a discovery router like `fava-router-outbox`, listed
 before it, if the app wants destinations found before `Fallback` has to cover the gap.
 

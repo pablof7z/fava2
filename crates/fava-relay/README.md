@@ -39,8 +39,8 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   its first call always starts one HTTP fetch — a real side effect — even though it never opens a
   WebSocket, and it arms every later connection (opened for some other reason) to fetch again. A
   fetch that fails after a document was already read keeps the last document.
-- `Relay` is a cheap `Clone` `Arc` handle over this shared state: cloning it does not add or remove
-  demand, it is another handle to the same connection, the same pending sends and the same REQs.
+- `Relay` is a cheap `Clone` `Arc` handle over this shared state: another handle to the same
+  connection, the same pending sends and the same REQs.
 
 ## Connection and sends
 
@@ -54,8 +54,7 @@ moment. `send.progress()` is a `Live<SendProgress>` counting actual connection a
 that handle is retained — a second `SendHandle` for the same event, made after the first one already
 wrote it, starts its own count at zero.
 
-`send.release()` consumes the `SendHandle` and gives a `SendReply`, which (unlike `SendHandle`) keeps none of
-the relay's shared state alive on its own — see [State](#state). Releasing stops this handle's
+`send.release()` consumes the `SendHandle` and gives a `SendReply`. Releasing stops this handle's
 rewrite-and-retry; whether the `SendReply` still receives an answer depends on whether the
 connection the event was last written on is still the relay's current one by the time the `OK`
 arrives. If that connection ends first, without an `OK` — including because nothing else is left
@@ -73,9 +72,8 @@ the wire for the current connection), `Active` (written), or `Closed(message)` (
 this subscription with a `CLOSED` message). `Closed` is per-connection, not terminal for the `Req`:
 a reconnect resets every still-retained subscription's state back to `Pending` and rewrites its
 `REQ`, `Closed` included. `req.set_filters(new)` moves the demand to a (possibly new, possibly another
-existing) subscription with those filters regardless of the current state — it is never a no-op
-because of a prior `CLOSED`. (The only actual no-op is calling it with filters that already equal
-what this exact `Req` currently has.) The same `progress()` `Live` keeps working across any number
+existing) subscription with those filters; it is a no-op only when called with filters that already
+equal what this exact `Req` currently has. The same `progress()` `Live` keeps working across any number
 of `set_filters()` calls; it closes only when this `Req` itself drops. `eose` is a plain flag, not a
 state: it becomes `true` once the relay's `EOSE` arrives and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events. Dropping the last
@@ -89,20 +87,14 @@ until the relay stops using it — on a failed initial write, no remaining work,
 `incoming` ending or erroring. It reflects whether the relay currently has a usable session, not
 whether that session's own background work (such as a `Transport`'s reader/writer tasks) has
 actually finished; a `Transport` implementation's own cleanup, if any, happens independently and is
-not awaited here. Both it and `nip11()` close the same way
-every `Live` here does — when their own producer drops — which for these two happens only when
-the relay's whole shared state finally drops (see [State](#state)), not from any call of their own.
+not awaited here. Both it and `nip11()` close only when the relay's whole shared state finally drops
+(see [State](#state)), not from any call of their own.
 
 ## Accepted events
 
 `Relay::new` takes an `EventRecordCallback` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
-once per accepted event, with no relay-internal lock held across the call. It is not spawned or
-debounced: `fava-relay` gives it no nonblocking guarantee of its own, so a sink that blocks or does
-significant work blocks that same relay's own frame processing for as long as it takes. A
-single `EventRecordCallback` is also commonly shared across more than one `Relay` (for instance, one app
-sink given to every relay a registry creates) — in that case the sink's own implementation is what
-is called concurrently from each relay's own background task, and must be safe for that. There are
+once per accepted event, with no relay-internal lock held across the call. There are
 two distinct sources handed to it:
 
 - An inbound `EVENT` whose id *and* signature both verify (`nostr::Event::verify()`) is wrapped in
@@ -110,16 +102,13 @@ two distinct sources handed to it:
   that fails either check is dropped silently; `fava-relay` makes no other judgment about it.
 - An `OK { accepted: true, .. }` re-emits the *caller's own* `Event` — the exact value given to
   `send(event)` — the same way, with no independent `verify()` call of its own (the caller is
-  trusted to have signed what it asked to send). `OK { accepted: false, .. }` emits nothing, and
-  does not retract or otherwise affect a record already emitted for that same event through another
-  path — emission is append-only.
+  trusted to have signed what it asked to send). `OK { accepted: false, .. }` emits nothing.
 
 `EventRecordCallback` belongs to `fava-event-model`. The target assembly injects fava-events' quick
 record handoff: the callback invocation stays synchronous, but fava-events processes the record on
 its own worker, so cache reads and observation updates do not hold up frame processing. fava
 owns no forwarding queue and fava-relay need not know how fava-events schedules its work. Current fava-events
-still processes inline; this target boundary does not change fava-relay's behavior for arbitrary
-caller-supplied callbacks.
+still processes inline.
 
 ## NIP-11 document
 
@@ -127,9 +116,7 @@ caller-supplied callbacks.
 in flight, `Ok(RelayDocument { fields, self_key })` with the document's JSON `fields` as served and
 `self_key` (the relay's own `self` field, parsed as a `PublicKey` when present and valid), or
 `Err(message)` — either "relay serves no NIP-11 document" for a transport that answers with `None`,
-or the transport's error text. The first call to `nip11()` always starts one HTTP fetch right away,
-without opening a WebSocket; it also arms every connection opened afterwards (for whatever reason)
-to fetch again once connected. See [State](#state).
+or the transport's error text.
 
 ## Scope
 
@@ -142,14 +129,10 @@ to fetch again once connected. See [State](#state).
   to decide; answering AUTH on the connection itself is still `fava-relay`'s unfinished work.
 - **A relay registry.** One already ships, outside this crate: `Fava::relay(url, required_account)`
   (in the `fava` crate) keeps one `Relay` per `(RelayUrl, Option<PublicKey>)` pair, creating it
-  lazily and reusing it for an equal pair. `fava-relay` itself holds no registry and makes no
-  decision about which relays an app should use; each `Relay` here manages only its own single
-  connection. Exactly where that registry's getter should live long-term is still unsettled, but it
-  is real and shipping today, not absent.
-- Signature/id verification of what `fava-relay` sends, relay scoring, blocklists, address
-  filtering, NIP-50 `search`, and NIP-77 negentropy are all out of scope; `fava-relay` under-trusts
-  rather than over-validates (see [Accepted events](#accepted-events) for the one check it does
-  make, on what it receives).
+  lazily and reusing it for an equal pair. Where that registry's getter should live long-term is
+  unsettled.
+- Relay scoring, blocklists, address filtering, NIP-50 `search`, and NIP-77 negentropy are out of
+  scope.
 
 ## Implementing `Transport`
 
@@ -172,15 +155,9 @@ fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, Trans
   kind `fava-relay` does not handle, should be skipped rather than sent — it must not end the
   session.
 
-A `write()` call resolving `Err`, and `incoming` yielding an `Err` or ending, both mean the same
-thing: this session is done. `connected()` reports `false` right away, and whatever demand is still
-retained — pending `SendHandle`s, open `Req`s — carries over and gets rewritten onto the next session, the
-moment `connect` gives the relay one; a `connect` call itself failing is retried after a short
-pause. A retained `SendHandle` only ever settles on an actual relay `OK`, never on a session ending; a
-released `SendReply` tied to the session that just ended, with no `OK` yet, resolves `None` instead
-(see [Connection and sends](#connection-and-sends)). None of this is held up by an implementation's
-own background work: stopping a reader and writer promptly on each other's end (ordinary
-connectivity signaling, such as `fava-transport-websocket`'s) is that implementation's own concern.
+When a session ends, `connected()` reports `false` right away; a `connect` call itself failing is
+retried after a short pause. Stopping a reader and writer promptly on each other's end is the
+implementation's own concern.
 
 `document` answers a NIP-11 fetch without opening a `connect` session: `Ok(Some(fields))` for a
 document, `Ok(None)` for a relay that serves none (such as an HTTP 404), `Err(..)` for a transport
@@ -707,9 +684,6 @@ async fn main() {
 ```
 
 ### Encode and decode NIP-01 frames
-
-`WireError` carries only encoding/decoding failures, nothing else, and has no public constructor —
-it only ever comes back from `encode`/`decode` themselves.
 
 ```rust
 use fava_relay::{InboundFrame, OutboundFrame, decode, encode};

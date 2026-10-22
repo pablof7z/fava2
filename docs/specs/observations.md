@@ -130,21 +130,17 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   refilter rematches held events without applying a result-count limit, preserving those still
   eligible under the new filters, scope and resolved relationship decisions. Each supplied limit
   bounds the stored backfill candidates read for the new filters; combining those candidates with
-  surviving held events does not trim the union back to the backfill limit. No refill is triggered
-  by deletion.
+  surviving held events does not trim the union back to the backfill limit.
 
 - A13. **Backfill-only limits (2026-10-21 user correction; implemented).** Each
   supplied filter limit bounds that filter's stored backfill results. Matching live arrivals add
   beyond that count; they are neither rejected nor used to evict an older match merely because
-  the backfill limit was reached. Delivery is live before, at and after EOSE. Ordinary one-shot
+  the backfill limit was reached. Ordinary one-shot
   queries still apply each filter's limit.
 
 - A12. **Event-only observation results (2026-10-21 user correction; implemented).**
   Observation results contain relevant events. Relay associations remain cache-owned
-  knowledge used for scoped admission. A relay contribution that preserves membership, order
-  and event values does not change the published list. Same-ID signature updates and
-  resolved replacement/deletion/expiry effects still update held events, including events held
-  after cache eviction. The Rust implementation exposes `Observation::events()` and
+  knowledge used for scoped admission. The Rust implementation exposes `Observation::events()` and
   `Subscription::events()` as `Live<Arc<[Arc<fava_event_model::Event>]>>`; observation/facade
   one-shot queries return `Vec<Arc<Event>>`. These carrier choices are agent decisions. Held
   state retains event Arcs, filter memberships and replacement disposition, using prior admission
@@ -158,10 +154,9 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   checks complete predicates with the shared model matcher. Held-ID/coordinate indexes route
   effects independently of incoming-event matches. Each held event tracks its matching filters;
   the view orders their union. Backfill selection applies each filter's limit, while live additions
-  grow without trimming. Removal leaves its vacancy unfilled. Held version disposition survives unrelated arrivals and
+  grow without trimming. Held version disposition survives unrelated arrivals and
   refilters, so an exact-ID-held replaced event cannot become current after source eviction.
-  The view shares one immutable event-Arc snapshot with its public live value. A14 preserves
-  matching held events during refiltering. Interning,
+  The view shares one immutable event-Arc snapshot with its public live value. Interning,
   cross-arrival memoization and sharding remain deferred. Work counts, latency and allocation
   measurements are recorded in [Verification](verification.md).
   Each registration carries the view's private filter generation. A refilter installs its new
@@ -176,7 +171,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   closure stands between them.
   fava-observations applies scope relay admission and one-shot selection with the same pure
   `fava_event_model::select_records` used by fava-events. A11 applies the matching, ordering and
-  per-filter predicates incrementally to live membership; A13 limits only stored backfills.
+  per-filter predicates incrementally to live membership.
   A9's direct held updates are implemented with the targeted metadata slice.
 
 - A9. **Direct live updates, agent design choice (2026-10-20), implemented 2026-10-21.** Apply
@@ -185,16 +180,14 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   candidate-specific decisions replace broad `EventFacts`. fava-events-resolved author/target/
   coordinate effects must reach events retained after cache eviction. fava-observations applies
   those effects without interpreting NIP-09 input again. View-local event updates, admission and
-  coalescing remain here. Explicit expiry removals use the same direct held-update mechanism;
-  this is an agent mechanism choice, not an extension of the user's deletion-only ruling or
-  a new product guarantee about expiry refill.
+  coalescing remain here. That expiry removals leave no refill is an agent mechanism choice,
+  not an extension of the user's deletion-only ruling or a product guarantee.
 
 - A1. fava-observations owns filters, held membership, final relay admission, ordering, limits and
-  notification. Backfill and one-shot selection apply filter limits; live matching does not (A13).
+  notification.
 - A2. Incoming records use A11's indexed registrations and prepared model matcher. Replacement, deletion and expiry also find actual
   holders by event ID. Only affected views are reselected or notified. Deletion removes the held
-  result without fetching another event to refill a limit. The prior permission to re-backfill a
-  limited result after deletion is replaced by the user's 2026-10-19 ruling.
+  result without fetching another event to refill a limit.
 - A3. Exact-ID selection exempts the named event from replacement only. It does not exempt it
   from deletion or expiry, guarantee an archive, or change the cache adapter's retention policy.
 - A4. Live records remain snapshots with change wakes; several updates can coalesce. Every kind,
@@ -206,9 +199,7 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   query and live filter change with `events.query(filters)` (the user's ruling quoted under
   A10). The same constructor installs a weak change callback through `FavaEvents::on_change`,
   so fava-events reports resolved changes to the registry with no cycle. One `FavaObservations`
-  exists per `FavaEvents`; `on_change` installs once, and nothing feeds events until assembly
-  finishes, so no change precedes the callback. fava-observations applies scope admission and its
-  own live result selection. `CacheRead` supplies explicit replaced/removed decisions; live `EventChange.deletions`
+  exists per `FavaEvents` ([fava-events](events.md) A45). `CacheRead` supplies explicit replaced/removed decisions; live `EventChange.deletions`
   carries interpreted author-qualified targets and coordinate cutoffs (A9–A10).
   Registration and backfilling add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
@@ -216,8 +207,8 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   or REQ. EOSE is relay progress, never a gate for event delivery or a signal that matching or
   app consumption has finished.
 - A7. The facade assembles callbacks between owners. fava-events receives its fava-publications
-  dependency at construction and has no dependency on fava-observations. The facade composes an observation with fava-subscriptions'
-  network demand; neither lower owner imports the other.
+  dependency at construction and has no dependency on fava-observations. fava-observations and
+  fava-subscriptions do not import each other.
 - A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18; interfaces updated 2026-10-21).**
   Public `FilterInput`, `FavaObservations` and `Observation` interfaces carry standalone
   Rustdoc. Examples exercise opening, resolved changes, event-only `events()` output, one-shot
@@ -244,20 +235,14 @@ fava-observations finds views matching the incoming event and views already hold
 then updates that set once. A view which follows current versions removes an older event even
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
 when replaced. Relay contributions update admission; they change the event list only when selection changes.
-Each filter's limit applies to its stored backfill results and ordinary one-shot query results
-after candidates are combined. Later matching arrivals join the live view without a count cap
-(A13).
+Each filter's limit applies after cache and fava-publications candidates are combined.
 
 Held event-ID and coordinate indexes route relationship effects even when the new event matches
-no filter. Live changes apply directly to held records without a full backfill read per arrival. fava-observations
-may coalesce its own work. It matches fava-events-resolved deletion effects against held events even
-after cache eviction; it does not load and reinterpret every deletion event. Explicit expiry
-removals follow that same held-update mechanism (A9).
+no filter. fava-observations may coalesce its own work. It matches fava-events-resolved deletion
+effects against held events even after cache eviction; it does not load and reinterpret every
+deletion event.
 
-Deleting a held result does not trigger a cache read to fill the vacated place. Initial
-backfilling and live filter changes retain their own backfill path. A refilter keeps
-still-matching held events and adds its limited backfill candidates without capping their combined
-membership (A14). This deletion ruling adds no policy for expiry.
+Deleting a held result does not trigger a cache read to fill the vacated place.
 
 When relay work is enabled, the facade asks fava-subscriptions to retain the view's live filters and
 resolved scope as network demand. Cached matches do not suppress that explicitly requested work. Changing live
@@ -266,7 +251,6 @@ remain independently observable; a sample creates no cross-owner transaction.
 
 The view owns its held records. The facade's subscription holds that view and its separate
 network demand handle; releasing the final retaining subscription handle releases both.
-Exact-ID retention requires no global archive or storage pin API.
 
 A held replaced event keeps that disposition through refiltering; the exact-ID exception belongs
 to the active filter, not to the event forever. The implementation and

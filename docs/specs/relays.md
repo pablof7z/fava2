@@ -907,8 +907,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   A relay's connection handling, REQ sharing, sends, AUTH and NIP-11 fetch are separate
   modules of `fava-relay` (A34); only socket I/O is a separate crate.
 - A2. What holds a relay's connection: a `RelayConnection` from `Relay::connect`, a `Req`, a
-  `Notices` stream, and a `send` future that has not settled. Holding, cloning or
-  observing a `Relay` (`connected`, `nip11`) holds nothing. When the last holder drops, the
+  `Notices` stream, and a `send` future that has not settled. When the last holder drops, the
   connection closes; there is no idle timer. The word "demand" is not in the public API.
 - A3. Connecting starts when the first holder appears and runs in the background: `req`,
   `send` and `notices` return at once, and what they ask waits for the connection.
@@ -923,17 +922,13 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   the same id and filters, and every send still waiting for its answer. A
   relay subscription still pending is written once its deadline has passed.
 - A6. New relay subscriptions wait up to 5 ms before being written. The deadline is set by the
-  first pending relay subscription and later REQs do not extend it. If the relay is not
-  connected when the deadline passes, pending relay subscriptions wait for the connection and are
-  written as soon as it opens. The 5 ms is the agent's number; the user's words are "a few
+  first pending relay subscription and later REQs do not extend it. The 5 ms is the agent's number; the user's words are "a few
   millisecond debounce".
 - A7. While relay subscriptions are pending, a new filter joins a pending filter that is equal to
   it or differs only in the values of one set field (`ids`, `authors`, `kinds`, or one
   single-letter tag); the values are unioned. A filter with `limit` joins only an equal filter.
   Anything else becomes another pending relay subscription. Each relay subscription is written as
-  its own `REQ` frame under its own id, so `kinds:[0], authors:[1]` and `kinds:[1], authors:[2]`
-  made together are written as two REQs. The user called an agent's description of that case
-  wrong without saying which part (2026-09-03 11:38). Once written, a relay subscription is never
+  its own `REQ` frame under its own id. Once written, a relay subscription is never
   merged, narrowed, widened or replaced.
 - A8. A new REQ's filter is compared with every relay subscription on that relay, sent or
   pending. One covers all of it when every field it constrains (`ids`, `authors`, `kinds`, each
@@ -947,9 +942,9 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   match the other filter we're comparing against, we determine that's not a match", 2026-08-15
   11:07, fava); a filter with `limit` is covered only by an equal filter. See A31.
 - A9. A relay subscription stays open while any REQ references it and is `CLOSE`d when the last
-  one drops. One never written is removed without a frame. A REQ that references a relay
-  subscription that has already sent `EOSE` reads `eosed` at once; the events that subscription
-  delivered before are in the cache, which is [fava-subscriptions](subscriptions.md)' to read.
+  one drops. One never written is removed without a frame. Events a relay subscription delivered
+  before a REQ referenced it are in the cache, which is [fava-subscriptions](subscriptions.md)' to
+  read.
 - A10. The relay mints subscription ids: `fava-<n>`,
   from one counter per `Relay`.
 - A11. A REQ's state is `ReqState { phase, eosed }`. The phase is `ReqPhase::Pending` (a relay
@@ -957,8 +952,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   `Closed(message)` (the relay closed one of them; terminal). `eosed` is true when every relay
   subscription it holds has sent `EOSE` on the current connection, and false in every other
   phase. The relay derives both from the relay subscriptions the REQ holds, so a reader that
-  arrives late reads the same value. After a reconnect the state goes back to `Pending` with
-  `eosed` false, then `Active`, then `eosed` again. `Pending` and `Active` are the user's words
+  arrives late reads the same value. `Pending` and `Active` are the user's words
   (2026-09-10 18:52); the phase names are otherwise the agent's. See A29.
 - A12. A `Req` yields no events. Each event the relay sends on a relay subscription goes through
   that subscription's ordered pipeline to `FavaEvents::accept(events, Source::Relay(url))`, once per
@@ -993,8 +987,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   no timer. A later fetch that fails keeps the document already fetched. The transport answers a
   fetch with `Option<JsonValue>`; `None` means the relay serves no document.
 - A18. Apps can observe relay `NOTICE` messages, as the user required on 2026-10-07.
-  `Relay::notices()` streams their text from then on. A `NOTICE`, an unhandled message type or
-  unreadable text leaves the connection open.
+  `Relay::notices()` streams their text from then on. A `NOTICE` leaves the connection open.
 - A19. `Relay::connected()` is a live `bool`, true while the connection is open: it is how
   anything learns the connection was reset. There is no public connection number or
   authentication state on a `Relay`.
@@ -1021,12 +1014,12 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   `document(url)`. `WebSocketTransport` fetches NIP-11 over HTTP(S) with `Accept:
   application/nostr+json` and a 20 s deadline, with no body size limit (the user: "Don’t
   over-validate and artificially limit shit"); a 404 means no document.
-  A WebSocket close, socket read error or ended stream ends the session with a transport error;
-  a text decoding error does not (A21). `channel_transport` is the test transport.
+  A WebSocket close, socket read error or ended stream ends the session with a transport error.
+  `channel_transport` is the test transport.
 - A25. Relays are named by `nostr::RelayUrl` everywhere; there is no separate type for relays
   read from and relays written to.
 - A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
-  or ranking, keeps no memory of recent checks, and never gives up on a relay.
+  or ranking, and keeps no memory of recent checks.
 - A27. fava2 has no NIP-50 search (a filter's `search` field is dropped when a REQ is
   written), no negentropy (NIP-77 messages are ignored), and does not read a relay's
   `supported_nips`.
@@ -1110,8 +1103,7 @@ connection, and one more per author whose send must authenticate as that author 
   (A6). While they wait, compatible filters become one (A7). A REQ made after they were written
   is not added to them.
 - **After sending.** A new REQ is compared with the relay subscriptions already on the relay;
-  it references those that cover part of it, and only what is not covered is sent (A8). If
-  everything is covered, nothing is sent.
+  it references those that cover part of it, and only what is not covered is sent (A8).
 - **Never replaced.** A relay subscription, once written, keeps its id and filters until its
   last REQ drops and it is `CLOSE`d (A7, A9). It is written again, unchanged, on a new
   connection or after AUTH (A5, A20).
