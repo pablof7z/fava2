@@ -35,6 +35,7 @@ rust_test(
         "//crates/fava-event-model:lib",
         "//crates/fava-event-store:lib",
         "//crates/fava-event-store-sqlite:lib",
+        "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-publications-store-json:lib",
         "//crates/fava-relay:lib",
