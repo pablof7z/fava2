@@ -52,10 +52,10 @@ any network operation, and before a signature exists if none is available. The s
 account and the destinations; the call itself needs neither a reachable connection nor an
 attached signer. Admission has exactly two ways to fail: the scope offers no delivery path at all
 (`PublishError::NoDeliveryPath`), or the publication store's own write fails
-(`PublishError::Store`). Nothing about a current account or a missing signer gates it. A `pubkey`
-is always present on the event itself; what varies is who signs it — an unsigned event signs as
-the scope's account if one is set, else its own `pubkey`, while an already-signed input keeps the
-author it arrived with. A delivery path is a property of the scope, not of the network: the
+(`PublishError::Store`). Nothing about a current account or a missing signer gates it. A finalized
+event already fixes its `pubkey` and ID. An unsigned input waits for that author's signer;
+choosing a scoped account does not rewrite it. Builders resolve their author before finalization.
+A delivery path is a property of the scope, not of the network: the
 default scope has one, because routers are free to look for destinations, whether or not any
 relay actually answers right now. That's a different `use_relays` setting than §1's read, which
 turned relay work off on purpose; a publish still names where it means to go even while nothing
