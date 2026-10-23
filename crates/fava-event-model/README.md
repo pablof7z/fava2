@@ -34,11 +34,11 @@ for admission decisions. `EventWithRelays::from(record)` consumes an `EventRecor
 its event and relay keys.
 
 `EventRecordCallback` receives a full record. `EventChangeCallback`
-receives `EventChange { event, replaced, removed, deletions }`. Replaced IDs identify older
-coordinate versions; removed IDs represent deletion/expiry. `deletions` carries interpreted
-author-qualified effects even when the target event is absent. `DeletionTarget::applies` matches
-that effect against an event; `deletion_targets` interprets an incoming NIP-09 event once.
-`event` is an optional `EventWithRelays`, absent for expiry-only changes.
+receives `EventChange { event, superseded, replaces, deletes }`, fully resolved by fava-events.
+`replaces` lists the older versions `event` supersedes; `superseded` marks `event` itself as an
+older version of its coordinate; `deletes` lists deleted or expired IDs. `event` is an optional
+`EventWithRelays`, absent when the change only replaces or deletes. `deletion_targets`
+interprets an incoming NIP-09 event once, for fava-events and the cache markers.
 
 `merge_record` combines optional signatures and relay information without losing a known
 signature or observed relay time.

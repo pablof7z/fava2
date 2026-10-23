@@ -8,7 +8,7 @@ matching, relay admission and the events each observation holds.
 
 Opening an observation registers its filters and selects its backfill. New events are routed to
 candidate filters by event ID, author, kind or tag, then checked against the complete filter.
-Held-event ID and coordinate membership route effects to the observations that already hold
+Held-event ID membership routes `replaces` and `deletes` to the observations that already hold
 the affected events.
 
 Signature updates and removals reuse held event-ID membership. A relay-only update tests matching

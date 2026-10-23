@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_event_model::{DeletionTarget, Event, EventChange, PreparedEvent};
+use fava_event_model::{Event, EventChange, PreparedEvent};
 use fava_events::{FavaEvents, QueryResult};
 use fava_live::{Changes, Live, Value};
-use nostr::prelude::{Coordinate, EventId, Filter, RelayUrl};
+use nostr::prelude::{EventId, Filter, RelayUrl};
 
 mod routing;
 mod selection;
@@ -77,7 +77,6 @@ struct Registry {
     next: usize,
     views: BTreeMap<usize, Weak<View>>,
     holders: BTreeMap<EventId, BTreeSet<usize>>,
-    coordinates: BTreeMap<Coordinate, BTreeSet<usize>>,
     routing: Routing,
 }
 impl FavaObservations {
@@ -192,22 +191,11 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
                 }
             }
         };
-        for id in change.replaced.iter().chain(&change.removed) {
+        for id in change.replaces.iter().chain(&change.deletes) {
             add_holders(registry.holders.get(id));
         }
         if let Some(record) = &change.event {
             add_holders(registry.holders.get(&record.event.id));
-            if let Some(coordinate) = record.event.coordinate() {
-                add_holders(registry.coordinates.get(&coordinate));
-            }
-        }
-        for deletion in &change.deletions {
-            add_holders(match deletion {
-                DeletionTarget::Id { id, .. } => registry.holders.get(id),
-                DeletionTarget::Coordinate { coordinate, .. } => {
-                    registry.coordinates.get(coordinate)
-                }
-            });
         }
         affected
             .into_iter()
@@ -294,7 +282,7 @@ impl View {
             let touched = selection
                 .memberships()
                 .chain(next.memberships())
-                .collect::<BTreeMap<_, _>>();
+                .collect::<BTreeSet<_>>();
             *selection = next;
             self.registry
                 .lock()
@@ -346,7 +334,7 @@ impl View {
                 &selection,
                 delta
                     .effects()
-                    .filter_map(|effect| effect.membership.clone()),
+                    .filter_map(|effect| effect.membership),
             );
             delta
         };
@@ -380,11 +368,8 @@ impl View {
         let mut registry = self.registry.lock().expect("observations lock poisoned");
         registry.views.remove(&self.id);
         registry.routing.remove(self.id);
-        for (id, coordinate) in selection.memberships() {
+        for id in selection.memberships() {
             unregister(&mut registry.holders, &id, self.id);
-            if let Some(coordinate) = coordinate {
-                unregister(&mut registry.coordinates, &coordinate, self.id);
-            }
         }
     }
 }
@@ -393,20 +378,13 @@ impl Registry {
         &mut self,
         view: usize,
         selection: &Selection,
-        touched: impl IntoIterator<Item = (EventId, Option<Coordinate>)>,
+        touched: impl IntoIterator<Item = EventId>,
     ) {
-        for (id, coordinate) in touched {
+        for id in touched {
             if selection.contains(&id) {
                 self.holders.entry(id).or_default().insert(view);
             } else {
                 unregister(&mut self.holders, &id, view);
-            }
-            if let Some(coordinate) = coordinate {
-                if selection.holds_coordinate(&coordinate) {
-                    self.coordinates.entry(coordinate).or_default().insert(view);
-                } else {
-                    unregister(&mut self.coordinates, &coordinate, view);
-                }
             }
         }
     }

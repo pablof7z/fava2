@@ -107,18 +107,19 @@ impl From<EventRecord> for EventWithRelays {
     }
 }
 
-/// Describes an admitted event and replaced, deleted or expired ids.
+/// A fully resolved change. Receivers apply it by ID and interpret nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EventChange {
-    /// The admitted event and relay URLs, present for a change produced by handling one input
-    /// record; absent for a change produced by expiry alone.
+    /// The arriving event and its relay URLs. Absent when the change only removes or replaces
+    /// (expiry, a deletion of a stored event). Never an event that is already deleted or expired.
     pub event: Option<EventWithRelays>,
-    /// Ids that a newer version at the same coordinate replaced.
-    pub replaced: BTreeSet<EventId>,
-    /// Ids removed by NIP-09 deletion or NIP-40 expiration.
-    pub removed: BTreeSet<EventId>,
-    /// Interpreted deletion effects, including targets whose events are not cached.
-    pub deletions: Vec<DeletionTarget>,
+    /// `event` is an older version of its coordinate than the current one. Only an `ids` filter
+    /// naming it accepts it.
+    pub superseded: bool,
+    /// Versions `event` supersedes. An `ids` filter naming one keeps it.
+    pub replaces: Vec<EventId>,
+    /// Events that are deleted or expired: always IDs, already author-checked.
+    pub deletes: Vec<EventId>,
 }
 
 /// Receives each `EventChange` as it is produced, so a caller can react to admitted

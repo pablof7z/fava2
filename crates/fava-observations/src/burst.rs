@@ -82,7 +82,6 @@ static ALLOCATOR: AllocationCounter = AllocationCounter;
 pub(super) struct Work {
     pub candidates: u64,
     pub predicates: u64,
-    pub held_checks: u64,
     pub updates: u64,
     pub preparations: u64,
 }
@@ -157,11 +156,10 @@ impl Measurement {
         let p = |percent| self.samples[self.samples.len() * percent / 100] as f64 / 1000.0;
         let work = WORK.with(Cell::get);
         println!(
-            "{scenario},{observers},{phase},{},{},{},{},{},{changes},{:.3},{:.3},{:.3},{:.3},{retained},{peak},{allocated},{calls}",
+            "{scenario},{observers},{phase},{},{},{},{},{changes},{:.3},{:.3},{:.3},{:.3},{retained},{peak},{allocated},{calls}",
             self.samples.len(),
             work.candidates,
             work.predicates,
-            work.held_checks,
             work.updates,
             elapsed.as_secs_f64() * 1000.0,
             p(50),
@@ -240,7 +238,7 @@ fn observation_burst() {
     let relay_a = RelayUrl::parse("wss://a.example").unwrap();
     let relay_b = RelayUrl::parse("wss://b.example").unwrap();
     println!(
-        "scenario,observers,phase,inputs,candidates,predicates,held_checks,view_updates,output_changes,elapsed_ms,p50_us,p95_us,p99_us,retained_delta_bytes,peak_delta_bytes,allocated_bytes,allocation_calls"
+        "scenario,observers,phase,inputs,candidates,predicates,view_updates,output_changes,elapsed_ms,p50_us,p95_us,p99_us,retained_delta_bytes,peak_delta_bytes,allocated_bytes,allocation_calls"
     );
     for observers in [128, 1024, 4096] {
         for scenario in ["partitioned", "overlap_broad"] {
@@ -343,7 +341,7 @@ fn observation_burst() {
                         }
                     } else {
                         EventChange {
-                            removed: [event.id].into(),
+                            deletes: vec![event.id],
                             ..Default::default()
                         }
                     };

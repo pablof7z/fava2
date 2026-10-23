@@ -2,7 +2,9 @@ use super::*;
 use crate::support::{CollectedObservation, Source, TestCache, observations};
 use fava_event_model::{CoordinateState, Event, EventRecord};
 use fava_event_store::{CacheWrite, EventCache};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp};
+use nostr::prelude::{
+    Coordinate, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
+};
 use std::sync::mpsc;
 
 fn record(keys: &Keys, kind: Kind, at: u64, tag: Option<&str>) -> EventRecord {
@@ -203,7 +205,7 @@ fn explicit_id_does_not_bypass_expiry_or_deletion() {
 }
 
 #[test]
-fn interpreted_deletion_reaches_evicted_holders_without_refill() {
+fn resolved_deletion_reaches_evicted_holders_without_refill() {
     let source = Source::new();
     let views = source.views.clone();
     let alice = Keys::generate();
@@ -219,14 +221,11 @@ fn interpreted_deletion_reaches_evicted_holders_without_refill() {
     assert_eq!(ids(&view).len(), 20);
     let reads = source.reads();
     source.evict();
-    // Empty tags deliberately prove the view applies the interpreted effect, not NIP-09 parsing.
+    // Empty tags deliberately prove the view applies the resolved ID, not NIP-09 parsing.
     let deletion = record(&alice, Kind::EventDeletion, 22, None);
     views.update(EventChange {
         event: Some(deletion.into()),
-        deletions: vec![DeletionTarget::Id {
-            id: target.id(),
-            author: alice.public_key(),
-        }],
+        deletes: vec![target.id()],
         ..Default::default()
     });
     assert_eq!(ids(&view).len(), 19);
@@ -307,7 +306,7 @@ fn backfill_limits_apply_independently_before_combining_filters() {
 }
 
 #[test]
-fn held_coordinate_effects_route_without_cached_ids_or_matching_new_event() {
+fn held_replacement_and_deletion_route_by_id_without_matching_new_event() {
     let source = Source::new();
     let views = source.views.clone();
     let alice = Keys::generate();
@@ -319,15 +318,13 @@ fn held_coordinate_effects_route_without_cached_ids_or_matching_new_event() {
     source.evict();
     views.update(EventChange {
         event: Some(record(&alice, Kind::Metadata, 2, Some("other")).into()),
+        replaces: vec![old.id()],
         ..Default::default()
     });
     assert!(ids(&tagged).is_empty());
     assert_eq!(ids(&exact), vec![old.id()]);
     views.update(EventChange {
-        deletions: vec![DeletionTarget::Coordinate {
-            coordinate: old.event().coordinate().unwrap(),
-            before: Timestamp::from_secs(1),
-        }],
+        deletes: vec![old.id()],
         ..Default::default()
     });
     assert!(ids(&exact).is_empty());
@@ -379,25 +376,13 @@ fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
     });
     assert_eq!(view.events().revision(), revision);
     views.update(EventChange {
-        deletions: vec![DeletionTarget::Id {
-            id: event.id,
-            author: Keys::generate().public_key(),
-        }],
-        ..Default::default()
-    });
-    assert_eq!(view.events().revision(), revision);
-    views.update(EventChange {
-        deletions: vec![DeletionTarget::Id {
-            id: event.id,
-            author: alice.public_key(),
-        }],
+        deletes: vec![event.id],
         ..Default::default()
     });
     assert!(ids(&view).is_empty());
     view.close();
     let mut registry = views.inner.lock().unwrap();
     assert!(registry.holders.is_empty());
-    assert!(registry.coordinates.is_empty());
     let contexts = registry.routing.pending(event.id, &BTreeSet::new());
     assert!(
         registry
@@ -460,7 +445,6 @@ fn unrelated_registrations_are_not_considered_for_each_arrival() {
         assert_eq!(work.candidates, 1);
         assert_eq!(work.predicates, 1);
         assert_eq!(work.updates, 1);
-        assert_eq!(work.held_checks, 0);
     });
     assert_eq!(ids(&observers[500]), vec![event.id()]);
 }
@@ -819,7 +803,7 @@ fn memo_never_suppresses_held_signature_or_removal_delivery() {
     assert!(view.events().snapshot()[0].sig.is_some());
     assert_eq!(view.events().revision(), revision + 1);
     registry.update(EventChange {
-        removed: [signed.id()].into(),
+        deletes: vec![signed.id()],
         ..Default::default()
     });
     assert!(ids(&view).is_empty());

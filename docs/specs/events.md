@@ -949,11 +949,51 @@ unavailable. This constrains both change delivery and observation backfill queri
 2026-10-23, current Codex conversation; exact UTC message time unavailable. The cache no longer
 exposes a selection result; fava-events owns the timestamp-free query result described in A46.
 
+### Resolved change messages
+
+> "fava-events receives events and sends the events to fava-observations, if that event
+> replaces an event it adds the `replaces: [ "event1" ]`, if it deletes it it adds `deletes: [ "event1" ]`."
+
+> "why is "deletions" even a thing in "EventChange"? the whole point of fava-events is to make sense of things; what's the point of sending the deeltions that the incoming event is claiming?"
+
+> "fava-observations shouldn't look/care about a created_at coordinate and deletions, that's
+> something fava-events should own completely"
+
+> "yes, the superseded: true would be necessary so that querying via ids filter would work when
+> querying for something that's older; yeah, good addition; observations that don't use ids filter
+> should ignore those messages then"
+
+> "if fava-events says "delete coordinate x" is because it knows that coordinate x is currently event id xxx and it already checked that the deletion event is newer than the event id xxx."
+
+> "whatever is easiest/most-straightforward should be what we do, we can always revisit later to be more correct"
+
+2026-10-23, current conversation; exact UTC time and session attribution unavailable. Recorded
+as A47.
+
 ## Assumptions
+
+- A47. **Resolved change message (2026-10-23, user-agreed design; implemented).**
+  `EventChange { event: Option<EventWithRelays>, superseded: bool, replaces: Vec<EventId>,
+  deletes: Vec<EventId> }` replaces `replaced`, `removed` and `deletions` (A44, A46 and A35 are
+  restated accordingly). fava-events resolves every relationship before sending; receivers apply
+  IDs and interpret nothing.
+  - An arrival that is already deleted (exact ID marker, or at or before its coordinate's deletion
+    cutoff) is neither written nor emitted. An expired arrival is not emitted either (`event` is
+    absent) but keeps its effects (`replaces`, `deletes`) and reaches the cache as before (A35).
+  - A newer version of a coordinate carries `replaces: [previous current ID]`. An older version
+    arriving after the current one is emitted with `superseded: true`.
+  - `deletes` holds only IDs. An `e` target resolves when the cache holds the target and its author
+    matches the deletion's author. An `a` target resolves to the coordinate's current version ID
+    when the deletion is not older than it. Older versions are not looked up, which departs from
+    NIP-09's all-versions-up-to-the-deletion's-`created_at` rule for simplicity. The cutoff marker
+    still rejects older versions arriving later. A due NIP-40 expiry is `deletes` with no event.
+  - A target the cache has evicted is not in `deletes`, so a holder that kept it past eviction
+    keeps it (accepted corner case, replacing the former obligation to reach evicted holders).
+  - `CacheWrite` and `FavaEvents::query` are unchanged by this assumption.
 
 - A46. **Timestamp-free projection (2026-10-22 agent API decision).**
   `fava_event_model::EventWithRelays` contains `event: Arc<Event>` and a set of relay URLs.
-  `EventChange.event` carries this value; its interpreted relationship effects are unchanged.
+  `EventChange.event` carries this value; A47 defines the relationship fields.
   `FavaEvents::query` returns `QueryResult` with `events: Vec<EventWithRelays>`, `replaced` and
   `removed`. Projection follows coherent source selection. Input/cache/publication `EventRecord`
   retains observation times; creating the projection adds no stored-history reads or worker
@@ -969,7 +1009,7 @@ exposes a selection result; fava-events owns the timestamp-free query result des
 - A44. **Targeted event state (2026-10-21), implemented with the worker slice.**
   Compact `EventRank` and `CoordinateState` replace full winning events. `DeletionTarget`
   describes author-qualified IDs or same-author coordinate cutoffs interpreted by fava-events.
-  `EventChange.deletions` carries those effects to held events absent from the cache. Storage
+  Their effects reach observations only as the resolved IDs of A47. Storage
   exposes `latest(coordinate)` and `is_deleted(id, author)`; no broad event-facts lookup remains.
   A46 defines the timestamp-free `QueryResult`; fava-observations owns indexed active-filter matching
   ([fava-observations](observations.md)).
@@ -1259,14 +1299,13 @@ Adapter-local acceleration and indexed pending visibility keep those checks loca
 
 Deletion checks use exact author-scoped target metadata and coordinate time cutoffs, not every
 stored deletion event. fava-events retrieves only named deletion targets/affected coordinate versions,
-checks authorship and time bounds, and sends explicit deleted IDs plus interpreted target
-effects. Retention of the bounded memory adapter remains
+checks authorship and time bounds, and sends explicit deleted IDs (A47). The interpreted target
+markers go to the cache only. Retention of the bounded memory adapter remains
 its own limit. No Bloom filter, shortened key or second unbounded cache is required.
 
 Resolved cache changes become logically visible before a later decision consults them and before
 fava-events reports them to fava-observations. Physical persistence follows independently. The change
-retains sufficient author/coordinate/time information to apply a deletion to a held event even
-after cache eviction; fava-observations applies that resolved effect to its holders.
+carries only resolved IDs (A47); fava-observations applies them to its holders.
 Only returned, unexpired records register query-derived expiry deadlines, so repeatedly
 querying an expired unfinished publication does not re-enqueue its past deadline.
 
@@ -1284,9 +1323,9 @@ names are replaced by A41, rather than a compatibility surface to preserve.
 
 ### Observation boundary
 
-fava-events emits timestamp-free event changes and resolved effects. fava-observations routes
-them by event ID, coordinate and active filters, retains explicit IDs when replaced, applies
-relay admission, and delivers individual added/updated events and removed IDs
+fava-events emits timestamp-free event changes and resolved effects as IDs (A47).
+fava-observations routes them by event ID and active filters, retains explicit IDs when
+replaced, applies relay admission, and delivers individual added/updated events and removed IDs
 ([fava-observations](observations.md)). fava-subscriptions manages the
 relay work those views request; neither owner repeats fava-events' replacement/deletion decisions.
 

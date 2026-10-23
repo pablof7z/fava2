@@ -2,10 +2,11 @@
 //! `FavaObservations`.
 
 use super::*;
-use fava_event_model::{CoordinateState, EventRank, EventRecord, deletion_targets};
+use fava_event_model::{CoordinateState, DeletionTarget, EventRank, EventRecord, deletion_targets};
 use fava_event_store::{CacheWrite, EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
+use nostr::prelude::Coordinate;
 use std::sync::atomic::AtomicUsize;
 
 #[derive(Default)]
@@ -158,7 +159,8 @@ impl Source {
     pub(super) fn put(&self, record: EventRecord) {
         let event = record.event();
         let mut latest = BTreeMap::new();
-        let mut replaced = BTreeSet::new();
+        let mut superseded = false;
+        let mut replaces = Vec::new();
         if let Some(coordinate) = event.coordinate() {
             let incoming = EventRank::of(event);
             let winner = match self
@@ -167,11 +169,11 @@ impl Source {
                 .and_then(|state| state.latest)
             {
                 Some(known) if known.newer_than(incoming) => {
-                    replaced.insert(record.id());
+                    superseded = true;
                     known
                 }
                 Some(known) if incoming.newer_than(known) => {
-                    replaced.insert(known.id);
+                    replaces.push(known.id);
                     incoming
                 }
                 _ => incoming,
@@ -179,36 +181,48 @@ impl Source {
             latest.insert(coordinate, winner);
         }
         let deletions = deletion_targets(event);
-        let removed: BTreeSet<_> = self
-            .cache
-            .store
-            .query(&[Filter::new()])
+        let deletes: BTreeSet<_> = deletions
             .iter()
-            .filter(|held| deletions.iter().any(|target| target.applies(held.event())))
-            .map(EventRecord::id)
+            .flat_map(|target| match target {
+                DeletionTarget::Id { id, author } => self
+                    .cache
+                    .store
+                    .query(&[Filter::new().id(*id)])
+                    .into_iter()
+                    .filter(|held| held.event().pubkey == *author)
+                    .map(|held| held.id())
+                    .collect::<Vec<_>>(),
+                DeletionTarget::Coordinate { coordinate, before } => self
+                    .cache
+                    .latest(coordinate)
+                    .and_then(|state| state.latest)
+                    .filter(|current| current.created_at <= *before)
+                    .map(|current| current.id)
+                    .into_iter()
+                    .collect(),
+            })
             .collect();
         self.cache.write(CacheWrite {
             records: vec![record.clone()],
             latest,
-            deletions: deletions.clone(),
-            removed: removed.clone(),
+            deletions,
+            removed: deletes.clone(),
         });
         self.views.update(EventChange {
             event: Some(record.into()),
-            replaced,
-            deletions,
-            removed,
+            superseded,
+            replaces,
+            deletes: deletes.into_iter().collect(),
         });
     }
 
     pub(super) fn remove(&self, id: EventId) {
-        let removed = BTreeSet::from([id]);
         self.cache.write(CacheWrite {
-            removed: removed.clone(),
+            removed: BTreeSet::from([id]),
             ..Default::default()
         });
         self.views.update(EventChange {
-            removed,
+            deletes: vec![id],
             ..Default::default()
         });
     }

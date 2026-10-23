@@ -194,7 +194,7 @@ app: scoped.subscribe(request, on_change)
     fava-events' worker calls fava-observations' resolved-change input
                 │
                 ▼
-         route matching arrivals and ID/coordinate effects to affected observations;
+         route matching arrivals and resolved replaces/deletes IDs to affected observations;
          update held membership and deliver individual changes
                 │
                 ▼

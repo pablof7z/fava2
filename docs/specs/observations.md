@@ -154,7 +154,7 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   committed before callbacks, which run outside membership and registry locks. Closing from a
   callback stops further delivery. No atomic multi-item replacement is promised.
   Held state retains event Arcs, complete matching-filter justification and replaced disposition,
-  plus ID/coordinate holder indexes. Once backfill selection includes an event, its justification
+  plus an ID holder index. Once backfill selection includes an event, its justification
   considers all matching filters regardless of limits. Held signature updates and removals bypass
   predicates; repeated relay associations only test eligible nonholders.
 
@@ -191,7 +191,7 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   anchors each prepared filter under one required constraint, using all its alternative values.
   IDs precede authors, then the smallest tag-value set, then kinds; unconstrained filters occupy
   the broad bucket. An arrival prepares tag values once, deduplicates candidate filter keys, and
-  checks complete predicates with the shared model matcher. Held-ID/coordinate indexes route
+  checks complete predicates with the shared model matcher. Held-ID indexes route
   effects independently of incoming-event matches. Each held event tracks its matching filters;
   A15 delivers membership changes. Backfill selection applies each filter's limit, while live additions
   grow without trimming. Held version disposition survives unrelated arrivals and
@@ -214,14 +214,25 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   the same predicates incrementally to live membership.
   A9's direct held updates are implemented with the targeted metadata slice.
 
-- A9. **Direct live updates, agent design choice (2026-10-20), implemented 2026-10-21.** Apply
-  incoming resolved changes directly to held events instead of taking a full backfill for each
-  change. Initial backfills, one-shot reads and filter changes remain candidate-read paths;
-  candidate-specific decisions replace broad `EventFacts`. fava-events-resolved author/target/
-  coordinate effects must reach events retained after cache eviction. fava-observations applies
-  those effects without interpreting NIP-09 input again. View-local event updates, admission and
-  coalescing remain here. That expiry removals leave no refill is an agent mechanism choice,
-  not an extension of the user's deletion-only ruling or a product guarantee.
+- A9. **Direct live updates by resolved ID (2026-10-23, user-agreed design; replaces the
+  2026-10-20 wording that sent raw author/target/coordinate effects).** Apply incoming resolved
+  changes directly to held events instead of taking a full backfill for each change. Initial
+  backfills, one-shot reads and filter changes remain candidate-read paths. fava-events
+  resolves everything ([fava-events](events.md) A47); fava-observations applies `EventChange`
+  by ID and has no authorship, NIP-09, coordinate or `created_at` logic and no `DeletionTarget`
+  handling:
+  - `deletes` removes each ID from every holder, exact-ID observations included.
+  - `replaces` removes each ID from every holder unless one of that observation's `ids` filters
+    names it. A held ID kept this way is marked replaced, so a later refilter matches it only
+    through `ids` filters.
+  - `event` with `superseded` is offered only to filters whose `ids` name it.
+  - An event matching an observation's mixed array of `ids` and broad filters is not handled
+    specially (user: "this is a vey niche case though ... Pragmatism").
+  Holders are found by event ID only; no coordinate index exists. A held event that the cache
+  evicted before its deletion is not reached (accepted corner case, fava-events A47). View-local
+  event updates, admission and coalescing remain here. That expiry removals leave no refill is an
+  agent mechanism choice, not an extension of the user's deletion-only ruling or a product
+  guarantee.
 
 - A1. fava-observations owns filters, held membership, final relay admission, backfill limits and
   notification.
@@ -238,8 +249,8 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   query and live filter change with `events.query(filters)` (the user's ruling quoted under
   A10). The same constructor installs a weak change callback through `FavaEvents::on_change`,
   so fava-events reports resolved changes to the registry with no cycle. One `FavaObservations`
-  exists per `FavaEvents` ([fava-events](events.md) A45). `QueryResult` supplies explicit replaced/removed decisions; live `EventChange.deletions`
-  carries interpreted author-qualified targets and coordinate cutoffs (A9–A10).
+  exists per `FavaEvents` ([fava-events](events.md) A45). `QueryResult` supplies explicit replaced/removed decisions; live `EventChange` carries
+  resolved `replaces` and `deletes` IDs (A9–A10).
   Registration and backfilling add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a
   fava-subscriptions-owned network demand handle when enabled; passive observations create no route
@@ -280,10 +291,9 @@ Each filter's limit applies to its stored backfill and one-shot query results af
 fava-publications candidates are combined; later matching arrivals join the live view without a
 count cap (A13).
 
-Held event-ID and coordinate indexes route relationship effects even when the new event matches
-no filter. fava-observations may coalesce its own work. It matches fava-events-resolved deletion
-effects against held events even after cache eviction; it does not load and reinterpret every
-deletion event.
+A held event-ID index routes `replaces` and `deletes` even when the new event matches no
+filter. fava-observations may coalesce its own work. It applies fava-events-resolved IDs to
+held events; it does not load or reinterpret any deletion event.
 
 Deleting a held result does not trigger a cache read to fill the vacated place.
 

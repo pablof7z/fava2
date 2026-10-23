@@ -83,11 +83,14 @@ publications.on_event(on_record.clone());
 The `on_change` callback receives `EventChange` values:
 
 - `event`: `EventWithRelays { event: Arc<Event>, relays: BTreeSet<RelayUrl> }` for either a
-  new event or an update to a known event; absent for expiry-only changes.
-- `replaced`: IDs replaced at the same coordinate.
-- `removed`: deleted or expired IDs.
-- `deletions`: interpreted ID/author targets and coordinate cutoffs, including targets whose
-  events have not arrived.
+  new event or an update to a known event; absent when the change only replaces or deletes.
+- `superseded`: `event` is an older version of its coordinate than the current one.
+- `replaces`: IDs of versions `event` supersedes.
+- `deletes`: IDs that are deleted (author-checked; a coordinate deletion names the coordinate's
+  current version) or expired.
+
+Every field is already resolved: receivers apply IDs and interpret nothing. An arrival that is
+already deleted or expired is not emitted as `event`.
 
 `event` carries this arrival's event and relay URLs. Relay observation times remain in the
 cache and publication records.
@@ -99,14 +102,11 @@ let on_change: fava_event_model::EventChangeCallback = Arc::new(|change| {
     if let Some(record) = change.event {
         println!("event {}: {} relay URLs", record.event.id, record.relays.len());
     }
-    for id in change.replaced {
-        println!("replaced: {id}");
+    for id in change.replaces {
+        println!("replaces: {id}");
     }
-    for id in change.removed {
-        println!("removed: {id}");
-    }
-    for target in change.deletions {
-        println!("deletion target: {target:?}");
+    for id in change.deletes {
+        println!("deletes: {id}");
     }
 });
 events.on_change(on_change);
