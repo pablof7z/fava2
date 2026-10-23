@@ -34,7 +34,7 @@ let fava = Fava::new(store, cache, transport)?;
 # }
 ```
 
-Construction loads unfinished publications silently, installs their query dependency and event
+Construction loads retained publications silently, installs their query dependency and event
 callback, then resumes their delivery. Restored publications keep their saved scopes. The
 application restores account/signers and operation defaults separately on each launch.
 
@@ -72,7 +72,8 @@ let scoped = fava.scoped(Scope {
 
 ## Sign an event
 
-`Scoped::sign(builder)` returns a future yielding a signed Nostr event. It delegates to the single
+`Scoped::sign(builder)` returns a future yielding a signed Nostr event; await it within Tokio.
+It delegates to the single
 `FavaAccounts::sign` operation with the scope's account, falling back to the current account when
 the scope leaves it unset. The author and event are fixed when the operation is requested.
 

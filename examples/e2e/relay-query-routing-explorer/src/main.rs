@@ -98,7 +98,7 @@ impl EventCommand {
         };
         let fava = session.fava().clone();
         let scoped = fava.scoped(scope);
-        let event = scoped.sign(builder).map_err(|error| fail(&error))?;
+        let event = scoped.sign(builder).await.map_err(|error| fail(&error))?;
         let event_id = event.id;
         let publication = scoped
             .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))

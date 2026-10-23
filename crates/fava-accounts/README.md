@@ -7,8 +7,8 @@ signed event.
 ## How it works
 
 `sign` fixes the event and its author, then waits for that author's signer to be attached and
-available. Account changes wake pending operations. The signer's blocking call runs away from the
-caller's thread, so a slow signer leaves other operations free to proceed.
+available. Account changes wake pending operations. The signer's blocking call runs in Tokio's
+blocking pool, so a slow signer leaves other operations free to proceed.
 
 The signer returns only a signature string. `fava-accounts` parses it into the event's typed
 signature field and attaches it to the same event. The signer's result is trusted; event fields,
@@ -32,12 +32,13 @@ assert_eq!(accounts.current_account(), Some(account));
 # }
 ```
 
-`FavaAccounts` clones share the same accounts and signing work. `Default` is equivalent to `new()`.
+`FavaAccounts` clones share account state. `Default` is equivalent to `new()`.
 
 ## Sign an event
 
 `sign(SigningInput)` returns an owned, sendable future yielding `Result<nostr::prelude::Event,
-SignError>`. Its two inputs cover event construction and an event whose identity is already fixed:
+SignError>`. Poll or await it within a Tokio runtime. Its two inputs cover event construction and
+an event whose identity is already fixed:
 
 - `SigningInput::Builder { builder, account }` resolves `Some(key)` or, for `None`, the current
   account, then finalizes the builder once.

@@ -101,6 +101,7 @@ impl Commands for AccountApp {
                         ..Default::default()
                     })
                     .sign(EventBuilder::new(Kind::from(kind), content))
+                    .await
                     .map_err(|e| CommandError::from_error(&e))?;
                 let output = event_output(&signed);
                 session.state::<State>().signed.insert(signed.id, signed);

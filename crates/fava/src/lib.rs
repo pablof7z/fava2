@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use fava_accounts::FavaAccounts;
+use fava_accounts::{FavaAccounts, SigningInput};
 use fava_event_model::{Event, EventRecord};
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
@@ -168,12 +168,17 @@ impl Scoped {
             }),
         }
     }
-    /// Signs `event` with this scope's account.
+    /// Fixes this builder's author under the scope, then awaits its signer and signature.
     pub fn sign(
         &self,
         event: nostr::prelude::EventBuilder,
-    ) -> Result<nostr::prelude::Event, fava_accounts::SignError> {
-        self.accounts.sign(event, self.scope.account())
+    ) -> impl std::future::Future<Output = Result<nostr::prelude::Event, fava_accounts::SignError>>
+    + Send
+    + 'static {
+        self.accounts.sign(SigningInput::Builder {
+            builder: event,
+            account: self.scope.account(),
+        })
     }
     /// Starts publishing `record` to this scope's destinations: the exclusive set when supplied,
     /// otherwise `on_relays` plus routers' incremental picks.
@@ -298,8 +303,8 @@ mod tests {
         assert_eq!(documents.load(Ordering::Relaxed), 2);
     }
 
-    #[test]
-    fn scoped_signing_uses_the_assembled_accounts_owner() {
+    #[tokio::test]
+    async fn scoped_signing_uses_the_assembled_accounts_owner() {
         let fava = Fava::new(
             MemoryStore::default(),
             cache(),
@@ -314,6 +319,7 @@ mod tests {
         let event = fava
             .default()
             .sign(EventBuilder::new(Kind::TextNote, "hello"))
+            .await
             .unwrap();
 
         assert_eq!(event.pubkey, public_key);
