@@ -55,6 +55,34 @@ Bazel gives each test target its own timeout. The batch-head latency test in
 `fava-relay` shares the `//crates/fava-relay:tests` target, which is tagged
 `exclusive` so nothing else runs beside its 10 ms bound.
 
+## bdd
+
+Executable Gherkin scenarios run with `cucumber` (cucumber-rs). Layout, per crate that has scenarios:
+
+- `crates/<crate>/tests/features/*.feature`: the scenarios.
+- `crates/<crate>/tests/bdd.rs`: world and step definitions; `main` runs
+  `W::cucumber().fail_on_skipped().run_and_exit(<CARGO_MANIFEST_DIR>/tests/features)`. It reads
+  `CARGO_MANIFEST_DIR` at runtime, which resolves under Cargo and in the Bazel runfiles tree.
+- a `bdd` test target in the crate's `BUILD.bazel`, and a `[[test]] name = "bdd"` with
+  `harness = false` in its `Cargo.toml`.
+- `crates/fava-test-support`: deterministic actors and events shared by scenarios and tests. It
+  depends only on `fava-event-model` and `nostr`, never on a crate under test.
+
+Run one with `tools/bazelw test //crates/fava-event-store:bdd` or
+`cargo test -p fava-event-store --test bdd`. `//crates/...` picks it up. Adding a crate:
+
+1. `Cargo.toml` dev-dependencies: `cucumber.workspace = true`, `tokio.workspace = true`,
+   `fava-test-support.workspace = true` (if used); add the `[[test]]` entry above and set
+   `autotests = false` if the crate does not already.
+2. `BUILD.bazel`: copy the `bdd` `rust_test` from `crates/fava-event-store/BUILD.bazel`
+   (`use_libtest_harness = False`, `data = glob(["tests/features/**/*.feature"])`, `:lib` and the
+   support crate in `deps`).
+3. Add `tests/bdd.rs` and `tests/features/`. Scenarios cover only behavior the user explicitly
+   requested ([verification](specs/verification.md)).
+
+`crates/fava-event-store/tests/features/harness_smoke.feature` only proves the runner executes; it
+specifies no product behavior.
+
 ## performance
 
 Performance runs are release-only diagnostics, not part of the gates above.

@@ -13,7 +13,15 @@ nostr.workspace = true
 
 [dev-dependencies]
 fava-event-store-sqlite.workspace = true
+cucumber.workspace = true
+fava-test-support.workspace = true
+tokio.workspace = true
 
 [[test]]
 name = "read_visible"
 path = "tests/read_visible.rs"
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

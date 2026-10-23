@@ -12,6 +12,7 @@ members = [
     "crates/fava-accounts",
     "crates/fava-event-model",
     "crates/fava-event-store",
+    "crates/fava-test-support",
     "crates/fava-event-store-sqlite",
     "crates/fava-event-store-memory",
     "crates/fava-events",
@@ -43,7 +44,7 @@ serde = { version = "=1.0.229", features = ["derive", "rc"] }
 serde_json = "=1.0.151"
 tokio = { version = "=1.53.1", features = ["macros", "rt", "rt-multi-thread", "sync", "time", "net", "io-util"] }
 tokio-util = "=0.7.19"
-futures-util = "=0.3.31"
+futures-util = "=0.3.32"
 lru = "=0.18.5"
 tokio-tungstenite = { version = "=0.30.0", features = ["native-tls"] }
 reqwest = { version = "=0.13.4", default-features = false, features = ["native-tls"] }
@@ -54,6 +55,8 @@ fava-accounts = { path = "crates/fava-accounts" }
 fava = { path = "crates/fava" }
 fava-event-model = { path = "crates/fava-event-model" }
 fava-event-store = { path = "crates/fava-event-store" }
+fava-test-support = { path = "crates/fava-test-support" }
+cucumber = "=0.23.0"
 fava-event-store-sqlite = { path = "crates/fava-event-store-sqlite" }
 fava-event-store-memory = { path = "crates/fava-event-store-memory" }
 fava-events = { path = "crates/fava-events" }

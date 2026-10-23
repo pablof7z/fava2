@@ -778,8 +778,14 @@ unavailable. This decides scenario inclusion, not observation behavior.
   The repository contents cache stays off in `tools/bazelw`: Bazel refuses one inside the checkout,
   and the output root is inside it. Not built: the two-worktree proof the user described (two
   worktrees whose binaries print different values, built concurrently, then one wiped and rebuilt).
-- A18. Per-crate BDD executes the scenarios themselves. The runner and scenario-file layout
-  remain undecided; the existing specs and ordinary Rust tests do not provide that executable layer.
+- A18. Per-crate BDD executes the scenarios with `cucumber` (cucumber-rs), 0.23.0. Each crate with
+  scenarios has `tests/features/*.feature`, `tests/bdd.rs` (a `harness = false` test that runs the
+  features directory) and a Bazel `bdd` target (`use_libtest_harness = False`, the `.feature` files as
+  `data`). Shared deterministic actors and events live in `crates/fava-test-support`, which depends only
+  on `fava-event-model` and `nostr`. So far only `fava-event-store` has the harness, with one scenario,
+  `harness_smoke.feature`, that proves the runner executes and states no product behavior. Recipe:
+  [testing](../testing.md#bdd). `futures-util` is pinned at `=0.3.32` because `cucumber` 0.23 needs
+  `futures` `^0.3.32`.
 - A19. No script restates the Cargo workspace members. A crate without a `BUILD.bazel` contributes no
   target to the `//crates/...` pattern, so its tests do not run; nothing else checks parity between
   Cargo and Bazel.

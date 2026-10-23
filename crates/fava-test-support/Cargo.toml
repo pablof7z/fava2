@@ -1,0 +1,12 @@
+[package]
+name = "fava-test-support"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Deterministic actors and events shared by fava2 scenarios and tests; depends only on fava-event-model and nostr"
+publish = false
+
+[dependencies]
+fava-event-model.workspace = true
+nostr.workspace = true
