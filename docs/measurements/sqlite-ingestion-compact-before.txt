@@ -1,0 +1,196 @@
+   Compiling libc v0.2.190
+   Compiling find-msvc-tools v0.1.14
+   Compiling shlex v2.0.1
+   Compiling writeable v0.6.4
+   Compiling litemap v0.8.3
+   Compiling utf8_iter v1.0.4
+   Compiling icu_normalizer_data v2.3.0
+   Compiling icu_properties_data v2.3.0
+   Compiling serde_core v1.0.229
+   Compiling smallvec v1.16.2
+   Compiling bitcoin-internals v0.6.0
+   Compiling serde v1.0.229
+   Compiling heapless v0.8.0
+   Compiling cc v1.6.0
+   Compiling byteorder v1.5.0
+   Compiling getrandom v0.4.3
+   Compiling zmij v1.0.23
+   Compiling arrayvec v0.7.8
+   Compiling cfg-if v1.0.5
+   Compiling percent-encoding v2.3.2
+   Compiling serde_json v1.0.151
+   Compiling rand_core v0.10.1
+   Compiling hash32 v0.3.1
+   Compiling form_urlencoded v1.2.2
+   Compiling itoa v1.0.18
+   Compiling hex-conservative v1.3.0
+   Compiling memchr v2.8.3
+   Compiling bitcoin-consensus-encoding v1.2.0
+   Compiling opaquerr v0.2.0
+   Compiling bech32 v0.12.0
+   Compiling universal-time v0.3.1
+   Compiling bytes v1.12.1
+   Compiling pin-project-lite v0.2.17
+   Compiling pkg-config v0.3.34
+   Compiling foldhash v0.2.0
+   Compiling vcpkg v0.2.15
+   Compiling hashbrown v0.17.1
+   Compiling futures-sink v0.3.34
+   Compiling futures-core v0.3.34
+   Compiling bitflags v2.13.2
+   Compiling fallible-streaming-iterator v0.1.9
+   Compiling syn v3.0.6
+   Compiling syn v2.0.119
+   Compiling faster-hex v0.10.0
+   Compiling fallible-iterator v0.3.0
+   Compiling mio v1.2.4
+   Compiling socket2 v0.6.5
+   Compiling rand v0.10.2
+   Compiling secp256k1-sys v0.10.1
+   Compiling libsqlite3-sys v0.38.2
+   Compiling hashlink v0.12.2
+   Compiling lru v0.18.5
+   Compiling synstructure v0.13.2
+   Compiling yoke-derive v0.8.2
+   Compiling synstructure v0.14.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling zerovec-derive v0.11.6
+   Compiling displaydoc v0.2.7
+   Compiling serde_derive v1.0.229
+   Compiling tokio-macros v2.7.2
+   Compiling tokio v1.53.1
+   Compiling zerofrom v0.1.8
+   Compiling yoke v0.8.3
+   Compiling zerovec v0.11.8
+   Compiling zerotrie v0.2.5
+   Compiling tinystr v0.8.4
+   Compiling potential_utf v0.1.6
+   Compiling icu_collections v2.3.0
+   Compiling icu_locale_core v2.3.0
+   Compiling bitcoin_hashes v1.2.0
+   Compiling icu_provider v2.3.1
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+   Compiling idna_adapter v1.2.2
+   Compiling idna v1.1.0
+   Compiling fava-live v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-live)
+   Compiling tokio-util v0.7.19
+   Compiling url v2.5.8
+   Compiling secp256k1 v0.30.0
+   Compiling nostr v0.45.3
+   Compiling fava-event-model v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-event-model)
+   Compiling fava-scope v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-scope)
+   Compiling fava-accounts v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-accounts)
+   Compiling fava-event-store v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-event-store)
+   Compiling fava-routing v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-routing)
+   Compiling fava-relay v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-relay)
+   Compiling fava-publications v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-publications)
+   Compiling fava-events v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-events)
+   Compiling rusqlite v0.40.2
+   Compiling fava-event-store-sqlite v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-event-store-sqlite)
+   Compiling fava-observations v0.1.0 (/Users/pablofernandez/Work/fava2/.claude/worktrees/agent-a347566bf07f0622b/crates/fava-observations)
+    Finished `release` profile [optimized] target(s) in 29.66s
+     Running unittests src/lib.rs (target/release/deps/fava_observations-d8cc825d15a12083)
+
+running 1 test
+test ingestion::sqlite_ingestion ... ingestion,observers,phase,inputs,outputs,visible_inputs,submit_ms,visible_drain_ms,physical_drain_ms,physical_minus_visible_ms,worker_queue_max,writer_queue_max,handoff_p50_us,handoff_p99_us,first_visible_p50_us,first_visible_p99_us,last_visible_p50_us,last_visible_p99_us,commit_p50_us,commit_p99_us,write_service_p50_us,write_service_p99_us
+backfill,128,193,79.880
+registration_memory,128,3971325,26848,38944
+phase_memory,128,ordinary,8142480,2379336,8142672,29197280,103089,46672
+ingestion,128,ordinary,3072,12032,2048,1.197,13.122,1207.318,1194.196,2967,3040,0.041,0.292,5956.125,11775.833,5958.292,11776.792,641068.375,1195946.166,235.500,3655.250
+phase_memory,128,signatures,264583,-88457,325096,1464360,6199,47024
+ingestion,128,signatures,128,1504,128,0.042,1.681,64.492,62.812,128,127,0.041,0.625,1027.083,1621.916,1030.875,1626.916,22243.291,58693.375,284.375,2433.500
+phase_memory,128,replacements,722822,718842,725900,2590574,14595,47792
+ingestion,128,replacements,128,1624,128,0.029,89.574,90.493,0.919,128,2,0.041,0.666,44072.375,88812.000,44077.500,88819.333,44558.459,89506.750,582.375,3792.625
+phase_memory,128,deletions,2074,-1184,103154,1742890,7649,47824
+ingestion,128,deletions,72,624,40,0.019,64.922,66.017,1.095,72,2,0.041,1.750,36962.375,64886.375,36975.125,64899.000,31993.875,65624.625,677.000,4011.208
+query,128,id,16,1,9.000,53.875
+query,128,author_kind,16,20,300.333,551.333
+query,128,tag,16,20,190.417,365.292
+query,128,kind,16,20,10998.084,12221.667
+database,128,3112960,0
+sqlite_layout,128,delete,760,4096,0
+table_rows,128,coordinates,64
+table_rows,128,deleted_ids,96
+table_rows,128,event_relays,4320
+table_rows,128,event_tags,12848
+table_rows,128,events,3204
+dbstat,128,coordinates,12288,3
+dbstat,128,deleted_ids,12288,3
+dbstat,128,event_relays,327680,80
+dbstat,128,event_tags,663552,162
+dbstat,128,event_tags_value,364544,89
+dbstat,128,events,1081344,264
+dbstat,128,events_author_kind_time,294912,72
+dbstat,128,events_kind_time,176128,43
+dbstat,128,events_time,176128,43
+dbstat,128,sqlite_schema,4096,1
+final_rss_kib,128,58192
+backfill,1024,1089,617.933
+registration_memory,1024,23993938,58208,77152
+phase_memory,1024,ordinary,20483648,14999000,20491376,84955696,350180,92400
+ingestion,1024,ordinary,3072,96256,2048,0.787,70.663,1135.989,1065.326,3056,2896,0.041,0.167,34877.750,69071.417,34895.667,69089.000,560164.958,1120153.125,226.083,3597.084
+phase_memory,1024,signatures,-518644,-842292,179918,5083608,26998,94016
+ingestion,1024,signatures,128,12032,128,0.039,8.199,68.849,60.650,127,116,0.041,0.292,4236.333,8033.125,4262.416,8083.292,36130.291,68072.875,317.875,4497.750
+phase_memory,1024,replacements,4450800,4446820,4458326,11301906,81700,97536
+ingestion,1024,replacements,128,11904,128,0.030,98.183,99.022,0.840,128,2,0.041,0.209,48705.250,97349.291,48738.084,97396.833,49163.542,98011.500,583.000,3817.916
+phase_memory,1024,deletions,-21134,-24392,109504,3962810,17018,97600
+ingestion,1024,deletions,72,4736,40,0.020,63.163,64.137,0.973,72,2,0.041,2.083,40319.125,63078.833,40395.917,63136.958,38488.458,63767.167,683.250,4351.083
+query,1024,id,16,1,8.375,48.208
+query,1024,author_kind,16,20,302.500,520.667
+query,1024,tag,16,20,164.916,291.500
+query,1024,kind,16,20,10804.291,14419.833
+database,1024,3112960,0
+sqlite_layout,1024,delete,760,4096,0
+table_rows,1024,coordinates,64
+table_rows,1024,deleted_ids,96
+table_rows,1024,event_relays,4320
+table_rows,1024,event_tags,12848
+table_rows,1024,events,3204
+dbstat,1024,coordinates,12288,3
+dbstat,1024,deleted_ids,12288,3
+dbstat,1024,event_relays,327680,80
+dbstat,1024,event_tags,663552,162
+dbstat,1024,event_tags_value,364544,89
+dbstat,1024,events,1081344,264
+dbstat,1024,events_author_kind_time,294912,72
+dbstat,1024,events_kind_time,176128,43
+dbstat,1024,events_time,176128,43
+dbstat,1024,sqlite_schema,4096,1
+final_rss_kib,1024,100848
+backfill,4096,4161,2522.433
+registration_memory,4096,93067882,100832,169008
+phase_memory,4096,ordinary,62925608,59172824,62953136,276199416,1174032,221008
+ingestion,4096,ordinary,3072,385024,2048,0.763,397.268,1200.302,803.034,3070,1981,0.041,0.125,197973.708,392822.500,198049.708,392891.834,560536.875,1186807.916,241.208,3538.334
+phase_memory,4096,signatures,-3418420,-3421236,196446,17220512,96845,227328
+ingestion,4096,signatures,128,48128,128,0.041,39.651,40.575,0.923,128,9,0.041,0.333,18895.750,38743.166,19032.833,39101.416,21088.000,39576.250,288.209,514.625
+phase_memory,4096,replacements,17270496,17266516,17293350,41239890,311447,241024
+ingestion,4096,replacements,128,47296,128,0.040,85.552,86.191,0.639,128,2,0.041,0.500,38343.208,84091.750,38485.208,84361.958,38717.750,84937.417,552.583,3587.125
+phase_memory,4096,deletions,-124510,-127768,149216,11629754,48786,241136
+ingestion,4096,deletions,72,18880,40,0.020,54.926,55.584,0.658,72,2,0.041,1.792,31307.292,54653.084,31668.667,54887.667,25390.667,55233.459,647.333,4391.334
+query,4096,id,16,1,8.583,57.666
+query,4096,author_kind,16,20,293.375,540.458
+query,4096,tag,16,20,157.208,282.875
+query,4096,kind,16,20,10803.000,11722.084
+database,4096,3112960,0
+sqlite_layout,4096,delete,760,4096,0
+table_rows,4096,coordinates,64
+table_rows,4096,deleted_ids,96
+table_rows,4096,event_relays,4320
+table_rows,4096,event_tags,12848
+table_rows,4096,events,3204
+dbstat,4096,coordinates,12288,3
+dbstat,4096,deleted_ids,12288,3
+dbstat,4096,event_relays,327680,80
+dbstat,4096,event_tags,663552,162
+dbstat,4096,event_tags_value,364544,89
+dbstat,4096,events,1081344,264
+dbstat,4096,events_author_kind_time,294912,72
+dbstat,4096,events_kind_time,176128,43
+dbstat,4096,events_time,176128,43
+dbstat,4096,sqlite_schema,4096,1
+final_rss_kib,4096,242352
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 29 filtered out; finished in 9.26s
+

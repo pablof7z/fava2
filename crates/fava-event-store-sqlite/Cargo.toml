@@ -12,6 +12,7 @@ fava-event-model.workspace = true
 fava-event-store.workspace = true
 nostr.workspace = true
 rusqlite = { workspace = true, features = ["limits"] }
+serde_json.workspace = true
 
 [dev-dependencies]
 rusqlite = { workspace = true, features = ["trace"] }

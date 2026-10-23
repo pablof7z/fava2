@@ -7,7 +7,9 @@ but exact-ID reads, broad kind reads and several physical-write phases regress. 
 28.8%. One repeat per source confirms those directions; ordinary app-visible delivery varies
 enough that these runs do not establish an improvement there.
 The later [direct-candidate read followup](#direct-candidate-read-followup) removes a redundant
-event-row lookup; its separate capture preserves the original comparison below.
+event-row lookup; its separate capture preserves the original comparison below. The later
+[compact event-sequence schema](#compact-event-sequence-schema) cuts the file 39.2% and
+reports per-table bytes.
 
 ## Scope and reproduction
 
@@ -276,6 +278,76 @@ endpoints are 396.884 / 1,143.143 ms and its replacement endpoints are 80.762 / 
 There is no demonstrated write improvement; the original physical-write regressions remain
 unresolved. No storage reduction or overall ingestion-speed gain is claimed for this followup.
 
+## Compact event-sequence schema
+
+Captured the same command once for each side on 2026-10-23, same machine, nothing else running
+(run alone, back to back). The "before" side is the parsed schema at `af0136e` (direct-candidate
+reads) with only a `dbstat` printout added to the diagnostic; the "after" side is the compact
+schema in this change. [Before](sqlite-ingestion-compact-before.txt) and
+[after](sqlite-ingestion-compact-after.txt) hold all phases. The corpus, callbacks, filters and
+oracles are unchanged; one capture per side, so differences of a few percent are noise.
+
+Change: `events` has an explicit `seq INTEGER PRIMARY KEY`, `id BLOB UNIQUE`, and a `tags` JSON
+column with the full ordered tags. The three secondary indexes drop the trailing `id` (SQLite
+appends `seq`). `event_tags` becomes `(name, value, event_seq)` `WITHOUT ROWID`, only single-letter
+names and first values, no positions and no second index. `event_relays` keys on `event_seq`.
+The tag filter is `seq IN (SELECT event_seq FROM event_tags WHERE name = ? AND value IN (...))`;
+the self-join is gone, and reads need one fewer SELECT because tags arrive with the event row.
+Result order is unchanged: the backend returns records ordered by event ID in Rust, and no index
+supplies order, so dropping `id` from the indexes costs no semantics. `event_tags` has no foreign
+key; removal deletes its rows from the event's stored tags, because a cascade needs a lookup
+by `event_seq` that the `(name, value, event_seq)` key cannot serve (a table scan per removal).
+
+File: 3,112,960 → 1,892,352 bytes (−39.2%; 760 → 462 pages). That is also 21.7% below the
+original JSON baseline of 2,416,640 bytes. The zero-freelist, no-WAL layout is unchanged.
+
+| Table or index (`dbstat`, bytes) | Before | After |
+| --- | ---: | ---: |
+| `events` | 1,081,344 | 1,093,632 |
+| `sqlite_autoindex_events_1` (`id` unique) | n/a (id was the primary key) | 151,552 |
+| `events_author_kind_time` | 294,912 | 184,320 |
+| `events_kind_time` | 176,128 | 65,536 |
+| `events_time` | 176,128 | 61,440 |
+| `event_tags` | 663,552 | 143,360 |
+| `event_tags_value` | 364,544 | removed |
+| `event_relays` | 327,680 | 163,840 |
+| `coordinates` | 12,288 | 12,288 |
+| `deleted_ids` | 12,288 | 12,288 |
+| `sqlite_schema` | 4,096 | 4,096 |
+
+Rows: `event_tags` 12,848 → 6,424; `event_relays` 4,320 unchanged; `events` 3,204. The `events`
+table grows 12 KB because it now holds the JSON tags; its content (128 padding characters per
+note) dominates, so it is now 58% of the file.
+
+| Backfill/open ms | Before | After |
+| ---: | ---: | ---: |
+| 128 main observations (193 registrations) | 79.880 | 52.206 |
+| 1,024 main observations | 617.933 | 396.436 |
+| 4,096 main observations | 2,522.433 | 1,607.265 |
+
+| 4,096-observation query | Before p50 µs | After p50 µs |
+| --- | ---: | ---: |
+| Exact ID | 8.583 | 8.167 |
+| Author + kind, limit 20 | 293.375 | 176.542 |
+| Topic tag, limit 20 | 157.208 | 104.708 |
+| Kind, limit 20 | 10,803.000 | 6,118.792 |
+
+No query regresses. Broad-kind reads are still slower than the JSON baseline (5,592.375 µs);
+the exact-ID read is still above its JSON baseline of 6.333 µs.
+
+| 4,096-observation burst | Visible ms before → after | Physical ms before → after | Write service p50 µs before → after |
+| --- | ---: | ---: | ---: |
+| Ordinary | 397.268 → 408.785 | 1,200.302 → 1,040.685 | 241.208 → 227.875 |
+| Signatures | 39.651 → 38.047 | 40.575 → 71.915 | 288.209 → 299.375 |
+| Replacements | 85.552 → 99.733 | 86.191 → 100.155 | 552.583 → 474.459 |
+| Deletions | 54.926 → 57.331 | 55.584 → 57.864 | 647.333 → 578.083 |
+
+Ordinary physical drain improves 13% in this pair, but ordinary physical times in the earlier
+captures ranged 500–1,200 ms for the same code, so this is not a demonstrated write gain. The
+signature physical figure doubles on a 128-input burst in one sample (writer queue max 58 versus 9
+before); replacement visible/physical times rise about 15% while their per-write service p50 falls.
+Neither is attributed to the schema without a repeat. Final process RSS is 242,352 → 238,416 KiB.
+
 ## Raw record schemas
 
 The `ingestion` header in the raw file defines its phase rows. Other row layouts are:
@@ -288,5 +360,6 @@ query,main_observations,shape,repetitions,result_count,p50_us,p99_us
 database,main_observations,database_file_bytes,wal_file_bytes
 sqlite_layout,main_observations,journal_mode,page_count,page_size_bytes,freelist_pages
 table_rows,main_observations,table_name,row_count
+dbstat,main_observations,table_or_index_name,bytes,pages
 final_rss_kib,main_observations,rss_kib
 ```

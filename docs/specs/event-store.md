@@ -842,7 +842,7 @@ matching semantics and public cache interfaces remain unchanged.
   match nothing. Backend reads ignore `limit` and `search`, return the complete matching union,
   and reconstruct only matching events, tags and associations. Event ID, author/kind/time and
   tag-value indexes support candidate rejection. Candidate queries collect each event's fields
-  once by ID; ordered tags and associations are then loaded in sets. All selection and hydration
+  and full ordered tags once; associations are then loaded in sets by internal sequence number. All selection and hydration
   reads share one transaction. A filter exceeding the connection's bound-variable limit is split across one
   alternative set into equivalent queries; this imposes no new filter-value cap.
   `StoreBackend`/`EventCache`, pending visibility, failure reporting and ephemeral exclusion keep
@@ -1095,9 +1095,16 @@ keep an old version forever merely because an existing observation still holds i
 
 ### SQLite storage
 
-fava-event-store-sqlite stores event fields and ordered tag fields directly, with binary IDs,
-keys and signatures. Indexed SQL collects matching event fields by ID, then loads their ordered
-tags and relay associations in sets within the same read transaction. Backend
+fava-event-store-sqlite stores each event once as parsed fields with binary IDs, keys and
+signatures, plus its full ordered tags as one JSON column. Each event has an internal integer
+sequence number (`seq`, an explicit primary key so it survives `VACUUM`); the 32-byte ID appears
+once, in a unique index, and the secondary indexes, searchable tag rows and relay associations
+refer to `seq`. Searchable tags follow NIP-01: only single-letter tag names and only each
+tag's first value are indexed, as `(name, value, seq)` rows with no positions and no separate index. Because nothing queries by `seq` alone there, removing an event deletes
+its tag rows explicitly from its stored tags instead of through a cascading foreign key, which
+would scan the tag key per removal. Indexed SQL collects matching event fields and tags by
+author/kind/time, ID or tag value, then loads relay associations in sets within the same read
+transaction. Results are ordered by event ID, independent of indexes. Backend
 matching returns every match without applying result limits; fava-events and fava-observations
 retain coherent selection and per-operation limits.
 

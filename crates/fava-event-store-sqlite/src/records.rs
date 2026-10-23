@@ -1,9 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use fava_event_model::{Event, EventRecord};
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Signature, Tag, Tags};
-use rusqlite::{Connection, limits::Limit, params, params_from_iter, types::Value};
+use fava_event_model::{Event, EventRecord, PreparedEvent};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Signature};
+use rusqlite::{
+    Connection, OptionalExtension, limits::Limit, params, params_from_iter, types::Value,
+};
 
 use crate::values;
 
@@ -11,8 +13,8 @@ pub fn write(connection: &Connection, record: &EventRecord) -> rusqlite::Result<
     let event = record.event();
     let inserted = connection
         .prepare_cached(
-            "INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, content, sig)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, content, sig, tags)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?
         .execute(params![
             event.id.as_bytes(),
@@ -20,22 +22,17 @@ pub fn write(connection: &Connection, record: &EventRecord) -> rusqlite::Result<
             values::timestamp(event.created_at),
             event.kind.as_u16(),
             event.content,
-            event.sig.as_ref().map(Signature::as_bytes)
+            event.sig.as_ref().map(Signature::as_bytes),
+            serde_json::to_string(&event.tags)
+                .map_err(|error| { rusqlite::Error::ToSqlConversionFailure(Box::new(error)) })?
         ])?;
     if inserted != 0 {
+        let seq = connection.last_insert_rowid();
         let mut insert = connection.prepare_cached(
-            "INSERT INTO event_tags (event_id, tag_position, field_position, value)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR IGNORE INTO event_tags (name, value, event_seq) VALUES (?1, ?2, ?3)",
         )?;
-        for (tag_position, tag) in (0_i64..).zip(event.tags.iter()) {
-            for (field_position, value) in (0_i64..).zip(tag.as_slice()) {
-                insert.execute(params![
-                    event.id.as_bytes(),
-                    tag_position,
-                    field_position,
-                    value
-                ])?;
-            }
+        for (letter, value) in PreparedEvent::new(event).tag_values() {
+            insert.execute(params![letter.to_string(), value, seq])?;
         }
     } else if let Some(signature) = event.sig {
         connection
@@ -43,8 +40,9 @@ pub fn write(connection: &Connection, record: &EventRecord) -> rusqlite::Result<
             .execute(params![event.id.as_bytes(), signature.as_bytes()])?;
     }
     let mut associate = connection.prepare_cached(
-        "INSERT INTO event_relays (event_id, relay, observed_at) VALUES (?1, ?2, ?3)
-         ON CONFLICT(event_id, relay) DO UPDATE SET observed_at = excluded.observed_at
+        "INSERT INTO event_relays (event_seq, relay, observed_at)
+         SELECT seq, ?2, ?3 FROM events WHERE id = ?1
+         ON CONFLICT(event_seq, relay) DO UPDATE SET observed_at = excluded.observed_at
          WHERE (event_relays.observed_at IS NULL AND excluded.observed_at IS NOT NULL)
             OR excluded.observed_at > event_relays.observed_at",
     )?;
@@ -63,6 +61,7 @@ pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec
         .expect("SQLite variable limit is nonnegative");
     let mut pending = filters.to_vec();
     let mut loaded = BTreeMap::new();
+    let mut seqs = BTreeMap::new();
     while let Some(filter) = pending.pop() {
         if filter.generic_tags.values().any(BTreeSet::is_empty) {
             continue;
@@ -76,17 +75,19 @@ pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec
         let mut statement = connection.prepare_cached(&sql)?;
         let mut rows = statement.query(params_from_iter(parameters.iter()))?;
         while let Some(row) = rows.next()? {
-            let id = values::blob(row, 0, |bytes| Ok(EventId::from_slice(bytes)?))?;
+            let id = values::blob(row, 1, |bytes| Ok(EventId::from_slice(bytes)?))?;
             if let std::collections::btree_map::Entry::Vacant(entry) = loaded.entry(id) {
+                let event = event_fields(row, id)?;
+                seqs.insert(row.get::<_, i64>(0)?, id);
                 entry.insert(Loaded {
-                    event: event_fields(row, id)?,
+                    event,
                     relays: BTreeMap::new(),
                 });
             }
         }
     }
-    let ids: Vec<_> = loaded.keys().copied().collect();
-    for chunk in ids.chunks(maximum) {
+    let seqs: Vec<_> = seqs.into_iter().collect();
+    for chunk in seqs.chunks(maximum) {
         hydrate(connection, chunk, &mut loaded)?;
     }
     Ok(loaded
@@ -158,16 +159,13 @@ fn query(filter: &Filter) -> (String, Vec<Value>) {
     }
     for (letter, values) in &filter.generic_tags {
         conditions.push(format!(
-            "id IN (SELECT v.event_id FROM event_tags v JOIN event_tags n
-             ON n.event_id = v.event_id AND n.tag_position = v.tag_position
-             AND n.field_position = 0
-             WHERE v.field_position = 1 AND n.value = ? AND v.value IN ({}))",
+            "seq IN (SELECT event_seq FROM event_tags WHERE name = ? AND value IN ({}))",
             vec!["?"; values.len()].join(",")
         ));
         parameters.push(Value::Text(letter.to_string()));
         parameters.extend(values.iter().cloned().map(Value::Text));
     }
-    let mut sql = "SELECT id, pubkey, created_at, kind, content, sig FROM events".to_owned();
+    let mut sql = format!("SELECT {EVENT_COLUMNS} FROM events");
     if !conditions.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&conditions.join(" AND "));
@@ -221,79 +219,69 @@ struct Loaded {
     relays: BTreeMap<RelayUrl, Option<nostr::prelude::Timestamp>>,
 }
 
-fn parse_tag(fields: Vec<String>) -> rusqlite::Result<Tag> {
-    Tag::parse(fields).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(error))
-    })
-}
+const EVENT_COLUMNS: &str = "seq, id, pubkey, created_at, kind, content, sig, tags";
 
 fn event_fields(row: &rusqlite::Row<'_>, id: EventId) -> rusqlite::Result<Event> {
     Ok(Event {
         id,
-        pubkey: values::blob(row, 1, |bytes| Ok(PublicKey::from_slice(bytes)?))?,
-        created_at: values::read_timestamp(row, 2)?,
-        kind: Kind::from(row.get::<_, u16>(3)?),
-        tags: Tags::default(),
-        content: row.get(4)?,
-        sig: if matches!(row.get_ref(5)?, rusqlite::types::ValueRef::Null) {
+        pubkey: values::blob(row, 2, |bytes| Ok(PublicKey::from_slice(bytes)?))?,
+        created_at: values::read_timestamp(row, 3)?,
+        kind: Kind::from(row.get::<_, u16>(4)?),
+        tags: serde_json::from_str(&row.get::<_, String>(7)?).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                7,
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?,
+        content: row.get(5)?,
+        sig: if matches!(row.get_ref(6)?, rusqlite::types::ValueRef::Null) {
             None
         } else {
-            Some(values::blob(row, 5, |bytes| {
+            Some(values::blob(row, 6, |bytes| {
                 Ok(Signature::from_slice(bytes)?)
             })?)
         },
     })
 }
 
+// Deletes the event, its relay associations (by cascade) and its searchable tag rows, which
+// have no foreign key because cascading from the event would scan the tag primary key.
+pub fn remove(connection: &Connection, id: &EventId) -> rusqlite::Result<()> {
+    let found = connection
+        .prepare_cached(&format!("SELECT {EVENT_COLUMNS} FROM events WHERE id = ?1"))?
+        .query_row([id.as_bytes().as_slice()], |row| {
+            Ok((row.get::<_, i64>(0)?, event_fields(row, *id)?))
+        })
+        .optional()?;
+    let Some((seq, event)) = found else {
+        return Ok(());
+    };
+    let mut delete = connection.prepare_cached(
+        "DELETE FROM event_tags WHERE name = ?1 AND value = ?2 AND event_seq = ?3",
+    )?;
+    for (letter, value) in PreparedEvent::new(&event).tag_values() {
+        delete.execute(params![letter.to_string(), value, seq])?;
+    }
+    connection
+        .prepare_cached("DELETE FROM events WHERE seq = ?1")?
+        .execute([seq])?;
+    Ok(())
+}
+
 fn hydrate(
     connection: &Connection,
-    ids: &[EventId],
+    events: &[(i64, EventId)],
     loaded: &mut BTreeMap<EventId, Loaded>,
 ) -> rusqlite::Result<()> {
-    let placeholders = vec!["?"; ids.len()].join(",");
+    let placeholders = vec!["?"; events.len()].join(",");
     let mut statement = connection.prepare_cached(&format!(
-        "SELECT event_id, tag_position, field_position, value FROM event_tags
-         WHERE event_id IN ({placeholders}) ORDER BY event_id, tag_position, field_position"
-    ))?;
-    let mut previous = None;
-    let mut fields = Vec::new();
-    for field in
-        statement.query_map(params_from_iter(ids.iter().map(EventId::as_bytes)), |row| {
-            Ok((
-                values::blob(row, 0, |bytes| Ok(EventId::from_slice(bytes)?))?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(3)?,
-            ))
-        })?
-    {
-        let (id, position, value) = field?;
-        if previous != Some((id, position)) {
-            if let Some((id, _)) = previous {
-                loaded
-                    .get_mut(&id)
-                    .unwrap()
-                    .event
-                    .tags
-                    .push(parse_tag(std::mem::take(&mut fields))?);
-            }
-            previous = Some((id, position));
-        }
-        fields.push(value);
-    }
-    if let Some((id, _)) = previous {
-        loaded
-            .get_mut(&id)
-            .unwrap()
-            .event
-            .tags
-            .push(parse_tag(fields)?);
-    }
-    let mut statement = connection.prepare_cached(&format!(
-        "SELECT event_id, relay, observed_at FROM event_relays WHERE event_id IN ({placeholders})"
+        "SELECT event_seq, relay, observed_at FROM event_relays WHERE event_seq IN ({placeholders})"
     ))?;
     for association in
-        statement.query_map(params_from_iter(ids.iter().map(EventId::as_bytes)), |row| {
-            let id = values::blob(row, 0, |bytes| Ok(EventId::from_slice(bytes)?))?;
+        statement.query_map(params_from_iter(events.iter().map(|(seq, _)| seq)), |row| {
+            let seq: i64 = row.get(0)?;
+            let id = events[events.binary_search_by_key(&seq, |(seq, _)| *seq).unwrap()].1;
             let relay: String = row.get(1)?;
             let relay = RelayUrl::parse(&relay).map_err(|error| {
                 rusqlite::Error::FromSqlConversionFailure(
@@ -317,7 +305,7 @@ mod tests {
     use crate::SqliteStoreBackend;
     use fava_event_model::matches_filter;
     use fava_event_store::{CacheWrite, StoreBackend};
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, SingleLetterTag, Timestamp};
+    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, SingleLetterTag, Tag, Timestamp};
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::cell::{Cell, RefCell};
     use std::sync::mpsc;
@@ -337,9 +325,9 @@ mod tests {
 
     fn update_associations_after_candidates(event: TraceEvent<'_>) {
         if let TraceEvent::Profile(statement, _) = event
-            && statement
-                .sql()
-                .starts_with("SELECT id, pubkey, created_at, kind, content, sig FROM events")
+            && statement.sql().starts_with(
+                "SELECT seq, id, pubkey, created_at, kind, content, sig, tags FROM events",
+            )
             && let Some((ready, completed)) =
                 READ_HANDOFF.with(|handoff| handoff.borrow_mut().take())
         {
@@ -522,14 +510,17 @@ mod tests {
             .unwrap();
         let connection = backend.connection.lock().unwrap();
         for (filter, index) in [
-            (Filter::new().id(record.id()), "PRIMARY KEY"),
+            (Filter::new().id(record.id()), "sqlite_autoindex_events_1"),
             (
                 Filter::new().author(keys.public_key()).kind(Kind::TextNote),
                 "events_author_kind_time",
             ),
             (Filter::new().kind(Kind::TextNote), "events_kind_time"),
             (Filter::new().since(Timestamp::from_secs(1)), "events_time"),
-            (Filter::new().hashtag("rust"), "event_tags_value"),
+            (
+                Filter::new().hashtag("rust"),
+                "event_tags USING PRIMARY KEY",
+            ),
         ] {
             let (sql, parameters) = query(&filter);
             let plan = connection

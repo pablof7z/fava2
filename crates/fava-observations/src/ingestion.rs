@@ -770,6 +770,16 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
             .unwrap();
         println!("table_rows,{count},{table},{rows}");
     }
+    let usage: Vec<(String, i64, i64)> = inspection
+        .prepare("SELECT name, sum(pgsize), count(*) FROM dbstat GROUP BY name ORDER BY name")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (name, bytes, pages) in usage {
+        println!("dbstat,{count},{name},{bytes},{pages}");
+    }
     println!("final_rss_kib,{count},{}", rss_kib());
     drop(inspection);
     drop(marker_view);

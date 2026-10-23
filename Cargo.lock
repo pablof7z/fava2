@@ -661,6 +661,7 @@ dependencies = [
  "fava-event-store",
  "nostr",
  "rusqlite",
+ "serde_json",
 ]
 
 [[package]]

@@ -16,30 +16,29 @@ use std::sync::{Arc, Mutex, RwLock};
 const SCHEMA: &str = r#"
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS events (
-    id BLOB PRIMARY KEY,
+    seq INTEGER PRIMARY KEY,
+    id BLOB NOT NULL UNIQUE,
     pubkey BLOB NOT NULL,
     created_at BLOB NOT NULL,
     kind INTEGER NOT NULL,
     content TEXT NOT NULL,
-    sig BLOB
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS events_author_kind_time ON events(pubkey, kind, created_at, id);
-CREATE INDEX IF NOT EXISTS events_kind_time ON events(kind, created_at, id);
-CREATE INDEX IF NOT EXISTS events_time ON events(created_at, id);
+    sig BLOB,
+    tags TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS events_author_kind_time ON events(pubkey, kind, created_at);
+CREATE INDEX IF NOT EXISTS events_kind_time ON events(kind, created_at);
+CREATE INDEX IF NOT EXISTS events_time ON events(created_at);
 CREATE TABLE IF NOT EXISTS event_tags (
-    event_id BLOB NOT NULL REFERENCES events(id) ON DELETE CASCADE,
-    tag_position INTEGER NOT NULL,
-    field_position INTEGER NOT NULL,
+    name TEXT NOT NULL,
     value TEXT NOT NULL,
-    PRIMARY KEY(event_id, tag_position, field_position)
+    event_seq INTEGER NOT NULL,
+    PRIMARY KEY(name, value, event_seq)
 ) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS event_tags_value ON event_tags(value, event_id, tag_position)
-    WHERE field_position = 1;
 CREATE TABLE IF NOT EXISTS event_relays (
-    event_id BLOB NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    event_seq INTEGER NOT NULL REFERENCES events(seq) ON DELETE CASCADE,
     relay TEXT NOT NULL,
     observed_at BLOB,
-    PRIMARY KEY(event_id, relay)
+    PRIMARY KEY(event_seq, relay)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS coordinates (
     kind INTEGER NOT NULL,
@@ -200,10 +199,7 @@ impl StoreBackend for SqliteStoreBackend {
             }
         }
         for id in &update.removed {
-            transaction.execute(
-                "DELETE FROM events WHERE id = ?1",
-                [id.as_bytes().as_slice()],
-            )?;
+            records::remove(&transaction, id)?;
         }
         transaction.commit()?;
         let mut deleted = self
