@@ -385,9 +385,9 @@ context is recorded in [fava-observations](observations.md#incremental-event-del
   independent of event delivery.
 
 - A19. **Scoped query wiring (2026-10-20), updated 2026-10-21.** fava installs the supplied cache
-  and fava-publications once in `FavaEvents::new`, then creates `FavaObservations::new(events)`, which
+  once in `FavaEvents::new`, then creates `FavaObservations::new(events)`, which
   reads `FavaEvents::query(filters)` itself (2026-10-22; [Observations](observations.md) A5).
-  fava-events returns coherent timestamp-free `QueryResult` events and resolved ID decisions;
+  fava-events returns the cache's coherent timestamp-free events ([fava-events](events.md) A48);
   fava-observations retains scoped admission and membership. fava owns only this wiring.
 
 - A18. **Event-flow assembly (2026-10-17).** fava requires the supplied event cache, assembles

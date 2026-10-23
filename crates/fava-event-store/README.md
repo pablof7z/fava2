@@ -7,7 +7,12 @@ updates and stores explicitly supplied coordinate ranks, deletion targets and re
 
 `EventCache` exposes three reads:
 
-- `query(filters)` returns matching records, including unflushed updates, without filter limits.
+- `query(filters)` returns the final answer, including unflushed updates: newest first
+  (`created_at` descending, then ID ascending), each filter's `limit` applied. A filter naming an
+  ID gets that exact stored version; any other filter gets only a coordinate's current version
+  (the one `latest(coordinate)` names), so a replaced version stays readable by ID only. A
+  coordinate record without a `latest` pointer is returned. It never returns a removed event. A
+  failed read returns nothing and is counted.
 - `latest(coordinate)` returns `CoordinateState`: a compact winner rank and deletion cutoff.
 - `is_deleted(id, author)` checks the exact author-qualified ID-deletion marker.
 

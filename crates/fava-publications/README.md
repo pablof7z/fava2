@@ -5,7 +5,7 @@ resolved scope, and it tracks delivery targets, relay answers, routing and stopp
 Encoding, files and retention belong to an app-supplied `PublicationStore`; `FavaPublications` only
 tells it what changed and loads what it returns. `FavaPublications::open` manages that durable ledger
 for a caller that drives delivery itself. `FavaPublications::start_delivery` automates delivery
-using the supplied signing, routing and relay interfaces. Loading restores queryable state
+using the supplied signing, routing and relay interfaces. Loading restores publication state
 without emitting arrivals. `on_event(callback)` attaches event delivery after loading.
 
 `FavaPublications` clones share state. After `start_delivery`, each restored or newly published
@@ -26,11 +26,9 @@ delivery). `unanswered_relays()` is `targets` minus the keys of `answers`.
 `is_terminal()` is true when stopped, or when the event is signed, routing has finished and
 every target has answered. Stores use that fact to choose terminal-record retention.
 
-`query(filters)` returns the matching records of every publication that is not yet stopped and
-still has work outstanding — unsigned, routing unfinished, or some relay still unanswered. A
-stopped or fully finished publication remains inspectable by ID through `publication(id)`, just not
-through `query`. The caller applies `filters`' own limits after combining this with whatever else
-it reads.
+A stopped or fully finished publication remains inspectable by ID through `publication(id)`.
+Reading unfinished publications as events is not this crate's job: `publish` emits the record
+through `on_event`, so it reaches the event cache and `FavaEvents::query` like any other event.
 
 `publish` can refuse admission before anything is retained, two ways. `PublishError::NoDeliveryPath`
 is for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in
@@ -136,7 +134,7 @@ answer through `answer`. The example uses an in-memory store.
 # use fava_event_model::{Event, EventRecord};
 # use fava_publications::{PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure};
 # use fava_scope::{ResolvedScope, Scope, Sources};
-# use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
 # impl PublicationStore for MemoryStore {
@@ -181,9 +179,7 @@ let id = publications
     .publish(EventRecord::new(Arc::new(event), BTreeMap::new()), scope)
     .unwrap();
 assert_eq!(emitted_count.load(Ordering::SeqCst), 1); // the admitted draft
-let matching = publications.query(&[Filter::new().kind(Kind::TextNote)]);
-assert_eq!(matching.len(), 1); // the publication still has delivery work
-assert!(
+assert!( // the publication still has delivery work
     publications
         .publication(id)
         .unwrap()

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_event_model::{Event, EventChange, PreparedEvent};
-use fava_events::{FavaEvents, QueryResult};
+use fava_event_model::{Event, EventChange, EventWithRelays, PreparedEvent};
+use fava_events::FavaEvents;
 use fava_live::{Changes, Live, Value};
 use nostr::prelude::{EventId, Filter, RelayUrl};
 
@@ -395,7 +395,7 @@ fn unregister<K: Ord>(index: &mut BTreeMap<K, BTreeSet<usize>>, key: &K, view: u
         }
     }
 }
-fn read(events: &FavaEvents, filters: &[Filter]) -> QueryResult {
+fn read(events: &FavaEvents, filters: &[Filter]) -> Vec<EventWithRelays> {
     events.query(&without_limits(filters))
 }
 fn without_limits(filters: &[Filter]) -> Vec<Filter> {

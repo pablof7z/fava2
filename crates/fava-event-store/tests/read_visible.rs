@@ -187,3 +187,47 @@ fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
     permit.send(()).unwrap();
     done.recv().unwrap();
 }
+
+#[test]
+fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_ids() {
+    let keys = Keys::generate();
+    let build = |kind: Kind, at: u64| {
+        let event: Event = EventBuilder::new(kind, "x")
+            .custom_created_at(nostr::prelude::Timestamp::from_secs(at))
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        EventRecord::new(Arc::new(event), Default::default())
+    };
+    let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
+    let (v1, v2) = (build(Kind::Metadata, 1), build(Kind::Metadata, 2));
+    let (note1, note2) = (build(Kind::TextNote, 3), build(Kind::TextNote, 4));
+    let coordinate = v1.event().coordinate().unwrap();
+    store.write(CacheWrite {
+        records: vec![v1.clone(), v2.clone(), note1, note2.clone()],
+        latest: [(coordinate, EventRank::of(v2.event()))].into(),
+        ..Default::default()
+    });
+    let profiles = Filter::new().kind(Kind::Metadata);
+    assert_eq!(
+        store.query(std::slice::from_ref(&profiles)),
+        vec![v2.clone()]
+    );
+    assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1.clone()]);
+    // Newest first, each filter's limit applied, filters unioned.
+    assert_eq!(
+        store.query(&[
+            Filter::new().kind(Kind::TextNote).limit(1),
+            profiles.clone()
+        ]),
+        vec![note2, v2.clone()]
+    );
+    // The current version is removed: nothing is current, the older version stays readable by ID.
+    store.write(CacheWrite {
+        removed: [v2.id()].into(),
+        ..Default::default()
+    });
+    assert!(store.query(&[profiles]).is_empty());
+    assert!(store.query(&[Filter::new().id(v2.id())]).is_empty());
+    assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1]);
+}

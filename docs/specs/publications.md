@@ -1344,7 +1344,7 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
 - A33. **Terminal persistence reconciliation (2026-10-23).** `PublicationRecord::is_terminal()`
   exposes the complement of the existing unfinished-query predicate: stopped, or signed with
   routing finished and no unanswered targets. A refusal counts as an answer; acceptance is not
-  required for terminality. fava-publications uses this fact for query membership and supplies
+  required for terminality. fava-publications supplies
   every transition to `PublicationStore::save`. fava-publications-store-json removes the file
   on a terminal save, including when already absent, and writes nonterminal records as JSON.
   This implements A19's immediate-deletion policy without copying lifecycle rules into storage.
@@ -1354,22 +1354,27 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
   `FavaPublications::open(store)` loads queryable records without emitting them. `on_event`
   attaches a callback shared by clones; `start_delivery` installs the existing signing/routing/
   relay dependencies and resumes unfinished work. fava-events owns interpretation, including
-  effects from publication records that do not match the requested filter. This replaces A8a's
+  effects from publication records that arrive through the ordinary flow. This replaces A8a's
   restoration replay.
 
-- A35. **Neutral query boundary (2026-10-20), implemented.** `FavaPublications::query(filters)` returns
-  ordinary matching `EventRecord` values with the same eligibility as the former `pending`
-  operation. fava-events retains this read dependency at construction (A36). Publication
-  lifecycle remains private to fava-publications; fava-events receives ordinary records and owns
-  coherent source combination. This updates A34's operation name without changing delivery,
-  durability or terminal-record eligibility.
+- A35. **Neutral query boundary (2026-10-20), removed 2026-10-23.** `FavaPublications::query(filters)`
+  existed so fava-events could combine publications with the cache. The user decided that unfinished
+  publications go into the event cache when published (the flow quoted in
+  [fava-events](events.md), "The query is the cache's query"), which overturns the 2026-09-07
+  ruling that an unpublished event does not belong in the cache. `publish` already emits the record
+  into the ordinary flow (A34), so `FavaEvents::query` reads them from the cache and
+  `FavaPublications::query` and fava-events' dependency on this crate are deleted
+  ([fava-events](events.md) A48). Publication lifecycle remains private to fava-publications;
+  delivery, durability and terminal-record eligibility are unchanged. Consequence: restored
+  publications are not replayed (A36), so with a memory cache they stay out of queries until delivery
+  re-emits them; a persistent cache already holds them. Stopping an unconfirmed publication out of
+  the cache is a separate, unbuilt step.
 
 - A34. **Event-flow producer and read boundary (2026-10-17).** fava-publications emits its ordinary
   full record through the injected fava-events input on admission and later changes. The callback
   invocation remains synchronous; the target hands off processing to fava-events' own worker (fava-events
   A40) and does not wait for its cache reads or observation delivery.
-  It also answers `query(filters)` over unfinished publications (A35). fava-events combines coherent
-  event results; fava-observations owns
+  Its events are read from the cache (A35); fava-observations owns
   the resulting view. This replaces A8/A21's fava drain and source-only mechanisms. Durable
   publication intent and its relay answers remain separate from cache retention.
 
@@ -1616,8 +1621,8 @@ completion advances its own publication (A26).
 ### Visibility
 
 A publication's event enters the ordinary flow through fava-events' quick handoff, unsigned or
-signed; its callback return does not promise that a live view consumed it. Unfinished fava-publications
-also answers `query(filters)` while that processing proceeds (A34–A35). Current Rust processes fava-events inline;
+signed; its callback return does not promise that a live view consumed it. Once processed it is
+in the cache and visible to queries (A34–A35). Current Rust processes fava-events inline;
 this target documentation changes neither the durable publication store nor delivery. An exclusive read
 requires a matching intended destination or actual relay source. The event level and how reads combine it with stored events are
 [fava-observations](observations.md)'.

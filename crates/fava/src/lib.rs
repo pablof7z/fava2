@@ -46,7 +46,7 @@ impl Fava {
         transport: Arc<dyn Transport>,
     ) -> Result<Self, StoreFailure> {
         let publications = FavaPublications::open(publication_store)?;
-        let events = FavaEvents::new(publications.clone(), event_cache);
+        let events = FavaEvents::new(event_cache);
         let observations = FavaObservations::new(events.clone());
         let records = events.event_callback();
         publications.on_event(Arc::clone(&records));

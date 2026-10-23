@@ -1230,14 +1230,14 @@ within the existing cache boundary; it does not move Nostr interpretation or obs
   Held events retain resolved replacement,
   deletion and expiry behavior independently of cache retention.
 
-- A16. **Scoped event query correction (2026-10-20, metadata updated 2026-10-21), implemented.** The cache and fava-publications
-  expose equivalent `query(filters) -> Vec<EventRecord>` operations. fava installs both sources
-  in fava-events; fava-events combines coherent records with targeted coordinate/deletion metadata,
-  projecting timestamp-free events and replaced/removed IDs in `fava_events::QueryResult` (A19). Scope admission and live
-  state remain with fava-observations. The cache owns additive storage merging; fava-events
-  submits arrival contributions without stored-history premerge. Cache metadata failure is distinct
-  from successful absent state and drops that call's entire cache contribution, preserving other
-  records. This replaces A14's backfill-only result split.
+- A16. **Scoped event query correction (2026-10-20, replaced 2026-10-23 by events A48), implemented.**
+  fava installs the cache in fava-events; `FavaEvents::query` is the cache's query, projected to
+  timestamp-free events with expired ones left out. The cache owns version selection, deletion,
+  ordering, limits and additive storage merging; fava-events does not re-check its answer, does
+  not read fava-publications, and submits arrival contributions without stored-history premerge.
+  Scope admission and live state remain with fava-observations. Unfinished publications are
+  ordinary cache contents ([fava-events](events.md) A48). This replaces A14's backfill-only
+  result split.
 
 - A15. **Ingestion boundaries (2026-10-20), worker/metadata implemented 2026-10-21.** fava-events owns Nostr
   interpretation on its worker (fava-events A40); the cache owns additive same-ID storage merging,
@@ -1315,7 +1315,7 @@ entries used only in tests.
 | `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
-| `fava-events` | Nostr replacement/deletion/expiry interpretation on its processing worker ([fava-events](events.md)) | `fava-event-model`, `fava-event-store`, `fava-publications` | reader membership, relay work, input validation |
+| `fava-events` | Nostr replacement/deletion/expiry interpretation on its processing worker ([fava-events](events.md)) | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
 | `fava-observations` | membership, affected-reader matching and event-change delivery ([fava-observations](observations.md)) | `fava-event-model`, `fava-events`, `fava-live` | physical storage, signing, wire frames |
 | `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live` | storage of secrets, login policy |
 | `fava-signer-local` | one local `Keys` as a `Signer` | `fava-accounts` | account selection |

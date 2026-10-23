@@ -23,15 +23,15 @@ One `fava-events` worker processes incoming records and scheduled expiry deadlin
 
 ## Create a fava-events instance
 
-`FavaEvents::new(publications, cache)` installs two dependencies once:
-
-- A `fava_publications::FavaPublications` for querying unfinished publication records.
-- An `Arc<dyn fava_event_store::EventCache>` for querying records, obtaining coordinate ranks
-  and deletion-target information, and submitting accepted changes.
+`FavaEvents::new(cache)` installs one dependency once: an
+`Arc<dyn fava_event_store::EventCache>` for querying records, obtaining coordinate ranks
+and deletion-target information, and submitting accepted changes. Unfinished publications are
+ordinary arrivals: the publisher submits each record, so they reach the cache and queries like
+any other event.
 
 ```rust
-# fn example(publications: fava_publications::FavaPublications, cache: std::sync::Arc<dyn fava_event_store::EventCache>) {
-let events = fava_events::FavaEvents::new(publications.clone(), cache);
+# fn example(cache: std::sync::Arc<dyn fava_event_store::EventCache>) {
+let events = fava_events::FavaEvents::new(cache);
 # }
 ```
 
@@ -69,12 +69,12 @@ Submit subsequent arrivals with the same ID, including an unsigned event's later
 For replaceable and addressable events, newer `created_at` wins; equal times favor the lower ID.
 
 `event_callback()` returns an `EventRecordCallback` for producers to invoke. It retains the
-processing state independently of the `FavaEvents` handle and its publication read dependency.
+processing state independently of the `FavaEvents` handle.
 
 ```rust
-# fn example(events: &fava_events::FavaEvents, publications: &fava_publications::FavaPublications) {
+# fn example(events: &fava_events::FavaEvents, record: fava_event_model::EventRecord) {
 let on_record = events.event_callback();
-publications.on_event(on_record.clone());
+on_record(record);
 # }
 ```
 
@@ -118,29 +118,23 @@ processed. Callback delivery proceeds independently of physical persistence.
 
 ## Query events
 
-`query(filters)` queries the installed cache and unfinished publications. All unfinished
-publication records participate in event relationships before the requested filters are applied;
-a deletion or newer version can affect a result without matching its filter itself.
-It combines same-ID records, excludes deleted and expired events, and keeps an older version
-when a filter explicitly requests its ID.
+`query(filters)` is the cache's query and returns `Vec<EventWithRelays>`. The cache owns the
+result: it never returns a deleted event, and it picks the version. A filter without `ids` gets
+only a coordinate's current version; a filter naming an ID gets that exact stored version, even
+after a newer version replaced it or a coordinate deletion removed the newer version.
 Results are ordered by descending `created_at`, then ascending ID, with each filter's limit
-applied to the combined records.
-
-`QueryResult { events, replaced, removed }` supplies matching `EventWithRelays` values and the
-resolved IDs used for selection.
+applied to the combined records. `fava-events` adds only NIP-40: it leaves expired events out.
 
 ```rust
 # fn example(events: &fava_events::FavaEvents, filters: &[nostr::prelude::Filter]) {
-let result = events.query(filters);
-for record in result.events {
+for record in events.query(filters) {
     println!("event: {}", record.event.id);
 }
 # }
 ```
 
 Results reflect information available during that call while queued input continues processing.
-Expiration deadlines are registered for the returned records. If the cache contribution cannot
-be read, the query still evaluates unfinished publication records.
+Expiration deadlines are registered for the returned records.
 
 ## Delete and expire events
 

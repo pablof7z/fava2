@@ -22,6 +22,9 @@ pub trait StoreBackend {
 
 /// Accepted updates are readable independently of physical writes.
 pub trait EventCache: Send + Sync {
+    /// Matching events, newest first (`created_at` descending, then ID ascending), each filter's
+    /// limit applied. A filter naming an ID gets that exact stored version; any other filter gets
+    /// only a coordinate's current version. Removed events are never returned.
     fn query(&self, filters: &[Filter]) -> Vec<EventRecord>;
     /// `None` is failure; a default state is a successful unknown coordinate.
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState>;
@@ -229,7 +232,52 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                 _ => {}
             }
         }
-        records.into_values().collect()
+        // Version selection: a filter naming an ID gets that exact version; any other filter
+        // gets only the coordinate's current version.
+        let mut current = BTreeMap::<Coordinate, Option<EventId>>::new();
+        for record in records.values() {
+            let Some(coordinate) = record.event().coordinate() else {
+                continue;
+            };
+            if current.contains_key(&coordinate) {
+                continue;
+            }
+            let Some(state) = self.latest(&coordinate) else {
+                return Vec::new();
+            };
+            current.insert(coordinate, state.latest.map(|rank| rank.id));
+        }
+        let mut records: Vec<_> = records.into_values().collect();
+        records.sort_by(|left, right| {
+            right
+                .event()
+                .created_at
+                .cmp(&left.event().created_at)
+                .then_with(|| left.id().cmp(&right.id()))
+        });
+        let mut included = BTreeSet::new();
+        for filter in filters {
+            included.extend(
+                records
+                    .iter()
+                    .filter(|record| {
+                        matches_filter(record.event(), filter)
+                            && (filter
+                                .ids
+                                .as_ref()
+                                .is_some_and(|ids| ids.contains(&record.id()))
+                                || record
+                                    .event()
+                                    .coordinate()
+                                    .and_then(|coordinate| current[&coordinate])
+                                    .is_none_or(|id| id == record.id()))
+                    })
+                    .take(filter.limit.unwrap_or(usize::MAX))
+                    .map(EventRecord::id),
+            );
+        }
+        records.retain(|record| included.contains(&record.id()));
+        records
     }
 
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {

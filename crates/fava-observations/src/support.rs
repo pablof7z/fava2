@@ -2,23 +2,97 @@
 //! `FavaObservations`.
 
 use super::*;
-use fava_event_model::{CoordinateState, DeletionTarget, EventRank, EventRecord, deletion_targets};
+use fava_event_model::{
+    CoordinateState, DeletionTarget, EventRank, EventRecord, deletion_targets, expired,
+    matches_filter, merge_record,
+};
 use fava_event_store::{CacheWrite, EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
-use nostr::prelude::Coordinate;
+use nostr::prelude::{Coordinate, Timestamp};
 use std::sync::atomic::AtomicUsize;
 
-#[derive(Default)]
-struct MemoryPublications(Mutex<Vec<PublicationRecord>>);
-impl PublicationStore for MemoryPublications {
-    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-        Ok(self.0.lock().unwrap().clone())
+/// Whether a deletion target covers `event`, for the measurement harnesses' oracle only.
+pub(super) fn applies(target: &DeletionTarget, event: &Event) -> bool {
+    match target {
+        DeletionTarget::Id { id, author } => *id == event.id && *author == event.pubkey,
+        DeletionTarget::Coordinate { coordinate, before } => {
+            event.created_at <= *before && event.coordinate().as_ref() == Some(coordinate)
+        }
     }
-    fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
-        self.0.lock().unwrap().push(publication.clone());
-        Ok(())
+}
+
+/// A plain workload oracle for the measurement harnesses: matching current events, newest
+/// first, with each filter's limit applied after relay admission. `replaced` versions are kept
+/// only for filters naming their ID; `removed` ones never.
+pub(super) fn select_records(
+    input: Vec<EventRecord>,
+    filters: &[Filter],
+    admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    replaced: &BTreeSet<EventId>,
+    removed: &BTreeSet<EventId>,
+) -> Vec<EventRecord> {
+    let mut records = BTreeMap::<EventId, EventRecord>::new();
+    for record in input {
+        records
+            .entry(record.id())
+            .and_modify(|held| merge_record(held, &record))
+            .or_insert(record);
     }
+    let mut latest = BTreeMap::<Coordinate, EventRank>::new();
+    for record in records.values() {
+        if let Some(coordinate) = record.event().coordinate() {
+            latest
+                .entry(coordinate)
+                .and_modify(|latest| {
+                    if EventRank::of(record.event()).newer_than(*latest) {
+                        *latest = EventRank::of(record.event());
+                    }
+                })
+                .or_insert_with(|| EventRank::of(record.event()));
+        }
+    }
+    let mut records: Vec<_> = records
+        .into_values()
+        .filter(|record| {
+            !expired(record.event(), Timestamp::now())
+                && !removed.contains(&record.id())
+                && admitted_relays
+                    .is_none_or(|relays| record.relays().keys().any(|relay| relays.contains(relay)))
+        })
+        .collect();
+    records.sort_by(|left, right| {
+        right
+            .event()
+            .created_at
+            .cmp(&left.event().created_at)
+            .then_with(|| left.id().cmp(&right.id()))
+    });
+    let mut included = BTreeSet::new();
+    for filter in filters {
+        included.extend(
+            records
+                .iter()
+                .filter(|record| {
+                    matches_filter(record.event(), filter)
+                        && (filter
+                            .ids
+                            .as_ref()
+                            .is_some_and(|ids| ids.contains(&record.id()))
+                            || (!replaced.contains(&record.id())
+                                && !record.event().coordinate().is_some_and(|coordinate| {
+                                    latest.get(&coordinate).is_some_and(|newer| {
+                                        newer.newer_than(EventRank::of(record.event()))
+                                    })
+                                })))
+                })
+                .take(filter.limit.unwrap_or(usize::MAX))
+                .map(EventRecord::id),
+        );
+    }
+    records
+        .into_iter()
+        .filter(|record| included.contains(&record.id()))
+        .collect()
 }
 
 /// The SQLite cache, counting reads and able to hide records as if the cache had evicted them.
@@ -55,10 +129,9 @@ impl EventCache for TestCache {
     }
 }
 
-/// Opens `FavaObservations` over a `FavaEvents` reading `cache` and no publications.
+/// Opens `FavaObservations` over a `FavaEvents` reading `cache`.
 pub(super) fn observations(cache: Arc<dyn EventCache>) -> TestObservations {
-    let publications = FavaPublications::open(MemoryPublications::default()).unwrap();
-    TestObservations(FavaObservations::new(FavaEvents::new(publications, cache)))
+    TestObservations(FavaObservations::new(FavaEvents::new(cache)))
 }
 
 /// A test consumer that reduces incremental output into a sorted, revisioned collection.

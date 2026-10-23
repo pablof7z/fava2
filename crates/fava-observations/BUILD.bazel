@@ -23,7 +23,6 @@ rust_test(
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
         "//crates/fava-event-store-sqlite:lib",
-        "//crates/fava-publications:lib",
     ],
 )
 rust_doc_test(
@@ -31,6 +30,5 @@ rust_doc_test(
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
         "//crates/fava-event-store-sqlite:lib",
-        "//crates/fava-publications:lib",
     ],
 )

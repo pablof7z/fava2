@@ -1,29 +1,16 @@
 //! File-backed full-pipeline release diagnostic. Run alone with one test thread.
 
+use super::support::{applies, select_records};
 use super::*;
-use fava_event_model::{
-    CoordinateState, EventRank, EventRecord, deletion_targets, merge_record, select_records,
-};
+use fava_event_model::{CoordinateState, EventRank, EventRecord, deletion_targets, merge_record};
 use fava_event_store::{CacheWrite, EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
 use nostr::prelude::{
     Coordinate, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
 };
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-#[derive(Default)]
-struct Publications;
-impl PublicationStore for Publications {
-    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-        Ok(Vec::new())
-    }
-    fn save(&self, _: &PublicationRecord) -> Result<(), StoreFailure> {
-        Ok(())
-    }
-}
 
 struct Timing {
     id: EventId,
@@ -410,7 +397,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         .collect();
     let removed = all
         .values()
-        .filter(|record| targets.iter().any(|target| target.applies(record.event())))
+        .filter(|record| targets.iter().any(|target| applies(target, record.event())))
         .map(EventRecord::id)
         .collect();
     let mut latest = BTreeMap::new();
@@ -517,7 +504,7 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
         }),
         progress: Arc::clone(&progress),
     });
-    let events = FavaEvents::new(FavaPublications::open(Publications).unwrap(), cache.clone());
+    let events = FavaEvents::new(cache.clone());
     let observations = FavaObservations::new(events.clone());
     let active = Arc::new(AtomicUsize::new(usize::MAX));
     let opened = Instant::now();

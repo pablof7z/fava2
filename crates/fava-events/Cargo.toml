@@ -10,7 +10,6 @@ description = "Shared event interpretation with background input processing"
 [dependencies]
 fava-event-model.workspace = true
 fava-event-store.workspace = true
-fava-publications.workspace = true
 nostr.workspace = true
 
 [dev-dependencies]

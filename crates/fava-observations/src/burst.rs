@@ -1,8 +1,9 @@
 //! Release-only reproducible dispatch diagnostic; run the ignored test alone.
 
+use super::support::select_records;
 use super::*;
 use fava_event_model::Event;
-use fava_event_model::{EventRecord, EventWithRelays, select_records};
+use fava_event_model::{EventRecord, EventWithRelays};
 use fava_event_store::{CacheWrite, EventCache};
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 use std::alloc::{GlobalAlloc, Layout, System};

@@ -3,9 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::ObservationChange;
-use fava_event_model::{Event, EventChange, EventWithRelays, PreparedEvent, expired};
-use fava_events::QueryResult;
-use nostr::prelude::{EventId, Filter, RelayUrl, Timestamp};
+use fava_event_model::{Event, EventChange, EventWithRelays, PreparedEvent};
+use nostr::prelude::{EventId, Filter, RelayUrl};
 
 struct Held {
     event: Arc<Event>,
@@ -15,6 +14,7 @@ struct Held {
 struct Candidate {
     event: Arc<Event>,
     held: bool,
+    replaced: bool,
     backfill_admitted: bool,
 }
 
@@ -57,10 +57,9 @@ impl Selection {
     pub fn backfilled(
         &self,
         filters: Vec<Arc<Filter>>,
-        backfill: QueryResult,
+        backfill: Vec<EventWithRelays>,
         admitted: Option<&BTreeSet<RelayUrl>>,
     ) -> Self {
-        let mut replaced = backfill.replaced;
         let mut candidates = BTreeMap::<EventId, Candidate>::new();
         for (id, held) in &self.held {
             candidates.insert(
@@ -68,14 +67,12 @@ impl Selection {
                 Candidate {
                     event: Arc::clone(&held.event),
                     held: true,
+                    replaced: held.replaced,
                     backfill_admitted: false,
                 },
             );
-            if held.replaced {
-                replaced.insert(*id);
-            }
         }
-        for record in backfill.events {
+        for record in backfill {
             let eligible = admits(&record, admitted);
             candidates
                 .entry(record.event.id)
@@ -88,6 +85,7 @@ impl Selection {
                 .or_insert(Candidate {
                     event: record.event,
                     held: false,
+                    replaced: false,
                     backfill_admitted: eligible,
                 });
         }
@@ -100,13 +98,9 @@ impl Selection {
         let mut candidates: Vec<_> = candidates.into_values().collect();
         candidates
             .sort_by_key(|candidate| (Reverse(candidate.event.created_at), candidate.event.id));
-        let now = Timestamp::now();
         for candidate in candidates {
             let event = candidate.event;
-            if backfill.removed.contains(&event.id) || expired(&event, now) {
-                continue;
-            }
-            let is_replaced = replaced.contains(&event.id);
+            let is_replaced = candidate.replaced;
             let prepared = PreparedEvent::new(&event);
             let slots: Vec<_> = selected
                 .filters

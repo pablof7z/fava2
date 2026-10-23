@@ -53,27 +53,10 @@ Replacement and deletion are decided by fava-events alone and reach receivers as
 - `matches_filter(event: &Event, filter: &Filter) -> bool` — whether `event` matches one NIP-01
   filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets
   (`filter.generic_tags`). It reads no other field: `limit` and the NIP-50 `search` string are
-  both ignored. `select_records` applies `limit` after matching. `ids`, `authors` and `kinds` each
+  both ignored; the event cache applies `limit` after matching. `ids`, `authors` and `kinds` each
   treat an *absent* field and an explicitly *empty* collection the same way — unconstrained,
   matching anything — but a generic-tag entry with an empty value list is never satisfied (see
   Using it).
-
-## Select records
-
-`select_records(records, filters, admitted_relays, replaced, removed)` merges same-ID records,
-applies explicit replaced/removed ID decisions and coordinate ranks among the supplied records,
-matches filters and relay admission, and orders
-and limits the result. Exact-ID filters retain a replaced event until deletion or expiry.
-
-```text
-fn select_records(
-    records: Vec<EventRecord>,
-    filters: &[Filter],
-    admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    replaced: &BTreeSet<EventId>,
-    removed: &BTreeSet<EventId>,
-) -> Vec<EventRecord>
-```
 
 ## Using it
 

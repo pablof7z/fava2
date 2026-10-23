@@ -13,7 +13,8 @@ this guide assumes them and goes deeper only where offline behavior adds somethi
 A read's relay work and a read's result are two different things. `Scope.sources.use_relays` decides
 whether a `subscribe` opens any REQs at all; it has no effect on what that same read can already
 see. With relay work off, or with every relay simply unreachable, a read still resolves against
-the cache and every unfinished publication, signed or unsigned. Open observations also retain
+the cache, which holds every unfinished publication published in this process, signed or
+unsigned (a persistent cache also holds those restored at startup). Open observations also retain
 their matching held events across cache eviction.
 
 ```rust
@@ -36,13 +37,13 @@ let drafts = offline.subscribe(
 let notes = offline.query(&[Filter::new().kind(Kind::TextNote).author(me)]);
 ```
 
-The app supplies one event cache. Its physical reads can fail independently of publication
-reads: cache status counts the failure and a later read tries again.
+The app supplies one event cache. Its physical reads can fail: cache status counts the failure
+and a later read tries again.
 
 | Situation | What's missing | What still answers |
 |---|---|---|
-| cache record query fails | matching stored records | unfinished publications |
-| a targeted cache metadata read fails | that query's whole cache contribution | unfinished publications, resolved together before caller filtering |
+| cache record query fails | matching stored records | nothing for that call; open observations keep their held events |
+| a targeted cache metadata read fails | that query's whole result | nothing for that call; open observations keep their held events |
 | no relay reachable | new relay-sourced records, new relay confirmation | everything already accepted — direct, cached, or relay-sourced from before the relay went unreachable, provenance included |
 
 ## 2. Publishing as durable intent
@@ -92,8 +93,9 @@ a signature, whether or not routing elsewhere has finished.
 
 New publication records and later signature or relay-answer updates enter fava-events through
 its ordinary nonblocking event callback. Its worker interprets each arrival and delivers
-resolved changes to observations. A fresh query can already read unfinished publication state
-directly; returning from `publish` does not mean an observation has consumed its queued change.
+resolved changes to observations. A fresh query reads the published event from the cache once the
+worker has processed it; returning from `publish` does not mean an observation has consumed its
+queued change.
 
 ## 3. Reconnecting
 
@@ -151,8 +153,9 @@ overview §8). Two things follow from that for offline-first specifically.
 **Subscriptions are the app's to recreate.** fava2 holds no durable subscription of any kind —
 closing the process ends every open read, and nothing reopens on the next `Fava::new`. An app that
 wants the same read back issues the same `subscribe` call again. Its initial callback deliveries
-come from fava-events' query over the cache and all unfinished publications loaded from the
-publication store. Restored publications are queryable without replaying them as arrivals.
+come from fava-events' query over the cache. Restored publications are not replayed as arrivals:
+a persistent cache already holds their events, while a memory cache shows them again only when
+delivery re-emits them.
 
 **A publication resumes from what its store actually saved**, not from what might really have
 happened on a relay in the meantime. `FavaPublications` loads every retained record silently before

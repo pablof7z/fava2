@@ -827,9 +827,16 @@ cache result envelope and reconcile current documentation with the implemented t
 
 ## Assumptions
 
+- A46. **Cache owns version selection (2026-10-23, user-agreed; see [fava-events](events.md) A48).**
+  `EventCache::query` returns the final answer: current versions for filters without `ids`, the
+  exact version for filters naming an ID (a replaced version keeps its row; `coordinates.latest_id`
+  is the pointer), no removed event, newest first, each filter's limit applied. Nothing above the
+  cache re-checks deletion or replacement; fava-events only drops expired events. Implemented in
+  `EventStore::query` over the plain `StoreBackend::read`.
+
 - A45. **Obsolete result removal (2026-10-23).** The cache returns matching `EventRecord`s
-  and targeted coordinate/deletion metadata. Coherent selection decisions belong to fava-events'
-  timestamp-free `QueryResult`; fava-event-store exposes no separate selection-result envelope.
+  and targeted coordinate/deletion metadata. fava-event-store exposes no separate
+  selection-result envelope, and A46 makes the cache's own query the coherent answer.
 
 - A43. **Parsed SQLite storage (2026-10-23 approved adapter design).** The physical backend keeps
   event ID/public key/signature as binary fields, kind as an integer and content as text. Unsigned
@@ -870,10 +877,9 @@ cache result envelope and reconcile current documentation with the implemented t
   SQLite's parsed event/association representation. This replaces A41's broad-facts method shape without changing its
   coherent-source query outcome or failure isolation.
 
-- A41. **Scoped query contract (2026-10-20), metadata shape replaced by A42.**
-  `EventCache::query(filters)` returns `Vec<EventRecord>`, equivalent to fava-publications'
-  matching-record operation. fava-events preserves publication contributions when cache
-  metadata fails. Storage owns same-ID additive merging; ingestion submits each arrival
+- A41. **Scoped query contract (2026-10-20), metadata shape replaced by A42, publication
+  contribution replaced by A46.** `EventCache::query(filters)` returns `Vec<EventRecord>`.
+  Storage owns same-ID additive merging; ingestion submits each arrival
   without stored-history premerge. A42 defines the current targeted metadata methods.
 
 - A39. **Target cache contract, agent design choice (2026-10-20), implemented by A42.** Replace
@@ -1061,10 +1067,15 @@ pending writes. `EventCache::latest(coordinate)` returns compact winner/cutoff s
 `None` means a metadata read failed. Physical backend read methods retain their
 `Result` contracts and cache diagnostics count their failures.
 
-fava-events performs coherent source combination. If a cache metadata lookup fails after records
-were obtained, fava-events drops that call's complete cache contribution. Ordinary additional
-records still participate. The cache receives each same-ID arrival contribution and preserves
-stored signatures and relay information through its existing additive merge.
+The cache query returns the answer ([fava-events](events.md) A48): it selects the version (a filter
+without `ids` gets the coordinate's current version, the one `latest(coordinate)` names; a filter
+naming an ID gets that stored version, replaced or not), never returns a removed event, orders
+results by descending `created_at` then ascending ID, and applies each filter's `limit`. A
+coordinate record with no `latest` pointer is returned. If an event or metadata read fails, the
+query returns nothing for that call and counts a read failure. `EventStore` does this once above
+every backend, so the memory and SQLite adapters stay plain storage. The cache receives each
+same-ID arrival contribution and preserves stored signatures and relay information through its
+existing additive merge.
 
 The required cache owns received-data visibility and physical storage. fava-events supplies
 additive events and event–relay associations without an existence/relay-history read. The cache

@@ -251,7 +251,7 @@ impl FavaPublications {
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
     /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
-    /// use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
     ///
     /// #[derive(Clone, Default)]
     /// struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -288,9 +288,7 @@ impl FavaPublications {
     /// // `publish` admits the intent and returns its stable id.
     /// let id = publications.publish(record.clone(), scope).unwrap();
     ///
-    /// // An unsigned, unanswered publication is included in matching queries...
-    /// assert_eq!(publications.query(&[Filter::new().id(record.id())]).len(), 1);
-    /// assert!(publications.query(&[Filter::new().kind(Kind::TextNote)]).is_empty());
+    /// // An unsigned, unanswered publication still has delivery work...
     /// assert!(publications.publication(id).unwrap().unanswered_relays().any(|r| r == &relay));
     ///
     /// // The app owns relay delivery itself here, so it reports what happened.
@@ -302,8 +300,7 @@ impl FavaPublications {
     ///     )
     ///     .unwrap();
     ///
-    /// // ...once answered, it leaves query results, but stays inspectable by id.
-    /// assert!(publications.query(&[Filter::new()]).is_empty());
+    /// // ...and once answered it stays inspectable by id.
     /// assert!(publications.publication(id).is_some());
     /// ```
     pub fn open(store: impl PublicationStore) -> Result<Self, StoreFailure> {
@@ -453,26 +450,6 @@ impl FavaPublications {
                 entry.insert(answer);
             }
         })
-    }
-
-    /// Returns the current `EventRecord` for every publication matching `filters` that still has
-    /// unfinished work: unsigned, or routing not yet finished, or at least one target relay with
-    /// no answer yet — and not `stopped`. Filter limits are ignored. A stopped or fully
-    /// signed/routed/answered publication stays readable through [`publication`](Self::publication)
-    /// but no longer contributes to query results.
-    pub fn query(&self, filters: &[nostr::prelude::Filter]) -> Vec<EventRecord> {
-        self.records
-            .lock()
-            .expect("publication records lock poisoned")
-            .values()
-            .filter(|p| !p.is_terminal())
-            .filter(|p| {
-                filters
-                    .iter()
-                    .any(|f| fava_event_model::matches_filter(p.event_record.event(), f))
-            })
-            .map(|p| p.event_record.clone())
-            .collect()
     }
 
     /// Marks a publication `stopped` and cancels its in-flight delivery task, if any — including a
@@ -869,45 +846,6 @@ mod tests {
         Arc::new(|_| {})
     }
 
-    #[test]
-    fn query_returns_only_matching_unfinished_intents() {
-        let publications = open(MemoryStore::default(), discarded()).unwrap();
-        let event: Event = EventBuilder::new(Kind::Metadata, "profile")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
-        let record = EventRecord::new(Arc::new(event), Default::default());
-        let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let id = publications.publish(record.clone(), scope.into()).unwrap();
-        assert_eq!(
-            publications.query(&[Filter::new().id(record.id())]).len(),
-            1
-        );
-        assert!(
-            publications
-                .query(&[Filter::new().kind(Kind::TextNote)])
-                .is_empty()
-        );
-        publications
-            .answer(
-                id,
-                relay,
-                RelayAnswer::Accepted {
-                    message: "ok".into(),
-                    at: Timestamp::from_secs(1),
-                },
-            )
-            .unwrap();
-        assert!(publications.query(&[Filter::new()]).is_empty());
-        assert!(publications.publication(id).is_some());
-    }
     use fava_event_model::Event;
     use fava_live::{Changes, Value};
     use fava_relay::{

@@ -207,9 +207,11 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
 - A10. **Coherent source query (2026-10-20, metadata updated 2026-10-21, direct call 2026-10-22), implemented.**
   fava-observations calls `FavaEvents::query` itself, per the user's 2026-10-17 ruling ("when
   seeding, fava-observations asks fava-events for events matching the requested filter … KISS"),
-  receiving timestamp-free events with admission relay URLs and resolved replaced/removed IDs
-  in `fava_events::QueryResult`. No injected
-  closure stands between them.
+  receiving timestamp-free events with admission relay URLs (`Vec<EventWithRelays>`; the cache
+  already selected versions and dropped deleted events, [fava-events](events.md) A48). No injected
+  closure stands between them. A filter set mixing an `ids` filter with a broad one can admit a
+  replaced version returned for the `ids` filter into the broad slot too; the user declined to
+  handle that corner ("this is a vey niche case though").
   fava-observations applies scope relay admission and per-filter one-shot selection. A11 applies
   the same predicates incrementally to live membership.
   A9's direct held updates are implemented with the targeted metadata slice.
@@ -249,7 +251,7 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   query and live filter change with `events.query(filters)` (the user's ruling quoted under
   A10). The same constructor installs a weak change callback through `FavaEvents::on_change`,
   so fava-events reports resolved changes to the registry with no cycle. One `FavaObservations`
-  exists per `FavaEvents` ([fava-events](events.md) A45). `QueryResult` supplies explicit replaced/removed decisions; live `EventChange` carries
+  exists per `FavaEvents` ([fava-events](events.md) A45). The query's events are already final (A10); live `EventChange` carries
   resolved `replaces` and `deletes` IDs (A9–A10).
   Registration and backfilling add no cross-owner barrier or replay protocol.
 - A6. Relay work is optional per operation. The facade composes an observation with a

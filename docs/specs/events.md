@@ -970,7 +970,59 @@ exposes a selection result; fava-events owns the timestamp-free query result des
 2026-10-23, current conversation; exact UTC time and session attribution unavailable. Recorded
 as A47.
 
+### The query is the cache's query
+
+> "I said a million times I didn't want crates to "distrust" what another crate gave them and
+> doing all these fucking "rechecks", "revalidations"....!!!"
+
+> "the cache is expected to send only the latest known event, the only possible reconciliation
+> there could be would be if the cache sends one and the publications sends another one ... the
+> cache is expected to resolve this on its own."
+
+> alice publishes event 1
+> immediately goes in the event cache with relays = [] -> this is what makes event 1 show up on the observations that match it
+> the event starts being published to relay 1
+> meanwhile alice stops the publishing of event 1, fava-events tells this stoppage to the event cache: the event cache sees event 1 is on 0 relays: hard deletes it -> observers are notified to remove event 1
+> relay 1 confirms that it was published; fava-events is told "event 1 was seen on relay 1" -> fava-events tells observers and the event cache about the incoming event, as normal, it shows up in observers that match its fitler; event cache adds event 1 to the cache and associate it with relay1.
+
+2026-10-23, current conversation; exact UTC time and session attribution unavailable. The flow
+overturns the 2026-09-07 ruling that an unpublished event does not belong in the event cache
+([fava-publications](publications.md)). Recorded as A48; the stop step is not built yet.
+
 ## Assumptions
+
+- A48. **`FavaEvents::query` is the cache query (2026-10-23, user-agreed design; implemented).**
+  `FavaEvents::new(cache)` takes only the cache and `query(filters)` returns
+  `Vec<EventWithRelays>` straight from `EventCache::query`. fava-events does not re-check what the
+  cache returns and does not read fava-publications.
+  - The cache owns version selection and deletion. A filter without `ids` gets only a coordinate's
+    current version (the one its `latest` pointer names, which `fava-events` writes with every
+    arrival); a filter naming an ID gets that exact stored version. A replaced version keeps its
+    row, so `ids:[e1]` still returns e1 after a newer e2 replaced it, and after a coordinate
+    deletion removed e2 (A47), matching what a live `ids:[e1]` observation holds. Removed events
+    are hard-deleted when fava-events says so (`CacheWrite.removed`), so the cache never returns a
+    deleted event. A coordinate whose current row was removed has no current version: broad
+    filters return nothing for it. A record whose coordinate has no pointer at all is returned.
+  - The cache also orders results (`created_at` descending, then ID ascending) and applies each
+    filter's `limit`, which `select_records` did before. Relay admission stays in
+    fava-observations (it removes limits for its backfill and applies admission before the limit).
+  - fava-events still leaves expired events out and registers deadlines for the rest: the cache has
+    no NIP-40 knowledge. A limit is counted before expired events are dropped, so a limited query
+    can return fewer events once, until the due deadline removes the expired one.
+  - Deleted with the re-check: `decisions`, `QueryResult`, the publications merge and its
+    read-failure fallback, `fava_event_model::select_records`, `DeletionTarget::applies` and
+    `FavaPublications::query`. The test-harness oracle in fava-observations keeps its own copy of
+    the selection rules.
+  - Unfinished publications reach queries as ordinary cache contents: `publish` emits the record
+    (`EventRecord` with its intended relays) through `event_callback`, and the worker writes every
+    record to the cache. Consequence, accepted under "IT MUST NOT FUCKING REPLAY SHIT"
+    ([fava-publications](publications.md)): with a memory cache, publications restored at startup
+    do not appear in queries or observations until delivery re-emits them (a persistent cache
+    already holds them). LRU eviction can also drop one from reads.
+  - Not built here: stopping a publication removes an unconfirmed event from the cache and from
+    observers, and the in-memory interning of events.
+  - A42's combined sources, A43's fixed publication dependency and A46's `QueryResult` are
+    replaced by this assumption.
 
 - A47. **Resolved change message (2026-10-23, user-agreed design; implemented).**
   `EventChange { event: Option<EventWithRelays>, superseded: bool, replaces: Vec<EventId>,
@@ -989,18 +1041,18 @@ as A47.
     still rejects older versions arriving later. A due NIP-40 expiry is `deletes` with no event.
   - A target the cache has evicted is not in `deletes`, so a holder that kept it past eviction
     keeps it (accepted corner case, replacing the former obligation to reach evicted holders).
-  - `CacheWrite` and `FavaEvents::query` are unchanged by this assumption.
+  - `CacheWrite` is unchanged by this assumption; A48 changes `FavaEvents::query`.
 
 - A46. **Timestamp-free projection (2026-10-22 agent API decision).**
   `fava_event_model::EventWithRelays` contains `event: Arc<Event>` and a set of relay URLs.
   `EventChange.event` carries this value; A47 defines the relationship fields.
-  `FavaEvents::query` returns `QueryResult` with `events: Vec<EventWithRelays>`, `replaced` and
-  `removed`. Projection follows coherent source selection. Input/cache/publication `EventRecord`
+  `FavaEvents::query` returns `Vec<EventWithRelays>` (A48 replaced the `QueryResult` wrapper that
+  also carried `replaced` and `removed`). Input and cache `EventRecord`
   retains observation times; creating the projection adds no stored-history reads or worker
   event-history index.
 
-- A45. **Change callback installed after construction (2026-10-22).** `FavaEvents::new(publications,
-  cache)` takes no callback. `FavaEvents::on_change(callback)` installs it once for all clones
+- A45. **Change callback installed after construction (2026-10-22).** `FavaEvents::new(cache)`
+  takes no callback. `FavaEvents::on_change(callback)` installs it once for all clones
   (`OnceLock`, read by the worker); a second install panics. fava-observations installs it from
   `FavaObservations::new(events)` because it depends on fava-events to backfill (observations A5).
   No change can precede the install: nothing feeds events until the facade finishes assembly.
@@ -1014,20 +1066,16 @@ as A47.
   A46 defines the timestamp-free `QueryResult`; fava-observations owns indexed active-filter matching
   ([fava-observations](observations.md)).
 
-- A43. **Fixed read dependencies and silent loading (2026-10-21), implemented.**
-  `FavaEvents::new` installs fava-publications and the cache once; A45 installs the change callback
-  through `FavaEvents::on_change`.
-  `query(filters)` reads all eligible publication records before resolving relationships and
-  applying the requested filters. The public handle retains fava-publications; the shared
-  processing input retains cache access and the worker sender; the worker owns the cache,
-  change callback and expiry state. `event_callback()`
-  retains that processing state alone, preserving producer lifetime without a publication cycle.
-  This replaces A42's per-query additional function; no new metadata interface is introduced.
+- A43. **Fixed read dependencies and silent loading (2026-10-21), implemented; the
+  fava-publications dependency was removed by A48.** `FavaEvents::new` installs the cache once;
+  A45 installs the change callback through `FavaEvents::on_change`. The shared processing input
+  retains cache access and the worker sender; the worker owns the cache, change callback and
+  expiry state. `event_callback()` retains that processing state alone, preserving producer
+  lifetime. No new metadata interface is introduced.
 
-- A42. **Scoped query correction (2026-10-20), metadata and result shapes replaced by A44–A46.**
-  The event cache and fava-publications each expose `query(filters) -> Vec<EventRecord>`.
-  `FavaEvents::query` combines their records before coherent selection, using the shared pure
-  selector in fava-event-model.
+- A42. **Scoped query correction (2026-10-20), replaced by A44–A46 and A48.**
+  It had `FavaEvents::query` combine the event cache's and fava-publications' records before
+  selecting with a shared pure selector in fava-event-model. A48 removes that merge and selector.
   fava only wires callbacks. Same-ID ingestion submits each arrival contribution without loading
   stored events/relays to premerge or suppress duplicates; the cache owns stored-data merging.
   Publication-source records survive cache metadata failure. These
@@ -1259,28 +1307,23 @@ callback and expiration schedule.
 
 ### Implemented query and input boundary
 
-`FavaEvents::query(filters) -> QueryResult` calls the required cache's
-`query(filters) -> Vec<EventRecord>` and queries all eligible fava-publications records before
-applying caller filters. Nonmatching deletion/replacement records still affect matching results.
-It obtains targeted coordinate state and author-qualified deletion markers for those records and
-combines the ordinary records, preserving signatures
-and relay associations for duplicate IDs. Known deletions and expiry remove records; coordinate
-replacement preserves a record requested by exact ID. Records are sorted by descending creation
-time and ascending ID, with each filter's limit applied after combining sources. The returned
-`QueryResult` contains timestamp-free `events`, `replaced` and `removed` (A46); its ID decisions also apply when a
-consumer retains an older event independently.
+`FavaEvents::query(filters) -> Vec<EventWithRelays>` is the required cache's
+`query(filters) -> Vec<EventRecord>` (A48). The cache combines same-ID records (signatures and
+relay associations merge), serves a coordinate's current version to filters without `ids` and the
+exact version to filters naming it, never returns a deleted event, sorts by descending creation
+time and ascending ID and applies each filter's limit. fava-events only leaves out expired events
+and registers deadlines for the rest, then projects the timestamp-free `EventWithRelays` (A46).
 
 The cache's targeted metadata lookups return `Some` on success, including absent state, and `None`
-on failure. A failure discards all cache records and metadata for that call while publication records
-remain queryable. Cache errors remain cache diagnostics.
+on failure. A failed metadata or event read makes a cache query return nothing for that call and is
+counted as a cache diagnostic.
 
 `accept` queues each ordinary arrival; one worker resolves Nostr relationships, writes its input
 contribution and resolved metadata to the cache, then invokes the supplied callback. It does not premerge with
 stored same-ID event/relay history or suppress a repeated arrival. The cache performs additive
 stored-data merging. The same worker processes due expirations between arrivals. Callbacks execute
 on that worker after cache visibility; producers return without waiting for them. Query remains
-synchronous and reflects currently readable state rather than waiting for queued arrivals. Query
-uses pure model selection before the timestamp-free projection; that helper owns no live state.
+synchronous and reflects currently readable state rather than waiting for queued arrivals.
 
 ### Targeted ingestion and metadata
 
@@ -1314,7 +1357,6 @@ querying an expired unfinished publication does not re-enqueue its past deadline
 - `EventRecord` is one event with its intended and observed relays. Relay updates use the
   full event, relay and optional observation time: no time denotes intended publication and a time
   denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
-- `deletes(deletion, target)` answers whether a NIP-09 deletion applies to an event.
 - `EventRank` contains a winner ID and `created_at`; `CoordinateState` adds its deletion cutoff.
 - `DeletionTarget` carries an interpreted author-qualified ID or coordinate cutoff.
 

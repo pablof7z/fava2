@@ -15,12 +15,11 @@ A42 and [fava-observations](../specs/observations.md) A9. Active-filter matching
 remains separate discussion. The older proposal/order below does not reinstate replaced inline input,
 broad facts, global ingestion locking or deletion-triggered refill.
 
-**Scoped query correction (2026-10-20), implemented separately.** fava-events now combines coherent
-query results from the cache and installed fava-publications; both sources expose
-`query(filters) -> Vec<EventRecord>`. fava only wires the callback. Stored-history premerge is
-removed from fava-events. The 2026-10-21 slice replaces the broad metadata envelope with targeted
-reads and explicit replaced/removed IDs, preserving cache-failure isolation and all unfinished
-publication relationship context before filtering. Loading publication intent remains silent.
+**Scoped query correction (2026-10-20), replaced 2026-10-23.** `FavaEvents::query` is the cache's
+query: the cache owns version selection and deletion, and unfinished publications are ordinary
+cache contents ([fava-events](../specs/events.md) A48). Stored-history premerge is removed from
+fava-events. Loading publication intent remains silent, so with a memory cache restored
+publications stay out of queries until delivery re-emits them.
 
 Two facts frame all of it. The user's request behind this note (this session's brief, not a
 stamped message): SRP, simplicity and very clear boundaries are fundamental, and what they

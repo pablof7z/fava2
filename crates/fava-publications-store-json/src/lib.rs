@@ -200,11 +200,6 @@ mod tests {
             assert_eq!(store.path(id).exists(), index == 0);
         }
         assert!(store.load().unwrap().is_empty());
-        assert!(
-            publications
-                .query(&[nostr::prelude::Filter::new()])
-                .is_empty()
-        );
         assert_eq!(publications.publication(id).unwrap().answers.len(), 2);
         std::fs::remove_dir_all(directory).unwrap();
     }

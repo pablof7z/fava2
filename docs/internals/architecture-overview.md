@@ -75,7 +75,7 @@ fava-router-fallback              ──►  fava-routing
                                                                       know these)
 ```
 
-Dependencies point down. `fava-events` queries its supplied cache and fava-publications.
+Dependencies point down. `fava-events` queries its supplied cache.
 `fava-observations` uses fava-events for backfill and resolved changes. fava-relay, fava-routing and
 fava-subscriptions provide the parallel network work.
 
@@ -218,9 +218,9 @@ one-shot (query)                  live (subscribe)
         └──────────────┬─────────────────┘
                        ▼
      fava-observations calls FavaEvents::query(filters):
-       · EventCache::query(filters) supplies stored records
-       · installed FavaPublications supplies all unfinished records
-       · fava-events resolves matching events, relay URLs and replaced/removed ID decisions
+       · EventCache::query(filters) is the answer: current versions (exact versions for `ids`),
+         no deleted event, newest first, limits applied; unfinished publications are in it
+       · fava-events leaves out expired events and projects relay URLs
                        │
                        ▼
        fava-observations applies relay admission to these events
@@ -291,15 +291,15 @@ records.
 
 ### The cache as a required contributor
 
-fava-events installs the cache and fava-publications once. It calls the cache's `query(filters)`
-and `FavaPublications::query(&[Filter::new()])`, so every unfinished publication participates in
-deletion and replacement resolution before caller filtering. Both return `Vec<EventRecord>`.
+fava-events installs the cache once, and `FavaEvents::query` is the cache's `query(filters)`
+(events.md A48). The cache picks the version (the coordinate's current one, or the exact one a
+filter names by ID), never returns a deleted event, orders and limits. Unfinished publications are
+in the cache because `publish` emits their records like any arrival.
 
 The cache's `latest(coordinate)` supplies a compact winner rank and deletion cutoff;
-`is_deleted(id, author)` checks an author-qualified deletion marker. fava-events queries only
-metadata relevant to its candidates. A metadata failure discards that query's cache contribution
-while unfinished publication events still participate (§7). `FavaEvents::query` returns
-`QueryResult`: timestamp-free events with relay URLs and explicit replaced/removed IDs.
+`is_deleted(id, author)` checks an author-qualified deletion marker. fava-events uses them when
+resolving an arrival. A metadata failure makes a cache query return nothing for that call (§7).
+`FavaEvents::query` returns timestamp-free events with relay URLs, expired ones left out.
 
 fava-observations routes live input through active-filter, held-ID and held-coordinate indexes.
 Relay-only changes can admit an event to newly eligible observations; existing holders receive
@@ -608,8 +608,8 @@ backend: a durable store such as SQLite keeps matching history across a restart;
 in-memory LRU keeps none beyond the running process — the same gap an absent cache would have left.
 
 Reading the cache and writing to it fail independently. A failed record query returns an empty
-vector. A targeted metadata read returns `None` on failure; fava-events then drops that query's
-cache contribution while still resolving unfinished publications. Default coordinate state or
+vector. A targeted metadata read returns `None` on failure; the cache query then returns nothing
+for that call. Default coordinate state or
 `Some(false)` means a successful lookup with no known winner or deletion. Cache status counts
 backend failures; a later call tries again.
 
@@ -628,7 +628,7 @@ A full offline-to-delivered walkthrough:
 airplane mode, signer attached but unavailable
   → publish("gm")                     accepted; enters the read level, unsigned
   → app process restarts              (still no network)
-  → fava-publications reloads its store silently; reads query its unchanged records directly
+  → fava-publications reloads its store silently; a persistent cache still holds the event
   → signer becomes available          signature arrives; same id, now signed; re-emitted
   → network returns                   connections come up
   → routing finishes discovering      destinations committed
@@ -655,8 +655,9 @@ again assembles fresh owners exactly as in §1 — restart is the start path.
 accounts back adds each key and attaches each signer again, with the calls it used the first time.
 
 **Publication state comes from its store.** fava-publications loads retained records silently
-during `Fava::new`. fava-events queries unfinished publications directly, so restored events are
-available to backfill without replaying them as arrivals. Saved destinations and relay answers
+during `Fava::new`. Nothing replays them as arrivals: a persistent cache already holds their
+events, but with the memory cache a restored unfinished publication stays out of queries until
+delivery re-emits it. Saved destinations and relay answers
 remain part of the intent. What resumes is the work still outstanding: a signature not yet obtained
 is asked for again, a route not yet finished keeps discovering, a send with no answer is retried.
 Nothing replays an exchange that already happened, and nothing fabricates an answer never received.
@@ -669,9 +670,9 @@ app supplies: accounts/signers, a required event-cache backend, publication stor
         ▼
 Fava::new                                                                    (§1)
    │  fava-publications loads retained records silently
-   │  fava-events installs publication/cache queries and its worker input
+   │  fava-events installs the cache and its worker input
    ▼
-restored unfinished publications are available to query and observation backfill
+a persistent cache serves restored unfinished publications to queries and observation backfill
    │
    ▼
 only the work still outstanding resumes: signing / routing / sending

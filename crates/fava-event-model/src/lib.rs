@@ -209,17 +209,6 @@ pub enum DeletionTarget {
     },
 }
 
-impl DeletionTarget {
-    pub fn applies(&self, event: &Event) -> bool {
-        match self {
-            Self::Id { id, author } => *id == event.id && *author == event.pubkey,
-            Self::Coordinate { coordinate, before } => {
-                event.created_at <= *before && event.coordinate().as_ref() == Some(coordinate)
-            }
-        }
-    }
-}
-
 /// Interprets author-qualified ID targets and valid same-author coordinate targets.
 pub fn deletion_targets(event: &Event) -> Vec<DeletionTarget> {
     if event.kind != Kind::EventDeletion {
@@ -251,80 +240,6 @@ pub fn expired(event: &Event, now: Timestamp) -> bool {
         .tags
         .expiration()
         .is_some_and(|expiration| expiration < now)
-}
-
-/// Combines records and explicit decisions and selects matching current events, newest first.
-/// Explicit ids retain replaced events; deletion and expiry still apply. Relay admission
-/// precedes each filter's limit, and matching several filters includes an id only once.
-pub fn select_records(
-    input: Vec<EventRecord>,
-    filters: &[Filter],
-    admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    replaced: &BTreeSet<EventId>,
-    removed: &BTreeSet<EventId>,
-) -> Vec<EventRecord> {
-    let mut records = BTreeMap::<EventId, EventRecord>::new();
-    for record in input {
-        records
-            .entry(record.id())
-            .and_modify(|held| merge_record(held, &record))
-            .or_insert(record);
-    }
-    let mut latest = BTreeMap::<Coordinate, EventRank>::new();
-    for record in records.values() {
-        if let Some(coordinate) = record.event().coordinate() {
-            latest
-                .entry(coordinate)
-                .and_modify(|latest| {
-                    if EventRank::of(record.event()).newer_than(*latest) {
-                        *latest = EventRank::of(record.event());
-                    }
-                })
-                .or_insert_with(|| EventRank::of(record.event()));
-        }
-    }
-    let mut records: Vec<_> = records
-        .into_values()
-        .filter(|record| {
-            !expired(record.event(), Timestamp::now())
-                && !removed.contains(&record.id())
-                && admitted_relays
-                    .is_none_or(|relays| record.relays().keys().any(|relay| relays.contains(relay)))
-        })
-        .collect();
-    records.sort_by(|left, right| {
-        right
-            .event()
-            .created_at
-            .cmp(&left.event().created_at)
-            .then_with(|| left.id().cmp(&right.id()))
-    });
-    let mut included = BTreeSet::new();
-    for filter in filters {
-        included.extend(
-            records
-                .iter()
-                .filter(|record| {
-                    matches_filter(record.event(), filter)
-                        && (filter
-                            .ids
-                            .as_ref()
-                            .is_some_and(|ids| ids.contains(&record.id()))
-                            || (!replaced.contains(&record.id())
-                                && !record.event().coordinate().is_some_and(|coordinate| {
-                                    latest.get(&coordinate).is_some_and(|newer| {
-                                        newer.newer_than(EventRank::of(record.event()))
-                                    })
-                                })))
-                })
-                .take(filter.limit.unwrap_or(usize::MAX))
-                .map(EventRecord::id),
-        );
-    }
-    records
-        .into_iter()
-        .filter(|record| included.contains(&record.id()))
-        .collect()
 }
 
 /// Returns whether an event matches one NIP-01 filter, ignoring its limit.

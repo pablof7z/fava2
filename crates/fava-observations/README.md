@@ -29,8 +29,9 @@ through `FavaEvents::on_change`, the callback that delivers its resolved changes
 `FilterInput::live(Live<Vec<Filter>>)`. Each filter selects independently; their union contains
 each event ID once.
 
-Opening backfills from `FavaEvents::query` for the requested filters: candidate events, their relay
-URLs for admission, and resolved replaced/removed event IDs.
+Opening backfills from `FavaEvents::query` for the requested filters: the cache's answer, with
+each event's relay URLs for admission. The cache already holds back replaced and deleted events
+(a filter without `ids` sees only a coordinate's current version).
 
 Each filter's limit bounds its stored backfill. Later matching arrivals join regardless
 of that limit, including arrivals older than the backfill and observations opened with `limit(0)`.
