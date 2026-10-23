@@ -1232,9 +1232,13 @@ direction is a full-event relay update with optional observation time; it does n
 `Report` API or any broader update interface. The optional observation time and the "no time means
 intended" reading are replaced by the 2026-10-23 answer below (A38).
 
-> why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ). fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?" I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
+> … why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ).
+>
+> fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?"
+>
+> I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
 
-2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. fava-publications owns
+2026-10-23 19:57, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. fava-publications owns
 the intended relays (`targets`); the event cache keeps only relays that accepted or showed an event
 ([fava-events](events.md) A51).
 

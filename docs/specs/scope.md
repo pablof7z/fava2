@@ -677,7 +677,7 @@ Planning requested; implementation has not been authorized in this request. Over
 
 > ok, fuck it, let's go with option i: show the post once the relay sees it; it'll only affect queries that ask for a specific relay so that's fine
 
-2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Answers the agent's question
+2026-10-23 20:14, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Answers the agent's question
 whether an exclusive-scoped observation shows the app's own unpublished event by its intended relay
 (option i: only once a relay in the scope has accepted it or shown it on a REQ). This overturns the
 2026-09-30 "local events should only qualify if they want to publish in that relay" (A6).

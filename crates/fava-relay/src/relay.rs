@@ -445,7 +445,7 @@ impl Relay {
     /// // A real sink: forward every accepted record instead of discarding it,
     /// // the way `fava`'s own assembly does.
     /// let (sunk, mut arrived) = mpsc::unbounded_channel::<fava_event_model::EventWithRelays>();
-    /// let records: fava_event_model::EventCallback =Arc::new(move |record| {
+    /// let records: fava_event_model::EventCallback = Arc::new(move |record| {
     ///     let _ = sunk.send(record);
     /// });
     /// let relay = Relay::new(

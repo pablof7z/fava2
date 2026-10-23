@@ -521,14 +521,11 @@ impl FavaPublications {
         // the order they happened. A stopped publication emits only an acceptance.
         if publication.stopped && !was_stopped {
             self.emit_stop(publication.event.id);
-        } else if emits
-            && (!publication.stopped
-                || publication
-                    .answers
-                    .values()
-                    .any(|answer| matches!(answer, RelayAnswer::Accepted { .. })))
-        {
-            self.emit(publication.with_accepted());
+        } else if emits {
+            let event = publication.with_accepted();
+            if !publication.stopped || !event.relays.is_empty() {
+                self.emit(event);
+            }
         }
         Ok(())
     }

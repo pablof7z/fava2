@@ -246,10 +246,10 @@ impl Source {
         let event = &record.event;
         let mut superseded = false;
         let mut replaces = Vec::new();
-        if event.coordinate().is_some()
+        if let Some(coordinate) = event.coordinate()
             && let Some(known) = self
                 .cache
-                .latest(&event.coordinate().unwrap())
+                .latest(&coordinate)
                 .and_then(|state| state.latest)
         {
             let incoming = EventRank::of(event);

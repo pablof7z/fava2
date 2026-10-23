@@ -1283,7 +1283,7 @@ explanations of the other three proposals:
 
 - The cache write and the change message are one type (2026-10-23, Claude Code session
   `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). Asked to fold the cache's write struct into the
-  resolved change message, the user answered:
+  resolved change message, at 19:41 UTC the user answered:
 
   > one type, fold it
 
@@ -1528,9 +1528,14 @@ explanations of the other three proposals:
 - The event cache links an event to a relay only where it was published or seen, and
   fava-publications owns the intended relays (2026-10-23, Claude Code session
   `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). Asked about keeping "intended" relays and observation
-  times in the cache, the user answered:
+  times in the cache, at 19:57 UTC the user quoted the agent's "Dropping the times still leaves a
+  per-relay "confirmed or only intended" flag." and answered:
 
-  > why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ). fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?" I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
+  > … why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ).
+  >
+  > fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?"
+  >
+  > I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
 
   This changes the 2026-10-12 ruling above (an `observed_at` of null no longer means intended in the
   cache) and narrows the observations ruling that relay timestamps "might be useful for the event
@@ -1887,10 +1892,10 @@ writes:
 
 - An agent asked whether exclusive scopes also show the app's own events; the user answered "3 y"
   (2026-09-11). On 2026-09-30 the user narrowed this: "local events should only qualify if they
-  want to publish in that relay when exclusive_relays is set". On 2026-10-23 the user overturned
-  that restriction (Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). Asked whether an
-  exclusive-scoped observation shows the app's own unpublished event by its intended relay, he
-  chose to show it only once a relay sees it:
+  want to publish in that relay when exclusive_relays is set". On 2026-10-23 at 20:14 UTC the user
+  overturned that restriction (Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). Asked
+  whether an exclusive-scoped observation shows the app's own unpublished event by its intended
+  relay, he chose to show it only once a relay sees it:
 
   > ok, fuck it, let's go with option i: show the post once the relay sees it; it'll only affect queries that ask for a specific relay so that's fine
 

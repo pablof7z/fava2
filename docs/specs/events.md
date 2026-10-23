@@ -1012,12 +1012,18 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
 
 > one type, fold it
 
-2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Folds `CacheWrite` into
-`EventChange` (A51).
+2026-10-23 19:41, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Folds `CacheWrite`
+into `EventChange` (A51).
 
-> why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ). fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?" I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
+> … why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ).
+>
+> fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?"
+>
+> I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
 
-2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Replaces the 2026-10-12
+2026-10-23 19:57, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. The message opens by
+quoting the agent's "Dropping the times still leaves a per-relay "confirmed or only intended"
+flag." Replaces the 2026-10-12
 "observed_at: null means intended" ruling for the cache (A51).
 
 ## Assumptions
