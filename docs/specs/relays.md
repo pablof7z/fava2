@@ -888,7 +888,27 @@ invokes its ordinary record callback inline; the target callback hands work to t
 instead of running cache reads and observation processing on fava-relay's frame loop. This does not
 promise that an arbitrary user-supplied callback is nonblocking or change fava-relay's input checks.
 
+### Relay registry extraction
+
+> complete work of removing relay registry inside fava. Start by propsing a README.md for that crate per $write-readme
+
+2026-10-23, current Codex conversation; exact UTC message time unavailable. The user requested
+the fava-relay-pools consumer contract before implementation and independent responsibility,
+logic and consumer-value review before completion.
+
 ## Assumptions
+
+- A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
+  `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventRecordCallback)` and
+  `relay(RelayUrl, Option<PublicKey>) -> fava_relay::Relay`. Clones share one registry; lookup
+  creates a relay on first use and retains it for the registry's lifetime. Equal URL/account
+  keys reuse that relay; distinct keys create distinct handles. Retention preserves identity
+  across idle periods without a second eviction policy. This is registry identity, not an AUTH
+  implementation or a new connection-demand policy. fava assembles the owner; fava-relay owns
+  each returned relay's connection work and receives the supplied event callback directly.
+  Caller-held relays and work can outlive the registry. The lookup runs inside a Tokio runtime
+  because relay creation starts fava-relay's task. This replaces A1's assembly-owned registry
+  and resolves A35's ownership split for this slice without moving connection demand.
 
 - A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters)` is the
   relay owner's real read demand. It exposes one live `ReqProgress` with Pending, Active or
@@ -897,10 +917,10 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
   releases nor completes the request. Dropping the handle releases that demand. Filter replacement
   reopens the same demand; sharing, covering and batching are deliberately not restored here.
 
-- A1. Two crates share the relay work. `fava-relay` is one relay: its connection while it is
+- A1. `fava-relay` is one relay: its connection while it is
   needed, its REQs, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
   frames and their codec, and the `Transport` contract. `fava-transport-websocket` does the
-  socket I/O and the NIP-11 HTTP fetch. `Fava::relay(url, required_account)` keeps exactly one
+  socket I/O and the NIP-11 HTTP fetch. `FavaRelayPools::relay(url, required_account)` keeps exactly one
   `Relay` per `(URL, required account)` pair, where the account is only the one a relay's AUTH
   must be answered as. The registry never connects or disconnects anything and receives no demand:
   each `Relay` it returns counts what holds it and connects or disconnects itself.
@@ -1045,11 +1065,11 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
 - A34. A relay's networking and its query execution are distinct modules inside `fava-relay`
   (`relay/connection.rs`, `sharing.rs`, `cover.rs`, `sends.rs`, `auth.rs`, `document.rs`), as the
   user expected: "I would expect the same to hold here" (2026-08-19 09:22).
-- A35. Open: who holds connection demand. The user placed it on the pool (2026-09-09 12:30,
+- A35. **Historical demand-placement question, resolved for this extraction by A38.** The user placed it on the pool (2026-09-09 12:30,
   2026-09-10 20:09; "fava-relay-pools where demands/queries for relay connections can be
   placed", 2026-09-09 21:09); the 2026-09-15 11:27 agreement was to a plan about each relay's REQ
   demands and sharing, and says nothing of the registry. A1 and A2 put connection demand on each
-  `Relay`; `Fava::relay` only returns the matching identity.
+  `Relay`; fava-relay-pools only returns the matching identity.
 - A36. A relay that sends an event whose id or signature fails verification is counted, not
   dropped: `FavaEvents::accept` returns `BadId` or `BadSignature` for it, the relay adds each to one
   per-`Relay` total, and `Relay::invalid_events()` is that total as a `Live<u64>`. The subscription
@@ -1063,24 +1083,24 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
 
 ### Crates
 
-`fava-relay` is one relay and `fava-transport-websocket` talks to the network (A1). `fava` keeps
-the `(URL, required account)` registry and gives its existing `Relay` out as
-`Fava::relay(url, required_account)`. `Relay` remains provided by `fava-relay`; `fava` does not
-re-export it.
+`fava-relay` is one relay and `fava-transport-websocket` talks to the network (A1).
+fava-relay-pools owns the `(URL, required account)` registry and returns `fava_relay::Relay`
+through `FavaRelayPools::relay(url, required_account)` (A38). fava assembles the registry with
+its transport and event callback.
 
 ```rust,ignore
-let relay = fava.relay("wss://relay.example".parse()?, None);
-let connection = relay.connect();                       // holds the connection
-let req = relay.req([Filter::new().kind(Kind::TextNote).author(bob)]);
-let state = req.state();                                // Live<ReqState>
-let sent = relay.send(signed_note).await;               // Option<SendOutcome>
-let document = relay.nip11();                           // Live<Option<Result<RelayDocument, String>>>
-let connected = relay.connected();                      // Live<bool>
+let pools = FavaRelayPools::new(transport, on_record);
+let relay = pools.relay("wss://relay.example".parse()?, None);
+let req = relay.request(vec![Filter::new().author(bob)]);
+let progress = req.progress();                          // Live<ReqProgress>
+let sent = relay.send(signed_event).await;              // Option<SendOutcome>
+let document = relay.nip11();                          // Live<Option<Result<RelayDocument, String>>>
+let connected = relay.connected();                     // Live<bool>
 ```
 
 ### `Relay` identity
 
-`Fava::relay(url, required_account)`, with `required_account` an `Option`, gives the app's one
+`FavaRelayPools::relay(url, required_account)`, with `required_account` an `Option`, gives the registry's one
 `Relay` for that URL and required account, making it on first use. Equal pairs share one relay and
 its connection; different accounts, and no account versus an account, do not (A1).
 [fava-subscriptions](subscriptions.md) take relays for the scope's account; [fava-publications](publications.md)
