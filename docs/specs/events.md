@@ -1063,7 +1063,7 @@ overturns the 2026-09-07 ruling that an unpublished event does not belong in the
   describes author-qualified IDs or same-author coordinate cutoffs interpreted by fava-events.
   Their effects reach observations only as the resolved IDs of A47. Storage
   exposes `latest(coordinate)` and `is_deleted(id, author)`; no broad event-facts lookup remains.
-  A46 defines the timestamp-free `QueryResult`; fava-observations owns indexed active-filter matching
+  A46 defines the timestamp-free `EventWithRelays`; fava-observations owns indexed active-filter matching
   ([fava-observations](observations.md)).
 
 - A43. **Fixed read dependencies and silent loading (2026-10-21), implemented; the

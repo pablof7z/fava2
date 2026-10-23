@@ -14,6 +14,8 @@ use std::sync::{Arc, Mutex, mpsc};
 pub trait StoreBackend {
     type Error: Error + Send + Sync + 'static;
     fn write(&self, update: &CacheWrite) -> Result<(), Self::Error>;
+    /// Every stored record matching any filter, ignoring `limit`: `EventStore` drops
+    /// non-current versions before it applies limits, so a limited read here would come back short.
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error>;
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error>;
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;

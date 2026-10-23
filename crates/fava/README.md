@@ -117,8 +117,8 @@ publication state from any scope. Publishing and resuming unfinished delivery wo
 
 `Scoped::query(filters)` performs a one-shot stored selection and returns `Vec<Arc<Event>>`.
 `subscribe(filters, on_change)` combines a live observation with this scope's relay demand.
-Both use `fava-observations` selection over the cache and unfinished publications combined by
-`fava-events`.
+Both use `fava-observations` selection over `FavaEvents::query`, which is the cache's query;
+unfinished publications are in the cache like any other event.
 
 ```rust
 # use std::sync::Arc;
