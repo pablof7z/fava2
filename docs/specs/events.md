@@ -974,7 +974,7 @@ as A47.
 
 - A47. **Resolved change message (2026-10-23, user-agreed design; implemented).**
   `EventChange { event: Option<EventWithRelays>, superseded: bool, replaces: Vec<EventId>,
-  deletes: Vec<EventId> }` replaces `replaced`, `removed` and `deletions` (A44, A46 and A35 are
+  deletes: Vec<EventId> }` replaces `replaced`, `removed` and `deletions` (A44 and A46 are
   restated accordingly). fava-events resolves every relationship before sending; receivers apply
   IDs and interpret nothing.
   - An arrival that is already deleted (exact ID marker, or at or before its coordinate's deletion

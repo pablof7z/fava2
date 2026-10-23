@@ -245,33 +245,6 @@ pub fn deletion_targets(event: &Event) -> Vec<DeletionTarget> {
         .collect()
 }
 
-/// Returns whether a NIP-09 deletion event applies to `target`.
-pub fn deletes(deletion: &Event, target: &Event) -> bool {
-    if deletion.kind != Kind::EventDeletion || deletion.pubkey != target.pubkey {
-        return false;
-    }
-
-    if deletion.tags.event_ids().any(|id| id == target.id) {
-        return true;
-    }
-
-    target.coordinate().is_some_and(|target_coordinate| {
-        deletion.created_at >= target.created_at
-            && deletion
-                .tags
-                .coordinates()
-                .any(|coordinate| coordinate == target_coordinate)
-    })
-}
-
-/// Returns whether `candidate` is the current version in place of `held`.
-pub fn replaces(candidate: &Event, held: &Event) -> bool {
-    candidate.coordinate().is_some()
-        && candidate.coordinate() == held.coordinate()
-        && (candidate.created_at > held.created_at
-            || (candidate.created_at == held.created_at && candidate.id < held.id))
-}
-
 /// Returns whether an event has expired at `now`.
 pub fn expired(event: &Event, now: Timestamp) -> bool {
     event
@@ -461,23 +434,12 @@ mod tests {
     }
 
     #[test]
-    fn newer_coordinate_version_replaces_the_older_one() {
-        let keys = Keys::generate();
-        let old = event(&keys, Kind::Metadata, 1, []);
-        let new = event(&keys, Kind::Metadata, 2, []);
-
-        assert!(replaces(&new, &old));
-        assert!(!replaces(&old, &new));
-    }
-
-    #[test]
     fn ordinary_replaceable_coordinates_ignore_an_incidental_d_tag() {
         let keys = Keys::generate();
         let old = event(&keys, Kind::Metadata, 1, [Tag::identifier("old")]);
         let new = event(&keys, Kind::Metadata, 2, [Tag::identifier("new")]);
 
         assert_eq!(old.coordinate(), new.coordinate());
-        assert!(replaces(&new, &old));
     }
 
     #[test]

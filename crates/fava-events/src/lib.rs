@@ -207,7 +207,7 @@ impl Worker {
                         );
                     }
                     DeletionTarget::Coordinate { coordinate, before } => {
-                        // Only the current version is deleted; older versions stay readable by id.
+                        // Only the current version is deleted; older versions are not looked up.
                         if let Some(current) = self
                             .cache
                             .latest(coordinate)

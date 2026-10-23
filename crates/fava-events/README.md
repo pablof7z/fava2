@@ -145,11 +145,10 @@ be read, the query still evaluates unfinished publication records.
 ## Delete and expire events
 
 If Alice requests deletion of Alice's event and Bob's event, only Alice's event is removed.
-This holds whether the target events arrive before or after the deletion request. A coordinate
-deletion applies to matching versions at or before its cutoff.
-
-When a deletion check needs more information, `fava-events` may report an event before the check
-completes and later report its removal if it is deleted.
+This holds whether the target events arrive before or after the deletion request; a target that
+arrives after its deletion is not reported at all. A coordinate deletion removes the
+coordinate's current version when the deletion is not older than it, and rejects any version at
+or before its cutoff that arrives later.
 
 NIP-40 expiration is scheduled by `fava-events` for records received through `accept` or returned by
 `query`. When a deadline becomes due, `fava-events` removes the record and reports its ID through

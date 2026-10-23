@@ -43,18 +43,11 @@ interprets an incoming NIP-09 event once, for fava-events and the cache markers.
 `merge_record` combines optional signatures and relay information without losing a known
 signature or observed relay time.
 
-## NIP-09 and versioning rules
+## Expiry and filter rules
 
-Four free functions carry the rules a reader applies when deciding what a
-record means, independent of where the record came from:
+Replacement and deletion are decided by fava-events alone and reach receivers as resolved
+`EventChange` IDs. Two free functions carry the rules that apply to a single event:
 
-- `deletes(deletion: &Event, target: &Event) -> bool` — whether a NIP-09 deletion event applies to
-  `target`: same author, kind `EventDeletion`, and either `target.id` named directly in an `e`
-  tag, or `target`'s coordinate named in an `a` tag with `deletion.created_at >=
-  target.created_at`.
-- `replaces(candidate: &Event, held: &Event) -> bool` — whether `candidate` should replace
-  `held` at the same replaceable/addressable coordinate: same coordinate, and a newer
-  `created_at`, or an equal `created_at` broken by the lower event id.
 - `expired(event: &Event, now: Timestamp) -> bool` — whether a NIP-40 `expiration` tag on `event`
   is in the past at `now`.
 - `matches_filter(event: &Event, filter: &Filter) -> bool` — whether `event` matches one NIP-01
@@ -86,7 +79,7 @@ fn select_records(
 
 ### Build an event and read its coordinate
 
-A replaceable/addressable event's `coordinate()` identifies the versions `replaces` compares.
+A replaceable/addressable event's `coordinate()` identifies the versions fava-events compares.
 
 ```rust
 use fava_event_model::Event;
@@ -152,54 +145,6 @@ assert_eq!(observed.relays().get(&relay), Some(&Some(observed_at)));
 let admission = EventWithRelays::from(observed);
 assert!(admission.relays.contains(&relay));
 assert_eq!(admission.event.id, intended.id());
-```
-
-### Decide whether a deletion applies
-
-```rust
-use fava_event_model::{Event, deletes};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
-
-let keys = Keys::generate();
-let target: Event = EventBuilder::new(Kind::TextNote, "gm")
-    .finalize(&keys)
-    .unwrap()
-    .into();
-let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
-    .tags([Tag::event(target.id)])
-    .finalize(&keys)
-    .unwrap()
-    .into();
-
-assert!(deletes(&deletion, &target));
-
-let other_author: Event = EventBuilder::new(Kind::EventDeletion, "")
-    .tags([Tag::event(target.id)])
-    .finalize(&Keys::generate())
-    .unwrap()
-    .into();
-assert!(!deletes(&other_author, &target)); // deletion must come from the target's own author
-```
-
-### Decide which version of a coordinate wins
-
-```rust
-use fava_event_model::{Event, replaces};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
-
-let keys = Keys::generate();
-let make = |created_at: u64| -> Event {
-    EventBuilder::new(Kind::Metadata, format!("v{created_at}"))
-        .custom_created_at(Timestamp::from_secs(created_at))
-        .finalize(&keys)
-        .unwrap()
-        .into()
-};
-let v1 = make(1);
-let v2 = make(2);
-
-assert!(replaces(&v2, &v1)); // newer created_at wins
-assert!(!replaces(&v1, &v2));
 ```
 
 ### Check NIP-40 expiration and a NIP-01 filter match

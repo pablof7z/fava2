@@ -332,9 +332,7 @@ impl View {
             registry.memberships(
                 self.id,
                 &selection,
-                delta
-                    .effects()
-                    .filter_map(|effect| effect.membership),
+                delta.effects().filter_map(|effect| effect.membership),
             );
             delta
         };
