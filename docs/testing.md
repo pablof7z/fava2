@@ -76,6 +76,21 @@ candidate/predicate work, held-event checks, arrival latency, steady phase laten
 retained/peak requested live bytes, and cumulative allocation requests. Conditions, before/after results and
 metric definitions are in [the measurement report](measurements/observation-burst.md).
 
+For the full ingestion pipeline with a fresh file-backed SQLite database:
+
+```sh
+tools/cargow test -p fava-observations --release sqlite_ingestion -- \
+  --ignored --nocapture --test-threads=1
+```
+
+This diagnostic feeds preconstructed events through `FavaEvents::accept`, its real worker,
+the read-visible cache, physical SQLite transactions and incremental observation callbacks.
+It records producer handoff, app-visible delivery and physical completion separately, then
+checks held membership and reopened storage against a plain event-rule oracle. It also measures
+backfill, filtered queries, Rust allocation requests, process RSS and database layout. Run it alone;
+`ps` must be available for the untimed RSS samples. The workload and captured baseline are in
+[the SQLite ingestion report](measurements/sqlite-ingestion.md).
+
 For separate corpus-driven experiments, generate or refresh the corpora with network access:
 
 ```sh
