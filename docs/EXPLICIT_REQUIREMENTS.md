@@ -1430,7 +1430,28 @@ explanations of the other three proposals:
   the cutoff; it includes stopped and failed publications. In-memory results remain distinct from
   the unfinished durable queue. How an app removes an unfinished item is open.
 - The publish queue's store also serves matching events to subscriptions; the unsigned event is not
-  in the event cache but stays in the unpublished store (2026-09-07).
+  in the event cache but stays in the unpublished store (2026-09-07). Changed on 2026-10-23 by the
+  next entry; the cache now holds unfinished publications.
+- Unfinished publications go into the event cache (2026-10-23, Claude Code session
+  `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). At 15:15 UTC, while reducing `FavaEvents::query`, the
+  user floated it: "perhaps a pragmatic approach would be for the cache to also receive the
+  unpublished events as well, that way it doesn't need to read anything, or anything like that from
+  the unpublished queue? I don't know, I want to make things simpler/pragmatic." An agent advised
+  against it, because it contradicted the 2026-09-07 ruling above and the cache would need a way to
+  retract an event that never publishes. At 15:21 UTC he answered: "deleting an event from the cache
+  that has no relays backing it => hard-delete.... easy." and "but it contradicts your own earlier
+  ruling" => so????. At 15:27 UTC he gave the flow:
+  "alice publishes event 1 / immediately goes in the event cache with relays = [] -> this is what
+  makes event 1 show up on the observations that match it / the event starts being published to
+  relay 1 / meanwhile alice stops the publishing of event 1, fava-events tells this stoppage to the
+  event cache: the event cache sees event 1 is on 0 relays: hard deletes it -> observers are
+  notified to remove event 1 / relay 1 confirms that it was published; fava-events is told "event 1
+  was seen on relay 1" -> fava-events tells observers and the event cache about the incoming event,
+  as normal, it shows up in observers that match its fitler; event cache adds event 1 to the cache
+  and associate it with relay1." (the slashes mark his line breaks). This overturns the
+  2026-09-07 ruling. An agent then noted that stopping a publication that is a deletion leaves the
+  deletion markers it added, and proposed that the cache also remove those markers when it
+  hard-deletes the deletion event; at 15:28 UTC the user answered: "yes, the small fix is right".
 - A DM published offline when no DM relay list is known for the recipient is a failure that cannot
   be known at acceptance time, like a publish to a relay that does not exist; the app must be shown
   "we were trying to publish to relay X and it didn't work" or "we were trying to route this event

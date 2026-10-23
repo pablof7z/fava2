@@ -11,12 +11,21 @@ use fava_event_store_sqlite::SqliteStoreBackend;
 use nostr::prelude::{Coordinate, Timestamp};
 use std::sync::atomic::AtomicUsize;
 
-/// Whether a deletion target covers `event`, for the measurement harnesses' oracle only.
-pub(super) fn applies(target: &DeletionTarget, event: &Event) -> bool {
+/// Whether a deletion target removes `event`, for the measurement harnesses' oracle only.
+/// A coordinate deletion removes only the coordinate's current version in `latest`, and only
+/// when that version is not newer than the deletion; older versions stay.
+pub(super) fn applies(
+    target: &DeletionTarget,
+    event: &Event,
+    latest: &BTreeMap<Coordinate, EventRank>,
+) -> bool {
     match target {
         DeletionTarget::Id { id, author } => *id == event.id && *author == event.pubkey,
         DeletionTarget::Coordinate { coordinate, before } => {
-            event.created_at <= *before && event.coordinate().as_ref() == Some(coordinate)
+            event.created_at <= *before
+                && latest
+                    .get(coordinate)
+                    .is_some_and(|current| current.id == event.id)
         }
     }
 }

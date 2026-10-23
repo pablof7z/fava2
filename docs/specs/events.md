@@ -985,8 +985,8 @@ as A47.
 > meanwhile alice stops the publishing of event 1, fava-events tells this stoppage to the event cache: the event cache sees event 1 is on 0 relays: hard deletes it -> observers are notified to remove event 1
 > relay 1 confirms that it was published; fava-events is told "event 1 was seen on relay 1" -> fava-events tells observers and the event cache about the incoming event, as normal, it shows up in observers that match its fitler; event cache adds event 1 to the cache and associate it with relay1.
 
-2026-10-23, current conversation; exact UTC time and session attribution unavailable. The flow
-overturns the 2026-09-07 ruling that an unpublished event does not belong in the event cache
+2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`: the first quote at 12:58
+UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The flow overturns the 2026-09-07 ruling that an unpublished event does not belong in the event cache
 ([fava-publications](publications.md)). Recorded as A48; the stop step is not built yet.
 
 ## Assumptions

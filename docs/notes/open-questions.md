@@ -157,8 +157,8 @@ is itself "code that ensures that seeing a wrong schema fails". The JSON file st
 2026-09-19 07:26, Pi session `01a0a489-86fd-7592-9c25-e355658fb1c9`.
 
   SETTLED. He described the new dependency himself (`fava-events` asks fava-publications for matching events), so he has
-  seen the cost. His 09-07 point that the unsent note is not in the event cache still holds: it is delivered, never
-  stored. Master does the opposite. fava-subscriptions blends publications in (`crates/fava-subscriptions/src/lib.rs:421`
+  seen the cost. His 09-07 point that the unsent note is not in the event cache held then: it is delivered, never
+  stored. He overturned it on 2026-10-23: unfinished publications go into the event cache. Master does the opposite. fava-subscriptions blends publications in (`crates/fava-subscriptions/src/lib.rs:421`
   `PublicationEvents`, `:495` `support_filters`, `:508` `merge_sources`, `:519` `EventRank`), and `fava-events` has no
   publications dependency (`git grep publications master -- crates/fava-events/Cargo.toml crates/fava-events/src` exits 1;
   the control `crates/fava-subscriptions/Cargo.toml` hits). Work is L, after the held-copy change. Drop it from the

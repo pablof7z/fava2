@@ -46,6 +46,8 @@ struct Phase {
     timings: Vec<Arc<Timing>>,
     added: BTreeMap<EventId, (usize, usize)>,
     removed: BTreeMap<EventId, usize>,
+    /// Arrivals `FavaEvents` drops because they are already deleted: no write, no output.
+    ignored: BTreeSet<EventId>,
     marker: EventRecord,
     marker_timing: Arc<Timing>,
 }
@@ -57,6 +59,7 @@ impl Phase {
             timings: Vec::new(),
             added: BTreeMap::new(),
             removed: BTreeMap::new(),
+            ignored: BTreeSet::new(),
             marker_timing: Arc::new(Timing::new(marker.id())),
             marker,
         }
@@ -301,6 +304,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         signatures.added.insert(record.id(), (slot, slot));
     }
     let mut old_profiles = Vec::new();
+    let mut new_profiles = Vec::new();
     let mut replacements = Phase::new("replacements", Vec::new(), marker(2));
     for index in 0..64 {
         let tags = vec![
@@ -329,6 +333,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             .records
             .extend([associated(&old, a, 10_003), associated(&new, b, 10_004)]);
         old_profiles.push(old);
+        new_profiles.push(new);
     }
     let mut deletions = Phase::new("deletions", Vec::new(), marker(3));
     for index in 0..32 {
@@ -359,19 +364,21 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             associated(&deletion, a, 10_005),
             associated(&future, b, 10_006),
         ]);
-        deletions.added.insert(future.id(), (slot + 1, slot + 1));
+        deletions.ignored.insert(future.id());
     }
     for (index, old) in old_profiles.iter().enumerate().take(8) {
+        // A coordinate deletion removes only the current version; `old` stays for exact-ID reads.
+        let current = &new_profiles[index];
         let deletion = event(
             &keys[index],
             Kind::EventDeletion,
-            6500,
+            7500,
             "",
             vec![Tag::coordinate(old.event().coordinate().unwrap(), None)],
         );
         let slot = deletions.records.len();
         deletions.added.insert(deletion.id(), (slot, slot));
-        deletions.removed.insert(old.id(), slot);
+        deletions.removed.insert(current.id(), slot);
         deletions.records.push(associated(&deletion, a, 10_007));
     }
     let mut phases = vec![ordinary, signatures, replacements, deletions];
@@ -391,15 +398,6 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             .and_modify(|held| merge_record(held, record))
             .or_insert_with(|| record.clone());
     }
-    let targets: Vec<_> = all
-        .values()
-        .flat_map(|record| deletion_targets(record.event()))
-        .collect();
-    let removed = all
-        .values()
-        .filter(|record| targets.iter().any(|target| applies(target, record.event())))
-        .map(EventRecord::id)
-        .collect();
     let mut latest = BTreeMap::new();
     for record in all.values() {
         if let Some(coordinate) = record.event().coordinate() {
@@ -414,6 +412,19 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
                 .or_insert(rank);
         }
     }
+    let targets: Vec<_> = all
+        .values()
+        .flat_map(|record| deletion_targets(record.event()))
+        .collect();
+    let removed = all
+        .values()
+        .filter(|record| {
+            targets
+                .iter()
+                .any(|target| applies(target, record.event(), &latest))
+        })
+        .map(EventRecord::id)
+        .collect();
     let replaced = all
         .values()
         .filter(|record| {
@@ -481,6 +492,7 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
                 phase
                     .timings
                     .iter()
+                    .filter(|timing| !phase.ignored.contains(&timing.id))
                     .cloned()
                     .chain([Arc::clone(&phase.marker_timing)])
             })
@@ -580,6 +592,10 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
         let mut handoff = Vec::with_capacity(phase.records.len());
         for (record, timing) in phase.records.iter().zip(&phase.timings) {
             let record = record.clone();
+            if phase.ignored.contains(&record.id()) {
+                events.accept(record);
+                continue;
+            }
             timing.start.set(Instant::now()).unwrap();
             progress.submitted.fetch_add(1, Ordering::Relaxed);
             let call = Instant::now();
@@ -622,11 +638,13 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
         let mut committed: Vec<_> = phase
             .timings
             .iter()
+            .filter(|t| !phase.ignored.contains(&t.id))
             .map(|t| t.committed.load(Ordering::Relaxed))
             .collect();
         let mut service: Vec<_> = phase
             .timings
             .iter()
+            .filter(|t| !phase.ignored.contains(&t.id))
             .map(|t| t.service.load(Ordering::Relaxed))
             .collect();
         let outputs: u64 = phase
