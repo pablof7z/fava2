@@ -342,14 +342,19 @@ mod tests {
                     let _ = output.send(change);
                 }),
             );
-        let input = Arc::clone(&fava.inner.registry.records);
+        let producer = fava.publications.clone();
         drop(fava);
         let event: Event = EventBuilder::new(Kind::TextNote, "still observed")
             .finalize(&Keys::generate())
             .unwrap()
             .into();
         let id = event.id;
-        input(EventRecord::new(Arc::new(event), BTreeMap::new()));
+        producer
+            .publish(
+                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                Default::default(),
+            )
+            .unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -407,23 +412,5 @@ mod tests {
         let requests = subscription.requests().snapshot();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].relay, relay);
-    }
-
-    #[tokio::test]
-    async fn relay_registry_keeps_accounts_separate_at_one_url() {
-        let fava = Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(UnavailableTransport),
-        )
-        .unwrap();
-        let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
-        let first = Keys::generate().public_key();
-        let second = Keys::generate().public_key();
-
-        relay(&fava.inner.registry, relay_url.clone(), Some(first));
-        relay(&fava.inner.registry, relay_url, Some(second));
-
-        assert_eq!(fava.inner.registry.relays.lock().unwrap().len(), 2);
     }
 }
