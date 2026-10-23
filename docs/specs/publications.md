@@ -1324,7 +1324,22 @@ was the JSON adapter retaining terminal files while A19 selected immediate delet
 reconciles the implementation with that existing decision and the user's 2026-10-07 adapter
 ownership ruling; it introduces no new retention option.
 
+> Yes, one async signing operation; we might revisit this in the future but for now a single async signing. Same approach: update the relevant crates README with the proposals per $write-readme and do the same subagent re-review as for point 2.
+
+2026-10-23, current Codex conversation; exact UTC message time unavailable. Adjacent: publication
+delivery uses the same signing operation as app-facing signing. A37 records the reviewed input
+distinction, preserving the user's fixed-event identity and construction-ownership requirements.
+
 ## Assumptions
+
+- A37. **Single signing operation, reviewed agent proposal (2026-10-23).** fava-publications
+  awaits `FavaAccounts::sign(SigningInput::Event(unsigned))` for its already-finalized unsigned
+  event (accounts A21–A22). The operation attaches a signature to that same author, fields and
+  ID. A builder's scoped/current account is resolved before construction; that choice does not
+  authorize changing the author of a finalized publication input. This replaces A2/A5's former
+  overbroad scope fallback, an agent assumption rather than a user requirement. The scope still
+  supplies delivery destinations and the relay connection's account. No mismatch check,
+  publication rejection or alternate signing path is added.
 
 - A33. **Terminal persistence reconciliation (2026-10-23).** `PublicationRecord::is_terminal()`
   exposes the complement of the existing unfinished-query predicate: stopped, or signed with
@@ -1361,10 +1376,10 @@ ownership ruling; it introduces no new retention option.
 - A1. A publication's identity is a `PublicationId` that fava allocates (the time in nanoseconds
   plus a counter), distinct from the event id; the app supplies no id. It is allocated only after
   every check has passed, so no `PublishError` names an id.
-- A2. An unsigned event signs as the account `scope.account()` resolves to, else the event's own
-  `pubkey`. A signed input `Event` keeps its own author unchanged.
-- A3. Admission selects the author and asks the event builder to finalize the unsigned payload
-  once, including its time and id. fava-publications does not independently calculate or check the id,
+- A2. A finalized input event keeps its author, ID and fields, whether signed or unsigned.
+  An unsigned event is signed by its own author (A37).
+- A3. Construction selects the author before asking the event builder to finalize the unsigned
+  event once, including its time and id. fava-publications does not independently calculate or check the id,
   normalize tags, or reconstruct the payload. Signing attaches the signature to that payload,
   so an event written offline keeps its authoring time and id. The exact builder/signing types
   are implementation choices, not new consumer requirements.
@@ -1372,11 +1387,12 @@ ownership ruling; it introduces no new retention option.
   `fava_event_model::Event.sig: Option<Signature>` holds `None` before signing. This is what the
   user's predecessor wish for a null, empty or "signature-pending" pending value (2026-08-12) and
   for "an empty sig field" (2026-09-15) describes, now realized directly in the retained type.
-- A5. An input `Event` whose signature is absent (`sig: None`) is signed like a builder. Any other
-  input `Event` goes straight to fava-events acceptance and is never signed again; its signature is not
+- A5. An input `Event` whose signature is absent (`sig: None`) is passed as a finalized unsigned
+  event to the single signing operation. Any signed input goes straight to fava-events acceptance
+  and is never signed again; its signature is not
   checked at admission; the source trust boundary is open in A8.
 - A6. A builder or unsigned `Event` admits whether or not its author has any signer attached yet;
-  `fava-publications` asks `FavaAccounts::wait_and_sign`, which waits — signer available or not — until
+  fava-publications awaits `FavaAccounts::sign` for the finalized event, waiting until
   one answers. A publication exposes no signing state of its own: waiting shows as an absent
   signature (`sig: None`), and whether the signer is available is read from [fava-accounts](accounts.md).
   An older ledger quote agrees that publishing through a read-only session fails immediately (an
@@ -1590,8 +1606,9 @@ the runtime observation exposes the deliberate getters above rather than mutable
 
 ### Signing and acceptance
 
-For a builder or unsigned event, fava-publications asks `FavaAccounts::wait_and_sign` and keeps waiting
-while the signer is unavailable (A6). Its signature completes the fixed payload (A7). The
+For an unsigned event, fava-publications awaits `FavaAccounts::sign` with the already-finalized
+event and keeps waiting while its author's signer is unavailable (A6, A37). The returned signature
+completes that same event (A7). The
 retained full record is updated in fava-publications; relay delivery and any fava-events composition consume
 that producer independently. An event already signed at admission skips signing (A5). Each
 completion advances its own publication (A26).
