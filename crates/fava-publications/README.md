@@ -17,23 +17,29 @@ the original handle.
 `PublicationId` is a stable identity allocated once, at `publish`. Its `Display` is 32 lowercase
 hex characters.
 
-`PublicationRecord` is every durable fact for one publication: `event_record` (the `EventRecord` itself,
-with each known relay's intended/observed timestamp — see `fava-event-model`'s README),
+`PublicationRecord` is every durable fact for one publication: `event` (the `Arc<Event>`, unsigned
+until a signer signs it),
 `scope` (the `ResolvedScope` it was published with — see `fava-scope`'s README), `targets` (every
-relay it's supposed to reach), `answers` (what each relay that answered said), `routing_finished`
+relay it's intended to reach), `answers` (what each relay that answered said; `accepted_relays()`
+lists the accepting ones), `routing_finished`
 (whether a router-discovered target set can still grow) and `stopped` (whether the app ended its
 delivery). `unanswered_relays()` is `targets` minus the keys of `answers`.
 `is_terminal()` is true when stopped, or when the event is signed, routing has finished and
 every target has answered. Stores use that fact to choose terminal-record retention.
 
 A stopped or fully finished publication remains inspectable by ID through `publication(id)`.
-Reading unfinished publications as events is not this crate's job: `publish` emits the record
-through `on_event`, so it reaches the event cache and `FavaEvents::query` like any other event.
-`stop` does not re-emit the record: it calls the callback installed with `on_stop(callback)` with
-the event ID, and fava-events removes the event from the cache and observers unless a relay has
-confirmed it. After the stop, the record is emitted again only once it has a relay confirmation,
-so a late refusal does not bring the event back. Records and the stop are emitted in the order
-they happened.
+Reading unfinished publications as events is not this crate's job: `publish` emits the event
+through `on_event` (with no relays yet), so it reaches the event cache and `FavaEvents::query` like
+any other event. The event is emitted again, with the relays that accepted it, when it is signed and
+on each new `Accepted` answer. Target additions, refusals, routing progress and repeat answers carry
+nothing for the cache and emit nothing. `stop` does not re-emit the event: it calls the callback
+installed with `on_stop(callback)` with the event ID, and fava-events removes the event from the
+cache and observers unless a relay has accepted or shown it. After the stop, the event is emitted
+again only when a relay accepts it, so a late refusal does not bring the event back. Events and the
+stop are emitted in the order they happened.
+
+This crate alone keeps the relays a publication is intended for (`targets`). The event cache links
+an event only to relays that accepted or showed it.
 
 `publish` can refuse admission before anything is retained, two ways. `PublishError::NoDeliveryPath`
 is for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in
@@ -55,11 +61,11 @@ failure aborts construction. `save` receives one publication's complete current 
 anything about it changes durably. The store chooses how to retain each supplied record,
 including terminal transitions.
 `PublicationRecord`, `PublicationId` and `RelayAnswer` derive `serde::{Serialize, Deserialize}`,
-including the nested event record and resolved scope.
+including the nested event and resolved scope.
 
 The first `save`, inside `publish`, runs before the in-memory record exists, with no lock held.
 Every later `save` — from `answer`, `stop`, or routing/signing progress during delivery — runs
-while the record's own lock is held, released only afterward, before the `EventRecordCallback`
+while the record's own lock is held, released only afterward, before the `EventCallback`
 push: an implementation must return from `save` without calling back into the same `FavaPublications`
 value, which would deadlock on that lock.
 
@@ -67,9 +73,10 @@ Later updates return `Ok(())` even when saving fails; in-memory progress and the
 continue.
 
 `answer` and `stop` leave an unknown `id` entirely unchanged; a known `id` always goes through
-`save` and the `EventRecordCallback`, even when the call itself changes nothing.
+`save`, even when the call itself changes nothing. Only a new `Accepted` answer reaches the
+`EventCallback`.
 
-The callback carries the updated `EventRecord` and runs synchronously on the caller's thread for
+The callback carries the event with its accepting relays and runs synchronously on the caller's thread for
 `publish`/`answer`/`stop`, or on the background task for signing/routing/send progress.
 
 ## Relay answers
@@ -85,9 +92,9 @@ pub enum RelayAnswer {
 
 `FavaPublications::answer(id, relay, answer)` records the first answer for that relay; any relay can
 be answered for, whether or not it's one of the publication's `targets` — `targets` stays whatever
-the publication was admitted or routed with. An `Accepted` answer sets that relay's observed
-timestamp in the retained `EventRecord`; a `Refused` answer leaves that relay's existing facts as
-they were (see the store contract above for what else one `answer` call still does). A caller
+the publication was admitted or routed with. An `Accepted` answer adds that relay to the relays
+the event is emitted with; a `Refused` answer emits nothing (see the store contract above for
+what else one `answer` call still does). A caller
 reads `targets`, `answers` and `unanswered_relays()` to assess delivery, and `is_terminal()` to
 check whether work has ended.
 
@@ -133,10 +140,10 @@ and decides for itself when routing is done.
 answer through `answer`. The example uses an in-memory store.
 
 ```rust
-# use std::collections::{BTreeMap, BTreeSet};
+# use std::collections::BTreeSet;
 # use std::sync::atomic::{AtomicUsize, Ordering};
 # use std::sync::{Arc, Mutex};
-# use fava_event_model::{Event, EventRecord};
+# use fava_event_model::{Event, EventWithRelays};
 # use fava_publications::{PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure};
 # use fava_scope::{ResolvedScope, Scope, Sources};
 # use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
@@ -160,12 +167,12 @@ let event: Event = EventBuilder::new(Kind::TextNote, "gm")
     .unwrap()
     .into();
 
-// Count every EventRecordCallback push to see exactly when it fires.
+// Count every EventCallback push to see exactly when it fires.
 let emitted_count = Arc::new(AtomicUsize::new(0));
 let emitted = {
     let emitted_count = Arc::clone(&emitted_count);
-    Arc::new(move |record: EventRecord| {
-        println!("{}: {}", record.id(), record.event().content);
+    Arc::new(move |record: EventWithRelays| {
+        println!("{}: {}", record.id(), record.event.content);
         emitted_count.fetch_add(1, Ordering::SeqCst);
     })
 };
@@ -181,9 +188,9 @@ let scope = ResolvedScope::from(Scope {
 });
 
 let id = publications
-    .publish(EventRecord::new(Arc::new(event), BTreeMap::new()), scope)
+    .publish(Arc::new(event), scope)
     .unwrap();
-assert_eq!(emitted_count.load(Ordering::SeqCst), 1); // the admitted draft
+assert_eq!(emitted_count.load(Ordering::SeqCst), 1); // the admitted draft, with no relays yet
 assert!( // the publication still has delivery work
     publications
         .publication(id)
@@ -221,8 +228,8 @@ assert!(matches!(
     publication.answers.get(&relay),
     Some(RelayAnswer::Accepted { message, .. }) if message == "stored" // first answer kept
 ));
-// It still saves and re-emits the otherwise-unchanged record.
-assert_eq!(emitted_count.load(Ordering::SeqCst), 3);
+// It still saves the unchanged record but emits nothing: no relay was added.
+assert_eq!(emitted_count.load(Ordering::SeqCst), 2);
 
 publications.stop(id).unwrap();
 assert!(publications.publication(id).unwrap().is_terminal());
@@ -241,7 +248,7 @@ factory pools one `Relay` per `(RelayUrl, Option<PublicKey>)` pair it's asked fo
 # use std::pin::Pin;
 # use std::sync::{Arc, Mutex};
 # use fava_accounts::FavaAccounts;
-# use fava_event_model::{Event, EventRecord};
+# use fava_event_model::{Event, EventWithRelays};
 # use fava_publications::{PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure};
 # use fava_relay::{BoxFuture, InboundFrame, OutboundFrame, Relay, Transport, TransportError, TransportSession, TransportWriter};
 # use fava_routing::FavaRouting;
@@ -294,7 +301,7 @@ factory pools one `Relay` per `(RelayUrl, Option<PublicKey>)` pair it's asked fo
 #         pool.lock()
 #             .unwrap()
 #             .entry((url.clone(), account))
-#             .or_insert_with(|| Relay::new(url, Arc::clone(&transport), Arc::new(|_: EventRecord| {})))
+#             .or_insert_with(|| Relay::new(url, Arc::clone(&transport), Arc::new(|_: EventWithRelays| {})))
 #             .clone()
 #     }
 # }
@@ -308,8 +315,8 @@ let (connects, mut connect_requests) = mpsc::unbounded_channel();
 let transport: Arc<dyn Transport> = Arc::new(LoopbackTransport(connects));
 let pool = Arc::new(Mutex::new(BTreeMap::new()));
 
-let (sent, mut received) = mpsc::unbounded_channel::<EventRecord>();
-let emitted: fava_event_model::EventRecordCallback = Arc::new(move |record| {
+let (sent, mut received) = mpsc::unbounded_channel::<EventWithRelays>();
+let emitted: fava_event_model::EventCallback = Arc::new(move |record| {
     let _ = sent.send(record);
 });
 
@@ -336,17 +343,17 @@ let scope = ResolvedScope::from(Scope {
 });
 
 let id = publications
-    .publish(EventRecord::new(Arc::new(unsigned), BTreeMap::new()), scope)
+    .publish(Arc::new(unsigned), scope)
     .unwrap();
 
 // First push: the admitted draft, waiting on a signer.
 let admitted = received.recv().await.unwrap();
-assert!(admitted.event().sig.is_none());
+assert!(admitted.event.sig.is_none());
 
 // Attaching a signer for this exact account wakes the wait, and it signs.
 accounts.add_signer(Arc::new(LocalSigner::new(keys)));
 let signed = received.recv().await.unwrap();
-assert!(signed.event().sig.is_some());
+assert!(signed.event.sig.is_some());
 
 // Signing done, the one target gets a real EVENT over the loopback connection.
 let request = connect_requests.recv().await.unwrap();
@@ -375,7 +382,7 @@ incoming
     .await
     .unwrap();
 let accepted = received.recv().await.unwrap();
-assert_eq!(accepted.relays().get(&relay_url).map(Option::is_some), Some(true));
+assert!(accepted.relays.contains(&relay_url));
 
 let publication = publications.publication(id).unwrap();
 assert!(matches!(
@@ -384,8 +391,8 @@ assert!(matches!(
 ));
 
 // Reopening restores the publication without emitting an arrival.
-let (sent_again, mut received_again) = mpsc::unbounded_channel::<EventRecord>();
-let emitted_again: fava_event_model::EventRecordCallback = Arc::new(move |record| {
+let (sent_again, mut received_again) = mpsc::unbounded_channel::<EventWithRelays>();
+let emitted_again: fava_event_model::EventCallback = Arc::new(move |record| {
     let _ = sent_again.send(record);
 });
 let reopened = FavaPublications::open(store).unwrap();

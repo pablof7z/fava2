@@ -59,7 +59,9 @@ removed ID. New relay associations that preserve selection produce no change. Ea
 callbacks run serially after membership is committed, outside membership and registry locks.
 
 `admitted_relays` fixes relay admission for the observation's lifetime. `None` accepts every
-matching event. `Some(set)` requires an intended or observed relay in that set. An event keeps
+matching event. `Some(set)` requires a relay in that set that accepted or showed the event; an
+event no relay has accepted or shown (a publication still waiting for its first acceptance) is not
+admitted until one does. An event keeps
 its admission once held.
 
 The installed callback holds the registry weakly; open observations keep it

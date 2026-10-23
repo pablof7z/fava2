@@ -1,4 +1,4 @@
-//! Durable publication intents and their retained event records.
+//! Durable publication intents and their retained events.
 #![doc = include_str!("../README.md")]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::FavaAccounts;
-use fava_event_model::{Event, EventRecord, EventRecordCallback, EventStopCallback};
+use fava_event_model::{Event, EventCallback, EventStopCallback, EventWithRelays};
 use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
 use fava_scope::ResolvedScope;
@@ -53,16 +53,15 @@ impl fmt::Display for PublicationId {
 /// docs for what it still does on the durable record).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RelayAnswer {
-    /// The relay stored the event. `at` becomes that relay's observed timestamp in the
-    /// publication's retained [`fava_event_model::EventRecord`].
+    /// The relay stored the event. The relay joins the relays the event is emitted with
+    /// ([`fava_event_model::EventWithRelays`]).
     Accepted {
         /// The relay's own human-readable response text.
         message: String,
         /// When the relay reported acceptance.
         at: Timestamp,
     },
-    /// The relay declined the event. The relay's entry in the retained record stays "intended
-    /// only" (no observed timestamp is set).
+    /// The relay declined the event. It stays out of the relays the event is emitted with.
     Refused {
         /// The relay's own human-readable response text.
         message: String,
@@ -78,14 +77,14 @@ pub enum RelayAnswer {
 pub struct PublicationRecord {
     /// This publication's stable identity, allocated once at [`FavaPublications::publish`].
     pub id: PublicationId,
-    /// The event itself plus each known relay's intended/observed timestamp (see
-    /// [`fava_event_model::EventRecord`]). Unsigned until a signer signs it during delivery.
-    pub event_record: EventRecord,
+    /// The event itself. Unsigned until a signer signs it during delivery.
+    pub event: Arc<Event>,
     /// The resolved scope this event was published with; fixes which relays apply and whether
     /// routing is used (see [`fava_scope::ResolvedScope`]).
     pub scope: ResolvedScope,
-    /// Every relay this publication is meant to reach, including relays discovered later by
-    /// routing. Never shrinks on its own.
+    /// Every relay this publication is intended to reach, including relays discovered later by
+    /// routing. This is the only place intended relays are kept: the event cache links an event
+    /// only to relays that accepted or showed it. Never shrinks on its own.
     pub targets: BTreeSet<RelayUrl>,
     /// Each relay's first recorded answer, keyed by relay URL (see [`RelayAnswer`]). A relay can
     /// appear here even if it was never added to `targets`.
@@ -103,9 +102,26 @@ impl PublicationRecord {
     /// every target answered. Stores can use this fact to choose terminal-record retention.
     pub fn is_terminal(&self) -> bool {
         self.stopped
-            || (self.event_record.event().sig.is_some()
+            || (self.event.sig.is_some()
                 && self.routing_finished
                 && self.unanswered_relays().next().is_none())
+    }
+
+    /// The relays whose answer is `Accepted`: `answers` keys with an acceptance.
+    pub fn accepted_relays(&self) -> BTreeSet<RelayUrl> {
+        self.answers
+            .iter()
+            .filter(|(_, answer)| matches!(answer, RelayAnswer::Accepted { .. }))
+            .map(|(relay, _)| relay.clone())
+            .collect()
+    }
+
+    /// The event with the relays that accepted it, as emitted to fava-events.
+    fn with_accepted(&self) -> EventWithRelays {
+        EventWithRelays {
+            event: Arc::clone(&self.event),
+            relays: self.accepted_relays(),
+        }
     }
 
     /// Every target relay with no recorded answer yet: `targets` minus the keys of `answers`.
@@ -195,7 +211,7 @@ pub enum PublishError {
     /// the store is touched at all, so this never calls `save` and leaves nothing to retry.
     NoDeliveryPath,
     /// The first `save` of the new record failed. `FavaPublications` retains no in-memory entry for
-    /// the attempt, pushes nothing through the `EventRecordCallback`, and starts no delivery
+    /// the attempt, pushes nothing through the `EventCallback`, and starts no delivery
     /// task — but this does not mean the backend has no trace of it at all; whether a failed
     /// `save` left a partial write on disk is the store's own write-atomicity contract.
     Store(StoreFailure),
@@ -224,7 +240,7 @@ impl std::error::Error for PublishError {}
 pub struct FavaPublications {
     store: Arc<dyn PublicationStore>,
     records: Arc<Mutex<BTreeMap<PublicationId, PublicationRecord>>>,
-    emitted: Arc<Mutex<Option<EventRecordCallback>>>,
+    emitted: Arc<Mutex<Option<EventCallback>>>,
     stopped: Arc<Mutex<Option<EventStopCallback>>>,
     delivery: Arc<Mutex<Option<Delivery>>>,
     running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
@@ -246,7 +262,7 @@ impl FavaPublications {
     /// use std::collections::BTreeSet;
     /// use std::sync::{Arc, Mutex};
     ///
-    /// use fava_event_model::{Event, EventRecord};
+    /// use fava_event_model::Event;
     /// use fava_publications::{
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
@@ -276,7 +292,7 @@ impl FavaPublications {
     ///     .finalize(&Keys::generate())
     ///     .unwrap()
     ///     .into();
-    /// let record = EventRecord::new(Arc::new(event), Default::default());
+    /// let event = Arc::new(event);
     /// let scope = ResolvedScope::from(Scope {
     ///     sources: Sources {
     ///         exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
@@ -286,7 +302,7 @@ impl FavaPublications {
     /// });
     ///
     /// // `publish` admits the intent and returns its stable id.
-    /// let id = publications.publish(record.clone(), scope).unwrap();
+    /// let id = publications.publish(event, scope).unwrap();
     ///
     /// // An unsigned, unanswered publication still has delivery work...
     /// assert!(publications.publication(id).unwrap().unanswered_relays().any(|r| r == &relay));
@@ -330,9 +346,10 @@ impl FavaPublications {
             .expect("publication callback lock poisoned") = Some(on_stop);
     }
 
-    /// Attaches the callback for new events and later record information. Attachment
-    /// emits no loaded records. Every clone shares the callback.
-    pub fn on_event(&self, on_record: EventRecordCallback) {
+    /// Attaches the callback that receives each published event with the relays that accepted
+    /// it: on publish (no relays yet), on signing, and on each new acceptance. Attachment
+    /// emits no loaded publications. Every clone shares the callback.
+    pub fn on_event(&self, on_record: EventCallback) {
         *self
             .emitted
             .lock()
@@ -371,12 +388,11 @@ impl FavaPublications {
         }
     }
 
-    /// Retains one full record and the resolved scope that directed it, admitting a new
-    /// publication intent. Returns the new [`PublicationId`] on success. Adds every relay in
-    /// `scope`'s exclusive/work relay set to the record's relay map (without clobbering any
-    /// timestamp the event already carries for a relay), saves it through the configured
-    /// [`PublicationStore`], pushes it through the `EventRecordCallback`, and — on a
-    /// [`FavaPublications`] opened with delivery — starts its delivery task.
+    /// Retains one event and the resolved scope that directed it, admitting a new
+    /// publication intent. Returns the new [`PublicationId`] on success. Makes every relay in
+    /// `scope`'s exclusive/work relay set a target, saves it through the configured
+    /// [`PublicationStore`], pushes the event (with no relays yet) through the `EventCallback`,
+    /// and — on a [`FavaPublications`] opened with delivery — starts its delivery task.
     ///
     /// # Errors
     ///
@@ -386,21 +402,17 @@ impl FavaPublications {
     /// full example exercising this method.
     pub fn publish(
         &self,
-        record: EventRecord,
+        event: Arc<Event>,
         scope: ResolvedScope,
     ) -> Result<PublicationId, PublishError> {
         if !scope.uses_relays() || (scope.work_relays().is_empty() && !scope.uses_routers()) {
             return Err(PublishError::NoDeliveryPath);
         }
-        let mut relays = record.relays().clone();
         let targets = scope.work_relays().clone();
         let routing_finished = !scope.uses_routers();
-        for relay in &targets {
-            relays.entry(relay.clone()).or_insert(None);
-        }
         let publication = PublicationRecord {
             id: PublicationId::allocate(),
-            event_record: EventRecord::new(Arc::clone(record.event()), relays),
+            event,
             scope,
             targets,
             answers: BTreeMap::new(),
@@ -413,7 +425,7 @@ impl FavaPublications {
             .lock()
             .expect("publication records lock poisoned")
             .insert(id, publication.clone());
-        self.emit(publication.event_record.clone());
+        self.emit(publication.with_accepted());
         self.resume(id);
         Ok(id)
     }
@@ -433,10 +445,10 @@ impl FavaPublications {
 
     /// Records one relay's first answer to a publication (see [`RelayAnswer`]). Unknown `id`s are
     /// silently ignored. Does not check that `relay` is one of the publication's `targets` — any
-    /// relay can be answered for, and an `Accepted` answer for a relay outside `targets` still sets
-    /// that relay's observed timestamp without adding it to `targets`. Only the *first* answer for
+    /// relay can be answered for, and an `Accepted` answer for a relay outside `targets` still
+    /// counts as an accepting relay without adding it to `targets`. Only the *first* answer for
     /// a given relay is kept: calling this again for a relay already in `answers` leaves `answers`
-    /// unchanged, but still re-saves and re-emits the otherwise-identical record. See
+    /// unchanged and emits nothing; it still re-saves the identical record. See
     /// [`FavaPublications::open`]'s example for this in use.
     ///
     /// Declared `Result<(), StoreFailure>`, but nothing in current code ever returns `Err`: a
@@ -452,14 +464,11 @@ impl FavaPublications {
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 publication.answers.entry(relay.clone())
             {
-                if let RelayAnswer::Accepted { at, .. } = &answer {
-                    let mut relays = publication.event_record.relays().clone();
-                    relays.insert(relay.clone(), Some(*at));
-                    publication.event_record =
-                        EventRecord::new(Arc::clone(publication.event_record.event()), relays);
-                }
+                let accepted = matches!(answer, RelayAnswer::Accepted { .. });
                 entry.insert(answer);
+                return accepted;
             }
+            false
         })
     }
 
@@ -474,7 +483,10 @@ impl FavaPublications {
     /// `save` failure here is silently discarded and this always resolves `Ok(())` regardless of
     /// what the store did (see the crate README's "The store contract" section).
     pub fn stop(&self, id: PublicationId) -> Result<(), StoreFailure> {
-        self.change(id, |publication| publication.stopped = true)?;
+        self.change(id, |publication| {
+            publication.stopped = true;
+            false
+        })?;
         if let Some(cancellation) = self
             .running
             .lock()
@@ -486,10 +498,13 @@ impl FavaPublications {
         Ok(())
     }
 
+    /// Applies `change` to one record, saves it, and emits the event when `change` returns
+    /// `true`: it signed the event or recorded a new acceptance. Target additions, refusals and
+    /// routing progress carry nothing for the event cache and emit nothing.
     fn change(
         &self,
         id: PublicationId,
-        change: impl FnOnce(&mut PublicationRecord),
+        change: impl FnOnce(&mut PublicationRecord) -> bool,
     ) -> Result<(), StoreFailure> {
         let mut records = self
             .records
@@ -499,16 +514,21 @@ impl FavaPublications {
             return Ok(());
         };
         let was_stopped = publication.stopped;
-        change(&mut publication);
-        let record = publication.event_record.clone();
+        let emits = change(&mut publication);
         records.insert(id, publication.clone());
         let _ = self.store.save(&publication);
-        // Emitted under the lock, so a publication's records and its stop reach fava-events in
-        // the order they happened. A stopped publication emits only a relay confirmation.
+        // Emitted under the lock, so a publication's events and its stop reach fava-events in
+        // the order they happened. A stopped publication emits only an acceptance.
         if publication.stopped && !was_stopped {
-            self.emit_stop(record.event().id);
-        } else if !publication.stopped || record.relays().values().any(Option::is_some) {
-            self.emit(record);
+            self.emit_stop(publication.event.id);
+        } else if emits
+            && (!publication.stopped
+                || publication
+                    .answers
+                    .values()
+                    .any(|answer| matches!(answer, RelayAnswer::Accepted { .. })))
+        {
+            self.emit(publication.with_accepted());
         }
         Ok(())
     }
@@ -524,7 +544,7 @@ impl FavaPublications {
         }
     }
 
-    fn emit(&self, record: EventRecord) {
+    fn emit(&self, record: EventWithRelays) {
         let callback = self
             .emitted
             .lock()
@@ -578,9 +598,9 @@ impl FavaPublications {
             return;
         }
         let mut route = (!record.routing_finished && record.scope.uses_routers()).then(|| {
-            delivery.routing.route(RouteRequest::publication(
-                (**record.event_record.event()).clone(),
-            ))
+            delivery
+                .routing
+                .route(RouteRequest::publication((*record.event).clone()))
         });
         let mut route_progress = route.as_ref().map(|route| route.live());
         if let Some(current) = &route {
@@ -723,10 +743,10 @@ impl FavaPublications {
         delivery: &Delivery,
         record: &PublicationRecord,
     ) -> Option<nostr::prelude::Event> {
-        if let Some(event) = record.event_record.event().to_signed_event() {
+        if let Some(event) = record.event.to_signed_event() {
             return Some(event);
         }
-        let event = record.event_record.event();
+        let event = &record.event;
         let unsigned = nostr::prelude::UnsignedEvent {
             id: Some(event.id),
             pubkey: event.pubkey,
@@ -742,8 +762,8 @@ impl FavaPublications {
             .ok()?;
         let event: Event = signed.clone().into();
         self.change(id, |publication| {
-            publication.event_record =
-                EventRecord::new(Arc::new(event), publication.event_record.relays().clone());
+            publication.event = Arc::new(event);
+            true
         })
         .ok()?;
         Some(signed)
@@ -755,13 +775,8 @@ impl FavaPublications {
         targets: impl IntoIterator<Item = RelayUrl>,
     ) -> Result<(), StoreFailure> {
         self.change(id, |publication| {
-            let mut relays = publication.event_record.relays().clone();
-            for relay in targets {
-                publication.targets.insert(relay.clone());
-                relays.entry(relay).or_insert(None);
-            }
-            publication.event_record =
-                EventRecord::new(Arc::clone(publication.event_record.event()), relays);
+            publication.targets.extend(targets);
+            false
         })
     }
 
@@ -779,7 +794,10 @@ impl FavaPublications {
                 .map(|destination| destination.relay().clone()),
         )?;
         if snapshot.finished() {
-            self.change(id, |publication| publication.routing_finished = true)?;
+            self.change(id, |publication| {
+                publication.routing_finished = true;
+                false
+            })?;
         }
         Ok(snapshot.finished())
     }
@@ -844,7 +862,7 @@ mod tests {
 
     fn open(
         store: impl PublicationStore,
-        on_record: EventRecordCallback,
+        on_record: EventCallback,
     ) -> Result<FavaPublications, StoreFailure> {
         let publications = FavaPublications::open(store)?;
         publications.on_event(on_record);
@@ -856,20 +874,20 @@ mod tests {
         accounts: FavaAccounts,
         routing: FavaRouting,
         relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
-        on_record: EventRecordCallback,
+        on_record: EventCallback,
     ) -> Result<FavaPublications, StoreFailure> {
         let publications = open(store, on_record)?;
         publications.start_delivery(accounts, routing, relay_for);
         Ok(publications)
     }
 
-    fn sink(records: mpsc::UnboundedSender<EventRecord>) -> EventRecordCallback {
+    fn sink(records: mpsc::UnboundedSender<EventWithRelays>) -> EventCallback {
         Arc::new(move |record| {
             let _ = records.send(record);
         })
     }
 
-    fn discarded() -> EventRecordCallback {
+    fn discarded() -> EventCallback {
         Arc::new(|_| {})
     }
 
@@ -1130,7 +1148,7 @@ mod tests {
     }
 
     #[test]
-    fn emits_full_records_after_retained_creation_and_answer_changes() {
+    fn emits_the_event_after_creation_and_each_new_acceptance_only() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event: Event = EventBuilder::new(Kind::TextNote, "emit")
             .finalize(&Keys::generate())
@@ -1140,7 +1158,7 @@ mod tests {
         let publications = open(MemoryStore::default(), sink(emitted)).unwrap();
         let id = publications
             .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                Arc::new(event),
                 ResolvedScope::from(Scope {
                     sources: Sources {
                         on_relays: Some(BTreeSet::from([relay.clone()])),
@@ -1150,26 +1168,66 @@ mod tests {
                 }),
             )
             .unwrap();
-        assert_eq!(
-            records.try_recv().unwrap().relays().get(&relay),
-            Some(&None)
-        );
+        // Published: the intended relay is not in the emitted relays.
+        assert!(records.try_recv().unwrap().relays.is_empty());
 
-        let accepted_at = Timestamp::from_secs(7);
+        let accepted = |at| RelayAnswer::Accepted {
+            message: "stored".into(),
+            at: Timestamp::from_secs(at),
+        };
+        publications.answer(id, relay.clone(), accepted(7)).unwrap();
+        assert_eq!(
+            records.try_recv().unwrap().relays,
+            BTreeSet::from([relay.clone()])
+        );
+        // A repeat answer carries nothing new for the cache.
+        publications.answer(id, relay, accepted(8)).unwrap();
+        assert!(records.try_recv().is_err());
+    }
+
+    #[test]
+    fn refusals_target_additions_and_routing_progress_emit_nothing() {
+        let (refusing, added) = (
+            RelayUrl::parse("wss://refusing.example").unwrap(),
+            RelayUrl::parse("wss://added.example").unwrap(),
+        );
+        let event: Event = EventBuilder::new(Kind::TextNote, "quiet")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let (emitted, mut records) = mpsc::unbounded_channel();
+        let publications = open(MemoryStore::default(), sink(emitted)).unwrap();
+        let id = publications
+            .publish(
+                Arc::new(event),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([refusing.clone()])),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        records.try_recv().unwrap();
         publications
             .answer(
                 id,
-                relay.clone(),
-                RelayAnswer::Accepted {
-                    message: "stored".into(),
-                    at: accepted_at,
+                refusing,
+                RelayAnswer::Refused {
+                    message: "no".into(),
                 },
             )
             .unwrap();
-        assert_eq!(
-            records.try_recv().unwrap().relays().get(&relay),
-            Some(&Some(accepted_at))
+        publications.add_targets(id, [added.clone()]).unwrap();
+        assert!(
+            publications
+                .publication(id)
+                .unwrap()
+                .targets
+                .contains(&added)
         );
+        assert!(records.try_recv().is_err());
     }
 
     #[test]
@@ -1189,7 +1247,7 @@ mod tests {
         publications.on_stop(Arc::new(move |id| stops.send(id).unwrap()));
         let id = publications
             .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                Arc::new(event),
                 ResolvedScope::from(Scope {
                     sources: Sources {
                         on_relays: Some(BTreeSet::from([refusing.clone(), confirming.clone()])),
@@ -1227,8 +1285,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            records.try_recv().unwrap().relays().get(&confirming),
-            Some(&Some(at))
+            records.try_recv().unwrap().relays,
+            BTreeSet::from([confirming])
         );
     }
 
@@ -1250,15 +1308,13 @@ mod tests {
         });
 
         let id = publications
-            .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
-                scope.clone(),
-            )
+            .publish(Arc::new(event), scope.clone())
             .unwrap();
 
         let publication = publications.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
-        assert_eq!(publication.event_record.relays().get(&relay), Some(&None));
+        assert!(publication.targets.contains(&relay));
+        assert!(publication.answers.is_empty());
     }
 
     #[test]
@@ -1271,7 +1327,7 @@ mod tests {
         let publications = open(FailingUpdatesStore::default(), discarded()).unwrap();
         let id = publications
             .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                Arc::new(event),
                 ResolvedScope::from(Scope {
                     sources: Sources {
                         on_relays: Some(BTreeSet::from([relay.clone()])),
@@ -1311,7 +1367,7 @@ mod tests {
         let publications = open(store.clone(), discarded()).unwrap();
         let id = publications
             .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                Arc::new(event),
                 ResolvedScope::from(Scope {
                     sources: Sources {
                         on_relays: Some(BTreeSet::from([
@@ -1391,9 +1447,7 @@ mod tests {
         });
         let store = MemoryStore::default();
         let saved = open(store.clone(), discarded()).unwrap();
-        let id = saved
-            .publish(EventRecord::new(Arc::new(unsigned), BTreeMap::new()), scope)
-            .unwrap();
+        let id = saved.publish(Arc::new(unsigned), scope).unwrap();
         drop(saved);
 
         let accounts = FavaAccounts::new();
@@ -1461,7 +1515,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert!(publication.event_record.event().sig.is_some());
+        assert!(publication.event.sig.is_some());
         assert!(matches!(
             publication.answers.get(&relay_url),
             Some(RelayAnswer::Accepted { message, .. }) if message == "stored"
@@ -1495,10 +1549,7 @@ mod tests {
         )
         .unwrap();
         let id = publications
-            .publish(
-                EventRecord::new(Arc::new(unsigned), BTreeMap::new()),
-                ResolvedScope::default(),
-            )
+            .publish(Arc::new(unsigned), ResolvedScope::default())
             .unwrap();
 
         routing.install(Routers::new().with(StaticRelay(relay.clone())));
@@ -1514,7 +1565,7 @@ mod tests {
         .await
         .unwrap();
         assert!(publication.targets.contains(&relay));
-        assert!(publication.event_record.event().sig.is_none());
+        assert!(publication.event.sig.is_none());
 
         let reopened_store = MemoryStore(Arc::new(Mutex::new(vec![publication])));
         let opens = Arc::new(AtomicUsize::new(0));
@@ -1590,7 +1641,7 @@ mod tests {
         .unwrap();
         let id = publications
             .publish(
-                EventRecord::new(Arc::new(unsigned), BTreeMap::new()),
+                Arc::new(unsigned),
                 ResolvedScope::from(Scope {
                     account: Update::set(Some(author)),
                     sources: Sources {
@@ -1633,7 +1684,7 @@ mod tests {
                 if publication.routing_finished
                     && publication.targets.contains(&final_relay)
                     && publication.answers.contains_key(&direct)
-                    && publication.event_record.event().sig.is_some()
+                    && publication.event.sig.is_some()
                 {
                     return publication;
                 }
@@ -1682,7 +1733,7 @@ mod tests {
         .unwrap();
         publications
             .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                Arc::new(event),
                 ResolvedScope::from(Scope {
                     sources: Sources {
                         on_relays: Some(BTreeSet::from([offline.clone()])),
@@ -1757,7 +1808,7 @@ mod tests {
         .unwrap();
         let id = publications
             .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                Arc::new(event),
                 ResolvedScope::from(Scope {
                     sources: Sources {
                         on_relays: Some(BTreeSet::from([
@@ -1948,7 +1999,7 @@ mod tests {
         .unwrap();
         let id = publications
             .publish(
-                EventRecord::new(Arc::new(unsigned), BTreeMap::new()),
+                Arc::new(unsigned),
                 ResolvedScope::from(Scope {
                     account: Update::set(Some(keys.public_key())),
                     sources: Sources {

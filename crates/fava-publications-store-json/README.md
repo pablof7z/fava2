@@ -39,7 +39,7 @@ fail the load.
 
 ```rust,ignore
 for publication in store.load()? {
-    println!("{}: {}", publication.id, publication.event_record.event().content);
+    println!("{}: {}", publication.id, publication.event.content);
 }
 ```
 

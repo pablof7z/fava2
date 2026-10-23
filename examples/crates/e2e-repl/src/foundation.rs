@@ -487,8 +487,7 @@ mod tests {
 
     #[tokio::test]
     async fn seed_limit_does_not_cap_older_live_events_after_eose() {
-        use fava_event_model::EventRecord;
-        use fava_event_store::CacheWrite;
+        use fava_event_model::{EventChange, EventWithRelays};
         use nostr::prelude::Timestamp;
 
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
@@ -503,15 +502,16 @@ mod tests {
             .finalize(&keys)
             .unwrap();
         let cache = crate::run::memory_cache();
-        cache.write(CacheWrite {
-            records: [stored.clone(), omitted]
-                .into_iter()
-                .map(|event| {
-                    EventRecord::new(Arc::new(event.into()), [(relay.clone(), None)].into())
-                })
-                .collect(),
-            ..Default::default()
-        });
+        for event in [stored.clone(), omitted] {
+            // A relay showed both events, which admits them to the relay-scoped subscription.
+            cache.write(&EventChange {
+                event: Some(EventWithRelays {
+                    event: Arc::new(event.into()),
+                    relays: [relay.clone()].into(),
+                }),
+                ..Default::default()
+            });
+        }
         let fava = Fava::new(
             MemoryPublicationStore::new(),
             cache,

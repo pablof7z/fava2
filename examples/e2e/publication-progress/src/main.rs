@@ -2,7 +2,6 @@
 use clap::Subcommand;
 use e2e_repl::{AccountCommand, CommandError, Commands, KeyCommand, Output, Session};
 use fava::{Fava, Scope, Sources, Update};
-use fava_event_model::EventRecord;
 use fava_publications::{PublicationId, PublicationRecord, RelayAnswer};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
@@ -80,7 +79,7 @@ impl Commands for App {
                     .await
                     .map_err(|e| CommandError::from_error(&e))?;
                 let id = scoped
-                    .publish(EventRecord::new(Arc::new(signed.into()), BTreeMap::new()))
+                    .publish(Arc::new(signed.into()))
                     .map_err(|e| CommandError::from_error(&e))?;
                 let kept = session.state::<Kept>();
                 kept.next += 1;
@@ -111,11 +110,8 @@ impl Commands for App {
 fn snapshot(number: u64, publication: &PublicationRecord) -> Output {
     Output::record([
         ("publication", number.into()),
-        ("event_id", publication.event_record.id().into()),
-        (
-            "signed",
-            publication.event_record.event().sig.is_some().into(),
-        ),
+        ("event_id", publication.event.id.into()),
+        ("signed", publication.event.sig.is_some().into()),
         ("routing_finished", publication.routing_finished.into()),
         ("stopped", publication.stopped.into()),
         (

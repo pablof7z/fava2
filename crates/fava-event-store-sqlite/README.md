@@ -7,7 +7,7 @@ Events are stored as parsed fields with binary IDs, public keys and signatures, 
 ordered tags as one JSON column. An internal integer sequence number identifies each event in the
 indexes, searchable tag rows and relay associations, so the 32-byte ID is stored once. Only
 single-letter tags are indexed, by name and first value, as NIP-01 filters match. Each event–relay
-association stores its relay URL and optional observation time independently of the event.
+association stores only its relay URL, independently of the event.
 
 ## Open a cache
 
@@ -26,30 +26,34 @@ let cache = Arc::new(EventStore::new(backend));
 
 ## Write event contributions
 
-`StoreBackend::write(&CacheWrite)` commits the supplied records, coordinate ranks, deletion targets
-and explicit removals in one transaction. It returns after that transaction completes.
+`StoreBackend::write(&EventChange)` stores the change's event, sets the coordinate pointer
+`pointer(change)`, marks the deletion targets of the event and hard-deletes `change.deletes`, in
+one transaction. It returns after that transaction completes. `StoreBackend::stop(stopped,
+restored)` hard-deletes an event that was never published, removes the markers of its deletion
+targets and moves its coordinate's pointer to `restored` (or clears it) only if the pointer names
+`stopped`.
 
 The first arrival inserts an event's immutable fields and tags. A later arrival with the same ID
-can add its missing signature and relay associations. Observed relay times advance to the latest
-supplied time; an intended destination (`None`) preserves an already observed time. The event's
-`created_at` remains unchanged.
+can add its missing signature and relays. `event_relays` holds one row per relay that accepted or
+showed the event: no time, and no row for an intended relay. The event's `created_at` remains
+unchanged.
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::{Event, EventRecord};
-# use fava_event_store::{CacheWrite, StoreBackend};
+# use fava_event_model::{Event, EventChange, EventWithRelays};
+# use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;
-# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 # let backend = SqliteStoreBackend::open(":memory:")?;
 # let event: Event = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate())?.into();
 # let event = Arc::new(event);
 # let relay = RelayUrl::parse("wss://relay.example")?;
-let record = EventRecord::new(
-    Arc::clone(&event),
-    [(relay, Some(Timestamp::from_secs(42)))].into(),
-);
-backend.write(&CacheWrite {
-    records: vec![record],
+let record = EventWithRelays {
+    event: Arc::clone(&event),
+    relays: [relay].into(),
+};
+backend.write(&EventChange {
+    event: Some(record),
     ..Default::default()
 })?;
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -67,16 +71,16 @@ kinds leave that field unconstrained; an empty tag-value set matches nothing.
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::{Event, EventRecord};
-# use fava_event_store::{CacheWrite, StoreBackend};
+# use fava_event_model::{Event, EventChange, EventWithRelays};
+# use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;
 # use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};
 # let backend = SqliteStoreBackend::open(":memory:")?;
 # let event: Event = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate())?.into();
 # let id = event.id;
-# backend.write(&CacheWrite { records: vec![EventRecord::new(Arc::new(event), Default::default())], ..Default::default() })?;
+# backend.write(&EventChange { event: Some(EventWithRelays { event: Arc::new(event), relays: Default::default() }), ..Default::default() })?;
 for record in backend.read(&[Filter::new().id(id)])? {
-    println!("{}: {}", record.id(), record.event().content);
+    println!("{}: {}", record.id(), record.event.content);
 }
 assert!(backend.contains(&id)?);
 # Ok::<(), Box<dyn std::error::Error>>(())

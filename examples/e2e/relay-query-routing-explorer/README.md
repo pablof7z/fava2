@@ -27,7 +27,7 @@ published to it.
 {"relay":"ws://127.0.0.1:…","count":1,"events":[{"id":"…","created_at":…,"occurrence_count":1,"occurrences":["ws://127.0.0.1:…"]}]}
 ```
 
-`occurrences` are the observed relay associations still available in the supplied cache; an empty
+`occurrences` are the relays that accepted or showed the event, still available in the supplied cache; an empty
 list does not exclude an event from the result. A live query keeps its notes right as
 its authors change:
 
@@ -95,4 +95,4 @@ Public surface exercised includes `Fava::{new, relay, routing, scoped, default}`
 publish, subscribe}`, `Scope`, `Sources`, `EventCache`, `EventStore`, `SqliteStoreBackend`,
 `Routers::{new, with}`, `Outbox::new`, `Fallback::new`, `Relay::nip11`, `fava_follows::follows`,
 `Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::requests`, `ObservationChange`,
-`RelayRequest::progress`, and `EventRecord::{event, relays}`.
+`RelayRequest::progress`, and `EventWithRelays::{event, relays}`.

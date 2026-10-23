@@ -1,7 +1,8 @@
 # fava-event-store
 
-Read-visible event caching over a supplied physical `StoreBackend`. It merges additive record
-updates and stores explicitly supplied coordinate ranks, deletion targets and removals.
+Read-visible event caching over a supplied physical `StoreBackend`. It stores each resolved
+`EventChange` from fava-events: the event with the relays that accepted or showed it, the
+coordinate pointer and the deletion markers the change implies, and hard deletions.
 
 ## Read records and metadata
 
@@ -34,35 +35,39 @@ if let Some(state) = cache.latest(&coordinate) {
 
 ## Submit updates
 
-`write(CacheWrite)` receives full records, chosen `latest` ranks (`None` clears a coordinate's
-pointer), interpreted `deletions` and `removed` IDs. A stopped publication also sends `unmarks`
-(the stopped deletion's markers: an ID marker is removed, a coordinate cutoff is cleared only when
-it equals the target's `before`). Record updates preserve a known signature and accumulate relay information;
-an intended relay never erases an observed time. Coordinate and deletion decisions come from
-the caller. Storage does not reinterpret their source events.
+`write(&EventChange)` stores `change.event` and adds its relays, makes it its coordinate's current
+version unless the change is `superseded`, marks the targets of a deletion event
+(`deletion_targets`), and hard-deletes `change.deletes`. A same-ID write keeps a known signature
+and unions relays. The cache links an event to a relay only when that relay accepted it or showed
+it: no times, no intended relays. The cache derives the pointer and markers with the shared
+`pointer` and `deletion_targets` rules; storage does not reinterpret anything else.
+
+`stop(stopped, restored)` undoes an event that was never published: it hard-deletes the row,
+removes the markers of its deletion targets (an ID marker is removed, a coordinate cutoff is
+cleared only when it equals the target's `before`), and, only if the coordinate's pointer names
+`stopped`, moves the pointer to `restored` or clears it when `restored` is `None`.
 
 ```rust,ignore
-// The caller has resolved this deletion and identified a cached target to remove.
-cache.write(CacheWrite {
-    records: vec![deletion_record],
-    deletions: vec![DeletionTarget::Id { id: target_id, author }],
-    removed: [target_id].into(),
+// fava-events has resolved this deletion and identified a cached target to remove.
+cache.write(&EventChange {
+    event: Some(deletion),
+    deletes: vec![target_id],
     ..Default::default()
 });
 ```
 
-Accepted updates are readable before physical persistence. Pending events/removals, coordinates
+Accepted changes are readable before physical persistence. Pending events/removals, coordinates
 and author-qualified deletion markers are indexed by key. Completing an older write cannot
-erase a newer update for that key. One writer applies updates in submission order.
+erase a newer update for that key. One writer applies writes in submission order.
 
-The logical write boundary skips ephemeral events before enqueueing them. Other supplied
-metadata and removals still apply.
+The logical write boundary skips ephemeral events before enqueueing them. The rest of the change
+still applies.
 
 ## Supply a backend
 
-`StoreBackend` provides `write`, `read`, `latest`, `is_deleted` and `contains`. Physical
-methods return the backend's error type. `write` receives one complete update, including event
-removals; its transaction and encoding are the backend's responsibility.
+`StoreBackend` provides `write`, `stop`, `read`, `latest`, `is_deleted` and `contains`. Physical
+methods return the backend's error type. `write` and `stop` each receive one complete change;
+their transaction and encoding are the backend's responsibility.
 
 Wrap the backend with `EventStore::new(backend)` to obtain an `EventCache`. Clones share pending
 visibility, physical writes and diagnostics. Physical persistence and retention remain properties

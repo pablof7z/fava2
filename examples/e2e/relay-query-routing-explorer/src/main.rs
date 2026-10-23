@@ -1,7 +1,7 @@
 //! The relay query and routing explorer's REPL: read a relay's NIP-11 document and what it
 //! sends, follow a live query whose authors change, and watch a routed read choose relays.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::io;
 use std::process::ExitCode;
@@ -15,7 +15,7 @@ use e2e_repl::{
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
-use fava_event_model::{Event, EventRecord};
+use fava_event_model::Event;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_follows::follows;
@@ -101,12 +101,12 @@ impl EventCommand {
         let event = scoped.sign(builder).await.map_err(|error| fail(&error))?;
         let event_id = event.id;
         let publication = scoped
-            .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
+            .publish(Arc::new(event.into()))
             .map_err(|error| fail(&error))?;
         let relay = publish.relay;
         while !scoped
             .publication(publication)
-            .is_some_and(|publication| observed_on(&publication.event_record, &relay))
+            .is_some_and(|publication| publication.accepted_relays().contains(&relay))
         {
             tokio::task::yield_now().await;
         }
@@ -165,20 +165,6 @@ fn fail(error: &impl std::fmt::Debug) -> CommandError {
     CommandError::from_error(error)
 }
 
-/// A relay read is proof only when fava2 recorded that relay's accepted occurrence.
-fn observed_on(record: &EventRecord, relay: &RelayUrl) -> bool {
-    matches!(record.relays().get(relay), Some(Some(_)))
-}
-
-/// The relays the cache saw each of `ids` on.
-fn occurrences(record: &EventRecord) -> BTreeSet<RelayUrl> {
-    record
-        .relays()
-        .iter()
-        .filter_map(|(relay, observed)| observed.map(|_| relay.clone()))
-        .collect()
-}
-
 /// Events as `{ id, created_at, occurrences }`, each with the relays the cache saw it on.
 fn listed<'a>(records: impl IntoIterator<Item = &'a Arc<Event>>, cache: &dyn EventCache) -> Output {
     let mut records: Vec<_> = records.into_iter().collect();
@@ -191,7 +177,7 @@ fn listed<'a>(records: impl IntoIterator<Item = &'a Arc<Event>>, cache: &dyn Eve
                 let relays = cache
                     .query(&[Filter::new().id(event.id)])
                     .first()
-                    .map(occurrences)
+                    .map(|held| held.relays.clone())
                     .unwrap_or_default();
                 Output::record([
                     ("id", event.id.into()),
@@ -391,12 +377,12 @@ impl Seed {
             });
             let event_id = event.id;
             let publication = scoped
-                .publish(EventRecord::new(Arc::new(event.into()), BTreeMap::new()))
+                .publish(Arc::new(event.into()))
                 .map_err(|error| fail(&error))?;
             let relay = self.relay;
             while !scoped
                 .publication(publication)
-                .is_some_and(|publication| observed_on(&publication.event_record, &relay))
+                .is_some_and(|publication| publication.accepted_relays().contains(&relay))
             {
                 tokio::task::yield_now().await;
             }
@@ -652,15 +638,14 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use e2e_support::MemoryPublicationStore;
     use fava::Fava;
-    use fava_event_model::{CoordinateState, Event};
-    use fava_event_store::{CacheWrite, EventCache, EventStore, StoreBackend};
+    use fava_event_model::{CoordinateState, Event, EventChange, EventWithRelays};
+    use fava_event_store::{EventCache, EventStore, StoreBackend};
     use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
@@ -758,13 +743,21 @@ mod tests {
     impl StoreBackend for SignalingSqlite {
         type Error = SqliteStoreError;
 
-        fn write(&self, update: &CacheWrite) -> Result<(), Self::Error> {
-            self.inner.write(update)?;
+        fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
+            self.inner.write(change)?;
             self.writes.send_modify(|writes| *writes += 1);
             Ok(())
         }
 
-        fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+        fn stop(
+            &self,
+            stopped: &Event,
+            restored: Option<&EventWithRelays>,
+        ) -> Result<(), Self::Error> {
+            self.inner.stop(stopped, restored)
+        }
+
+        fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error> {
             self.inner.read(filters)
         }
 
@@ -803,13 +796,13 @@ mod tests {
             .unwrap()
             .into();
         let id = event.id;
-        let record = EventRecord::new(
-            Arc::new(event),
-            BTreeMap::from([(relay.clone(), Some(Timestamp::from_secs(7)))]),
-        );
+        let record = EventWithRelays {
+            event: Arc::new(event),
+            relays: [relay.clone()].into(),
+        };
 
-        cache.write(fava_event_store::CacheWrite {
-            records: vec![record],
+        cache.write(&EventChange {
+            event: Some(record),
             ..Default::default()
         });
         tokio::time::timeout(Duration::from_secs(1), write_changes.changed())
@@ -820,7 +813,7 @@ mod tests {
         let physical = cache.query(&[Filter::new().id(id)]);
         assert!(matches!(
             physical.as_slice(),
-            [record] if record.id() == id && matches!(record.relays().get(&relay), Some(Some(_)))
+            [record] if record.id() == id && record.relays.contains(&relay)
         ));
 
         let fava = Fava::new(

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use fava_event_model::{Event, EventRecord, PreparedEvent};
+use fava_event_model::{Event, EventWithRelays, PreparedEvent};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Signature};
 use rusqlite::{
     Connection, OptionalExtension, limits::Limit, params, params_from_iter, types::Value,
@@ -9,8 +9,8 @@ use rusqlite::{
 
 use crate::values;
 
-pub fn write(connection: &Connection, record: &EventRecord) -> rusqlite::Result<()> {
-    let event = record.event();
+pub fn write(connection: &Connection, record: &EventWithRelays) -> rusqlite::Result<()> {
+    let event = &*record.event;
     let inserted = connection
         .prepare_cached(
             "INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, content, sig, tags)
@@ -40,23 +40,16 @@ pub fn write(connection: &Connection, record: &EventRecord) -> rusqlite::Result<
             .execute(params![event.id.as_bytes(), signature.as_bytes()])?;
     }
     let mut associate = connection.prepare_cached(
-        "INSERT INTO event_relays (event_seq, relay, observed_at)
-         SELECT seq, ?2, ?3 FROM events WHERE id = ?1
-         ON CONFLICT(event_seq, relay) DO UPDATE SET observed_at = excluded.observed_at
-         WHERE (event_relays.observed_at IS NULL AND excluded.observed_at IS NOT NULL)
-            OR excluded.observed_at > event_relays.observed_at",
+        "INSERT OR IGNORE INTO event_relays (event_seq, relay)
+         SELECT seq, ?2 FROM events WHERE id = ?1",
     )?;
-    for (relay, observed) in record.relays() {
-        associate.execute(params![
-            event.id.as_bytes(),
-            relay.as_str(),
-            observed.map(values::timestamp)
-        ])?;
+    for relay in &record.relays {
+        associate.execute(params![event.id.as_bytes(), relay.as_str()])?;
     }
     Ok(())
 }
 
-pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec<EventRecord>> {
+pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec<EventWithRelays>> {
     let maximum = usize::try_from(connection.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER)?)
         .expect("SQLite variable limit is nonnegative");
     let mut pending = filters.to_vec();
@@ -81,7 +74,7 @@ pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec
                 seqs.insert(row.get::<_, i64>(0)?, id);
                 entry.insert(Loaded {
                     event,
-                    relays: BTreeMap::new(),
+                    relays: BTreeSet::new(),
                 });
             }
         }
@@ -92,7 +85,10 @@ pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec
     }
     Ok(loaded
         .into_values()
-        .map(|Loaded { event, relays }| EventRecord::new(Arc::new(event), relays))
+        .map(|Loaded { event, relays }| EventWithRelays {
+            event: Arc::new(event),
+            relays,
+        })
         .collect())
 }
 
@@ -216,7 +212,7 @@ fn split_set<T: Ord + Clone>(values: &mut BTreeSet<T>) -> BTreeSet<T> {
 
 struct Loaded {
     event: Event,
-    relays: BTreeMap<RelayUrl, Option<nostr::prelude::Timestamp>>,
+    relays: BTreeSet<RelayUrl>,
 }
 
 const EVENT_COLUMNS: &str = "seq, id, pubkey, created_at, kind, content, sig, tags";
@@ -276,7 +272,7 @@ fn hydrate(
 ) -> rusqlite::Result<()> {
     let placeholders = vec!["?"; events.len()].join(",");
     let mut statement = connection.prepare_cached(&format!(
-        "SELECT event_seq, relay, observed_at FROM event_relays WHERE event_seq IN ({placeholders})"
+        "SELECT event_seq, relay FROM event_relays WHERE event_seq IN ({placeholders})"
     ))?;
     for association in
         statement.query_map(params_from_iter(events.iter().map(|(seq, _)| seq)), |row| {
@@ -290,11 +286,11 @@ fn hydrate(
                     Box::new(error),
                 )
             })?;
-            Ok((id, relay, values::optional_timestamp(row, 2)?))
+            Ok((id, relay))
         })?
     {
-        let (id, relay, at) = association?;
-        loaded.get_mut(&id).unwrap().relays.insert(relay, at);
+        let (id, relay) = association?;
+        loaded.get_mut(&id).unwrap().relays.insert(relay);
     }
     Ok(())
 }
@@ -303,8 +299,9 @@ fn hydrate(
 mod tests {
     use super::*;
     use crate::SqliteStoreBackend;
+    use fava_event_model::EventChange;
     use fava_event_model::matches_filter;
-    use fava_event_store::{CacheWrite, StoreBackend};
+    use fava_event_store::StoreBackend;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, SingleLetterTag, Tag, Timestamp};
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::cell::{Cell, RefCell};
@@ -338,9 +335,9 @@ mod tests {
         }
     }
 
-    fn event(keys: &Keys, kind: Kind, at: u64, tags: Vec<Tag>) -> EventRecord {
-        EventRecord::new(
-            Arc::new(
+    fn event(keys: &Keys, kind: Kind, at: u64, tags: Vec<Tag>) -> EventWithRelays {
+        EventWithRelays {
+            event: Arc::new(
                 EventBuilder::new(kind, "Unicode 🦀, quotes \" and \0")
                     .custom_created_at(Timestamp::from_secs(at))
                     .tags(tags)
@@ -348,12 +345,23 @@ mod tests {
                     .unwrap()
                     .into(),
             ),
-            Default::default(),
-        )
+            relays: Default::default(),
+        }
     }
 
-    fn ids(records: &[EventRecord]) -> BTreeSet<EventId> {
-        records.iter().map(EventRecord::id).collect()
+    fn ids(records: &[EventWithRelays]) -> BTreeSet<EventId> {
+        records.iter().map(EventWithRelays::id).collect()
+    }
+
+    fn put(backend: &SqliteStoreBackend, records: impl IntoIterator<Item = EventWithRelays>) {
+        for record in records {
+            backend
+                .write(&EventChange {
+                    event: Some(record),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
     }
 
     #[test]
@@ -373,16 +381,11 @@ mod tests {
             ],
         );
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let record = EventRecord::new(
-            Arc::clone(record.event()),
-            [(relay, Some(Timestamp::from_secs(u64::MAX)))].into(),
-        );
-        backend
-            .write(&CacheWrite {
-                records: vec![record.clone()],
-                ..Default::default()
-            })
-            .unwrap();
+        let record = EventWithRelays {
+            event: Arc::clone(&record.event),
+            relays: [relay].into(),
+        };
+        put(&backend, [record.clone()]);
         assert_eq!(
             backend.read(&[Filter::new()]).unwrap().as_slice(),
             std::slice::from_ref(&record)
@@ -429,12 +432,7 @@ mod tests {
                 )
             })
             .collect();
-        backend
-            .write(&CacheWrite {
-                records: records.clone(),
-                ..Default::default()
-            })
-            .unwrap();
+        put(&backend, records.clone());
         let mut empty = Filter::new();
         empty.ids = Some(BTreeSet::new());
         empty.authors = Some(BTreeSet::new());
@@ -485,7 +483,7 @@ mod tests {
                 .filter(|record| {
                     filters
                         .iter()
-                        .any(|filter| matches_filter(record.event(), filter))
+                        .any(|filter| matches_filter(&record.event, filter))
                 })
                 .cloned()
                 .collect::<Vec<_>>();
@@ -502,12 +500,7 @@ mod tests {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();
         let record = event(&keys, Kind::TextNote, 1, vec![Tag::hashtag("rust")]);
-        backend
-            .write(&CacheWrite {
-                records: vec![record.clone()],
-                ..Default::default()
-            })
-            .unwrap();
+        put(&backend, [record.clone()]);
         let connection = backend.connection.lock().unwrap();
         for (filter, index) in [
             (Filter::new().id(record.id()), "sqlite_autoindex_events_1"),
@@ -550,25 +543,17 @@ mod tests {
                 Tag::parse(["odd", "kept", "third"]).unwrap(),
             ],
         );
-        let first = EventRecord::new(
-            Arc::clone(first.event()),
-            [
-                (
-                    RelayUrl::parse("wss://one.example").unwrap(),
-                    Some(Timestamp::from_secs(3)),
-                ),
-                (RelayUrl::parse("wss://two.example").unwrap(), None),
+        let first = EventWithRelays {
+            event: Arc::clone(&first.event),
+            relays: [
+                RelayUrl::parse("wss://one.example").unwrap(),
+                RelayUrl::parse("wss://two.example").unwrap(),
             ]
             .into(),
-        );
+        };
         let second = event(&bob, Kind::TextNote, 2, vec![Tag::hashtag("rust")]);
         let excluded = event(&alice, Kind::Metadata, 3, vec![Tag::hashtag("other")]);
-        backend
-            .write(&CacheWrite {
-                records: vec![first.clone(), second.clone(), excluded],
-                ..Default::default()
-            })
-            .unwrap();
+        put(&backend, [first.clone(), second.clone(), excluded]);
         let filters = [
             Filter::new()
                 .author(alice.public_key())
@@ -584,7 +569,7 @@ mod tests {
         SELECTS.with(|count| count.set(0));
         let selected = backend.read(&filters).unwrap();
         let mut expected = vec![first, second];
-        expected.sort_by_key(EventRecord::id);
+        expected.sort_by_key(EventWithRelays::id);
         assert_eq!(selected, expected);
         SELECTS.with(|count| {
             assert!(
@@ -612,12 +597,7 @@ mod tests {
                 )
             })
             .collect();
-        backend
-            .write(&CacheWrite {
-                records: records.clone(),
-                ..Default::default()
-            })
-            .unwrap();
+        put(&backend, records.clone());
         backend
             .connection
             .lock()
@@ -632,12 +612,7 @@ mod tests {
         );
         SELECTS.with(|count| assert!(count.get() <= 3, "{} SQL reads for 80 events", count.get()));
         SELECTS.with(|count| count.set(0));
-        backend
-            .write(&CacheWrite {
-                records,
-                ..Default::default()
-            })
-            .unwrap();
+        put(&backend, records);
         SELECTS.with(|count| {
             assert_eq!(
                 count.get(),
@@ -672,33 +647,24 @@ mod tests {
             vec![Tag::hashtag("rust")],
         );
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let original = EventRecord::new(
-            Arc::clone(original.event()),
-            [(relay.clone(), Some(Timestamp::from_secs(1)))].into(),
-        );
-        backend
-            .write(&CacheWrite {
-                records: vec![original.clone()],
-                ..Default::default()
-            })
-            .unwrap();
+        let original = EventWithRelays {
+            event: Arc::clone(&original.event),
+            relays: [relay.clone()].into(),
+        };
+        put(&backend, [original.clone()]);
         let writer = SqliteStoreBackend::open(&path).unwrap();
-        let updated = EventRecord::new(
-            Arc::clone(original.event()),
-            [(relay, Some(Timestamp::from_secs(2)))].into(),
-        );
+        let other = RelayUrl::parse("wss://other.example").unwrap();
+        let updated = EventWithRelays {
+            event: Arc::clone(&original.event),
+            relays: [relay, other].into(),
+        };
         let (ready, start) = mpsc::channel();
         let (completed, done) = mpsc::channel();
         let task = std::thread::spawn(move || {
             start
                 .recv_timeout(std::time::Duration::from_secs(3))
                 .unwrap();
-            writer
-                .write(&CacheWrite {
-                    records: vec![updated.clone()],
-                    ..Default::default()
-                })
-                .unwrap();
+            put(&writer, [updated.clone()]);
             completed.send(()).unwrap();
             updated
         });
@@ -725,12 +691,7 @@ mod tests {
         let included = event(&keys[30], Kind::TextNote, 20, vec![Tag::hashtag("wanted")]);
         let wrong_kind = event(&keys[40], Kind::Metadata, 20, vec![Tag::hashtag("wanted")]);
         let wrong_tag = event(&keys[50], Kind::TextNote, 20, vec![Tag::hashtag("other")]);
-        backend
-            .write(&CacheWrite {
-                records: vec![included.clone(), wrong_kind, wrong_tag],
-                ..Default::default()
-            })
-            .unwrap();
+        put(&backend, [included.clone(), wrong_kind, wrong_tag]);
         backend
             .connection
             .lock()

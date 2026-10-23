@@ -3,10 +3,9 @@
 
 use super::*;
 use fava_event_model::{
-    CoordinateState, DeletionTarget, EventRank, EventRecord, deletion_targets, expired,
-    matches_filter, merge_record,
+    CoordinateState, DeletionTarget, EventRank, EventWithRelays, expired, matches_filter, merge,
 };
-use fava_event_store::{CacheWrite, EventCache, EventStore};
+use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use nostr::prelude::{Coordinate, Timestamp};
 use std::sync::atomic::AtomicUsize;
@@ -34,46 +33,45 @@ pub(super) fn applies(
 /// first, with each filter's limit applied after relay admission. `replaced` versions are kept
 /// only for filters naming their ID; `removed` ones never.
 pub(super) fn select_records(
-    input: Vec<EventRecord>,
+    input: Vec<EventWithRelays>,
     filters: &[Filter],
     admitted_relays: Option<&BTreeSet<RelayUrl>>,
     replaced: &BTreeSet<EventId>,
     removed: &BTreeSet<EventId>,
-) -> Vec<EventRecord> {
-    let mut records = BTreeMap::<EventId, EventRecord>::new();
+) -> Vec<EventWithRelays> {
+    let mut records = BTreeMap::<EventId, EventWithRelays>::new();
     for record in input {
         records
             .entry(record.id())
-            .and_modify(|held| merge_record(held, &record))
+            .and_modify(|held| merge(held, &record))
             .or_insert(record);
     }
     let mut latest = BTreeMap::<Coordinate, EventRank>::new();
     for record in records.values() {
-        if let Some(coordinate) = record.event().coordinate() {
+        if let Some(coordinate) = record.event.coordinate() {
             latest
                 .entry(coordinate)
                 .and_modify(|latest| {
-                    if EventRank::of(record.event()).newer_than(*latest) {
-                        *latest = EventRank::of(record.event());
+                    if EventRank::of(&record.event).newer_than(*latest) {
+                        *latest = EventRank::of(&record.event);
                     }
                 })
-                .or_insert_with(|| EventRank::of(record.event()));
+                .or_insert_with(|| EventRank::of(&record.event));
         }
     }
     let mut records: Vec<_> = records
         .into_values()
         .filter(|record| {
-            !expired(record.event(), Timestamp::now())
+            !expired(&record.event, Timestamp::now())
                 && !removed.contains(&record.id())
-                && admitted_relays
-                    .is_none_or(|relays| record.relays().keys().any(|relay| relays.contains(relay)))
+                && admitted_relays.is_none_or(|relays| !record.relays.is_disjoint(relays))
         })
         .collect();
     records.sort_by(|left, right| {
         right
-            .event()
+            .event
             .created_at
-            .cmp(&left.event().created_at)
+            .cmp(&left.event.created_at)
             .then_with(|| left.id().cmp(&right.id()))
     });
     let mut included = BTreeSet::new();
@@ -82,20 +80,20 @@ pub(super) fn select_records(
             records
                 .iter()
                 .filter(|record| {
-                    matches_filter(record.event(), filter)
+                    matches_filter(&record.event, filter)
                         && (filter
                             .ids
                             .as_ref()
                             .is_some_and(|ids| ids.contains(&record.id()))
                             || (!replaced.contains(&record.id())
-                                && !record.event().coordinate().is_some_and(|coordinate| {
+                                && !record.event.coordinate().is_some_and(|coordinate| {
                                     latest.get(&coordinate).is_some_and(|newer| {
-                                        newer.newer_than(EventRank::of(record.event()))
+                                        newer.newer_than(EventRank::of(&record.event))
                                     })
                                 })))
                 })
                 .take(filter.limit.unwrap_or(usize::MAX))
-                .map(EventRecord::id),
+                .map(EventWithRelays::id),
         );
     }
     records
@@ -120,7 +118,7 @@ impl TestCache {
     }
 }
 impl EventCache for TestCache {
-    fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
+    fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let hidden = self.hidden.lock().unwrap();
         let mut records = self.store.query(filters);
@@ -130,14 +128,17 @@ impl EventCache for TestCache {
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
         self.store.latest(coordinate)
     }
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>> {
+    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
         self.store.versions(coordinate)
     }
     fn is_deleted(&self, id: &EventId, author: &nostr::prelude::PublicKey) -> Option<bool> {
         self.store.is_deleted(id, author)
     }
-    fn write(&self, update: CacheWrite) {
-        self.store.write(update);
+    fn write(&self, change: &EventChange) {
+        self.store.write(change);
+    }
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) {
+        self.store.stop(stopped, restored);
     }
 }
 
@@ -224,9 +225,9 @@ impl Source {
     }
 
     /// Stores `record` without any change reaching the observations.
-    pub(super) fn store(&self, record: EventRecord) {
-        self.cache.write(CacheWrite {
-            records: vec![record],
+    pub(super) fn store(&self, record: EventWithRelays) {
+        self.cache.write(&EventChange {
+            event: Some(record),
             ..Default::default()
         });
     }
@@ -238,35 +239,27 @@ impl Source {
             .hidden
             .lock()
             .unwrap()
-            .extend(all.iter().map(EventRecord::id));
+            .extend(all.iter().map(EventWithRelays::id));
     }
 
-    pub(super) fn put(&self, record: EventRecord) {
-        let event = record.event();
-        let mut latest = BTreeMap::new();
+    pub(super) fn put(&self, record: EventWithRelays) {
+        let event = &record.event;
         let mut superseded = false;
         let mut replaces = Vec::new();
-        if let Some(coordinate) = event.coordinate() {
-            let incoming = EventRank::of(event);
-            let winner = match self
+        if event.coordinate().is_some()
+            && let Some(known) = self
                 .cache
-                .latest(&coordinate)
+                .latest(&event.coordinate().unwrap())
                 .and_then(|state| state.latest)
-            {
-                Some(known) if known.newer_than(incoming) => {
-                    superseded = true;
-                    known
-                }
-                Some(known) if incoming.newer_than(known) => {
-                    replaces.push(known.id);
-                    incoming
-                }
-                _ => incoming,
-            };
-            latest.insert(coordinate, Some(winner));
+        {
+            let incoming = EventRank::of(event);
+            if known.newer_than(incoming) {
+                superseded = true;
+            } else if incoming.newer_than(known) {
+                replaces.push(known.id);
+            }
         }
-        let deletions = deletion_targets(event);
-        let deletes: BTreeSet<_> = deletions
+        let deletes: BTreeSet<_> = fava_event_model::deletion_targets(event)
             .iter()
             .flat_map(|target| match target {
                 DeletionTarget::Id { id, author } => self
@@ -274,7 +267,7 @@ impl Source {
                     .store
                     .query(&[Filter::new().id(*id)])
                     .into_iter()
-                    .filter(|held| held.event().pubkey == *author)
+                    .filter(|held| held.event.pubkey == *author)
                     .map(|held| held.id())
                     .collect::<Vec<_>>(),
                 DeletionTarget::Coordinate { coordinate, before } => self
@@ -287,16 +280,16 @@ impl Source {
                     .collect(),
             })
             .collect();
-        self.cache.write(CacheWrite {
-            records: vec![record.clone()],
-            latest,
-            deletions,
-            removed: deletes.clone(),
-            ..Default::default()
-        });
+        let mut change = EventChange {
+            event: Some(record),
+            superseded,
+            replaces,
+            deletes: deletes.into_iter().collect(),
+        };
+        self.cache.write(&change);
         // `FavaEvents` delivers the copy it interned; reading the record back through it gets
         // that copy. This read is the harness's, not the observations'.
-        let mut delivered = EventWithRelays::from(record);
+        let delivered = change.event.as_mut().unwrap();
         if let Some(interned) = self
             .views
             .events
@@ -306,17 +299,12 @@ impl Source {
             delivered.event = interned.event;
         }
         self.cache.reads.fetch_sub(1, Ordering::Relaxed);
-        self.views.update(EventChange {
-            event: Some(delivered),
-            superseded,
-            replaces,
-            deletes: deletes.into_iter().collect(),
-        });
+        self.views.update(change);
     }
 
     pub(super) fn remove(&self, id: EventId) {
-        self.cache.write(CacheWrite {
-            removed: BTreeSet::from([id]),
+        self.cache.write(&EventChange {
+            deletes: vec![id],
             ..Default::default()
         });
         self.views.update(EventChange {

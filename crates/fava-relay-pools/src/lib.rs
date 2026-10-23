@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use fava_event_model::EventRecordCallback;
+use fava_event_model::EventCallback;
 use fava_relay::{Relay, Transport};
 use nostr::prelude::{PublicKey, RelayUrl};
 
@@ -16,13 +16,13 @@ pub struct FavaRelayPools {
 
 struct Inner {
     transport: Arc<dyn Transport>,
-    on_record: EventRecordCallback,
+    on_record: EventCallback,
     relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>,
 }
 
 impl FavaRelayPools {
     /// Supplies transport and accepted-event delivery for every relay created here.
-    pub fn new(transport: Arc<dyn Transport>, on_record: EventRecordCallback) -> Self {
+    pub fn new(transport: Arc<dyn Transport>, on_record: EventCallback) -> Self {
         Self {
             inner: Arc::new(Inner {
                 transport,

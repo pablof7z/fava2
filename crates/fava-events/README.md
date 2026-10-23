@@ -1,25 +1,28 @@
 # fava-events
 
-`fava-events` receives Nostr event records from different sources and reconciles event state. It handles:
+`fava-events` receives Nostr events, each with the relays that accepted or showed it, from
+different sources and reconciles event state. It handles:
 
 - Replaceable/addressable best-version selection.
 - Same-ID updates.
-- Relay associations and observation times.
+- Relay unions.
 - Deletion and expiration.
 
 Callers receive new events and later updates, together with the IDs of replaced or removed events.
 
 ## How it works
 
-One `fava-events` worker processes incoming records and scheduled expiry deadlines:
+One `fava-events` worker processes incoming events and scheduled expiry deadlines:
 
-1. Each arrival contributes its event and relay associations directly, without loading the
-   stored event or relay history first.
+1. Each arrival contributes its event and relays directly, without loading the stored event or
+   relay history first. An arrival that is already deleted or expired is dropped: nothing is
+   written and nothing is emitted.
 2. For a replaceable/addressable event, it compares the incoming version with the coordinate's
    best-known rank: event ID and `created_at`. Deletion checks request only information about
    the relevant targets, authors and coordinate cutoffs.
-3. It submits its replacement, deletion and expiry decisions to the cache, then reports the
-   resolved changes through the output callback once the updates are readable.
+3. It builds one resolved `EventChange` and sends it to the cache (`write`) and then to the output
+   callback, once the update is readable. The cache derives the coordinate pointer and the
+   deletion markers from the change.
 
 ## Create a fava-events instance
 
@@ -40,44 +43,40 @@ let events = fava_events::FavaEvents::new(cache);
 feeding events; changes resolved earlier are not replayed.
 
 `stop_callback()` returns the `fava_event_model::EventStopCallback` the publisher calls with the ID
-of a stopped publication's event. It runs on the same worker as the records. An event no relay has
-confirmed leaves the cache and observers get `deletes: [id]`; a stopped deletion's markers go with
-it; a stopped current version gives the previous version back. A confirmed event stays.
+of a stopped publication's event. It runs on the same worker as the arrivals. An event no relay
+has accepted or shown leaves the cache (`stop`) and observers get `deletes: [id]`; a stopped
+deletion's markers go with it; a stopped current version gives the previous unexpired version
+back. An event any relay has accepted or shown stays.
 
 `FavaEvents` clones share processing, expiry scheduling, cache and callback.
 
-## Submit a record
+## Submit an event
 
-`accept(record)` queues a `fava_event_model::EventRecord` without waiting for cache work or the
-output callback. The record contains the event and relay information; producers complete
-any required validation before submitting it.
+`accept(record)` queues a `fava_event_model::EventWithRelays` without waiting for cache work or
+the output callback. The relays are those that accepted the event (`OK` true) or returned it on a
+REQ; a relay it is merely intended for is not included. Producers complete any required
+validation before submitting it.
 
 ```rust
-use std::collections::BTreeMap;
 use std::sync::Arc;
-use fava_event_model::EventRecord;
-use nostr::prelude::Timestamp;
+use fava_event_model::EventWithRelays;
 # fn example(events: &fava_events::FavaEvents, event: fava_event_model::Event, relay: nostr::prelude::RelayUrl) {
-events.accept(EventRecord::new(
-    Arc::new(event),
-    BTreeMap::from([(relay, Some(Timestamp::now()))]),
-));
+events.accept(EventWithRelays {
+    event: Arc::new(event),
+    relays: [relay].into(),
+});
 # }
 ```
-
-In a record's relay map, an absent relay is unknown, `None` marks an intended destination, and
-`Some(timestamp)` records when the event was observed on that relay. This time belongs to the
-event–relay association; the event's `created_at` remains fixed by its ID.
 
 Submit subsequent arrivals with the same ID, including an unsigned event's later signature.
 
 For replaceable and addressable events, newer `created_at` wins; equal times favor the lower ID.
 
-`event_callback()` returns an `EventRecordCallback` for producers to invoke. It retains the
+`event_callback()` returns an `EventCallback` for producers to invoke. It retains the
 processing state independently of the `FavaEvents` handle.
 
 ```rust
-# fn example(events: &fava_events::FavaEvents, record: fava_event_model::EventRecord) {
+# fn example(events: &fava_events::FavaEvents, record: fava_event_model::EventWithRelays) {
 let on_record = events.event_callback();
 on_record(record);
 # }
@@ -97,8 +96,7 @@ The `on_change` callback receives `EventChange` values:
 Every field is already resolved: receivers apply IDs and interpret nothing. An arrival that is
 already deleted or expired is not emitted as `event`.
 
-`event` carries this arrival's event and relay URLs. Relay observation times remain in the
-cache and publication records.
+`event` carries this arrival's event and the relays that accepted or showed it.
 
 ```rust
 use std::sync::Arc;

@@ -8,16 +8,16 @@ clones of that handle.
 
 ## Create a registry
 
-Supply an `Arc<dyn fava_relay::Transport>` and an `EventRecordCallback`. Each relay sends its
-accepted event records to that callback.
+Supply an `Arc<dyn fava_relay::Transport>` and an `EventCallback`. Each relay sends the events it
+accepted or showed, with that relay, to that callback.
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::EventRecordCallback;
+# use fava_event_model::EventCallback;
 # use fava_relay_pools::FavaRelayPools;
 # fn example(transport: Arc<dyn fava_relay::Transport>) {
-let on_record: EventRecordCallback = Arc::new(|record| {
-    println!("accepted event: {}", record.event().id);
+let on_record: EventCallback = Arc::new(|record| {
+    println!("accepted event: {}", record.event.id);
 });
 let pools = FavaRelayPools::new(transport, on_record);
 # }

@@ -187,7 +187,7 @@ async fn main() {
     let relay = Relay::new(
         format!("ws://{address}").parse().unwrap(),
         Arc::new(WebSocketTransport::new()),
-        Arc::new(|_record: fava_event_model::EventRecord| {}),
+        Arc::new(|_record: fava_event_model::EventWithRelays| {}),
     );
     // Keep `req` alive: its retained demand is what keeps the subscription
     // open and its `progress()` `Live` readable.

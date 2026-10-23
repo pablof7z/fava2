@@ -3,8 +3,8 @@
 use super::support::select_records;
 use super::*;
 use fava_event_model::Event;
-use fava_event_model::{EventRecord, EventWithRelays};
-use fava_event_store::{CacheWrite, EventCache};
+use fava_event_model::EventWithRelays;
+use fava_event_store::EventCache;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -233,7 +233,10 @@ fn observation_burst() {
             } else {
                 Arc::clone(event)
             };
-            EventRecord::new(event, Default::default())
+            EventWithRelays {
+                event,
+                relays: Default::default(),
+            }
         })
         .collect();
     let relay_a = RelayUrl::parse("wss://a.example").unwrap();
@@ -245,10 +248,12 @@ fn observation_burst() {
         for scenario in ["partitioned", "overlap_broad"] {
             let before = LIVE_BYTES.load(Ordering::Relaxed);
             let cache = support::TestCache::new();
-            cache.write(CacheWrite {
-                records: stored.clone(),
-                ..Default::default()
-            });
+            for record in &stored {
+                cache.write(&EventChange {
+                    event: Some(record.clone()),
+                    ..Default::default()
+                });
+            }
             let registry = support::observations(cache).0;
             let filters: Vec<Vec<Filter>> = (0..observers)
                 .map(|index| {
@@ -370,7 +375,7 @@ fn observation_burst() {
                     &Default::default(),
                 )
                 .iter()
-                .map(EventRecord::id)
+                .map(EventWithRelays::id)
                 .collect();
                 expected.extend(
                     corpus[640..]

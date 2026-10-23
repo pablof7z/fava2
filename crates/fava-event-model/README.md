@@ -6,7 +6,7 @@ Shared event values and pure NIP-09, replacement, filtering and record-merging r
 rank and a deletion cutoff. `DeletionTarget` represents an interpreted ID/author target or
 coordinate/time cutoff.
 
-## Event and EventRecord
+## Event and EventWithRelays
 
 - `Event` is one ordinary Nostr event: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`,
   and `sig: Option<Signature>`. The signature is absent while a locally created event is still
@@ -14,34 +14,29 @@ coordinate/time cutoff.
   replaceable/addressable `Coordinate` this event belongs to (`None` for an ordinary event).
   `to_signed_event()` returns the wire `nostr::Event` once `sig` is `Some`, `None` otherwise.
   `From<nostr::Event>` builds an `Event` from a signed wire event.
-- `EventRecord` pairs one `Arc<Event>` with what's known about its relays: a
-  `BTreeMap<RelayUrl, Option<Timestamp>>` where a missing entry means unknown, `None` means the
-  relay is an intended destination (not yet confirmed), and `Some(timestamp)` means the relay
-  reported the event at that time. `EventRecord::new(event, relays)` constructs one;
-  `event()`, `id()` and `relays()` read it back. `EventRecord` is `Clone` and compares by value
-  (`PartialEq`/`Eq`).
+- `EventWithRelays { event: Arc<Event>, relays: BTreeSet<RelayUrl> }` pairs one event with the
+  relays that accepted it (answered `OK` true) or showed it (returned it on a REQ). A relay an
+  event is merely intended for is not in `relays`: fava-publications keeps intended relays itself.
+  `id()` reads the event's id. It is `Clone` and compares by value.
 
-`created_at` is an immutable hashed event field. The time an event was observed on a relay belongs
-to that event–relay association, not to the event. A same-ID signature upgrade and additional
-relay information do not create another event.
+`created_at` is an immutable hashed event field. A same-ID signature upgrade and additional
+relays do not create another event.
 
-`Event` and `EventRecord` implement `Serialize`/`Deserialize`.
+`Event` implements `Serialize`/`Deserialize`.
 
-## Records and resolved changes
+## Resolved changes
 
-`EventWithRelays { event: Arc<Event>, relays: BTreeSet<RelayUrl> }` supplies an event and relay URLs
-for admission decisions. `EventWithRelays::from(record)` consumes an `EventRecord`, retaining
-its event and relay keys.
-
-`EventRecordCallback` receives a full record. `EventChangeCallback`
+`EventCallback` receives an `EventWithRelays`. `EventChangeCallback`
 receives `EventChange { event, superseded, replaces, deletes }`, fully resolved by fava-events.
 `replaces` lists the older versions `event` supersedes; `superseded` marks `event` itself as an
 older version of its coordinate; `deletes` lists deleted or expired IDs. `event` is an optional
 `EventWithRelays`, absent when the change only replaces or deletes. `deletion_targets`
 interprets an incoming NIP-09 event once, for fava-events and the cache markers.
 
-`merge_record` combines optional signatures and relay information without losing a known
-signature or observed relay time.
+`merge(held, incoming)` unions two copies' relays and keeps a signed copy over an unsigned one.
+`pointer(change)` is the coordinate pointer a change sets: its event's coordinate and rank, unless
+the change is `superseded`. The cache and its backends derive pointers and deletion markers
+(`deletion_targets`) from a change with these two rules.
 
 ## Expiry and filter rules
 
@@ -96,38 +91,29 @@ assert_eq!(unsigned.to_signed_event(), None);
 assert_eq!(unsigned.coordinate(), None); // TextNote is neither replaceable nor addressable
 ```
 
-### Track intended and observed relays
+### Track the relays that accepted or showed an event
 
 ```rust
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fava_event_model::{Event, EventRecord, EventWithRelays};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+use fava_event_model::{Event, EventWithRelays, merge};
+use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 
 let keys = Keys::generate();
 let signed: nostr::prelude::Event =
     EventBuilder::new(Kind::TextNote, "gm").finalize(&keys).unwrap();
-let relay = RelayUrl::parse("wss://relay.example").unwrap();
+let event = Arc::new(Event::from(signed));
+let first = RelayUrl::parse("wss://first.example").unwrap();
+let second = RelayUrl::parse("wss://second.example").unwrap();
 
-// Intended destination: not yet confirmed by that relay.
-let intended = EventRecord::new(
-    Arc::new(Event::from(signed.clone())),
-    BTreeMap::from([(relay.clone(), None)]),
-);
-assert_eq!(intended.relays().get(&relay), Some(&None));
+// A relay accepted the event (OK true), another returned it on a REQ.
+let mut held = EventWithRelays { event: Arc::clone(&event), relays: BTreeSet::from([first.clone()]) };
+let shown = EventWithRelays { event, relays: BTreeSet::from([second.clone()]) };
+merge(&mut held, &shown);
 
-// Observed: the relay reported the event at this timestamp.
-let observed_at = Timestamp::now();
-let observed = EventRecord::new(
-    Arc::new(Event::from(signed)),
-    BTreeMap::from([(relay.clone(), Some(observed_at))]),
-);
-assert_eq!(observed.relays().get(&relay), Some(&Some(observed_at)));
-
-let admission = EventWithRelays::from(observed);
-assert!(admission.relays.contains(&relay));
-assert_eq!(admission.event.id, intended.id());
+assert_eq!(held.relays, BTreeSet::from([first, second]));
+assert_eq!(held.id(), shown.id());
 ```
 
 ### Check NIP-40 expiration and a NIP-01 filter match

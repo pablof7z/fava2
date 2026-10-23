@@ -92,13 +92,13 @@ not awaited here. Both it and `nip11()` close only when the relay's whole shared
 
 ## Accepted events
 
-`Relay::new` takes a `fava_event_model::EventRecordCallback` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
+`Relay::new` takes a `fava_event_model::EventCallback` (`Arc<dyn Fn(EventWithRelays) + std::marker::Send + Sync>`) as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
 once per accepted event, with no relay-internal lock held across the call. There are
 two distinct sources handed to it:
 
 - An inbound `EVENT` whose id *and* signature both verify (`nostr::Event::verify()`) is wrapped in
-  one `fava_event_model::EventRecord` (that relay's URL, observed now) and passed to the sink. One
+  one `fava_event_model::EventWithRelays` (relays: just this relay's URL, which showed the event) and passed to the sink. One
   that fails either check is dropped silently; `fava-relay` makes no other judgment about it.
 - An `OK { accepted: true, .. }` re-emits the *caller's own* `Event` — the exact value given to
   `send(event)` — the same way, with no independent `verify()` call of its own (the caller is
@@ -159,7 +159,7 @@ failure. `fava-transport-websocket`'s README shows the production implementation
 
 ```text
 impl Relay {
-    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, on_record: EventRecordCallback) -> Relay
+    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, on_record: EventCallback) -> Relay
     fn send(&self, event: nostr::Event) -> SendHandle
     fn request(&self, filters: Vec<Filter>) -> Req
     fn connected(&self) -> Live<bool>
@@ -184,7 +184,7 @@ struct SendProgress { attempts: u32 }
 struct ReqProgress { state: ReqState, eose: bool }
 enum ReqState { Pending, Active, Closed(String) }
 struct RelayDocument { fields: serde_json::Value, self_key: Option<nostr::PublicKey> }
-type EventRecordCallback = Arc<dyn Fn(fava_event_model::EventRecord) + std::marker::Send + Sync>
+type EventCallback = Arc<dyn Fn(fava_event_model::EventWithRelays) + std::marker::Send + Sync>
 
 trait Transport: std::marker::Send + Sync + 'static {
     fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>>;
@@ -218,7 +218,7 @@ fn decode(text: &str) -> Result<Option<InboundFrame>, WireError>
 ```
 
 `fava-relay` re-exports nothing from its dependencies; the examples below name `nostr::prelude`
-types (`Event`, `EventId`, `Filter`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventRecord`
+types (`Event`, `EventId`, `Filter`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventWithRelays`
 from each crate's own dependency. `Live` is `fava-live`'s type; `snapshot()`, `changed()` and
 closure are that crate's contract, used here as shown below.
 
@@ -231,7 +231,7 @@ connection; `fava-transport-websocket`'s README shows the real one talking to an
 
 ```rust
 use std::sync::Arc;
-use fava_event_model::EventRecord;
+use fava_event_model::EventWithRelays;
 use fava_relay::{
     BoxFuture, InboundFrame, OutboundFrame, Relay, SendOutcome, Transport, TransportError,
     TransportSession, TransportWriter,
@@ -280,8 +280,8 @@ async fn main() {
 
     // A real sink: forward every accepted record to a channel instead of
     // discarding it, the way `fava`'s own assembly does (see Accepted events).
-    let (sunk, mut arrived) = mpsc::unbounded_channel::<EventRecord>();
-    let records: fava_event_model::EventRecordCallback = Arc::new(move |record| {
+    let (sunk, mut arrived) = mpsc::unbounded_channel::<EventWithRelays>();
+    let records: fava_event_model::EventCallback = Arc::new(move |record| {
         let _ = sunk.send(record);
     });
     let relay = Relay::new(
@@ -378,7 +378,7 @@ use tokio::sync::{mpsc, oneshot};
 async fn main() {
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
-    let records: fava_event_model::EventRecordCallback = Arc::new(|_record: fava_event_model::EventRecord| {});
+    let records: fava_event_model::EventCallback = Arc::new(|_record: fava_event_model::EventWithRelays| {});
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
@@ -524,7 +524,7 @@ use tokio::sync::{mpsc, oneshot};
 async fn main() {
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
-    let records: fava_event_model::EventRecordCallback = Arc::new(|_record: fava_event_model::EventRecord| {});
+    let records: fava_event_model::EventCallback = Arc::new(|_record: fava_event_model::EventWithRelays| {});
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
@@ -656,7 +656,7 @@ async fn main() {
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         Arc::new(FixtureTransport { document_addr: address }),
-        Arc::new(|_record: fava_event_model::EventRecord| {}),
+        Arc::new(|_record: fava_event_model::EventWithRelays| {}),
     );
 
     let mut document = relay.nip11();

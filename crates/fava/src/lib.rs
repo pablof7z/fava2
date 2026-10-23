@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::{FavaAccounts, SigningInput};
-use fava_event_model::{Event, EventRecord};
+use fava_event_model::Event;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::Live;
@@ -181,10 +181,10 @@ impl Scoped {
             account: self.scope.account(),
         })
     }
-    /// Starts publishing `record` to this scope's destinations: the exclusive set when supplied,
+    /// Starts publishing `event` to this scope's destinations: the exclusive set when supplied,
     /// otherwise `on_relays` plus routers' incremental picks.
-    pub fn publish(&self, record: EventRecord) -> Result<PublicationId, PublishError> {
-        self.publications.publish(record, self.scope.clone())
+    pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError> {
+        self.publications.publish(event, self.scope.clone())
     }
     /// The current state of a publication started from any scope, by its id.
     pub fn publication(&self, id: PublicationId) -> Option<PublicationRecord> {
@@ -222,7 +222,7 @@ mod tests {
     use fava_relay::{BoxFuture, TransportError, TransportSession};
     use fava_signer_local::LocalSigner;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn cache() -> Arc<dyn EventCache> {
@@ -357,10 +357,7 @@ mod tests {
             .into();
         let id = event.id;
         producer
-            .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
-                Default::default(),
-            )
+            .publish(Arc::new(event), Default::default())
             .unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
@@ -387,7 +384,7 @@ mod tests {
                 },
                 ..Default::default()
             })
-            .publish(EventRecord::new(Arc::new(event), BTreeMap::new()))
+            .publish(Arc::new(event))
             .unwrap();
 
         let stored = store.0.lock().unwrap().clone();

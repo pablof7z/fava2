@@ -64,18 +64,18 @@ impl PublicationStore for JsonPublicationStore {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use fava_event_model::EventRecordCallback;
-    use fava_event_model::{Event, EventRecord};
+    use fava_event_model::Event;
+    use fava_event_model::EventCallback;
     use fava_publications::FavaPublications;
     use fava_scope::{ResolvedScope, Scope, Sources};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
 
     use super::JsonPublicationStore;
 
-    fn discarded() -> EventRecordCallback {
+    fn discarded() -> EventCallback {
         Arc::new(|_| {})
     }
 
@@ -99,10 +99,7 @@ mod tests {
         let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         publications.on_event(discarded());
         let id = publications
-            .publish(
-                EventRecord::new(Arc::new(event), BTreeMap::new()),
-                scope.clone(),
-            )
+            .publish(Arc::new(event), scope.clone())
             .unwrap();
         drop(publications);
 
@@ -110,7 +107,7 @@ mod tests {
         reopened.on_event(discarded());
         let publication = reopened.publication(id).unwrap();
         assert_eq!(publication.scope, scope);
-        assert_eq!(publication.event_record.relays().get(&relay), Some(&None));
+        assert_eq!(publication.targets, BTreeSet::from([relay]));
 
         std::fs::remove_dir_all(directory).unwrap();
     }
@@ -129,7 +126,7 @@ mod tests {
             let event = EventBuilder::new(Kind::TextNote, content)
                 .finalize(&Keys::generate())
                 .unwrap();
-            EventRecord::new(Arc::new(event.into()), BTreeMap::new())
+            Arc::new(Event::from(event))
         };
         let unfinished = publications
             .publish(record("waiting"), Default::default())
@@ -178,12 +175,7 @@ mod tests {
         let event = EventBuilder::new(Kind::TextNote, "delivery")
             .finalize(&Keys::generate())
             .unwrap();
-        let id = publications
-            .publish(
-                EventRecord::new(Arc::new(event.into()), BTreeMap::new()),
-                scope,
-            )
-            .unwrap();
+        let id = publications.publish(Arc::new(event.into()), scope).unwrap();
 
         for (index, relay) in relays.into_iter().enumerate() {
             publications

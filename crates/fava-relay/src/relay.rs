@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
-use fava_event_model::{Event, EventRecord, EventRecordCallback};
+use fava_event_model::{Event, EventCallback, EventWithRelays};
 use fava_live::{Live, Value};
-use nostr::prelude::{Event as NostrEvent, EventId, Filter, PublicKey, RelayUrl, Timestamp};
+use nostr::prelude::{Event as NostrEvent, EventId, Filter, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
@@ -200,7 +200,7 @@ impl SendHandle {
     /// let relay = Relay::new(
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(TestTransport { connects }),
-    ///     Arc::new(|_record: fava_event_model::EventRecord| {}),
+    ///     Arc::new(|_record: fava_event_model::EventWithRelays| {}),
     /// );
     ///
     /// // This `Req` is the *other* demand that keeps the connection open
@@ -368,7 +368,7 @@ struct Wake {
 struct Inner {
     relay: RelayUrl,
     transport: Arc<dyn Transport>,
-    records: EventRecordCallback,
+    records: EventCallback,
     pending: Mutex<BTreeMap<EventId, Pending>>,
     requests: Mutex<BTreeMap<String, Request>>,
     next_request: AtomicU64,
@@ -444,8 +444,8 @@ impl Relay {
     ///
     /// // A real sink: forward every accepted record instead of discarding it,
     /// // the way `fava`'s own assembly does.
-    /// let (sunk, mut arrived) = mpsc::unbounded_channel::<fava_event_model::EventRecord>();
-    /// let records: fava_event_model::EventRecordCallback = Arc::new(move |record| {
+    /// let (sunk, mut arrived) = mpsc::unbounded_channel::<fava_event_model::EventWithRelays>();
+    /// let records: fava_event_model::EventCallback =Arc::new(move |record| {
     ///     let _ = sunk.send(record);
     /// });
     /// let relay = Relay::new(
@@ -490,11 +490,7 @@ impl Relay {
     /// assert!(!*connected.snapshot());
     /// # }
     /// ```
-    pub fn new(
-        relay: RelayUrl,
-        transport: Arc<dyn Transport>,
-        on_record: EventRecordCallback,
-    ) -> Self {
+    pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, on_record: EventCallback) -> Self {
         let wake = Arc::new(Wake {
             notify: Notify::new(),
         });
@@ -608,7 +604,7 @@ impl Relay {
     /// let relay = Relay::new(
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(TestTransport { connects }),
-    ///     Arc::new(|_record: fava_event_model::EventRecord| {}),
+    ///     Arc::new(|_record: fava_event_model::EventWithRelays| {}),
     /// );
     ///
     /// let notes = vec![Filter::new().kind(Kind::TextNote)];
@@ -747,7 +743,7 @@ impl Relay {
     /// let relay = Relay::new(
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(FixtureTransport { document_addr: address }),
-    ///     Arc::new(|_record: fava_event_model::EventRecord| {}),
+    ///     Arc::new(|_record: fava_event_model::EventWithRelays| {}),
     /// );
     ///
     /// let mut document = relay.nip11();
@@ -1159,10 +1155,10 @@ fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
 
 fn emit(inner: &Inner, event: NostrEvent) {
     let event: Event = event.into();
-    (inner.records)(EventRecord::new(
-        Arc::new(event),
-        BTreeMap::from([(inner.relay.clone(), Some(Timestamp::now()))]),
-    ));
+    (inner.records)(EventWithRelays {
+        event: Arc::new(event),
+        relays: [inner.relay.clone()].into(),
+    });
 }
 
 #[cfg(test)]
@@ -1184,13 +1180,13 @@ mod tests {
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
-    fn record_sink(records: mpsc::UnboundedSender<EventRecord>) -> EventRecordCallback {
+    fn record_sink(records: mpsc::UnboundedSender<EventWithRelays>) -> EventCallback {
         Arc::new(move |record| {
             let _ = records.send(record);
         })
     }
 
-    fn discarded_records() -> EventRecordCallback {
+    fn discarded_records() -> EventCallback {
         Arc::new(|_| {})
     }
 
@@ -1476,8 +1472,7 @@ mod tests {
             .unwrap();
         let observed = received.recv().await.unwrap();
         assert_eq!(observed.id(), first.id);
-        assert_eq!(observed.relays().len(), 1);
-        assert!(observed.relays().values().all(Option::is_some));
+        assert_eq!(observed.relays.len(), 1);
 
         let second = event("second");
         let second_send = relay.send(second.clone());

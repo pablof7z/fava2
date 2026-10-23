@@ -81,34 +81,26 @@ impl From<nostr::prelude::Event> for Event {
     }
 }
 
-/// One event, its intended relay destinations, and when relays reported it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventRecord {
-    event: Arc<Event>,
-    relays: BTreeMap<RelayUrl, Option<Timestamp>>,
-}
-
-/// Receives a full event record.
-pub type EventRecordCallback = Arc<dyn Fn(EventRecord) + Send + Sync>;
-
-/// Receives the ID of an event whose publication the app stopped.
-pub type EventStopCallback = Arc<dyn Fn(EventId) + Send + Sync>;
-
-/// An event and the relay URLs available for admission decisions.
+/// An event and the relays that accepted it (answered `OK` true) or showed it (returned it on a
+/// REQ). A relay an event is merely intended for is not in `relays`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventWithRelays {
     pub event: Arc<Event>,
     pub relays: BTreeSet<RelayUrl>,
 }
 
-impl From<EventRecord> for EventWithRelays {
-    fn from(record: EventRecord) -> Self {
-        Self {
-            event: record.event,
-            relays: record.relays.into_keys().collect(),
-        }
+impl EventWithRelays {
+    /// The id of the event, same as `event.id`.
+    pub fn id(&self) -> EventId {
+        self.event.id
     }
 }
+
+/// Receives an event with the relays that accepted or showed it.
+pub type EventCallback = Arc<dyn Fn(EventWithRelays) + Send + Sync>;
+
+/// Receives the ID of an event whose publication the app stopped.
+pub type EventStopCallback = Arc<dyn Fn(EventId) + Send + Sync>;
 
 /// A fully resolved change. Receivers apply it by ID and interpret nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -129,46 +121,21 @@ pub struct EventChange {
 /// records, replacements and removals without polling.
 pub type EventChangeCallback = Arc<dyn Fn(EventChange) + Send + Sync>;
 
-/// Combines signature and relay information without losing an observed relay.
-pub fn merge_record(held: &mut EventRecord, incoming: &EventRecord) {
+/// Combines the signature and relays of two copies of one event: relays are unioned and a signed
+/// copy wins.
+pub fn merge(held: &mut EventWithRelays, incoming: &EventWithRelays) {
     if held.event.sig.is_none() && incoming.event.sig.is_some() {
         held.event = Arc::clone(&incoming.event);
     }
-    for (relay, observation) in &incoming.relays {
-        held.relays
-            .entry(relay.clone())
-            .and_modify(|known| {
-                if observation > known {
-                    *known = *observation;
-                }
-            })
-            .or_insert(*observation);
-    }
+    held.relays.extend(incoming.relays.iter().cloned());
 }
 
-impl EventRecord {
-    /// Pairs an event with what's known about its relays. A missing relay
-    /// entry means unknown, `None` means the relay is an intended destination not
-    /// yet confirmed, and `Some(timestamp)` means the relay reported the event at
-    /// that time.
-    pub fn new(event: Arc<Event>, relays: BTreeMap<RelayUrl, Option<Timestamp>>) -> Self {
-        Self { event, relays }
-    }
-
-    /// The event this record carries.
-    pub fn event(&self) -> &Arc<Event> {
-        &self.event
-    }
-
-    /// The id of the event this record carries, same as `event().id`.
-    pub fn id(&self) -> EventId {
-        self.event.id
-    }
-
-    /// Intended relay destinations and the times relays reported this event.
-    pub fn relays(&self) -> &BTreeMap<RelayUrl, Option<Timestamp>> {
-        &self.relays
-    }
+/// The coordinate pointer `change` sets: its event's coordinate and rank, unless the event is
+/// superseded. `None` when `change` carries no event or its event has no coordinate.
+pub fn pointer(change: &EventChange) -> Option<(Coordinate, EventRank)> {
+    let event = &change.event.as_ref()?.event;
+    let coordinate = event.coordinate()?;
+    (!change.superseded).then(|| (coordinate, EventRank::of(event)))
 }
 
 /// The compact rank chosen for a coordinate, independent of event retention.
@@ -341,14 +308,27 @@ mod tests {
     }
 
     #[test]
-    fn relay_presence_does_not_need_a_source_wrapper() {
-        let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let record = EventRecord::new(
-            Arc::new(event(&Keys::generate(), Kind::TextNote, 1, [])),
-            BTreeMap::from([(relay.clone(), None)]),
+    fn merging_unions_relays_and_a_signed_copy_wins() {
+        let signed = event(&Keys::generate(), Kind::TextNote, 1, []);
+        let first = RelayUrl::parse("wss://first.example").unwrap();
+        let second = RelayUrl::parse("wss://second.example").unwrap();
+        let mut held = EventWithRelays {
+            event: Arc::new(Event {
+                sig: None,
+                ..signed.clone()
+            }),
+            relays: BTreeSet::from([first.clone()]),
+        };
+        merge(
+            &mut held,
+            &EventWithRelays {
+                event: Arc::new(signed.clone()),
+                relays: BTreeSet::from([second.clone()]),
+            },
         );
 
-        assert_eq!(record.relays(), &BTreeMap::from([(relay, None)]));
+        assert_eq!(held.event.sig, signed.sig);
+        assert_eq!(held.relays, BTreeSet::from([first, second]));
     }
 
     #[test]

@@ -1,20 +1,37 @@
 use super::*;
 use crate::support::{CollectedObservation, Source, TestCache, observations};
-use fava_event_model::{CoordinateState, Event, EventRecord};
-use fava_event_store::{CacheWrite, EventCache};
+use fava_event_model::{CoordinateState, Event};
+use fava_event_store::EventCache;
 use nostr::prelude::{
     Coordinate, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
 };
 use std::sync::mpsc;
 
-fn record(keys: &Keys, kind: Kind, at: u64, tag: Option<&str>) -> EventRecord {
+fn wrap(event: Event) -> EventWithRelays {
+    EventWithRelays {
+        event: Arc::new(event),
+        relays: BTreeSet::new(),
+    }
+}
+fn shown_by(event: &Arc<Event>, relay: &RelayUrl) -> EventWithRelays {
+    EventWithRelays {
+        event: Arc::clone(event),
+        relays: BTreeSet::from([relay.clone()]),
+    }
+}
+fn record(keys: &Keys, kind: Kind, at: u64, tag: Option<&str>) -> EventWithRelays {
     let mut builder =
         EventBuilder::new(kind, at.to_string()).custom_created_at(Timestamp::from_secs(at));
     if let Some(tag) = tag {
         builder = builder.tag(Tag::parse(["t", tag]).unwrap());
     }
-    let event: Event = builder.finalize(keys).unwrap().into();
-    EventRecord::new(Arc::new(event), BTreeMap::new())
+    wrap(builder.finalize(keys).unwrap().into())
+}
+fn change(record: &EventWithRelays) -> EventChange {
+    EventChange {
+        event: Some(record.clone()),
+        ..Default::default()
+    }
 }
 fn ids(observation: &CollectedObservation) -> Vec<EventId> {
     observation
@@ -108,10 +125,7 @@ fn relay_admission_precedes_limits_on_coherent_query_results() {
     let views = source.views.clone();
     let relay = RelayUrl::parse("wss://admitted.example").unwrap();
     let older = record(&Keys::generate(), Kind::TextNote, 1, None);
-    let older = EventRecord::new(
-        Arc::clone(older.event()),
-        BTreeMap::from([(relay.clone(), None)]),
-    );
+    let older = shown_by(&older.event, &relay);
     let newer = record(&Keys::generate(), Kind::TextNote, 2, None);
     source.store(older.clone());
     source.store(newer);
@@ -119,38 +133,49 @@ fn relay_admission_precedes_limits_on_coherent_query_results() {
     let admitted = BTreeSet::from([relay]);
     assert_eq!(
         views.query(std::slice::from_ref(&filter), Some(&admitted)),
-        vec![Arc::clone(older.event())]
+        vec![Arc::clone(&older.event)]
     );
     let observation = views.observe(filter, Some(admitted));
     assert_eq!(
         observation.events().snapshot().as_ref().as_ref(),
-        &[Arc::clone(older.event())]
+        &[Arc::clone(&older.event)]
     );
 }
 
 #[test]
-fn intended_relay_facts_and_unsigned_updates_use_normal_results() {
+fn relay_facts_and_unsigned_updates_use_normal_results() {
     let source = Source::new();
     let views = source.views.clone();
     let relay = RelayUrl::parse("wss://one.example").unwrap();
     let keys = Keys::generate();
     let signed = record(&keys, Kind::TextNote, 1, None);
-    let mut unsigned = (**signed.event()).clone();
+    let mut unsigned = (*signed.event).clone();
     unsigned.sig = None;
-    let unsigned = EventRecord::new(Arc::new(unsigned), BTreeMap::from([(relay.clone(), None)]));
-    source.put(unsigned);
+    source.put(shown_by(&Arc::new(unsigned), &relay));
     let view = views.observe(
         Filter::new().kind(Kind::TextNote),
         Some(BTreeSet::from([relay.clone()])),
     );
     assert_eq!(ids(&view), vec![signed.id()]);
     assert!(view.events().snapshot()[0].sig.is_none());
-    let signed = EventRecord::new(
-        Arc::clone(signed.event()),
-        BTreeMap::from([(relay, Some(Timestamp::from_secs(2)))]),
-    );
-    source.put(signed);
+    source.put(shown_by(&signed.event, &relay));
     assert!(view.events().snapshot()[0].sig.is_some());
+}
+
+#[test]
+fn an_event_no_relay_has_shown_is_not_admitted_until_one_does() {
+    let source = Source::new();
+    let views = source.views.clone();
+    let relay = RelayUrl::parse("wss://one.example").unwrap();
+    let local = record(&Keys::generate(), Kind::TextNote, 1, None);
+    source.put(local.clone());
+    let admitted = BTreeSet::from([relay.clone()]);
+    let filter = Filter::new().kind(Kind::TextNote);
+    let view = views.observe(filter.clone(), Some(admitted.clone()));
+    assert!(ids(&view).is_empty());
+    assert!(views.query(&[filter], Some(&admitted)).is_empty());
+    source.put(shown_by(&local.event, &relay));
+    assert_eq!(ids(&view), vec![local.id()]);
 }
 
 #[tokio::test]
@@ -188,14 +213,14 @@ fn explicit_id_does_not_bypass_expiry_or_deletion() {
         .finalize(&keys)
         .unwrap()
         .into();
-    source.put(EventRecord::new(Arc::new(deletion), BTreeMap::new()));
+    source.put(wrap(deletion));
     assert!(ids(&view).is_empty());
     let expired: Event = EventBuilder::new(Kind::TextNote, "expired")
         .tag(Tag::parse(["expiration", "1"]).unwrap())
         .finalize(&keys)
         .unwrap()
         .into();
-    let expired = EventRecord::new(Arc::new(expired), BTreeMap::new());
+    let expired = wrap(expired);
     source.put(expired.clone());
     assert!(
         views
@@ -224,7 +249,7 @@ fn resolved_deletion_reaches_evicted_holders_without_refill() {
     // Empty tags deliberately prove the view applies the resolved ID, not NIP-09 parsing.
     let deletion = record(&alice, Kind::EventDeletion, 22, None);
     views.update(EventChange {
-        event: Some(deletion.into()),
+        event: Some(deletion),
         deletes: vec![target.id()],
         ..Default::default()
     });
@@ -259,20 +284,14 @@ fn alternatives_are_indexed_once_and_residual_constraints_still_apply() {
         .finalize(&bob)
         .unwrap()
         .into();
-    let event = EventRecord::new(Arc::new(event), Default::default());
+    let event = wrap(event);
     burst::work(|work| *work = Default::default());
-    views.update(EventChange {
-        event: Some(event.clone().into()),
-        ..Default::default()
-    });
+    views.update(change(&event));
     assert_eq!(ids(&constrained), vec![event.id()]);
     assert_eq!(ids(&tags), vec![event.id()]);
     burst::work(|work| assert_eq!(work.predicates, 2, "one full match per indexed filter"));
     let late = record(&bob, Kind::TextNote, 21, Some("nostr"));
-    views.update(EventChange {
-        event: Some(late.clone().into()),
-        ..Default::default()
-    });
+    views.update(change(&late));
     assert_eq!(ids(&constrained), vec![event.id()]);
     assert_eq!(ids(&tags), vec![late.id(), event.id()]);
 }
@@ -317,7 +336,7 @@ fn held_replacement_and_deletion_route_by_id_without_matching_new_event() {
     let reads = source.reads();
     source.evict();
     views.update(EventChange {
-        event: Some(record(&alice, Kind::Metadata, 2, Some("other")).into()),
+        event: Some(record(&alice, Kind::Metadata, 2, Some("other"))),
         replaces: vec![old.id()],
         ..Default::default()
     });
@@ -337,43 +356,22 @@ fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
     let views = source.views.clone();
     let alice = Keys::generate();
     let signed = record(&alice, Kind::TextNote, 1, None);
-    let mut unsigned = (**signed.event()).clone();
+    let mut unsigned = (*signed.event).clone();
     unsigned.sig = None;
     let a = RelayUrl::parse("wss://a.example").unwrap();
     let b = RelayUrl::parse("wss://b.example").unwrap();
     let view = views.observe(Filter::new().kind(Kind::TextNote), Some([a.clone()].into()));
-    views.update(EventChange {
-        event: Some(EventRecord::new(Arc::new(unsigned), [(a.clone(), None)].into()).into()),
-        ..Default::default()
-    });
-    let confirmed = EventRecord::new(
-        Arc::clone(signed.event()),
-        [(b.clone(), Some(Timestamp::from_secs(2)))].into(),
-    );
+    views.update(change(&shown_by(&Arc::new(unsigned), &a)));
+    let confirmed = shown_by(&signed.event, &b);
     let unsigned_revision = view.events().revision();
-    views.update(EventChange {
-        event: Some(confirmed.clone().into()),
-        ..Default::default()
-    });
+    views.update(change(&confirmed));
     let event = view.events().snapshot()[0].clone();
     assert!(event.sig.is_some());
     let revision = view.events().revision();
     assert!(revision > unsigned_revision);
-    views.update(EventChange {
-        event: Some(confirmed.into()),
-        ..Default::default()
-    });
+    views.update(change(&confirmed));
     assert_eq!(view.events().revision(), revision);
-    views.update(EventChange {
-        event: Some(
-            EventRecord::new(
-                Arc::clone(&event),
-                [(a.clone(), Some(Timestamp::from_secs(3)))].into(),
-            )
-            .into(),
-        ),
-        ..Default::default()
-    });
+    views.update(change(&shown_by(&event, &a)));
     assert_eq!(view.events().revision(), revision);
     views.update(EventChange {
         deletes: vec![event.id],
@@ -408,7 +406,7 @@ async fn exact_id_held_replacement_stays_replaced_after_eviction_and_refilter() 
     // sends a replaced version's re-arrival as `superseded`; only a current version (a stopped
     // replacement gave it back) arrives unmarked.
     views.update(EventChange {
-        event: Some(old.into()),
+        event: Some(old),
         superseded: true,
         ..Default::default()
     });
@@ -438,7 +436,7 @@ async fn restored_version_returns_to_broad_and_exact_observations() {
     assert_eq!(ids(&exact), vec![old.id()]);
     // The new version's publication was stopped: it leaves and the old one is current again.
     views.update(EventChange {
-        event: Some(old.clone().into()),
+        event: Some(old.clone()),
         deletes: vec![new.id()],
         ..Default::default()
     });
@@ -446,7 +444,7 @@ async fn restored_version_returns_to_broad_and_exact_observations() {
     assert_eq!(ids(&exact), vec![old.id()]);
     // Replaced again, the old version leaves the broad observation as before.
     views.update(EventChange {
-        event: Some(new.clone().into()),
+        event: Some(new.clone()),
         replaces: vec![old.id()],
         ..Default::default()
     });
@@ -473,14 +471,11 @@ async fn removed_event_is_routed_again_when_it_arrives_again() {
         ..Default::default()
     });
     assert_eq!(ids(&view), vec![new.id()]);
-    views.update(EventChange {
-        event: Some(note.clone().into()),
-        ..Default::default()
-    });
+    views.update(change(&note));
     assert_eq!(ids(&view), vec![note.id(), new.id()]);
     // The replacement's stop: no observation holds the old version, and it returns anyway.
     views.update(EventChange {
-        event: Some(old.clone().into()),
+        event: Some(old.clone()),
         deletes: vec![new.id()],
         ..Default::default()
     });
@@ -504,10 +499,7 @@ fn unrelated_registrations_are_not_considered_for_each_arrival() {
         })
         .collect();
     burst::work(|work| *work = Default::default());
-    views.update(EventChange {
-        event: Some(event.clone().into()),
-        ..Default::default()
-    });
+    views.update(change(&event));
     burst::work(|work| {
         assert_eq!(work.candidates, 1);
         assert_eq!(work.predicates, 1);
@@ -527,24 +519,21 @@ fn routed_slots_are_rematched_after_a_concurrent_refilter() {
         None,
     );
     let event = record(&Keys::generate(), Kind::TextNote, 1, None);
-    let prepared = PreparedEvent::new(event.event());
+    let prepared = PreparedEvent::new(&event.event);
     let (slots, generation) = {
         let mut registry = registry.inner.lock().unwrap();
         let contexts = registry.routing.pending(event.id(), &BTreeSet::new());
         (
             registry
                 .routing
-                .matching(event.event(), &prepared, &contexts, None)[&view.inner.id]
+                .matching(&event.event, &prepared, &contexts, None)[&view.inner.id]
                 .clone(),
             registry.routing.generation(view.inner.id),
         )
     };
     assert_eq!(slots, vec![1]);
     view.inner.refilter(&[Filter::new().kind(Kind::Metadata)]);
-    let change = EventChange {
-        event: Some(event.clone().into()),
-        ..Default::default()
-    };
+    let change = change(&event);
     view.inner
         .apply(&change, &slots, generation, &OnceCell::new());
     assert!(ids(&view).is_empty());
@@ -567,7 +556,7 @@ struct GatedReads {
     cache: Arc<TestCache>,
 }
 impl EventCache for GatedReads {
-    fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
+    fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
         let records = self.cache.query(filters);
         self.captured.send(()).unwrap();
         self.resume.lock().unwrap().recv().unwrap();
@@ -576,14 +565,17 @@ impl EventCache for GatedReads {
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
         self.cache.latest(coordinate)
     }
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>> {
+    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
         self.cache.versions(coordinate)
     }
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
         self.cache.is_deleted(id, author)
     }
-    fn write(&self, update: CacheWrite) {
-        self.cache.write(update);
+    fn write(&self, change: &EventChange) {
+        self.cache.write(change);
+    }
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) {
+        self.cache.stop(stopped, restored);
     }
 }
 
@@ -608,8 +600,8 @@ fn initial_backfill_read_has_routing_before_its_snapshot_returns() {
             registry
                 .routing
                 .matching(
-                    event.event(),
-                    &PreparedEvent::new(event.event()),
+                    &event.event,
+                    &PreparedEvent::new(&event.event),
                     &contexts,
                     None
                 )
@@ -618,12 +610,7 @@ fn initial_backfill_read_has_routing_before_its_snapshot_returns() {
         );
     }
     let arrival = event.clone();
-    let producer = std::thread::spawn(move || {
-        registry.update(EventChange {
-            event: Some(arrival.into()),
-            ..Default::default()
-        })
-    });
+    let producer = std::thread::spawn(move || registry.update(change(&arrival)));
     release.send(()).unwrap();
     let view = opening.join().unwrap();
     producer.join().unwrap();
@@ -686,15 +673,9 @@ fn later_relay_association_can_admit_a_previously_unselected_event() {
         Filter::new().kind(Kind::TextNote).limit(0),
         Some([a.clone()].into()),
     );
-    registry.update(EventChange {
-        event: Some(EventRecord::new(Arc::clone(event.event()), [(b, None)].into()).into()),
-        ..Default::default()
-    });
+    registry.update(change(&shown_by(&event.event, &b)));
     assert!(ids(&view).is_empty());
-    registry.update(EventChange {
-        event: Some(EventRecord::new(Arc::clone(event.event()), [(a, None)].into()).into()),
-        ..Default::default()
-    });
+    registry.update(change(&shown_by(&event.event, &a)));
     assert_eq!(ids(&view), vec![event.id()]);
 }
 
@@ -717,7 +698,7 @@ fn included_backfill_has_complete_filter_justification_even_with_zero_exact_limi
     let revision = view.events().revision();
     burst::work(|work| *work = Default::default());
     source.views.update(EventChange {
-        event: Some(old.into()),
+        event: Some(old),
         ..Default::default()
     });
     assert_eq!(view.events().revision(), revision);
@@ -736,7 +717,7 @@ fn completed_negatives_are_shared_by_whole_relay_scope_and_skip_tag_preparation(
     let event = record(&keys, Kind::TextNote, 1, Some("present"));
     let arrival = |relay: RelayUrl| EventChange {
         event: Some(fava_event_model::EventWithRelays {
-            event: Arc::clone(event.event()),
+            event: Arc::clone(&event.event),
             relays: [relay].into(),
         }),
         ..Default::default()
@@ -767,10 +748,7 @@ fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
         .author(keys.public_key())
         .since(Timestamp::from_secs(2));
     let rejected = registry.observe(filter, None);
-    let arrival = EventChange {
-        event: Some(event.clone().into()),
-        ..Default::default()
-    };
+    let arrival = change(&event);
     registry.update(arrival.clone());
     registry.update(arrival.clone());
     assert!(ids(&rejected).is_empty());
@@ -780,7 +758,7 @@ fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
     late.close();
     // A finite computation cache may forget this negative; normal matching remains authoritative.
     for index in 0..16_385u64 {
-        let mut different = (**event.event()).clone();
+        let mut different = (*event.event).clone();
         let mut id = [0; 32];
         id[..8].copy_from_slice(&index.to_le_bytes());
         different.id = EventId::from_byte_array(id);
@@ -843,7 +821,7 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
     assert_eq!(
         received.lock().unwrap().as_slice(),
         &[
-            ObservationChange::AddedOrUpdated(Arc::clone(first.event())),
+            ObservationChange::AddedOrUpdated(Arc::clone(&first.event)),
             ObservationChange::Removed(first.id()),
         ]
     );
@@ -856,20 +834,14 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
 fn memo_never_suppresses_held_signature_or_removal_delivery() {
     let registry = Source::new().views;
     let signed = record(&Keys::generate(), Kind::TextNote, 1, None);
-    let mut unsigned = (**signed.event()).clone();
+    let mut unsigned = (*signed.event).clone();
     unsigned.sig = None;
     let view = registry.observe(Filter::new().kind(Kind::TextNote), None);
-    registry.update(EventChange {
-        event: Some(EventRecord::new(Arc::new(unsigned), Default::default()).into()),
-        ..Default::default()
-    });
+    registry.update(change(&wrap(unsigned)));
     assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (1, 1));
     let revision = view.events().revision();
     burst::work(|work| *work = Default::default());
-    registry.update(EventChange {
-        event: Some(signed.clone().into()),
-        ..Default::default()
-    });
+    registry.update(change(&signed));
     assert!(view.events().snapshot()[0].sig.is_some());
     assert_eq!(view.events().revision(), revision + 1);
     registry.update(EventChange {
@@ -889,10 +861,7 @@ fn refilter_invalidates_a_previously_completed_negative() {
     let registry = Source::new().views;
     let event = record(&Keys::generate(), Kind::TextNote, 1, None);
     let view = registry.observe(Filter::new().kind(Kind::Metadata), None);
-    let change = EventChange {
-        event: Some(event.clone().into()),
-        ..Default::default()
-    };
+    let change = change(&event);
     registry.update(change.clone());
     assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (1, 1));
     view.inner
@@ -932,7 +901,7 @@ async fn callback_filter_changes_refilter_after_delivery_and_invalidate_complete
     assert_eq!(
         output.lock().unwrap().as_slice(),
         &[
-            ObservationChange::AddedOrUpdated(Arc::clone(event.event())),
+            ObservationChange::AddedOrUpdated(Arc::clone(&event.event)),
             ObservationChange::Removed(event.id())
         ]
     );
@@ -969,7 +938,7 @@ fn callback_registration_clears_completion_before_the_next_duplicate() {
     source.put(event.clone());
     assert_eq!(
         output.lock().unwrap().as_slice(),
-        &[ObservationChange::AddedOrUpdated(Arc::clone(event.event()))]
+        &[ObservationChange::AddedOrUpdated(Arc::clone(&event.event))]
     );
     first.close();
     late.lock().unwrap().take().unwrap().close();

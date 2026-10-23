@@ -22,11 +22,9 @@ under test asks for a `PublicationStore` — `e2e-repl`'s `Session::new` does ex
 assemble the session's `Fava`.
 
 ```rust
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use e2e_support::MemoryPublicationStore;
-use fava_event_model::EventRecord;
 use fava_publications::{FavaPublications, PublicationStore};
 use fava_scope::ResolvedScope;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
@@ -36,7 +34,7 @@ let signed = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate
 let publications = FavaPublications::open(store.clone())?;
 publications.on_event(Arc::new(|_| {}));
 let id = publications.publish(
-    EventRecord::new(Arc::new(signed.into()), BTreeMap::new()),
+    Arc::new(signed.into()),
     ResolvedScope::default(),
 )?;
 let clone = store.clone(); // shares the same backing map

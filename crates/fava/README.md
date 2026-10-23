@@ -95,22 +95,24 @@ account returns `SignError::NoCurrentAccount`.
 
 ## Publish an event
 
-`publish(record)` admits an `EventRecord` and returns its `PublicationId`. The record pairs the
-event with its intended and observed relays. An event with an absent signature is admitted too;
-`fava-publications` retains it and uses `fava-accounts` to await signing before relay delivery.
+`publish(event)` admits an `Arc<Event>` and returns its `PublicationId`. An event with an absent
+signature is admitted too; `fava-publications` retains it and uses `fava-accounts` to await signing
+before relay delivery.
 
 ```rust
+# use std::sync::Arc;
 # use fava::Fava;
-# use fava_event_model::EventRecord;
-# fn example(fava: &Fava, record: EventRecord) -> Result<(), fava_publications::PublishError> {
-let publication = fava.default().publish(record)?;
+# use fava_event_model::Event;
+# fn example(fava: &Fava, event: Arc<Event>) -> Result<(), fava_publications::PublishError> {
+let publication = fava.default().publish(event)?;
 let state = fava.default().publication(publication);
 assert!(state.is_some());
 # Ok(())
 # }
 ```
 
-Publication relay attribution initially expresses intent. `publication(id)` reads retained
+The publication's `targets` hold the relays it is intended for; the event cache links the event to
+a relay only once that relay accepts it or shows it. `publication(id)` reads retained
 publication state from any scope. Publishing and resuming unfinished delivery work require Tokio.
 
 ## Query and subscribe

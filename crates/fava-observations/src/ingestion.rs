@@ -2,8 +2,8 @@
 
 use super::support::{applies, select_records};
 use super::*;
-use fava_event_model::{CoordinateState, EventRank, EventRecord, deletion_targets, merge_record};
-use fava_event_store::{CacheWrite, EventCache, EventStore, StoreBackend};
+use fava_event_model::{CoordinateState, EventRank, deletion_targets, merge};
+use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
 use nostr::prelude::{
     Coordinate, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
@@ -42,17 +42,17 @@ impl Timing {
 }
 struct Phase {
     name: &'static str,
-    records: Vec<EventRecord>,
+    records: Vec<EventWithRelays>,
     timings: Vec<Arc<Timing>>,
     added: BTreeMap<EventId, (usize, usize)>,
     removed: BTreeMap<EventId, usize>,
     /// Arrivals `FavaEvents` drops because they are already deleted: no write, no output.
     ignored: BTreeSet<EventId>,
-    marker: EventRecord,
+    marker: EventWithRelays,
     marker_timing: Arc<Timing>,
 }
 impl Phase {
-    fn new(name: &'static str, records: Vec<EventRecord>, marker: EventRecord) -> Self {
+    fn new(name: &'static str, records: Vec<EventWithRelays>, marker: EventWithRelays) -> Self {
         Self {
             name,
             records,
@@ -93,16 +93,15 @@ struct Backend {
 }
 impl StoreBackend for Backend {
     type Error = SqliteStoreError;
-    fn write(&self, update: &CacheWrite) -> Result<(), Self::Error> {
+    fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
         let started = Instant::now();
-        self.sqlite.write(update)?;
+        self.sqlite.write(change)?;
         let completed = Instant::now();
         let index = self.progress.committed.fetch_add(1, Ordering::Relaxed);
         let timing = &self.progress.expected[index];
-        assert_eq!(update.records.len(), 1);
         assert_eq!(
-            update.records[0].id(),
-            timing.id,
+            change.event.as_ref().map(EventWithRelays::id),
+            Some(timing.id),
             "physical FIFO differs from accepted input"
         );
         timing.service.store(
@@ -121,7 +120,10 @@ impl StoreBackend for Backend {
         }
         Ok(())
     }
-    fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) -> Result<(), Self::Error> {
+        self.sqlite.stop(stopped, restored)
+    }
+    fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error> {
         self.sqlite.read(filters)
     }
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {
@@ -139,22 +141,25 @@ struct Cache {
     progress: Arc<Progress>,
 }
 impl EventCache for Cache {
-    fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
+    fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
         self.store.query(filters)
     }
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
         self.store.latest(coordinate)
     }
-    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>> {
+    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
         self.store.versions(coordinate)
     }
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
         self.store.is_deleted(id, author)
     }
-    fn write(&self, update: CacheWrite) {
-        self.store.write(update);
+    fn write(&self, change: &EventChange) {
+        self.store.write(change);
         self.progress.accepted.fetch_add(1, Ordering::Relaxed);
         self.progress.sample();
+    }
+    fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) {
+        self.store.stop(stopped, restored);
     }
 }
 
@@ -164,9 +169,9 @@ fn event(
     at: u64,
     content: impl Into<String>,
     tags: Vec<Tag>,
-) -> EventRecord {
-    EventRecord::new(
-        Arc::new(
+) -> EventWithRelays {
+    EventWithRelays {
+        event: Arc::new(
             EventBuilder::new(kind, content)
                 .tags(tags)
                 .custom_created_at(Timestamp::from_secs(at))
@@ -174,14 +179,14 @@ fn event(
                 .unwrap()
                 .into(),
         ),
-        Default::default(),
-    )
+        relays: Default::default(),
+    }
 }
-fn associated(record: &EventRecord, relay: &RelayUrl, at: u64) -> EventRecord {
-    EventRecord::new(
-        Arc::clone(record.event()),
-        [(relay.clone(), Some(Timestamp::from_secs(at)))].into(),
-    )
+fn associated(record: &EventWithRelays, relay: &RelayUrl) -> EventWithRelays {
+    EventWithRelays {
+        event: Arc::clone(&record.event),
+        relays: [relay.clone()].into(),
+    }
 }
 fn filters(index: usize, keys: &[Keys]) -> Vec<Filter> {
     let mut filters = vec![
@@ -229,10 +234,10 @@ fn rss_kib() -> u64 {
 }
 
 struct Corpus {
-    initial: Vec<EventRecord>,
+    initial: Vec<EventWithRelays>,
     phases: Vec<Phase>,
-    old_profiles: Vec<EventRecord>,
-    all: BTreeMap<EventId, EventRecord>,
+    old_profiles: Vec<EventWithRelays>,
+    all: BTreeMap<EventId, EventWithRelays>,
     replaced: BTreeSet<EventId>,
     removed: BTreeSet<EventId>,
 }
@@ -260,13 +265,16 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         .enumerate()
         .map(|(index, record)| {
             let record = if index >= 1920 {
-                let mut unsigned = (**record.event()).clone();
+                let mut unsigned = (*record.event).clone();
                 unsigned.sig = None;
-                EventRecord::new(Arc::new(unsigned), Default::default())
+                EventWithRelays {
+                    event: Arc::new(unsigned),
+                    relays: Default::default(),
+                }
             } else {
                 record.clone()
             };
-            associated(&record, a, 10_000)
+            associated(&record, a)
         })
         .collect();
     let marker = |phase: u64| {
@@ -284,9 +292,9 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             .iter()
             .flat_map(|record| {
                 [
-                    associated(record, a, 10_000),
-                    associated(record, b, 10_001),
-                    associated(record, b, 10_001),
+                    associated(record, a),
+                    associated(record, b),
+                    associated(record, b),
                 ]
             })
             .collect(),
@@ -299,7 +307,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         "signatures",
         notes[1920..2048]
             .iter()
-            .map(|record| associated(record, b, 10_002))
+            .map(|record| associated(record, b))
             .collect(),
         marker(1),
     );
@@ -334,7 +342,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         replacements.removed.insert(old.id(), slot + 1);
         replacements
             .records
-            .extend([associated(&old, a, 10_003), associated(&new, b, 10_004)]);
+            .extend([associated(&old, a), associated(&new, b)]);
         old_profiles.push(old);
         new_profiles.push(new);
     }
@@ -363,10 +371,9 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         let slot = deletions.records.len();
         deletions.added.insert(deletion.id(), (slot, slot));
         deletions.removed.insert(own.id(), slot);
-        deletions.records.extend([
-            associated(&deletion, a, 10_005),
-            associated(&future, b, 10_006),
-        ]);
+        deletions
+            .records
+            .extend([associated(&deletion, a), associated(&future, b)]);
         deletions.ignored.insert(future.id());
     }
     for (index, old) in old_profiles.iter().enumerate().take(8) {
@@ -377,12 +384,12 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             Kind::EventDeletion,
             7500,
             "",
-            vec![Tag::coordinate(old.event().coordinate().unwrap(), None)],
+            vec![Tag::coordinate(old.event.coordinate().unwrap(), None)],
         );
         let slot = deletions.records.len();
         deletions.added.insert(deletion.id(), (slot, slot));
         deletions.removed.insert(current.id(), slot);
-        deletions.records.push(associated(&deletion, a, 10_007));
+        deletions.records.push(associated(&deletion, a));
     }
     let mut phases = vec![ordinary, signatures, replacements, deletions];
     for phase in &mut phases {
@@ -398,13 +405,13 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         .chain(phases.iter().flat_map(|phase| &phase.records))
     {
         all.entry(record.id())
-            .and_modify(|held| merge_record(held, record))
+            .and_modify(|held| merge(held, record))
             .or_insert_with(|| record.clone());
     }
     let mut latest = BTreeMap::new();
     for record in all.values() {
-        if let Some(coordinate) = record.event().coordinate() {
-            let rank = EventRank::of(record.event());
+        if let Some(coordinate) = record.event.coordinate() {
+            let rank = EventRank::of(&record.event);
             latest
                 .entry(coordinate)
                 .and_modify(|held| {
@@ -417,25 +424,25 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
     }
     let targets: Vec<_> = all
         .values()
-        .flat_map(|record| deletion_targets(record.event()))
+        .flat_map(|record| deletion_targets(&record.event))
         .collect();
     let removed = all
         .values()
         .filter(|record| {
             targets
                 .iter()
-                .any(|target| applies(target, record.event(), &latest))
+                .any(|target| applies(target, &record.event, &latest))
         })
-        .map(EventRecord::id)
+        .map(EventWithRelays::id)
         .collect();
     let replaced = all
         .values()
         .filter(|record| {
-            record.event().coordinate().is_some_and(|coordinate| {
-                latest[&coordinate].newer_than(EventRank::of(record.event()))
+            record.event.coordinate().is_some_and(|coordinate| {
+                latest[&coordinate].newer_than(EventRank::of(&record.event))
             })
         })
-        .map(EventRecord::id)
+        .map(EventWithRelays::id)
         .collect();
     Corpus {
         initial,
@@ -478,12 +485,14 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
             .as_nanos()
     ));
     let sqlite = SqliteStoreBackend::open(&path).unwrap();
-    sqlite
-        .write(&CacheWrite {
-            records: corpus.initial.clone(),
-            ..Default::default()
-        })
-        .unwrap();
+    for record in &corpus.initial {
+        sqlite
+            .write(&EventChange {
+                event: Some(record.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+    }
     let registered_rust_before = super::burst::allocation_stats().0;
     let rss_before = rss_kib();
     let (commits, physical) = mpsc::channel();
@@ -699,7 +708,7 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
             .read(&[Filter::new()])
             .unwrap()
             .iter()
-            .map(EventRecord::id)
+            .map(EventWithRelays::id)
             .collect::<BTreeSet<_>>(),
         expected
     );
@@ -734,7 +743,7 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
             samples.push(started.elapsed().as_nanos() as u64);
             assert_eq!(
                 result.iter().map(|event| event.id).collect::<Vec<_>>(),
-                expected.iter().map(EventRecord::id).collect::<Vec<_>>()
+                expected.iter().map(EventWithRelays::id).collect::<Vec<_>>()
             );
         }
         println!(
@@ -848,7 +857,7 @@ fn verify(
                         &corpus.removed,
                     )
                     .iter()
-                    .map(EventRecord::id)
+                    .map(EventWithRelays::id)
                     .collect::<BTreeSet<_>>()
                 })
                 .clone()

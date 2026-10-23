@@ -9,7 +9,6 @@ use e2e_repl::{
     live_author_filters, subscribe_on, wait_for_events,
 };
 use fava::{FilterInput, Scope, Sources, Subscription, Update};
-use fava_event_model::EventRecord;
 use nostr::prelude::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
 
 #[derive(Subcommand)]
@@ -123,7 +122,7 @@ impl Commands for AccountApp {
                         },
                         ..Default::default()
                     })
-                    .publish(EventRecord::new(Arc::new(signed.into()), BTreeMap::new()))
+                    .publish(Arc::new(signed.into()))
                     .map_err(|e| CommandError::from_error(&e))?;
                 Ok(Output::record([
                     ("event_id", event.into()),

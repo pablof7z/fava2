@@ -12,7 +12,6 @@ use e2e_repl::{
     collect_events, event_output, tags_output, wait_until,
 };
 use fava::{Scope, Sources, Subscription, Update};
-use fava_event_model::EventRecord;
 use fava_follows::{follow, unfollow};
 use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 
@@ -47,7 +46,7 @@ impl PublicationOptions {
         let output = event_output(&signed);
         let event_id = signed.id;
         let publication = scoped
-            .publish(EventRecord::new(Arc::new(signed.into()), BTreeMap::new()))
+            .publish(Arc::new(signed.into()))
             .map_err(|e| CommandError::from_error(&e))?;
         Ok(Output::record([
             ("event_id", event_id.into()),
