@@ -1,15 +1,19 @@
 # File-backed SQLite ingestion measurements
 
-Baseline captured 2026-10-23 on an Apple M3 Max, 14 logical CPUs, 38,654,705,664 bytes RAM,
+Before/after captured 2026-10-23 on an Apple M3 Max, 14 logical CPUs, 38,654,705,664 bytes RAM,
 Rust `1.90.0 (1159e78c4 2025-09-14)`, Cargo `1.90.0`, release profile. Other repository builds
-were stopped during the capture. The SQLite rewrite has not been measured yet; these values
-establish the before case, rather than an improvement claim.
+were stopped during each capture. The parsed/indexed schema improves backfill and selective reads,
+but exact-ID reads, broad kind reads and several physical-write phases regress. Storage grows
+28.8%. One repeat per source confirms those directions; ordinary app-visible delivery varies
+enough that these runs do not establish an improvement there.
 
 ## Scope and reproduction
 
 Run the baseline command at integrated revision `1ccf785`; its runtime and diagnostic source is
-identical to the captured tree. Its additional changes are target documentation. Production
-behavior is the baseline at `8e894e5`. The diagnostic feeds preconstructed, signed events
+identical to the captured baseline tree. Its additional changes are target documentation.
+Production behavior is the baseline at `8e894e5`. The after revision is `96f2a2d`, including the
+parsed schema and coherent read transaction. The diagnostic source, dependency declarations,
+corpus and callbacks are unchanged. The diagnostic feeds preconstructed, signed events
 through `FavaEvents::accept`, its actual worker, `EventStore`, file-backed `SqliteStoreBackend`
 transactions and `FavaObservations` callbacks. This includes cache visibility/metadata decisions,
 pending-write bookkeeping, physical writes, matching, held-event changes and callback delivery.
@@ -23,9 +27,11 @@ tools/cargow test -p fava-observations --release sqlite_ingestion -- \
 
 Run alone, with `ps` available for untimed RSS samples. The diagnostic creates a fresh SQLite file
 in the OS temporary directory per case, commits its initial state, and removes the database after
-verification. It needs no network or external database service. [Raw baseline output](sqlite-ingestion-baseline.txt)
-contains all phase, query, allocation, RSS and storage values. These are single captured cases;
-filesystem and scheduling variation are visible across cases, not confidence intervals. Bursts use
+verification. It needs no network or external database service. The [baseline](sqlite-ingestion-baseline.txt),
+[after](sqlite-ingestion-after.txt), [baseline repeat](sqlite-ingestion-baseline-repeat.txt) and
+[after repeat](sqlite-ingestion-after-repeat.txt) contain the phase, query, allocation, RSS and
+storage values. Filesystem and scheduling variation are visible across these two captures per
+source; they are not confidence intervals. Bursts use
 one producer, a small warm local database and explicit phase drains; they do not establish results
 for concurrent producers, sustained disk saturation or databases larger than memory.
 
@@ -64,35 +70,50 @@ These are separate endpoints; neither is inferred from a sleep or from a read-vi
 The baseline performs 3,404 timed physical transactions: 3,400 workload inputs and four markers.
 The one initial preload transaction is excluded. Marker overhead is included in drain times;
 throughput input counts exclude the marker. No journal, synchronous or checkpoint settings are
-overridden. The observed database journal mode is `delete`; the adapter uses SQLite defaults.
+overridden. Both observed database journal modes are `delete`; journaling/synchronous defaults
+remain unchanged. The new schema enables foreign keys for related-row deletion.
 Physical completion means the SQLite transaction returned successfully, not a power-loss experiment.
 
-## Baseline delivery and physical completion
+## Delivery and physical completion
 
 All times are milliseconds. Producer submission includes cloning each record and diagnostic
 bookkeeping; the individual handoff percentiles time only `accept`. Visible completion is the
 marker callback; physical completion is the marker transaction's return. The difference can be
 negative if writes finish before observation delivery.
 
-| Main observations | Burst | Inputs | Output changes | Producer submission | Visible completion | Physical completion | Physical minus visible |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 128 | Ordinary | 3,072 | 12,032 | 0.868 | 12.578 | 530.623 | 518.046 |
-| 128 | Signatures | 128 | 1,504 | 0.034 | 1.260 | 30.915 | 29.654 |
-| 128 | Replacements | 128 | 1,624 | 0.031 | 45.817 | 46.549 | 0.732 |
-| 128 | Deletions | 72 | 624 | 0.018 | 60.984 | 61.597 | 0.612 |
-| 1,024 | Ordinary | 3,072 | 96,256 | 0.773 | 73.468 | 604.771 | 531.303 |
-| 1,024 | Signatures | 128 | 12,032 | 0.053 | 8.376 | 32.359 | 23.983 |
-| 1,024 | Replacements | 128 | 11,904 | 0.032 | 46.927 | 47.426 | 0.499 |
-| 1,024 | Deletions | 72 | 4,736 | 0.019 | 60.865 | 61.381 | 0.516 |
-| 4,096 | Ordinary | 3,072 | 385,024 | 0.919 | 383.061 | 524.291 | 141.230 |
-| 4,096 | Signatures | 128 | 48,128 | 0.042 | 40.261 | 40.512 | 0.251 |
-| 4,096 | Replacements | 128 | 47,296 | 0.029 | 49.685 | 50.031 | 0.347 |
-| 4,096 | Deletions | 72 | 18,880 | 0.018 | 65.401 | 65.668 | 0.266 |
+The first captures below use `before → after`. Input and output counts match in all four runs.
 
-At 4,096 main observations, the ordinary burst completes visible work at about 8,020 arrivals/s,
-and commits at about 5,859 arrivals/s. Each distinct note generates three arrivals, so the
-corresponding distinct-note rates are 2,673/s and 1,953/s. The submillisecond producer handoff
-does not establish either processing rate: queued work continues after producers return.
+| Main observations | Burst | Inputs | Output changes | Visible completion ms | Physical completion ms |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 128 | Ordinary | 3,072 | 12,032 | 12.578 → 12.610 | 530.623 → 1,037.847 |
+| 128 | Signatures | 128 | 1,504 | 1.260 → 1.285 | 30.915 → 53.466 |
+| 128 | Replacements | 128 | 1,624 | 45.817 → 99.655 | 46.549 → 100.616 |
+| 128 | Deletions | 72 | 624 | 60.984 → 55.441 | 61.597 → 59.914 |
+| 1,024 | Ordinary | 3,072 | 96,256 | 73.468 → 71.793 | 604.771 → 781.174 |
+| 1,024 | Signatures | 128 | 12,032 | 8.376 → 8.264 | 32.359 → 36.205 |
+| 1,024 | Replacements | 128 | 11,904 | 46.927 → 72.871 | 47.426 → 73.977 |
+| 1,024 | Deletions | 72 | 4,736 | 60.865 → 48.548 | 61.381 → 49.523 |
+| 4,096 | Ordinary | 3,072 | 385,024 | 383.061 → 342.017 | 524.291 → 770.936 |
+| 4,096 | Signatures | 128 | 48,128 | 40.261 → 43.108 | 40.512 → 43.488 |
+| 4,096 | Replacements | 128 | 47,296 | 49.685 → 75.334 | 50.031 → 75.978 |
+| 4,096 | Deletions | 72 | 18,880 | 65.401 → 51.377 | 65.668 → 52.226 |
+
+At 4,096 main observations, the first ordinary capture completes visible work at about
+8,020 → 8,982 arrivals/s, but commits at 5,859 → 3,985 arrivals/s. Each distinct note generates
+three arrivals, so distinct-note rates are one third of those values. Producer submission is
+0.919 → 0.712 ms; that handoff does not establish either processing rate, since queued work
+continues after producers return.
+
+The immediate paired repeat retains the physical-write regressions. Its ordinary visible
+endpoint reverses the first run's small apparent gain, so this is not evidence of consistently
+faster app-visible ordinary delivery:
+
+| 4,096-observation repeat | Visible completion ms before → after | Physical completion ms before → after |
+| --- | ---: | ---: |
+| Ordinary | 314.854 → 323.803 | 500.697 → 898.409 |
+| Signatures | 37.007 → 35.531 | 37.762 → 35.966 |
+| Replacements | 53.213 → 70.418 | 53.506 → 70.965 |
+| Deletions | 63.151 → 48.067 | 63.475 → 48.871 |
 
 Per-input latency runs from the timestamp immediately before submission. For each input that
 produces output, the diagnostic records its first and last affected callback. A/B admission
@@ -101,18 +122,20 @@ Inputs with no output are excluded from visible-latency percentiles, while the m
 still includes their processing. The ordinary burst has 2,048 visible inputs and 1,024 unchanged
 duplicate inputs. Deletions have 40 visible inputs and 32 suppressed late targets.
 
-| 4,096-observation burst | Handoff p99 µs | First visible p50/p99 ms | Last visible p50/p99 ms | Commit p50/p99 ms | Backend write p50/p99 µs |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Ordinary | 0.333 | 189.226 / 377.463 | 189.332 / 377.576 | 265.649 / 518.445 | 221.583 / 353.583 |
-| Signatures | 0.208 | 21.189 / 39.719 | 21.331 / 39.913 | 21.373 / 39.874 | 232.750 / 397.125 |
-| Replacements | 0.208 | 25.351 / 48.864 | 25.474 / 49.091 | 25.570 / 49.122 | 313.708 / 409.375 |
-| Deletions | 1.625 | 18.429 / 65.106 | 18.750 / 65.357 | 16.957 / 65.412 | 361.625 / 701.166 |
+| 4,096-observation burst | Last visible p50 ms before → after | Last visible p99 ms before → after | Commit p99 ms before → after | Backend write p50 µs before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 189.332 → 170.928 | 377.576 → 337.670 | 518.445 → 762.359 | 221.583 → 215.583 |
+| Signatures | 21.331 → 19.547 | 39.913 → 42.745 | 39.874 → 42.759 | 232.750 → 250.334 |
+| Replacements | 25.474 → 36.983 | 49.091 → 74.097 | 49.122 → 74.682 | 313.708 → 551.916 |
+| Deletions | 18.750 → 29.717 | 65.357 → 51.338 | 65.412 → 51.788 | 361.625 → 679.833 |
 
 Backend-write duration surrounds the actual delegated SQLite call, including its connection-lock
 wait and transaction work; completion bookkeeping follows that timed call. Queue metrics are
 sampled counter gaps, not a new product queue API: submitted minus cache-accepted inputs, and
 cache-accepted minus physically committed writes. At 4,096 observations the ordinary burst's
-sampled maxima are 3,069 and 870 respectively. This diagnostic does not isolate exact time spent
+sampled maxima are 3,069 → 3,071 and 870 → 1,734 respectively. These counters include markers.
+The larger physical backlog is consistent with the longer ordinary commit interval. This
+diagnostic does not isolate exact time spent
 in matching, encoding, lock contention or individual SQL statements.
 
 ## Backfill and filtered reads
@@ -120,31 +143,48 @@ in matching, encoding, lock contention or individual SQL statements.
 Opening every observation is timed separately. Initial data is already physically committed;
 backfill uses the actual `FavaEvents::query` path and includes selection and initial callbacks.
 
-| Main observations | Actual registrations | Backfill/open ms |
+| Main observations | Actual registrations | Backfill/open ms before → after |
 | ---: | ---: | ---: |
-| 128 | 193 | 311.682 |
-| 1,024 | 1,089 | 2,510.959 |
-| 4,096 | 4,161 | 10,031.457 |
+| 128 | 193 | 311.682 → 77.239 |
+| 1,024 | 1,089 | 2,510.959 → 615.720 |
+| 4,096 | 4,161 | 10,031.457 → 2,516.276 |
+
+The repeated 4,096-observation case is 9,459.314 → 2,368.710 ms, also about four times faster.
 
 After all physical writes drain, each one-shot shape runs 16 times through
 `FavaObservations::query`, including cache reads, relationship decisions and final selection.
 The result is checked after each timed query. These are warm, small-database reads; p99 of 16
 samples is the maximum sample, not a stable tail estimate.
 
-| 4,096-observation case query | Returned | p50 µs | Maximum µs |
+| 4,096-observation case query | Returned | First p50 µs before → after | Repeat p50 µs before → after |
 | --- | ---: | ---: | ---: |
-| Exact ID | 1 | 6.333 | 49.541 |
-| Author + kind, limit 20 | 20 | 3,591.042 | 3,665.208 |
-| Topic tag, limit 20 | 20 | 3,859.209 | 4,249.334 |
-| Kind, limit 20 | 20 | 5,592.375 | 6,446.166 |
+| Exact ID | 1 | 6.333 → 9.125 | 6.250 → 9.042 |
+| Author + kind, limit 20 | 20 | 3,591.042 → 292.667 | 3,628.667 → 286.583 |
+| Topic tag, limit 20 | 20 | 3,859.209 → 184.959 | 3,848.167 → 183.625 |
+| Kind, limit 20 | 20 | 5,592.375 → 9,591.458 | 5,633.333 → 10,829.500 |
+
+The selective author/kind and topic reads improve about 12–13× and 21×. Exact-ID latency increases
+about 44–45%, approximately 2.8 µs per call. Broad kind reads are 72–92% slower in these captures.
+The new single-ID reconstruction executes four SELECTs plus a read transaction, versus one
+record SELECT before. A broad kind read still hydrates most stored events before final selection
+applies its limit; the new representation loads event fields, tag fields and relay associations
+separately. These are source-level cost differences, not measured attribution of each slowdown.
 
 ## Storage and memory context
 
 All three cases end with the same 3,204 readable event records, including four markers. Reopening
 the file verifies that set independently of pending cache state. The baseline database occupies
-2,416,640 bytes: 590 pages of 4,096 bytes, zero freelist pages, and no WAL file. Its tables contain
-3,204 `records` rows, 64 `coordinates` rows and 96 author-qualified `deleted_ids` rows. Later
-schema/index comparisons must report physical size and row inventories alongside latency.
+2,416,640 → 3,112,960 bytes: 590 → 760 pages of 4,096 bytes, zero freelist pages, and no WAL
+file. That is 696,320 additional bytes, a 28.8% increase on this corpus. The new representation
+and indexes trade more storage and write work for selective reads:
+
+| Stored data | Before | After |
+| --- | ---: | ---: |
+| Event rows | 3,204 `records` | 3,204 `events` |
+| Coordinate rows | 64 | 64 |
+| Author-qualified deleted-ID rows | 96 | 96 |
+| Tag-field rows | Embedded in record JSON | 12,848 `event_tags` |
+| Relay-association rows | Embedded in record JSON | 4,320 `event_relays` |
 
 The existing test allocator counts **requested Rust allocation bytes** across threads. It excludes
 native SQLite allocations, allocator headers/fragmentation and retained free allocator capacity.
@@ -153,17 +193,19 @@ signed and include all Rust state alive at the sample, including observation mem
 records and diagnostic sample buffers. Allocation traffic sums successful requested allocation/
 reallocation sizes; a realloc counts its full new size, not only its growth. This is not bytes copied.
 
-| 4,096-observation burst | Rust growth after visible marker received MB | Rust growth after physical marker received MB | Peak Rust growth MB | Allocation traffic MB |
+| 4,096-observation burst | Rust growth after visible marker MB before → after | Rust growth after physical marker MB before → after | Peak Rust growth MB before → after | Allocation traffic MB before → after |
 | --- | ---: | ---: | ---: | ---: |
-| Ordinary | 60.820 | 59.173 | 60.850 | 290.458 |
-| Signatures | −3.421 | −3.421 | 0.196 | 17.908 |
-| Replacements | 17.270 | 17.266 | 17.293 | 41.676 |
-| Deletions | −0.117 | −0.121 | 1.750 | 101.761 |
+| Ordinary | 60.820 → 62.457 | 59.173 → 59.173 | 60.850 → 62.485 | 290.458 → 276.193 |
+| Signatures | −3.421 → −3.418 | −3.421 → −3.421 | 0.196 → 0.196 | 17.908 → 17.221 |
+| Replacements | 17.270 → 17.270 | 17.266 → 17.267 | 17.293 → 17.293 | 41.676 → 41.240 |
+| Deletions | −0.117 → −0.129 | −0.121 → −0.133 | 1.750 → 0.136 | 101.761 → 11.661 |
 
-MB means 1,000,000 bytes. Registration in the 4,096 case adds 93.057 MB of requested live Rust
+MB means 1,000,000 bytes. Registration in the 4,096 case adds 93.057 → 93.072 MB of live Rust
 allocations, measured after corpus/preload construction and including registry, cache/delegate
 setup, held backfill and diagnostic registrations. The much larger deletion allocation traffic
 than retained growth is temporary work, not 101 MB permanently added to the database or application.
+That deletion allocation traffic falls about 89%; ordinary post-drain growth is effectively
+unchanged, while its higher pre-drain peak accompanies the larger physical backlog.
 Live-byte samples run on the measurement thread immediately after each marker is received; they
 can lag the endpoint timestamp recorded on the worker. Handoff measurements near 0.041 µs are
 close to this clock/instrumentation floor.
@@ -171,9 +213,11 @@ close to this clock/instrumentation floor.
 Process RSS is sampled using `ps` only outside timed work, after physical completion. It includes
 native SQLite memory and allocator retention, but is neither exclusive ownership nor peak RSS.
 Cases run in one process in increasing size, so earlier cases' allocator retention can remain.
-RSS is 94,432 → 159,568 KiB across registration for the 4,096 case, 212,224 KiB after its ordinary
-physical drain and 236,672 KiB after final queries/inventory. These absolute samples provide
-context for the same ordered before/after run; they do not measure a clean per-observer footprint.
+Across registration in the first 4,096 case, RSS is 94,432 → 159,568 KiB before and
+99,840 → 166,672 KiB after. Post-ordinary-drain RSS is 212,224 → 218,144 KiB; final query/inventory
+RSS is 236,672 → 243,280 KiB. The repeated final sample is 237,296 → 244,128 KiB. These absolute
+samples provide context for the same ordered workload; they do not measure a clean per-observer
+footprint or isolate native SQLite memory from allocator retention.
 
 ## Correctness and limits
 
@@ -186,7 +230,11 @@ failure counters, reopened records and one-shot query results are checked as wel
 
 All event fields/IDs, observation definitions, phase ordering, database initial state and diagnostic
 callbacks must remain the same for the after run. Any changed durability setting, retained-state
-cost or regression must be reported explicitly. The current baseline establishes no rewrite gain.
+cost or regression must be reported explicitly. All four captures pass the same oracles and match
+input/output cardinalities. The evidence supports improved backfill/selective reads and reduced
+temporary deletion allocations, alongside slower physical ordinary/replacement writes, slower
+exact-ID/broad-kind queries, and a larger database. It does not support a blanket ingestion-speed
+claim or identify the exact SQL/index contribution without further profiling.
 
 ## Raw record schemas
 
