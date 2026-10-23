@@ -899,7 +899,7 @@ logic and consumer-value review before completion.
 ## Assumptions
 
 - A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
-  `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventRecordCallback)` and
+  `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventCallback)` and
   `relay(RelayUrl, Option<PublicKey>) -> fava_relay::Relay`. Clones share one registry; lookup
   creates a relay on first use and retains it for the registry's lifetime. Equal URL/account
   keys reuse that relay; distinct keys create distinct handles. Retention preserves identity
@@ -915,7 +915,7 @@ logic and consumer-value review before completion.
 - A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters)` is the
   relay owner's real read demand. It exposes one live `ReqProgress` with Pending, Active or
   Closed state plus an `eose` fact. The relay rewrites that REQ after reconnect and emits matching
-  full `EventRecord`s on its ordinary record channel. EOSE changes progress only: it neither
+  `EventWithRelays` (the event and this relay) on its ordinary event channel. EOSE changes progress only: it neither
   releases nor completes the request. Dropping the handle releases that demand. Filter replacement
   reopens the same demand; sharing, covering and batching are deliberately not restored here.
 

@@ -469,7 +469,7 @@ context is recorded in [fava-observations](observations.md#incremental-event-del
   which `EventStore<B>` implements; no wrapper or parallel store trait exists.
   `Fava` explicitly starts fava-accounts, fava-events, fava-routing, fava-publications and the internal full-record
   drain. It gives fava-publications the existing fava-accounts, fava-routing, relay constructor and that drain's
-  ordinary `EventRecord` sender. Apps take operation handles only through `fava.scoped(scope)` or
+  ordinary `EventWithRelays` sender. Apps take operation handles only through `fava.scoped(scope)` or
   `fava.default()`; each handle carries a resolved scope to its owner: signing to fava-accounts,
   publishing to fava-publications, and reads/subscriptions to fava-events. The read handles pass that
   scope's cache choice and admitted-relay projection directly to fava-events; fava adds no selection or

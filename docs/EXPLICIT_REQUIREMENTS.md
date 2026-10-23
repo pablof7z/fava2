@@ -30,6 +30,10 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   >
   > or something like that
 
+  The shape was an illustration. On 2026-10-23 the user said the cache needs no seen-at time and
+  keeps only the relays that accepted or showed an event (see fava-publications), so the
+  illustrative `seen_at` does not hold.
+
 - On 2026-10-22 the user ordered event counting removed from the whole product: “complete delete
   the event counting `count` code from everywhere, like fava, fava-events, etc etc shouldn't
   support .count({ some filter ... }) -- I don't want to have support for that yet, so delete from
@@ -847,7 +851,8 @@ explanations of the other three proposals:
 
   An agent proposed incremental additions/updates/removals, held-ID routing for signature changes
   and removals, avoiding repeated matching, timestamp-free observation inputs, consumer migration
-  and renewed burst measurements. The user approved: "go ahead".
+  and renewed burst measurements. The user approved: "go ahead". On 2026-10-23 the user said the
+  event cache may drop relay times too (see fava-publications).
 
 - Observations hold event IDs, not events (2026-10-23, Claude Code session
   `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). At 11:46 UTC, in a forked side conversation (sent
@@ -1276,6 +1281,16 @@ explanations of the other three proposals:
   12:00 UTC the user answered: "sounds good about the alternative you propose for fava.event()
   lookup."
 
+- The cache write and the change message are one type (2026-10-23, Claude Code session
+  `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). Asked to fold the cache's write struct into the
+  resolved change message, the user answered:
+
+  > one type, fold it
+
+  `CacheWrite` is folded into `EventChange`; there is no alias or second struct of the same shape.
+  (The 2026-08-30 "Yes, fold it in." in this ledger is about something else.) The same day the user
+  also said what the cache keeps for relays (see fava-publications).
+
 ## fava-subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
@@ -1507,6 +1522,22 @@ explanations of the other three proposals:
   2026-10-12, current conversation. Relay updates carry the complete event, relay and optional
   observation time; absence means intended and a time records acceptance. This is not approval of
   a separate `Report` API or of an id-only update path.
+
+  The 2026-10-23 answer below changes this for the event cache: intended relays no longer reach it
+  (the "observed_at: null means intended" reading is replaced), and no time is kept.
+- The event cache links an event to a relay only where it was published or seen, and
+  fava-publications owns the intended relays (2026-10-23, Claude Code session
+  `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). Asked about keeping "intended" relays and observation
+  times in the cache, the user answered:
+
+  > why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ). fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?" I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
+
+  This changes the 2026-10-12 ruling above (an `observed_at` of null no longer means intended in the
+  cache) and narrows the observations ruling that relay timestamps "might be useful for the event
+  cache store to keep": the cache may drop times, and they are not required. The event record type
+  is now `EventWithRelays` with only the relays that accepted or showed the event; the illustrative
+  `EventWithRelay { event, relay, seen_at }` of 2026-10-22 (Product) was an example, and this
+  answer is what holds.
 - A rejected answer is a rejection with the relay's reason, not "waiting" or "stopped" (2026-09-10);
   `restricted:` is a rejection with a different reason (see Authentication). An agent proposed
   treating a rejection as permanent; the user agreed (2026-07-29, predecessor).
@@ -1856,7 +1887,16 @@ writes:
 
 - An agent asked whether exclusive scopes also show the app's own events; the user answered "3 y"
   (2026-09-11). On 2026-09-30 the user narrowed this: "local events should only qualify if they
-  want to publish in that relay when exclusive_relays is set". This later restriction holds now.
+  want to publish in that relay when exclusive_relays is set". On 2026-10-23 the user overturned
+  that restriction (Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). Asked whether an
+  exclusive-scoped observation shows the app's own unpublished event by its intended relay, he
+  chose to show it only once a relay sees it:
+
+  > ok, fuck it, let's go with option i: show the post once the relay sees it; it'll only affect queries that ask for a specific relay so that's fine
+
+  This later answer holds now: an exclusive read admits an event only after a relay in the scope has
+  accepted it (`OK` true) or shown it on a REQ; an intended relay does not qualify. It overturns the
+  2026-09-30 entry above.
 - In the same answers (2026-09-11) the user agreed ("y") that a publication with relays off is
   accepted locally and sent nowhere (item 4), that one relay set serves reading and writing (item
   5), and that odd scope combinations get meanings instead of errors (item 7). All three were

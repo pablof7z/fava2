@@ -64,8 +64,8 @@ not preserve a now-wrong abstraction to keep the diff small, and delete replaced
   `fava-publications`, and so on. This applies to prose, headings, links, diagrams, reports and
   agent briefs. Preserve literal Rust identifiers such as `FavaEvents::new` when discussing that API,
   and preserve verbatim user quotations; neither is a shorthand name for the crate.
-- Call events events. `EventRecord` pairs an event with its intended and observed relays;
-  `EventRecord::event()` returns the event; `Event::content` is the Nostr content string.
+- Call events events. `EventWithRelays` pairs an event with the relays that accepted or showed it;
+  `EventWithRelays::event` is the event; `Event::content` is the Nostr content string.
   Use this vocabulary in prose and code
   ([Product](docs/specs/product.md#event-terminology)).
 - Read the code and the documents, not only grep hits, before claiming anything, and check whether

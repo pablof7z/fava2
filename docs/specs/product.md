@@ -1079,15 +1079,16 @@ delivery plan. This changes observation output, not readable live state elsewher
 
 ## Assumptions
 
-- A16. **Relay wording (2026-10-22).** Describe which relays should receive the event and when
-  each reported it. `EventRecord` keeps its existing `event: Arc<Event>` and
-  `relays: BTreeMap<RelayUrl, Option<Timestamp>>`: a relay without a timestamp is an intended
-  destination; a timestamp records an observation. The example selects no change to the type
-  name, relay cardinality or field visibility.
+- A16. **Relay wording (2026-10-22), type replaced 2026-10-23.** Describe which relays accepted or
+  showed the event. `EventRecord` had `event: Arc<Event>` and
+  `relays: BTreeMap<RelayUrl, Option<Timestamp>>` (no timestamp: an intended destination; a
+  timestamp: an observation). It is deleted: `EventWithRelays` has `event: Arc<Event>` and
+  `relays: BTreeSet<RelayUrl>`, only the relays that accepted (`OK` true) or showed (returned on a
+  REQ) the event; fava-publications keeps intended relays ([fava-events](events.md) A51).
 
 - A15. **Event vocabulary (2026-10-22).** An `Event` is an event, signed or unsigned.
-  `EventRecord` pairs an event with its intended and observed relays; `Event::content` is the
-  Nostr content string.
+  `EventWithRelays` pairs an event with the relays that accepted or showed it; `Event::content` is
+  the Nostr content string.
   Prose, identifiers and measurement labels use those names. Historical quotations retain the
   user's exact words; HTTP responses and function implementations keep their own vocabulary.
 
@@ -1255,8 +1256,8 @@ Each crate's README says what the crate is for and what it owns, and shows real 
   relay list, EOSE); invented jargon is not used. Bech32 appears only where a value is shown to or
   read from a person, such as `SimpleGroupReference::encode` and `SimpleGroupReference::decode` in
   `fava-simple-groups`.
-  Events are called events; `EventRecord` names an event together with its intended and observed
-  relays (A15).
+  Events are called events; `EventWithRelays` names an event together with the relays that accepted
+  or showed it (A15).
 - **Dead code is removed.** An API is not kept because a test uses it, and not removed because
   nothing in the repository calls it: an unused public API gets an e2e app that uses it
   ([E2E apps](e2e-apps.md)).

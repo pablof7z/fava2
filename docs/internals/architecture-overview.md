@@ -33,7 +33,7 @@ parts of this design that master does not build yet.
 | Crate | Owns | Built on |
 |---|---|---|
 | `fava-live` | one current value per producer; views and derived values over it | — |
-| `fava-event-model` | the `Event` and `EventRecord` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
+| `fava-event-model` | the `Event` and `EventWithRelays` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
 | `fava-scope` | `Scope`/`Sources`, and the resolved context derived from them | — |
 | `fava-events` | event replacement/deletion/expiry decisions and coherent queries over ordinary source records. Submits each arrival contribution to the cache and emits event changes | fava-event-model, the cache boundary |
 | `fava-observations` | held event membership, relay admission, limited backfill and incremental live changes | fava-events, fava-event-model, fava-live |
@@ -253,41 +253,40 @@ new incoming event. Signing futures separately wait for account/signature change
 
 ### Where a record came from
 
-An event record is an event plus one map of intended and observed relays, and that map is the whole provenance
-vocabulary. fava-events projects that map to relay URLs before delivering query results or changes
-to fava-observations. Admission intersects those URLs with the resolved scope; observation times
-stay in event records, outside fava-observations.
+An `EventWithRelays` is an event plus the set of relays that accepted it (answered `OK` true) or
+showed it (returned it on a REQ), and that set is the whole provenance vocabulary. The cache keeps no
+times and no intended relays; fava-publications alone keeps the relays a publication is intended
+for. fava-events delivers query results and changes with that set to fava-observations. Admission
+intersects it with the resolved scope.
 
-| Relay entry | Meaning | Ordinary read | Exclusive read naming that relay |
+| Relay in the set | Meaning | Ordinary read | Exclusive read naming that relay |
 |---|---|---|---|
-| absent | this record knows nothing about that relay | admitted (no restriction) | not admitted |
-| present, no timestamp | intended — something meant to send it there | admitted | admitted |
-| present, with a timestamp | observed — the event arrived from that relay, or that relay answered `OK` true for it | admitted | admitted |
+| absent | no record that this relay accepted or showed the event (it may be only intended) | admitted (no restriction) | not admitted |
+| present | the event arrived from that relay, or that relay answered `OK` true for it | admitted | admitted |
 
 ### One id, three arrivals
 
 An event waiting for its signature is an ordinary `Event` whose `sig` field is `None`. Watching one
 id move through the level:
 
-1. **Published offline.** The record enters with no signature. Every matching read sees it, author
-   and content included.
+1. **Published offline.** The record enters with no signature. Every matching read that names no
+   relay sees it, author and content included.
 2. **Signed.** The same id, now with a signature, replaces the event in place. Matching reads see an
    ordinary update.
-3. **Observed at a relay.** That relay answers `OK` true for the send, or the event turns up in a
-   REQ result from it. Either way that relay's entry moves from intended to observed, stamped with
-   the time, and the event does not change.
+3. **Seen at a relay.** That relay answers `OK` true for the send, or the event turns up in a
+   REQ result from it. Either way that relay joins the event's relays, and the event does not
+   change. An exclusive read naming that relay shows the event only from this point.
 
-An intention never erases an observation, and a newer event never discards relay information it does not
-contradict. The combination only adds information.
+A newer event never discards relay information it does not contradict. The combination only adds
+information.
 
 ### Ephemeral events
 
 Ephemeral events (NIP-01's 20000–29999 range) are never sourced from the cache. The shared cache
-runtime excludes them before enqueueing: `EventStore::write` drops any record
-whose kind is ephemeral before it reaches the pending queue or a backend. Neither backend — SQLite
-or the bounded in-memory LRU — ever sees an ephemeral record or carries its own exclusion logic.
-Every submitted retirement still runs unchanged, including when the batch contains only ephemeral
-records.
+runtime excludes them before enqueueing: `EventStore::write` drops the change's event
+when its kind is ephemeral before it reaches the pending queue or a backend. Neither backend — SQLite
+or the bounded in-memory LRU — ever sees an ephemeral event or carries its own exclusion logic.
+The change's `deletes` still run unchanged.
 
 ### The cache as a required contributor
 

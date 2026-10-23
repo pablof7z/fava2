@@ -827,15 +827,31 @@ cache result envelope and reconcile current documentation with the implemented t
 
 ## Assumptions
 
+- A48. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
+  showed an event (2026-10-23; see [fava-events](events.md) A51), implemented.**
+  `EventCache::write(&EventChange)` and `StoreBackend::write(&EventChange)` replace
+  `write(CacheWrite)`; `EventCache::stop(&Event, Option<&EventWithRelays>)` and
+  `StoreBackend::stop` replace the unmark-and-clear form of A47. `EventRecord` is deleted:
+  `EventWithRelays` is the one type `query`, `versions` and `read` return. A write stores the
+  change's event (skipped if ephemeral) and unions its relays, sets the coordinate pointer
+  `pointer(change)` (the event's coordinate, unless `superseded`), marks `deletion_targets(event)`
+  and hard-deletes `deletes`. `stop` hard-deletes the stopped row, removes the markers of its
+  deletion targets, and moves the coordinate's pointer to `restored` (or clears it) only if the
+  pointer names the stopped ID (`if_current` in the overlay, `WHERE latest_id = ?` in SQLite). The
+  overlay and both backends use the shared `pointer` and `deletion_targets` rules, so none of them
+  receives pointers or markers as separate inputs.
+  The cache links an event to a relay only when that relay accepted it or showed it. It stores no
+  times and no intended relays: `event_relays` has no `observed_at`, and there is no row for an
+  intended relay (A42, A43 and A47 describe the earlier shapes).
+
 - A47. **Undoing an unconfirmed publication (2026-10-23; see [fava-events](events.md) A49),
-  implemented.** `CacheWrite` gains `unmarks` (a stopped deletion's interpreted markers: an ID
+  implemented; the write shape is replaced by A48.** A stopped deletion's markers are removed (an ID
   marker is removed, a coordinate cutoff is cleared only when it equals the target's `before`), and
-  `latest` maps a coordinate to `Option<EventRank>`: `None` clears the current-version pointer.
+  a stopped current version's pointer moves back or is cleared.
   `EventCache::versions(coordinate)` returns every stored version of a coordinate, replaced ones
-  included, newest first. The unflushed overlay applies `latest`, cutoffs and `unmarks` as ordered
+  included, newest first. The unflushed overlay applies pointer moves, cutoffs and unmarks as ordered
   operations over the stored state, and an ID marker is a present or removed flag, so a pointer can
-  move back and a marker can disappear before the writer runs. Both backends apply `latest`,
-  markers, `unmarks`, then removals, in that order.
+  move back and a marker can disappear before the writer runs.
 
 - A46. **Cache owns version selection (2026-10-23, user-agreed; see [fava-events](events.md) A48).**
   `EventCache::query` returns the final answer: current versions for filters without `ids`, the
@@ -844,21 +860,21 @@ cache result envelope and reconcile current documentation with the implemented t
   cache re-checks deletion or replacement; fava-events only drops expired events. Implemented in
   `EventStore::query` over the plain `StoreBackend::read`.
 
-- A45. **Obsolete result removal (2026-10-23).** The cache returns matching `EventRecord`s
+- A45. **Obsolete result removal (2026-10-23).** The cache returns matching `EventWithRelays`
   and targeted coordinate/deletion metadata. fava-event-store exposes no separate
   selection-result envelope, and A46 makes the cache's own query the coherent answer.
 
 - A43. **Parsed SQLite storage (2026-10-23 approved adapter design).** The physical backend keeps
   event ID/public key/signature as binary fields, kind as an integer and content as text. Unsigned
-  events have a null signature. Creation and relay-observation times use sortable eight-byte
+  events have a null signature. Creation times use sortable eight-byte
   big-endian values, preserving the full existing unsigned timestamp range.
   Ordered tag-field rows preserve every field, duplicate and position. Separate event–relay rows
-  are keyed by event ID and relay URL, with observation time only on that association. Coordinate
+  are keyed by event ID and relay URL and carry nothing else (A48: the observation time was
+  removed). Coordinate
   state uses typed kind/public-key/identifier keys and winner/cutoff fields; exact ID/author
   deletion markers retain their existing in-memory lookup index.
   Writes insert immutable event fields and tags once. Same-ID writes can fill an absent signature
-  and upsert only supplied associations, preserving the greatest known observation time and
-  retaining it when an intended-only contribution arrives. They do not load or rewrite the
+  and add the supplied relays. They do not load or rewrite the
   stored event and relay history. Supplied ranks, deletion cutoffs and explicit removals are
   applied transactionally; removal deletes the event, tags and associations while retaining
   coordinate/deletion metadata. The backend does not rank versions or interpret deletion events.
@@ -876,8 +892,8 @@ cache result envelope and reconcile current documentation with the implemented t
   old-schema detection, runtime option or new validation boundary.
 
 - A42. **Targeted metadata and pending visibility (2026-10-21), implemented.**
-  `StoreBackend::write(&CacheWrite)` stores additive records, supplied ranks, interpreted
-  `DeletionTarget`s and explicit removals in one update. `latest` returns compact coordinate
+  `StoreBackend::write(&EventChange)` (A48; first `write(&CacheWrite)`) stores an additive event,
+  the coordinate pointer, interpreted `DeletionTarget`s and explicit removals in one update. `latest` returns compact coordinate
   state; `is_deleted` resolves an exact ID/author marker. Logical reads return `None` only for
   failure; default coordinate state/false marker are successful absent results. Pending events,
   removals, coordinate state and ID-deletion keys are directly indexed. Per-update sequences
@@ -888,7 +904,7 @@ cache result envelope and reconcile current documentation with the implemented t
   coherent-source query outcome or failure isolation.
 
 - A41. **Scoped query contract (2026-10-20), metadata shape replaced by A42, publication
-  contribution replaced by A46.** `EventCache::query(filters)` returns `Vec<EventRecord>`.
+  contribution replaced by A46.** `EventCache::query(filters)` returns `Vec<EventWithRelays>`.
   Storage owns same-ID additive merging; ingestion submits each arrival
   without stored-history premerge. A42 defines the current targeted metadata methods.
 
@@ -1033,7 +1049,7 @@ cache result envelope and reconcile current documentation with the implemented t
 
 - A29. **Historical physical-backend decision (2026-10-13), methods replaced by A42.** `StoreBackend` is below the
   future cache/fava-events composition and returns its own ordinary errors. It writes and reads full
-  `EventRecord`s, reads named events and `EventFacts` facts, and physically contains and
+  records (then `EventRecord`, since replaced by `EventWithRelays`), reads named events and `EventFacts` facts, and physically contains and
   removes current records. fava-event-store-sqlite retains deletion events and the coordinate fact last directed by
   fava-events when their current record rows are retired; it makes no visibility, replacement, deletion,
   validation or trust decision of its own.
@@ -1052,7 +1068,7 @@ cache result envelope and reconcile current documentation with the implemented t
   and coordinate winners. The backend's named-id lookup remains available and unconditional for
   backend callers that pass their own ids.
 - A32. **Same-id physical-record implementation decision (2026-10-14).** fava-event-store-sqlite retains a known
-  record's signed event and combines its relay map when a later full record has the same id. This is
+  record's signed event and unions its relays when a later full record has the same id. This is
   physical fact preservation during `write`, not a usefulness, deletion, replacement or visibility
   decision. It lets fresh fava-events input remain asynchronous and read-free while a cache-only signed
   event or relay observation is not overwritten.
@@ -1071,7 +1087,7 @@ cache result envelope and reconcile current documentation with the implemented t
 
 ### Read-visible records and targeted metadata
 
-`EventCache::query(&[Filter]) -> Vec<EventRecord>` returns matching records including logical
+`EventCache::query(&[Filter]) -> Vec<EventWithRelays>` returns matching records including logical
 pending writes. `EventCache::latest(coordinate)` returns compact winner/cutoff state and
 `is_deleted(id, author)` checks an exact marker. `Some` means success, including absent state;
 `None` means a metadata read failed. Physical backend read methods retain their
@@ -1090,8 +1106,8 @@ existing additive merge.
 
 The required cache owns received-data visibility and physical storage. fava-events supplies
 additive events and event–relay associations without an existence/relay-history read. The cache
-merges same-ID signing upgrades and association information idempotently. Intended relay entries
-never erase observed times; `created_at` never changes with another arrival. fava-events owns Nostr
+merges same-ID signing upgrades and relays idempotently. The cache keeps neither intended relays
+nor times (A48); `created_at` never changes with another arrival. fava-events owns Nostr
 ranking, deletion and expiry, supplying chosen ranks and explicit resolved deletion instructions.
 
 The app supplies one event cache. Reads return matching records and targeted compact metadata,
@@ -1109,9 +1125,9 @@ and adapter-local acceleration keep the common negative check cheap. A cold acce
 can verify against backing storage and retract a briefly visible event; it is not proof that
 retained deletion metadata has disappeared.
 
-The logical cache excludes ephemeral records entirely: `EventStore::write` drops any record whose
-kind is ephemeral before it reaches the pending queue or a backend, while still applying every
-submitted retirement unchanged, including when a batch holds only ephemeral records. The same exclusion applies to ephemeral event–relay associations. There is no separate
+The logical cache excludes ephemeral records entirely: `EventStore::write` drops the change's event
+when its kind is ephemeral before it reaches the pending queue or a backend, while still applying
+the change's `deletes`. The same exclusion applies to ephemeral event–relay associations. There is no separate
 ephemeral app surface. Targeted metadata supports fava-events' decisions after a cold start without
 requiring a broad event/relay/deletion envelope.
 
@@ -1137,8 +1153,8 @@ retain coherent selection and per-operation limits.
 
 Event–relay associations have their own table. An arrival inserts the immutable event and tags
 once, upgrades a missing signature when supplied, and merges each supplied relay association
-without reading stored event or relay history. Observation times merge monotonically and remain
-separate from immutable `created_at`. Event removal also removes its tags and associations while
+without reading stored event or relay history. A relay row exists only for a relay that accepted or
+showed the event, and holds no time (A48). Event removal also removes its tags and associations while
 retaining coordinate/deletion metadata. Typed metadata stores already-interpreted caller decisions.
 fava-event-store-sqlite owns prepared operations and transactions; the logical cache retains
 pending visibility and excludes ephemeral records before they reach a backend (A43).
@@ -1157,7 +1173,7 @@ facade never see the store's type.
 
 The contract names the `has_event_id`, `save` and `query` capabilities (A2). Its concrete
 Rust signatures are not settled here; in particular, `save` takes no `VerifiedEvent` or other type
-that carries a validation judgment (A5). `Source`, `EventRecord` and `Clock` come from
+that carries a validation judgment (A5). `Source`, the retired source-carrying `EventRecord` and `Clock` came from
 `fava-event-model`, shared with [fava-events](events.md).
 
 - **`has_event_id`** says exactly whether the store holds a visible event with that id (A6).
@@ -1173,7 +1189,7 @@ that carries a validation judgment (A5). `Source`, `EventRecord` and `Clock` com
   its source (A12). `save` reports nothing per input.
 - **`query`** answers any NIP-01 filter from indexes: `ids`, `authors`, `kinds`, any
   single-letter tag, `since`, `until`, `limit`, several filters at once (A13, A14). It can be
-  restricted to events received from given sources (A3, A12). It returns `EventRecord`s, each
+  restricted to events received from given sources (A3, A12). It returns records (the retired `EventRecord`), each
   with every source of its event.
 
 Reads and saves are synchronous: a query returns its results in hand. Each read sees one

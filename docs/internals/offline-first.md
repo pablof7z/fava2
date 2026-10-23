@@ -75,11 +75,10 @@ let event = fava_event_model::Event {
     content: unsigned.content,
     sig: None,                                  // no signer needed to accept it
 };
-let record = EventRecord::new(Arc::new(event), BTreeMap::new());
-let id = fava.default().publish(record)?;
+let id = fava.default().publish(Arc::new(event))?;
 
 let state = fava.default().publication(id).expect("just admitted");
-state.event_record.event().sig;                  // still None, if no signer answered yet
+state.event.sig;                                 // still None, if no signer answered yet
 state.targets;                                   // destinations so far
 state.answers;                                   // relay -> Accepted{..} | Refused{..}, so far
 ```
@@ -87,7 +86,8 @@ state.answers;                                   // relay -> Accepted{..} | Refu
 `publication(id)` is a fresh read each time, not a handle that pushes updates — call it again to
 see what changed. Signing proceeds independently of the call that admitted the record: fava-accounts
 is asked for a signature and keeps waiting while no signer answers, with the event visible,
-unsigned, in every matching read meanwhile. The same holds for destinations: they start from the
+unsigned, in every matching read that names no relay meanwhile (a read limited to named relays
+shows it once one of them accepts it). The same holds for destinations: they start from the
 scope and grow as routing resolves, as many as there are and whenever each lookup finds one
 (architecture overview §6). A destination is sent to as soon as it's committed and the event has
 a signature, whether or not routing elsewhere has finished.

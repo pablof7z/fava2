@@ -337,8 +337,9 @@ The same message opens by rejecting keeping `Request::from` for a test (item 12)
 
 2026-09-11 18:11, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Same message, answering
 the agent's 16:56 list, each item recommended "Yes":
-- "3. Exclusive scopes also show your own events?": yes. Firm, and no later message withdraws
-  it; master does it (A6).
+- "3. Exclusive scopes also show your own events?": yes. Narrowed on 2026-09-30 (below) to events
+  whose destinations include an exclusive relay, and narrowed again on 2026-10-23 (below) to events a
+  relay in the scope has accepted or shown (A6).
 - "4. With relays off, a publication is accepted locally and sent nowhere?": yes. Changed on
   2026-09-18 14:10 (below): such a publish is an error.
 - "5. One relay set for both reading and writing?": yes. Changed on 2026-09-17 10:09 (below):
@@ -671,7 +672,15 @@ shape (`Fava` cloneable); the user agreed ([fava](fava.md)).
 
 2026-09-30 13:38, Codex session `01a0f256-4726-7020-b8c7-d2b56c07d1e2`. Narrows the 2026-09-11
 agreement that exclusive scopes show local events: destination intent must match the exclusive relay set.
-Planning requested; implementation has not been authorized in this request.
+Planning requested; implementation has not been authorized in this request. Overturned by the
+2026-10-23 answer below.
+
+> ok, fuck it, let's go with option i: show the post once the relay sees it; it'll only affect queries that ask for a specific relay so that's fine
+
+2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Answers the agent's question
+whether an exclusive-scoped observation shows the app's own unpublished event by its intended relay
+(option i: only once a relay in the scope has accepted it or shown it on a REQ). This overturns the
+2026-09-30 "local events should only qualify if they want to publish in that relay" (A6).
 
 > > Let Scope compute publication relay selection
 >
@@ -763,16 +772,17 @@ the cache-read choice. Relay work remains independently requestable even when st
 - A4. fava-scope applies supplied values without rewriting either relay set. `on_relays` is
   additive for reads and writes. `exclusive_relays` suppresses routers, including when empty. The 2026-10-07
   answers replace the previous default-off normalization.
-- A6. With `exclusive_relays`, reads admit a record that has a relay-map entry — observed
-  (`Some(timestamp)`) or intended (`None`) — for a relay in the union of the exclusive and
-  on-relay sets. An empty relay map does not qualify: bare local acceptance, or a publication
-  awaiting its first routed destination, has no entry for any relay yet. This is the
-  intended-destination admission rule from the 2026-09-30 correction, extended to the mixed-set
-  union by the 2026-10-07 answer.
-  An intended entry stays distinct from an observed one; it does not become relay confirmation
-  on its own. Full-record inputs merge intended entries from publications into the cache and
-  held observations. Ending a publication's own retention does not withdraw those event facts;
-  deletion, expiry and each holder's retention still apply (agent assumption). For publication,
+- A6. With `exclusive_relays`, reads admit an event that a relay in the union of the exclusive and
+  on-relay sets has accepted (`OK` true) or shown (returned it on a REQ). An event no relay has
+  accepted or shown does not qualify: the app's own unpublished event, a publication awaiting its
+  first acceptance, or one only intended for a listed relay, is not shown until a relay in the set
+  accepts or shows it. This is the 2026-10-23 answer ("show the post once the relay sees it"),
+  which overturns the 2026-09-30 intended-destination rule; the 2026-10-07 mixed-set union stays.
+  Intended relays are not relay facts: fava-publications alone keeps them (`targets`), and the
+  event cache and fava-observations see only the relays that accepted or showed an event. The
+  rule affects only reads that name relays (an exclusive or on-relay set). Ending a publication's
+  own retention does not withdraw the event's relays; deletion, expiry and each holder's
+  retention still apply (agent assumption). For publication,
   `exclusive_relays` is the
   complete destination set: it overrides `on_relays` and consults no routers, per the user's
   2026-10-07 correction. With no exclusive set, `on_relays` supplements destinations routers
@@ -827,8 +837,8 @@ the cache-read choice. Relay work remains independently requestable even when st
   separate copies of its account/relay fields are removed. fava-scope derives one work set
   (exclusive when supplied, otherwise on), router participation (relay work enabled and no
   exclusive set), and read admission (unrestricted without exclusive, otherwise the union).
-  The facade passes the admission projection to fava-observations, which matches provenance and
-  retained intent against it.
+  The facade passes the admission projection to fava-observations, which matches the relays that
+  accepted or showed an event against it.
   Applying a `Scope` and creating a scoped fava handle are infallible. Converting a partial `Scope`
   to a resolved `Scope` applies it over root defaults; no normalization history is retained.
 
@@ -855,7 +865,7 @@ pub struct Sources {
 - `use_relays`: whether the operation does relay work at all (A9).
 - `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
 - `exclusive_relays`: the complete network work set, with no router discovery. Read admission also
-  includes `on_relays` attribution and retained intent; publication ignores that on-relay set (A6).
+  includes `on_relays` attribution; publication ignores that on-relay set (A6).
 
 `Scope::merge` composes one `Scope` over another. A `ResolvedScope` starts at the root defaults (A3)
 and is read through `account()`, `uses_relays()`,
@@ -873,7 +883,7 @@ cloneable handle returned by `fava.scoped(scope)` or `fava.default()`. It provid
 `publish`, `query`, `subscribe` and publication inspection, with no `apply` or field shorthand.
 `scoped` is the only way to vary one operation's context: there is no `with_account`,
 `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input
-is an ordinary `EventRecord`.
+is an ordinary `Arc<Event>`.
 
 ```rust
 // Illustrative; later convenience methods remain open.
@@ -882,7 +892,7 @@ let bob_on_relay1 = fava.scoped(Scope {
     sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },
 });
 let signed = bob_on_relay1.sign(EventBuilder::text_note("gm"))?;
-bob_on_relay1.publish(EventRecord::new(Arc::new(signed.into()), Default::default()))?;
+bob_on_relay1.publish(Arc::new(signed.into()))?;
 ```
 
 ### Reads

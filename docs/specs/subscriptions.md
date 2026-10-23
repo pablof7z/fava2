@@ -944,7 +944,7 @@ fava-subscriptions retains relay demand and progress without collecting selected
 - A1. The three reads are `query`, `watch` and `subscribe`, on `Fava` and `FavaHandle`
   (both through `FavaSubscriptions`). `query` takes fixed `&[Filter]` and returns at once;
   only `watch` and `subscribe` take a `Request` with live fields and stay open.
-- A2. **Historical result carrier, replaced by A33 and fava-observations A12/A15.** Every result was an `EventRecord`: one `Event` and a relay map — `None` for an
+- A2. **Historical result carrier, replaced by A33 and fava-observations A12/A15.** Every result was an `EventRecord` (since deleted for `EventWithRelays`): one `Event` and a relay map — `None` for an
   intended relay, `Some(timestamp)` for one that observed it ([fava-events](events.md)). There is no
   signed/unsigned result variant.
 - A3. **Historical read ownership, replaced by A33 and the 2026-10-21 limit correction.**
@@ -952,11 +952,11 @@ fava-subscriptions retains relay demand and progress without collecting selected
   limit. Observation limits bound stored backfills only, and matching live
   arrivals continue beyond them ([fava-observations](observations.md) A13–A14).
 - A4. A subscription is read two ways: `next()`, a stream of `Item`s, and `live()`, a
-  `Live<Results>` current value. The items are `Event(EventRecord)` (entered or changed),
+  `Live<Results>` current value. The items are `Event(EventRecord)` (historical type; entered or changed),
   `Removed(EventId)` (deleted, replaced, expired, or no longer selected), `RelayAdded { relay,
   filters }`, `RelayRemoved(relay)`, `Eose(relay)` and `Closed { relay, message }`. A reader's
   first items are every current record and the current relay results.
-- A5. `Results` has `events` (an `imbl::OrdMap<EventId, EventRecord>`), `relays` (per relay: the
+- A5. `Results` has `events` (an `imbl::OrdMap<EventId, EventRecord>`; historical type), `relays` (per relay: the
   narrowed filters asked there and a `RelayStatus`), an aggregate `eose` flag and `error` (the
   last event-level read failure, until a read succeeds).
 - A6. A relay's `RelayStatus` is `Pending`, `Active` or `Closed(message)`, folded from the states
@@ -1007,17 +1007,17 @@ fava-subscriptions retains relay demand and progress without collecting selected
 - A16. `Subscription::flat_map(f)` maps each current record to values with a closure and keeps a
   value while at least one current record gives it. In NMP the user agreed to a non-closure
   mapping (2026-08-12), where an FFI was involved; fava2 has none.
-- A17. A publication's full record — event and relay map — is emitted on the shared sink from
-  admission and on every later change; fava's drain forwards it into fava-events, which holds that
+- A17. A publication's event, with the relays that accepted it, is emitted on the shared sink from
+  admission, on signing and on each new acceptance; fava's drain forwards it into fava-events, which holds that
   event and does the one combined selection every read shares ([fava-publications](publications.md)
-  A8). A destination found later re-emits the record with a new intended entry, which is what
-  changes its exclusive-read membership ([fava-scope](scope.md) A6; agent design).
+  A8, A38). A relay accepting the event is what admits it to an exclusive read
+  ([fava-scope](scope.md) A6); a destination found later changes nothing for reads.
   An unsigned event carries an absent signature: `fava_event_model::Event.sig: Option<Signature>`
   holds `None` before signing ([fava-accounts](accounts.md) A20, [fava-publications](publications.md) A4).
   The user asked for an event with an empty signature (2026-09-15) and earlier preferred null, ""
   or "signature-pending" to an all-zero value (2026-08-12); neither quote specifies this exact
   representation. Signing changes that record's signature, not its id. When an accepted copy of the
-  same id exists, the accepted event wins and relay maps combine. fava-publications' records reach the
+  same id exists, the accepted event wins and their relays combine. fava-publications' records reach the
   level through that same drain, not a direct read of fava-publications; the user's 2026-09-15 11:27
   words had fava-publications send each new publication to `Events::accept` before its signature
   arrives, and the 2026-09-19 agreement does not say which path.

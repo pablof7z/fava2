@@ -667,7 +667,8 @@ query or observation error channel.
 
 2026-10-12, current conversation. Relay information accompanies the full event; a listed relay without an
 observation time expresses intention. This rejects the redundant bool and id-only forms without
-approving an entire replacement API.
+approving an entire replacement API. The "no time means intended" part is replaced for the cache by
+the 2026-10-23 answer below (A51): the cache keeps no intended relays.
 
 > … my question is: $wtf does add_source even exist? the event cache and publications as sources of events are known... so why have it as this runtime thing that's added at any random time? this seems unnecessary flexibility
 
@@ -864,7 +865,8 @@ substitutions where necessary to apply this correction without presenting change
 > rename "record" to "event"
 
 2026-10-21, current conversation; exact UTC time and session attribution unavailable. The
-`EventChange` callback payload field is `event: Option<EventRecord>`. This is a field rename;
+`EventChange` callback payload field is `event: Option<EventWithRelays>` (it was `Option<EventRecord>`
+when asked; A51). This is a field rename;
 the payload type and new-event, same-ID-update and expiry-only behavior remain unchanged.
 
 ### Actual crate names
@@ -1006,7 +1008,49 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
 
 2026-10-19 (see `docs/EXPLICIT_REQUIREMENTS.md`). A49 applies it to a stopped coordinate deletion.
 
+### One change type, and the relays the cache keeps
+
+> one type, fold it
+
+2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Folds `CacheWrite` into
+`EventChange` (A51).
+
+> why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ). fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?" I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
+
+2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. Replaces the 2026-10-12
+"observed_at: null means intended" ruling for the cache (A51).
+
 ## Assumptions
+
+- A51. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
+  showed an event (2026-10-23; implemented).** `EventRecord` is deleted; `EventWithRelays`
+  (`event: Arc<Event>`, `relays: BTreeSet<RelayUrl>`) is the one event-plus-relays type for
+  arrivals, the cache and the change message.
+  - fava-events sends one resolved `EventChange` to `EventCache::write(&change)` and then to
+    fava-observations. There is no second struct of the same shape. The cache derives what it
+    stores from the change: it stores `change.event` (skipped if ephemeral) and unions its relays,
+    makes it its coordinate's current version unless `superseded`, marks `deletion_targets(event)`,
+    and hard-deletes `deletes`. The pointer and the markers come from two shared rules in
+    `fava-event-model` (`pointer`, `deletion_targets`), used by the pending overlay and by both
+    backends.
+  - An undone publication is `EventCache::stop(&stopped, restored)`: the row is hard-deleted, the
+    markers of `deletion_targets(stopped)` are removed, and the coordinate pointer moves to
+    `restored` (or is cleared) only if it names `stopped.id`. The conditional is
+    `if_current` in the pending overlay and `WHERE latest_id = ?` in SQLite.
+  - A relay is linked to an event only when it accepted it (`OK` true) or returned it on a REQ.
+    The cache stores no times and no intended relays: `event_relays` has no `observed_at` and no row
+    for an intended relay. fava-publications alone keeps intended relays, in `targets`. The 2026-10-12
+    "no time means intended" ruling no longer reaches the cache, and a cache with no times narrows
+    the earlier "might be useful for the event cache store to keep" of the observations ruling.
+  - An expired arrival is dropped like an already-deleted one: nothing is written and nothing is
+    emitted (before, it kept its effects, A35 and A47; that was an agent decision, not the user's).
+  - The zero-relay stop check stays in fava-events (`held.relays.is_empty()`), though the
+    2026-10-23 flow above puts it in the cache: cache writes return nothing, and fava-events needs
+    the outcome to emit `deletes` and the restored version. Stop restore skips expired versions
+    while searching, passes the stopped event it already read, and calls `cache.stop`.
+  - Consequence for reads (scope A6): an event no relay has accepted or shown, such as the app's
+    own unpublished event, has no relay, so an observation that names relays does not admit it
+    until a relay in the set accepts or shows it.
 
 - A50. **One live copy of each event (2026-10-23, user-agreed design; implemented).**
   User: "the consumer would directly manage retrieving the event object directly with something
@@ -1029,27 +1073,28 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
   event ID, instead of re-emitting the record. The facade wires it to `FavaEvents::stop_callback()`,
   which queues the ID on the same worker as the records, so a stop is ordered after the arrivals
   before it. The worker then applies this rule:
-  - The cached record has an observed relay (any `Some` time): nothing happens. A relay confirmed
-    the event, so it is a real event. A record the cache no longer holds: nothing happens.
-  - Otherwise the row is hard-deleted and observers get `deletes: [id]`.
-  - A stopped deletion (kind 5): its markers go too (`CacheWrite.unmarks`). An ID marker is
+  - The cached event has any relay: nothing happens. A relay accepted or showed the event, so it
+    is a real event. An event the cache no longer holds: nothing happens.
+  - Otherwise the row is hard-deleted (`EventCache::stop`) and observers get `deletes: [id]`.
+  - A stopped deletion (kind 5): its markers go too (`stop` removes the markers of
+    `deletion_targets`). An ID marker is
     removed. A coordinate cutoff is cleared only when it equals the stopped deletion's
     `created_at`; a different value belongs to another deletion and stays. The deleted targets are
     not restored: their rows stay gone until a relay sends them again, which the removed markers no
     longer block. Two deletions that name the same target or set the same cutoff share one marker,
     so stopping one clears the other's effect (a missed deletion, accepted).
   - A stopped current version of a coordinate: the newest remaining stored version (replaced
-    versions keep their rows, A48) that is newer than the coordinate's deletion cutoff becomes
-    current again (`CacheWrite.latest`), and the change carries it as `event` beside
-    `deletes: [id]`, so observations that lost it to the replacement get it back. With none
-    remaining the pointer is cleared (`CacheWrite.latest` maps the coordinate to `None`), so an
+    versions keep their rows, A48) that is newer than the coordinate's deletion cutoff and not
+    expired becomes current again (the `restored` argument of `stop`), and the change carries it
+    as `event` beside `deletes: [id]`, so observations that lost it to the replacement get it
+    back. With none remaining the pointer is cleared, so an
     older version a relay sends afterwards is current, not `superseded`.
-  - A relay confirming the event later arrives as an ordinary record (A47). One event published by
-    two publications is removed when either stops while unconfirmed; the other publication's next
+  - A relay accepting the event later arrives as an ordinary event (A47). One event published by
+    two publications is removed when either stops while unaccepted; the other publication's next
     relay answer brings it back.
-  - fava-publications emits a publication's records and its stop under the publication lock, so
-    they reach fava-events in order. After the stop it emits the record only once a relay has
-    confirmed it: a late refusal, signature or route change does not bring the event back.
+  - fava-publications emits a publication's events and its stop under the publication lock, so
+    they reach fava-events in order. After the stop it emits the event only once a relay has
+    accepted it: a late refusal, signature or route change does not bring the event back.
 
 - A48. **`FavaEvents::query` is the cache query (2026-10-23, user-agreed design; implemented).**
   `FavaEvents::new(cache)` takes only the cache and `query(filters)` returns
@@ -1060,7 +1105,7 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
     arrival); a filter naming an ID gets that exact stored version. A replaced version keeps its
     row, so `ids:[e1]` still returns e1 after a newer e2 replaced it, and after a coordinate
     deletion removed e2 (A47), matching what a live `ids:[e1]` observation holds. Removed events
-    are hard-deleted when fava-events says so (`CacheWrite.removed`), so the cache never returns a
+    are hard-deleted when fava-events says so (`EventChange.deletes`), so the cache never returns a
     deleted event. A coordinate whose current row was removed has no current version: broad
     filters return nothing for it. A record whose coordinate has no pointer is returned by a broad
     filter only if it is newer than the coordinate's deletion cutoff: a version at or before the
@@ -1076,8 +1121,8 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
     `FavaPublications::query`. The test-harness oracle in fava-observations keeps its own copy of
     the selection rules.
   - Unfinished publications reach queries as ordinary cache contents: `publish` emits the record
-    (`EventRecord` with its intended relays) through `event_callback`, and the worker writes every
-    record to the cache. Consequence, accepted under "IT MUST NOT FUCKING REPLAY SHIT"
+    (`EventWithRelays` with no relays yet) through `event_callback`, and the worker writes every
+    arrival to the cache. Consequence, accepted under "IT MUST NOT FUCKING REPLAY SHIT"
     ([fava-publications](publications.md)): with a memory cache, publications restored at startup
     do not appear in queries or observations until delivery re-emits them (a persistent cache
     already holds them). LRU eviction can also drop one from reads.
@@ -1091,8 +1136,8 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
   restated accordingly). fava-events resolves every relationship before sending; receivers apply
   IDs and interpret nothing.
   - An arrival that is already deleted (exact ID marker, or at or before its coordinate's deletion
-    cutoff) is neither written nor emitted. An expired arrival is not emitted either (`event` is
-    absent) but keeps its effects (`replaces`, `deletes`) and reaches the cache as before (A35).
+    cutoff) is neither written nor emitted. An expired arrival is dropped the same way (A51; it
+    used to keep its effects, A35).
   - A newer version of a coordinate carries `replaces: [previous current ID]`. An older version
     arriving after the current one is emitted with `superseded: true`.
   - `deletes` holds only IDs. An `e` target resolves when some holder has the target alive (A50)
@@ -1102,15 +1147,15 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
     still rejects older versions arriving later. A due NIP-40 expiry is `deletes` with no event.
   - A target the cache has evicted and no holder has alive is not in `deletes`, so an observation
     keeps its ID (accepted corner case, replacing the former obligation to reach evicted holders).
-  - `CacheWrite` is unchanged by this assumption; A48 changes `FavaEvents::query`.
+  - A48 changes `FavaEvents::query`; A51 folds the cache write into this message.
 
 - A46. **Timestamp-free projection (2026-10-22 agent API decision).**
   `fava_event_model::EventWithRelays` contains `event: Arc<Event>` and a set of relay URLs.
   `EventChange.event` carries this value; A47 defines the relationship fields.
   `FavaEvents::query` returns `Vec<EventWithRelays>` (A48 replaced the `QueryResult` wrapper that
-  also carried `replaced` and `removed`). Input and cache `EventRecord`
-  retains observation times; creating the projection adds no stored-history reads or worker
-  event-history index.
+  also carried `replaced` and `removed`). A51 removed the timestamped `EventRecord`: input, cache
+  and change all carry `EventWithRelays`, so no projection is needed and none adds stored-history
+  reads or a worker event-history index.
 
 - A45. **Change callback installed after construction (2026-10-22).** `FavaEvents::new(cache)`
   takes no callback. `FavaEvents::on_change(callback)` installs it once for all clones
@@ -1245,11 +1290,12 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
   retains deletion and newest-coordinate facts, so expiry cannot resurrect an obsolete record.
   `query`, `observe` and `refilter` take `cache` plus
   `Option<BTreeSet<RelayUrl>>` admission directly from the resolved `Scope`. `None` admits every
-  combined record; `Some` admits it only when its merged relay keys intersect the set, including an
-  intended relay represented by `None`.
+  combined record; `Some` admits it only when its merged relays intersect the set. An intended
+  relay is not one of them (A51).
 - A34. Replaced by A36. Same-id events and relay information now combine through ordinary record
-  admission and selection, including intended destinations (`None`) and relay observation times.
-- A35. **Expired causal-input implementation decision (2026-10-14).** fava-events rejects an expired
+  admission and selection (A51 removed intended destinations and relay observation times).
+- A35. **Expired causal-input implementation decision (2026-10-14), replaced for expired arrivals
+  by A51.** fava-events rejects an expired
   noncausal event. For an expired deletion or coordinate winner, it retains only the causal support,
   retires affected held events, refreshes observations, and queues the full record plus retired ids
   to the optional cache. This is the ordinary `update` path; it does not retain the expired event,
@@ -1369,11 +1415,11 @@ callback and expiration schedule.
 ### Implemented query and input boundary
 
 `FavaEvents::query(filters) -> Vec<EventWithRelays>` is the required cache's
-`query(filters) -> Vec<EventRecord>` (A48). The cache combines same-ID records (signatures and
-relay associations merge), serves a coordinate's current version to filters without `ids` and the
+`query(filters) -> Vec<EventWithRelays>` (A48). The cache combines same-ID records (signatures and
+relays merge), serves a coordinate's current version to filters without `ids` and the
 exact version to filters naming it, never returns a deleted event, sorts by descending creation
 time and ascending ID and applies each filter's limit. fava-events only leaves out expired events
-and registers deadlines for the rest, then projects the timestamp-free `EventWithRelays` (A46).
+and registers deadlines for the rest (A46, A51).
 
 The cache's targeted metadata lookups return `Some` on success, including absent state, and `None`
 on failure. A failed metadata or event read makes a cache query return nothing for that call and is
@@ -1416,9 +1462,10 @@ querying an expired unfinished publication does not re-enqueue its past deadline
 
 ### Shared values (`fava-event-model`)
 
-- `EventRecord` is one event with its intended and observed relays. Relay updates use the
-  full event, relay and optional observation time: no time denotes intended publication and a time
-  denotes relay acceptance. There is no separate `intended` bool or id-only intended/observed form.
+- `EventWithRelays` is one event with the relays that accepted it (`OK` true) or showed it
+  (returned it on a REQ). Intended relays are not in it (fava-publications keeps them), and no
+  times are kept (A51). Relay updates use the full event and the relay. There is no separate
+  `intended` bool or id-only form. `merge` unions two copies' relays and keeps a signed copy.
 - `EventRank` contains a winner ID and `created_at`; `CoordinateState` adds its deletion cutoff.
 - `DeletionTarget` carries an interpreted author-qualified ID or coordinate cutoff.
 

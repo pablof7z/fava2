@@ -1229,7 +1229,14 @@ wording must not be used to reintroduce that machinery; the replacement interfac
 
 2026-10-12, current conversation. This rejects the redundant bool and id-only forms. The concrete
 direction is a full-event relay update with optional observation time; it does not select a
-`Report` API or any broader update interface.
+`Report` API or any broader update interface. The optional observation time and the "no time means
+intended" reading are replaced by the 2026-10-23 answer below (A38).
+
+> why? we should not persist the "inteded for relay x" on the cache; on the event cache we only associate event<>relay with where it was published ("EVENT" responds with OK=true) or seen (i.e. event returned on a REQ). fava-publications keeps its own list of "publication x is intended to go to relays x,y,z" and that's how an app can tell "to which relays will this publication be sent to?" I don't think there's much use to keeping "at what timestamp did we know relay x saw event y?"; not that I oppose keeping it, but it's not a requirement at all
+
+2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`. fava-publications owns
+the intended relays (`targets`); the event cache keeps only relays that accepted or showed an event
+([fava-events](events.md) A51).
 
 > that's wrong, publications cache:off means nothing, cache:off just means "don't read from the cache" -- if an event is correctly published to a relay, even with cache:off in the scope, the event should be added to the cache.
 >
@@ -1332,6 +1339,18 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
 
 ## Assumptions
 
+- A38. **Intended relays stay here; the cache gets accepted relays (2026-10-23; see
+  [fava-events](events.md) A51), implemented.** `PublicationRecord.event` is the `Arc<Event>`
+  (it was an `EventRecord` with a relay map). `targets` holds the intended relays and `answers`
+  the confirmations, so the duplicate relay map is gone; `accepted_relays()` lists the relays whose
+  answer is `Accepted`. `FavaPublications::publish` and `Scoped::publish` take the event alone.
+  The record emitted to fava-events is `EventWithRelays { event, relays: accepted relays }`; on
+  publish the relays are empty. `change()` emits only on publish, on signing and on a new
+  `Accepted` answer: target additions, refusals, `routing_finished` and repeat answers carry
+  nothing for the cache and no longer emit. A stopped publication emits only when its `answers`
+  hold an `Accepted`. The publication JSON format changes with no compatibility code. An app asks
+  `targets` "to which relays will this publication be sent?"; the cache does not know.
+
 - A37. **Single signing operation (2026-10-23 reviewed implementation).** fava-publications
   awaits `FavaAccounts::sign(SigningInput::Event(unsigned))` for its already-finalized unsigned
   event (accounts A21–A22). The operation attaches a signature to that same author, fields and
@@ -1416,9 +1435,10 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
   fill the gap. The old returned-event comparison is replaced by the 2026-10-01 ruling. A signer
   returns only its signature string; fava-accounts attaches it to the fixed payload
   ([fava-accounts](accounts.md) A8).
-- A8. **Producer integration (2026-10-14).** fava-publications emits its ordinary full `EventRecord`
-  to the assembly-provided sender on admission and each record change. fava's existing full-record
-  drain forwards that record to fava-events; fava-publications neither calls fava-events nor becomes a fava-events
+- A8. **Producer integration (2026-10-14), emission points narrowed by A38.** fava-publications
+  emits its event with its accepted relays (`EventWithRelays`)
+  to the assembly-provided sender on admission, signing and each new acceptance. fava's existing drain forwards that event
+  to fava-events; fava-publications neither calls fava-events nor becomes a fava-events
   source in that assembly. Each initial edge still decides any checks before it supplies a record;
   no validation classification is needed.
 - A8a. **Replaced by A36 (2026-10-21).** The earlier agent assumption emitted each stored full
@@ -1561,18 +1581,18 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
   publications there: their waiting sends start and their routes open. There is no install step and
   no state without a pool or routing engine. It also takes the app's `done_when` (A13a).
   `Fava::builder(..).build()` passes all three.
-- A29. A publication's relay update carries the full event, the relay and an optional observation
-  time. No time means the relay is an intended destination; an accepted answer updates the same
-  facts with the observation time. There is no redundant intended bool and no id-only
-  `Intended`/`Observed` update: the cache needs the event when that relay entry first arrives.
-- A30. **Producer implementation decision (2026-10-14).** fava-publications retains ordinary full
-  `EventRecord`s with the resolved scope that directed each intent. It emits those full records through the ordinary record input;
+- A29. **Replaced by A38.** A publication's relay update carried the full event, the relay and an
+  optional observation time, with no time meaning an intended destination. Now only an accepting
+  relay is sent, with the full event; intended relays stay in `targets`. There is no redundant
+  intended bool and no id-only update: the cache needs the event when that relay first arrives.
+- A30. **Producer implementation decision (2026-10-14).** fava-publications retains the ordinary
+  event with the resolved scope that directed each intent (A38). It emits the event with its accepted relays through the ordinary event input;
   signing and relay delivery remain independent producers and do not call a concrete fava-events instance.
 - A31. **Producer execution decision (2026-10-14).** Opening fava-publications with its assembled
   signing, routing and relay producers resumes saved intents immediately. The saved scope supplies
   explicit targets and routing adds targets as it resolves; observed relays are never made
   into targets. A completed signature replaces the retained event, and an accepted relay answer
-  records its observation time in that full record.
+  adds that relay to the relays emitted with the event.
 - A32. **Producer runtime decision (2026-10-14).** fava-routing opens from the retained ordinary event
   before signing completes and saves each target as it is found. Stopping an intent cancels its unfinished signing, route and send work without clearing
   its record or refusing a later factual relay answer. Stopping and giving up a destination retain
@@ -1626,7 +1646,8 @@ A publication's event enters the ordinary flow through fava-events' quick handof
 signed; its callback return does not promise that a live view consumed it. Once processed it is
 in the cache and visible to queries (A34–A35). Current Rust processes fava-events inline;
 this target documentation changes neither the durable publication store nor delivery. An exclusive read
-requires a matching intended destination or actual relay source. The event level and how reads combine it with stored events are
+requires a relay that accepted or showed the event, so an unpublished event is not shown to it until
+a relay in the scope accepts it (scope A6). The event level and how reads combine it with stored events are
 [fava-observations](observations.md)'.
 
 ### Destinations and answers
@@ -1646,12 +1667,12 @@ For each destination without a settled result, fava-publications holds `relays.r
 keeps the relay connected, writes the event again after a lost connection, handles AUTH through
 the app's policy, and completes with the relay's `OK` as `SendOutcome::Accepted { message }` or
 `SendOutcome::Refused { message }` ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)). An intended
-destination is updated with the full event, relay and no observation time; acceptance updates the
-same full-event relay entry with its observation time (A29). The first relay
+destination stays in `targets` and is sent to fava-events with nothing; acceptance sends the full
+event with that relay (A38). The first relay
 answer is recorded with its exact message and settles that destination (A11). A destination with
 no relay answer is given up locally only when another destination accepted the intent and its active
 send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
-its intended relay destination stays unchanged and a later answer remains recordable.
+its target stays unchanged and a later answer remains recordable.
 
 ### Stop, wait and list
 
