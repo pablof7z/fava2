@@ -2229,6 +2229,9 @@ writes:
   implementation, so agents cannot skip it and retrofit tests to whatever they built; implementers
   must not "later choose what their scenarios are" (2026-07-28). The user suggested writing the full
   scenarios now but marking them not active, and was fine with that (2026-07-28).
+- Each crate's BDD covers exclusively behavior the user explicitly requested for that part of the
+  system. It supplements unit tests and other checks; agents must not expand its scenarios with
+  guessed or hallucinated requirements (2026-10-23).
 - A test that asserts an old stored format can no longer be read is still backwards compatibility,
   "Positive or negative awareness are both awareness"; delete legacy handling instead (2026-07-28).
   In the predecessor the user was "in favour of the extreme _compat _legacy, deprecated gate"
