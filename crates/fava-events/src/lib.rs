@@ -228,14 +228,15 @@ impl Worker {
             for target in &deletions {
                 match target {
                     DeletionTarget::Id { id, author } => {
-                        // Targets the cache does not hold are recorded as markers only.
-                        deletes.extend(
-                            self.cache
-                                .query(&[Filter::new().id(*id)])
-                                .into_iter()
-                                .filter(|r| r.event().pubkey == *author)
-                                .map(|r| r.id()),
-                        );
+                        // The target is looked up in memory, then in the cache; one found in
+                        // neither is recorded as a marker only.
+                        let target = self.interner.get(id).or_else(|| {
+                            let found = self.cache.query(&[Filter::new().id(*id)]);
+                            found.into_iter().next().map(|r| Arc::clone(r.event()))
+                        });
+                        if target.is_some_and(|target| target.pubkey == *author) {
+                            deletes.insert(*id);
+                        }
                     }
                     DeletionTarget::Coordinate { coordinate, before } => {
                         // Only the current version is deleted; older versions are not looked up.
@@ -1134,5 +1135,25 @@ mod tests {
         events.accept(EventRecord::new(Arc::new(unsigned), Default::default()));
         let third = changes.recv().unwrap().event.unwrap().event;
         assert!(Arc::ptr_eq(&second, &third));
+    }
+
+    #[test]
+    fn a_deletion_reaches_a_live_event_the_cache_does_not_hold() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let keys = Keys::generate();
+        let ephemeral: Event = EventBuilder::new(Kind::Custom(20_000), "")
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        let id = ephemeral.id;
+        events.accept(EventRecord::new(Arc::new(ephemeral), Default::default()));
+        let _held = changes.recv().unwrap().event.unwrap().event;
+        let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
+            .tags([Tag::event(id)])
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        events.accept(EventRecord::new(Arc::new(deletion), Default::default()));
+        assert_eq!(changes.recv().unwrap().deletes, vec![id]);
     }
 }

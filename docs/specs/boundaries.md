@@ -1244,7 +1244,7 @@ within the existing cache boundary; it does not move Nostr interpretation or obs
   associations and indexed pending visibility (fava-event-store A39–A40). fava-events sends ordinary
   event/association updates without reading prior existence or relays. Targeted rank/deletion
   metadata replaces broad `EventFacts`. fava-observations owns direct held updates and coalescing;
-  it applies fava-events-resolved effects to events held past cache eviction. fava-event-store-sqlite owns physical transactions and its parsed representation (A20). This
+  it applies fava-events-resolved effects to held event IDs. fava-event-store-sqlite owns physical transactions and its parsed representation (A20). This
   updates A14's merge/inline mechanism; fava remains callback assembly with no forwarding worker.
 
 - A14. **Event-flow boundaries (2026-10-17), merge/input mechanism replaced by A15.** The required logical cache owns matching stored

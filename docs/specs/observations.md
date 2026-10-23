@@ -249,7 +249,8 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   - An event matching an observation's mixed array of `ids` and broad filters is not handled
     specially (user: "this is a vey niche case though ... Pragmatism").
   Holders are found by event ID only; no coordinate index exists. A held event that the cache
-  evicted before its deletion is not reached (accepted corner case, fava-events A47). View-local
+  evicted and no holder has alive before its deletion is not reached (accepted corner case,
+  fava-events A47, A50). View-local
   event updates, admission and coalescing remain here. That expiry removals leave no refill is an
   agent mechanism choice, not an extension of the user's deletion-only ruling or a product
   guarantee.

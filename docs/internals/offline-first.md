@@ -14,8 +14,9 @@ A read's relay work and a read's result are two different things. `Scope.sources
 whether a `subscribe` opens any REQs at all; it has no effect on what that same read can already
 see. With relay work off, or with every relay simply unreachable, a read still resolves against
 the cache, which holds every unfinished publication published in this process, signed or
-unsigned (a persistent cache also holds those restored at startup). Open observations also retain
-their matching held events across cache eviction.
+unsigned (a persistent cache also holds those restored at startup). Open observations hold event
+IDs, not events: an event the cache evicted stays with the app that holds it, and a filter change
+keeps it only while some holder still has it.
 
 ```rust
 let offline = fava.scoped(Scope {
@@ -42,8 +43,8 @@ and a later read tries again.
 
 | Situation | What's missing | What still answers |
 |---|---|---|
-| cache record query fails | matching stored records | nothing for that call; open observations keep their held events |
-| a targeted cache metadata read fails | that query's whole result | nothing for that call; open observations keep their held events |
+| cache record query fails | matching stored records | nothing for that call; open observations keep their held IDs, and a filter change during the failure keeps only events some holder still has |
+| a targeted cache metadata read fails | that query's whole result | nothing for that call; open observations keep their held IDs, and a filter change during the failure keeps only events some holder still has |
 | no relay reachable | new relay-sourced records, new relay confirmation | everything already accepted — direct, cached, or relay-sourced from before the relay went unreachable, provenance included |
 
 ## 2. Publishing as durable intent

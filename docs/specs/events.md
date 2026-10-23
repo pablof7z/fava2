@@ -1007,7 +1007,9 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
   alive, needs no register or unregister protocol, and is swept of dead entries when it has
   doubled since the last sweep. `FavaEvents::event(id)` reads only this map; it is the by-ID
   getter, not a second path. fava-observations uses it to rematch held IDs the backfill did not
-  return ([fava-observations](observations.md) A14–A15).
+  return ([fava-observations](observations.md) A14–A15). An `e` deletion target is looked up in
+  this map before the cache, so a target the cache evicted, or never stored because it is
+  ephemeral, is still author-checked and deleted while some holder has it.
 
 - A49. **Stopping an unfinished publication undoes it (2026-10-23, user-agreed flow; implemented).**
   `FavaPublications::stop` calls the callback installed with `FavaPublications::on_stop` with the
@@ -1078,13 +1080,13 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
     absent) but keeps its effects (`replaces`, `deletes`) and reaches the cache as before (A35).
   - A newer version of a coordinate carries `replaces: [previous current ID]`. An older version
     arriving after the current one is emitted with `superseded: true`.
-  - `deletes` holds only IDs. An `e` target resolves when the cache holds the target and its author
-    matches the deletion's author. An `a` target resolves to the coordinate's current version ID
+  - `deletes` holds only IDs. An `e` target resolves when some holder has the target alive (A50)
+    or the cache holds it, and its author matches the deletion's author. An `a` target resolves to the coordinate's current version ID
     when the deletion is not older than it. Older versions are not looked up, which departs from
     NIP-09's all-versions-up-to-the-deletion's-`created_at` rule for simplicity. The cutoff marker
     still rejects older versions arriving later. A due NIP-40 expiry is `deletes` with no event.
-  - A target the cache has evicted is not in `deletes`, so a holder that kept it past eviction
-    keeps it (accepted corner case, replacing the former obligation to reach evicted holders).
+  - A target the cache has evicted and no holder has alive is not in `deletes`, so an observation
+    keeps its ID (accepted corner case, replacing the former obligation to reach evicted holders).
   - `CacheWrite` is unchanged by this assumption; A48 changes `FavaEvents::query`.
 
 - A46. **Timestamp-free projection (2026-10-22 agent API decision).**

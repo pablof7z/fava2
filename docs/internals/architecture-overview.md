@@ -301,11 +301,11 @@ The cache's `latest(coordinate)` supplies a compact winner rank and deletion cut
 resolving an arrival. A metadata failure makes a cache query return nothing for that call (§7).
 `FavaEvents::query` returns timestamp-free events with relay URLs, expired ones left out.
 
-fava-observations routes live input through active-filter, held-ID and held-coordinate indexes.
+fava-observations routes live input through active-filter and held-ID indexes.
 Relay-only changes can admit an event to newly eligible observations; existing holders receive
 no timestamp update. Signature changes and removals reach holders by ID. Replacement removes the
-old version where appropriate and matches the new event. Refiltering preserves matching held
-events even after cache eviction. Output is individual added/updated events and removed IDs;
+old version where appropriate and matches the new event. Observations hold event IDs; refiltering
+keeps a matching held event the cache evicted while some holder still has it. Output is individual added/updated events and removed IDs;
 deleting a held event does not refill a filter limit.
 
 ## 4. Observing a value

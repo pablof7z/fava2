@@ -67,17 +67,17 @@ alive.
 
 An exact-ID filter keeps its named version through replacement. Other filters remove that version
 even when its replacement has different tags or fails their other predicates. Deletion and expiry
-remove the event even from exact-ID observations. Interpreted deletion effects also reach held
-events after cache eviction.
+remove the event even from exact-ID observations. A deletion also reaches a held event the cache
+evicted, while some holder still has it.
 Deleting a held event does not fetch another event to refill the backfill count.
 
 ## Change filters
 
 `FilterInput::live` follows a supplied `Live<Vec<Filter>>` and requires a Tokio runtime. Changing it
 updates the observation's registered filters, rematches held events and requests a new limited
-backfill. Still-matching held events survive, including events evicted from the cache while any
-holder (usually the app) still has them; the limit
-applies to the new backfill rather than their combined membership.
+backfill. Still-matching held events survive, including events evicted from the cache while some
+holder (usually the app) still has them; the limit applies to the new backfill rather than their
+combined membership.
 
 ```rust,no_run
 use fava_live::Value;

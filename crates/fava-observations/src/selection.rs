@@ -67,12 +67,7 @@ impl Selection {
             let eligible = admits(&record, admitted);
             candidates
                 .entry(record.event.id)
-                .and_modify(|known| {
-                    if known.event.sig.is_none() && record.event.sig.is_some() {
-                        known.event = Arc::clone(&record.event);
-                    }
-                    known.backfill_admitted |= eligible;
-                })
+                .and_modify(|known| known.backfill_admitted |= eligible)
                 .or_insert_with(|| Candidate {
                     held: self.held.contains(&record.event.id),
                     replaced: self.replaced.contains(&record.event.id),
