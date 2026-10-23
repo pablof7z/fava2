@@ -1,106 +1,146 @@
 # fava
 
-The Nostr SDK entry point for scoped signing, publishing, queries and live subscriptions.
+`fava` is the Nostr SDK entry point for scoped signing, publishing, queries and live subscriptions.
+It assembles the domain owners and operation defaults behind `Fava` and its `Scoped` handles.
 
-Assembles fava-accounts, fava-events, fava-observations, fava-routing, fava-publications and
-fava-subscriptions behind the app's scoped operations. fava-relay and fava-publications use the
-same fava-events handoff.
+## How it works
 
-`Fava::new(publication_store, event_cache, transport)` requires an event cache. Choose a physical
-backend such as fava-event-store-sqlite or fava-event-store-memory. Publication intent storage is separate: it owns
-the event, resolved scope, destinations and answers needed to resume unfinished publishing.
+`Fava` assembles `fava-accounts`, `fava-relay-pools`, `fava-routing`, `fava-publications`,
+`fava-events`, `fava-observations` and `fava-subscriptions`.
+Relay arrivals and publication updates feed the same `fava-events` input. `fava-events` resolves
+event changes; `fava-observations` selects events for queries and live subscriptions.
+
+An operation handle carries resolved defaults and overrides. Its methods delegate signing to
+`fava-accounts`, publication to `fava-publications`, and subscription work to `fava-observations`
+and `fava-subscriptions`.
+
+## Construct the SDK
+
+`Fava::new(publication_store, event_cache, transport)` takes three application-supplied dependencies:
+
+- `PublicationStore` persists publication intent: event, resolved scope, destinations and answers.
+- `Arc<dyn EventCache>` supplies stored events and accepts interpreted event changes.
+- `Arc<dyn Transport>` supplies relay connections and relay-information documents.
 
 ```rust
-use std::sync::Arc;
-use std::num::NonZeroUsize;
-use fava::{Fava, ObservationChange, Scope, Sources, Update};
-use fava_accounts::Signer;
-use fava_event_model::EventRecord;
-use fava_event_store::EventStore;
-use fava_event_store_memory::MemoryStoreBackend;
-use fava_publications_store_json::JsonPublicationStore;
-use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
-use fava_signer_local::LocalSigner;
-use nostr::prelude::{EventBuilder, Filter, Keys, Kind, RelayUrl};
-
-# // Stands in for a real `Transport` (`fava-transport-websocket`, for an actual app); this
-# // doctest runs offline, and every assertion below is satisfied locally either way.
-# struct OfflineTransport;
-# impl Transport for OfflineTransport {
-#     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("doctest: no network")) })
-#     }
-#     fn document(
-#         &self,
-#         _: RelayUrl,
-#     ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-#         Box::pin(async { Err(TransportError::new("doctest: no network")) })
-#     }
+# use std::sync::Arc;
+# use fava::Fava;
+# use fava_event_store::EventCache;
+# use fava_publications::{PublicationStore, StoreFailure};
+# use fava_relay::Transport;
+# fn example(store: impl PublicationStore, cache: Arc<dyn EventCache>, transport: Arc<dyn Transport>) -> Result<Fava, StoreFailure> {
+let fava = Fava::new(store, cache, transport)?;
+# Ok(fava)
 # }
-#
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let cache = Arc::new(EventStore::new(MemoryStoreBackend::new(
-    NonZeroUsize::new(1000).unwrap(),
-)));
-let directory = std::env::temp_dir().join(format!(
-    "fava-readme-doctest-{}-{}",
-    std::process::id(),
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos()
-));
-let fava = Fava::new(
-    JsonPublicationStore::new(directory),
-    cache,
-    Arc::new(OfflineTransport),
-)?;
-let signer = Arc::new(LocalSigner::new(Keys::generate()));
-let account = signer.public_key();
-fava.accounts().add_signer(signer);
-fava.accounts().select_account(account)?;
-fava.apply(Scope {
+```
+
+Construction loads unfinished publications silently, installs their query dependency and event
+callback, then resumes their delivery. Restored publications keep their saved scopes. The
+application restores account/signers and operation defaults separately on each launch.
+
+`accounts()`, `routing()` and `relays()` return the shared `FavaAccounts`, `FavaRouting` and
+`FavaRelayPools` owners. Account management, router installation and direct relay lookup go through
+those owners.
+
+```rust
+# use fava::Fava;
+# use nostr::prelude::{PublicKey, RelayUrl};
+# fn example(fava: &Fava, url: RelayUrl, account: PublicKey) {
+let relay = fava.relays().relay(url, Some(account));
+# }
+```
+
+## Choose an operation scope
+
+`apply(scope)` updates defaults for later handles. `default()` captures those defaults;
+`scoped(scope)` applies overrides to them. A handle's scope stays fixed, and setting its account
+leaves the current account selection unchanged.
+
+```rust
+# use fava::{Fava, Scope, Sources, Update};
+# use nostr::prelude::{PublicKey, RelayUrl};
+# fn example(fava: &Fava, account: PublicKey, relay: RelayUrl) {
+let scoped = fava.scoped(Scope {
     account: Update::set(Some(account)),
     sources: Sources {
-        exclusive_relays: Update::set(Some([RelayUrl::parse("wss://relay.example")?].into())),
+        exclusive_relays: Update::set(Some([relay].into())),
         ..Default::default()
     },
 });
-let filter = Filter::new().kind(Kind::TextNote);
-let (received, mut changes) = tokio::sync::mpsc::unbounded_channel();
-let subscription = fava.default().subscribe(filter.clone(), Arc::new(move |change| {
-    let _ = received.send(change);
-}));
-let signed = fava.default().sign(EventBuilder::new(Kind::TextNote, "hello"))?;
-let publication = fava.default().publish(EventRecord::new(Arc::new(signed.into()), Default::default()))?;
-assert!(fava.default().publication(publication).is_some());
-assert_eq!(fava.default().query(&[filter.clone()]).len(), 1);
-while let Some(change) = changes.recv().await {
-    match change {
-        ObservationChange::AddedOrUpdated(event) => {
-            println!("{}: {}", event.id, event.content);
-            break;
-        }
-        ObservationChange::Removed(id) => println!("removed {id}"),
-    }
-}
+# }
+```
+
+## Sign an event
+
+`Scoped::sign(builder)` returns a future yielding a signed Nostr event. It delegates to the single
+`FavaAccounts::sign` operation with the scope's account, falling back to the current account when
+the scope leaves it unset. The author and event are fixed when the operation is requested.
+
+```rust
+# use fava::Fava;
+# use nostr::prelude::{EventBuilder, Kind};
+# async fn example(fava: &Fava) -> Result<(), fava_accounts::SignError> {
+let event = fava.default().sign(EventBuilder::new(Kind::TextNote, "hello")).await?;
+println!("{} signed {}", event.pubkey, event.id);
 # Ok(())
 # }
 ```
 
-`Scoped::query` and `subscribe` use fava-observations' one selection implementation. fava-observations
-backfills by asking fava-events directly to combine the cache with unfinished publications. A
-subscription combines an Observation handle with a relay-demand handle. It delivers its backfill
-through `on_change` before `subscribe` returns, then delivers later `ObservationChange` items
-serially: `AddedOrUpdated(Arc<Event>)` or `Removed(EventId)`.
+Signing waits for that author's signer to be attached and available. Waiting yields, and
+`fava-accounts` runs the blocking signer call in background work. Later account changes cannot
+retarget the event. The future returns one result; dropping it releases its unfinished wait.
+A builder with neither a scoped nor current
+account returns `SignError::NoCurrentAccount`.
 
-`Scoped::query` returns `Vec<Arc<Event>>`. Subscription callbacks receive event membership and
-signature changes; `requests()` exposes relay demand and each relay's progress independently.
-Keeping the subscription or its requests value retains that observation and demand independently
-of the original `Fava` handle. Backfill limits apply to stored events; later matches can grow the
-selection beyond them.
+## Publish an event
 
-A publication's relay attribution initially expresses intent. Construction loads publications silently, installs their fixed query dependency
-in fava-events, attaches its producer callback, then resumes delivery. Restore account/signers and operation defaults separately
-on each app launch; restored publications retain their own saved scopes. Publishing, restoring
-delivery work and relay-enabled subscriptions require Tokio.
+`publish(record)` admits an `EventRecord` and returns its `PublicationId`. The record pairs the
+event with its intended and observed relays. An event with an absent signature is admitted too;
+`fava-publications` retains it and uses `fava-accounts` to await signing before relay delivery.
+
+```rust
+# use fava::Fava;
+# use fava_event_model::EventRecord;
+# fn example(fava: &Fava, record: EventRecord) -> Result<(), fava_publications::PublishError> {
+let publication = fava.default().publish(record)?;
+let state = fava.default().publication(publication);
+assert!(state.is_some());
+# Ok(())
+# }
+```
+
+Publication relay attribution initially expresses intent. `publication(id)` reads retained
+publication state from any scope. Publishing and resuming unfinished delivery work require Tokio.
+
+## Query and subscribe
+
+`Scoped::query(filters)` performs a one-shot stored selection and returns `Vec<Arc<Event>>`.
+`subscribe(filters, on_change)` combines a live observation with this scope's relay demand.
+Both use `fava-observations` selection over the cache and unfinished publications combined by
+`fava-events`.
+
+```rust
+# use std::sync::Arc;
+# use fava::{Fava, ObservationChange};
+# use nostr::prelude::{Filter, Kind};
+# fn example(fava: &Fava) {
+let scoped = fava.default();
+let filter = Filter::new().kind(Kind::TextNote).limit(20);
+for event in scoped.query(std::slice::from_ref(&filter)) {
+    println!("{}: {}", event.id, event.content);
+}
+let subscription = scoped.subscribe(filter, Arc::new(|change| match change {
+    ObservationChange::AddedOrUpdated(event) => println!("{}: {}", event.id, event.content),
+    ObservationChange::Removed(id) => println!("removed: {id}"),
+}));
+# }
+```
+
+Initial backfill calls finish before `subscribe` returns. Later event membership and signature
+changes use the same callback, serialized per observation. Each filter limits its one-shot query
+result. A subscription applies limits only to stored backfill at opening or refiltering;
+matching held events survive refiltering, and later arrivals can grow beyond the limit.
+`requests()` exposes relay demand and each relay's progress independently.
+
+Keeping a subscription or its requests value retains its observation and demand independently of
+the original `Fava` handle. Relay-enabled subscriptions require Tokio.
