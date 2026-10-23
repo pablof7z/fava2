@@ -1227,8 +1227,8 @@ within the existing cache boundary; it does not move Nostr interpretation or obs
   relevant event changes. New relay associations that preserve membership and events
   produce no observation output. Event-change/query carriers are described in
   [fava-observations](observations.md) A12. A separate relay-information API remains undecided.
-  Held events retain resolved replacement,
-  deletion and expiry behavior independently of cache retention.
+  Observations hold event IDs; resolved replacement, deletion and expiry reach holders by ID
+  independently of cache retention.
 
 - A16. **Scoped event query correction (2026-10-20, replaced 2026-10-23 by events A48), implemented.**
   fava installs the cache in fava-events; `FavaEvents::query` is the cache's query, projected to

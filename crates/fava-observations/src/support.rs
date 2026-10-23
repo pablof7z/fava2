@@ -211,12 +211,18 @@ impl CollectedObservation {
 pub(super) struct Source {
     pub(super) cache: Arc<TestCache>,
     pub(super) views: TestObservations,
+    /// Events the app received and still holds; the only thing keeping them interned.
+    app: std::sync::Mutex<Vec<Arc<Event>>>,
 }
 impl Source {
     pub(super) fn new() -> Self {
         let cache = TestCache::new();
         let views = observations(cache.clone());
-        Self { cache, views }
+        Self {
+            cache,
+            views,
+            app: Default::default(),
+        }
     }
 
     pub(super) fn reads(&self) -> usize {
@@ -294,6 +300,14 @@ impl Source {
             removed: deletes.clone(),
             ..Default::default()
         });
+        // `FavaEvents` interns every event it delivers, and the app that received it keeps it.
+        // Reading it back does the same here, without counting as a source read.
+        let delivered = self.views.events.query(&[Filter::new().id(record.id())]);
+        self.cache.reads.fetch_sub(1, Ordering::Relaxed);
+        self.app
+            .lock()
+            .unwrap()
+            .extend(delivered.into_iter().map(|record| record.event));
         self.views.update(EventChange {
             event: Some(record.into()),
             superseded,

@@ -153,10 +153,21 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   `observe` returns. Delivery is serialized per observation. Membership and holder indexes are
   committed before callbacks, which run outside membership and registry locks. Closing from a
   callback stops further delivery. No atomic multi-item replacement is promised.
-  Held state retains event Arcs, complete matching-filter justification and replaced disposition,
-  plus an ID holder index. Once backfill selection includes an event, its justification
-  considers all matching filters regardless of limits. Held signature updates and removals bypass
-  predicates; repeated relay associations only test eligible nonholders.
+  **Held state is IDs (2026-10-23, user-agreed; replaces the earlier rule that held state retained
+  event Arcs).** An observation's state is its held event IDs and its filters, plus two subsets of
+  the held IDs: those marked replaced and those whose event had no signature when last seen
+  (almost always empty, only the app's own unsigned publications). It keeps no event, no
+  per-event filter justification and no list to update or move; it tells the consumer to add,
+  replace or remove an item and keeps only enough to know which. Plus an ID holder index.
+  Held signature updates and removals bypass predicates; repeated relay associations only test
+  eligible nonholders. A held ID arriving signed while marked unsigned sends
+  `AddedOrUpdated` once; no other repeat reaches a holder.
+  Callbacks still deliver `Arc<Event>`; the one copy of each event comes from `fava-events`
+  ([fava-events](events.md) A50), so a backfill delivers the `Arc` another observation already
+  holds.
+  Accepted gap (user: unless we prove it's a problem): a held event the cache evicted and the app
+  dropped cannot be author-checked by a later deletion of its ID, and is dropped at the next
+  refilter because no holder has it.
 
 - A16. **Bounded matching computation cache (2026-10-22 agent performance decision).** A private
   LRU retains at most 16,384 completed `(event ID, admission context)` evaluations. A context is
@@ -171,7 +182,10 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   refilter rematches held events without applying a result-count limit, preserving those still
   eligible under the new filters, scope and resolved relationship decisions. Each supplied limit
   bounds the stored backfill candidates read for the new filters; combining those candidates with
-  surviving held events does not trim the union back to the backfill limit.
+  surviving held events does not trim the union back to the backfill limit. A held ID the
+  backfill does not return (an ephemeral event, never stored, or one the cache evicted) is looked
+  up with `FavaEvents::event` and rematched while any holder still has the event alive;
+  otherwise it is dropped.
 
 - A13. **Backfill-only limits (2026-10-21 user correction; implemented).** Each
   supplied filter limit bounds that filter's stored backfill results. Matching live arrivals add
@@ -183,7 +197,7 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   Observation results contain relevant events. Relay associations remain cache-owned
   knowledge used for scoped admission. A15 replaces immutable-array observation and subscription
   output with changes; one-shot queries return `Vec<Arc<Event>>`. Held
-  state retains event Arcs, filter memberships and replacement disposition, using prior admission
+  state is event IDs and replacement disposition (A15), using prior admission
   under the observation's fixed scope; input relay URLs are consumed and discarded. The
   relay-information API remains unselected.
 
@@ -192,8 +206,7 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
   IDs precede authors, then the smallest tag-value set, then kinds; unconstrained filters occupy
   the broad bucket. An arrival prepares tag values once, deduplicates candidate filter keys, and
   checks complete predicates with the shared model matcher. Held-ID indexes route
-  effects independently of incoming-event matches. Each held event tracks its matching filters;
-  A15 delivers membership changes. Backfill selection applies each filter's limit, while live additions
+  effects independently of incoming-event matches. A15 delivers membership changes. Backfill selection applies each filter's limit, while live additions
   grow without trimming. Held version disposition survives unrelated arrivals and
   refilters, so an exact-ID-held replaced event cannot become current after source eviction.
   A16 bounds repeated matching computation. Shared-predicate interning and sharding remain

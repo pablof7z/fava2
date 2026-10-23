@@ -6,11 +6,6 @@ use super::ObservationChange;
 use fava_event_model::{Event, EventChange, EventWithRelays, PreparedEvent};
 use nostr::prelude::{EventId, Filter, RelayUrl};
 
-struct Held {
-    event: Arc<Event>,
-    filters: Vec<usize>,
-    replaced: bool,
-}
 struct Candidate {
     event: Arc<Event>,
     held: bool,
@@ -18,11 +13,17 @@ struct Candidate {
     backfill_admitted: bool,
 }
 
+/// What an observation holds: event IDs, never the events. `replaced` and `unsigned` are
+/// subsets of `held`.
 #[derive(Default)]
 pub(super) struct Selection {
     generation: usize,
     filters: Vec<Arc<Filter>>,
-    held: BTreeMap<EventId, Held>,
+    held: BTreeSet<EventId>,
+    /// Held versions that a newer version replaced; only `ids` filters keep them.
+    replaced: BTreeSet<EventId>,
+    /// Held IDs whose event had no signature when this observation last saw it.
+    unsigned: BTreeSet<EventId>,
 }
 pub(super) struct Effect {
     pub change: ObservationChange,
@@ -59,19 +60,9 @@ impl Selection {
         filters: Vec<Arc<Filter>>,
         backfill: Vec<EventWithRelays>,
         admitted: Option<&BTreeSet<RelayUrl>>,
-    ) -> Self {
+        held_event: impl Fn(&EventId) -> Option<Arc<Event>>,
+    ) -> (Self, BTreeMap<EventId, Arc<Event>>) {
         let mut candidates = BTreeMap::<EventId, Candidate>::new();
-        for (id, held) in &self.held {
-            candidates.insert(
-                *id,
-                Candidate {
-                    event: Arc::clone(&held.event),
-                    held: true,
-                    replaced: held.replaced,
-                    backfill_admitted: false,
-                },
-            );
-        }
         for record in backfill {
             let eligible = admits(&record, admitted);
             candidates
@@ -82,12 +73,29 @@ impl Selection {
                     }
                     known.backfill_admitted |= eligible;
                 })
-                .or_insert(Candidate {
+                .or_insert_with(|| Candidate {
+                    held: self.held.contains(&record.event.id),
+                    replaced: self.replaced.contains(&record.event.id),
                     event: record.event,
-                    held: false,
-                    replaced: false,
                     backfill_admitted: eligible,
                 });
+        }
+        // Held events the source did not return (ephemeral or evicted) are rematched when some
+        // holder still has them alive; otherwise they are dropped.
+        for id in &self.held {
+            if !candidates.contains_key(id)
+                && let Some(event) = held_event(id)
+            {
+                candidates.insert(
+                    *id,
+                    Candidate {
+                        event,
+                        held: true,
+                        replaced: self.replaced.contains(id),
+                        backfill_admitted: false,
+                    },
+                );
+            }
         }
         let mut selected = Self {
             generation: self.generation + 1,
@@ -98,6 +106,7 @@ impl Selection {
         let mut candidates: Vec<_> = candidates.into_values().collect();
         candidates
             .sort_by_key(|candidate| (Reverse(candidate.event.created_at), candidate.event.id));
+        let mut events = BTreeMap::new();
         for candidate in candidates {
             let event = candidate.event;
             let is_replaced = candidate.replaced;
@@ -123,30 +132,29 @@ impl Selection {
                 }
             }
             if included {
-                selected.add(event, is_replaced, slots);
+                selected.add(&event, is_replaced);
+                events.insert(event.id, event);
             }
         }
-        selected
+        (selected, events)
     }
-    pub fn difference(&self, next: &Self) -> Delta {
+    /// Changes from `self` to `next`; `events` holds every event `next` selected.
+    pub fn difference(&self, next: &Self, events: &BTreeMap<EventId, Arc<Event>>) -> Delta {
         let mut delta = Delta::default();
-        for id in self.held.keys() {
-            if !next.held.contains_key(id) {
+        for id in &self.held {
+            if !next.held.contains(id) {
                 delta.push(ObservationChange::Removed(*id), Some(*id));
             }
         }
-        for (id, held) in &next.held {
-            match self.held.get(id) {
-                None => delta.push(
-                    ObservationChange::AddedOrUpdated(Arc::clone(&held.event)),
+        for id in &next.held {
+            let event = &events[id];
+            if !self.held.contains(id) {
+                delta.push(
+                    ObservationChange::AddedOrUpdated(Arc::clone(event)),
                     Some(*id),
-                ),
-                Some(previous) if previous.event.sig.is_none() && held.event.sig.is_some() => delta
-                    .push(
-                        ObservationChange::AddedOrUpdated(Arc::clone(&held.event)),
-                        None,
-                    ),
-                _ => {}
+                );
+            } else if self.unsigned.contains(id) && event.sig.is_some() {
+                delta.push(ObservationChange::AddedOrUpdated(Arc::clone(event)), None);
             }
         }
         delta
@@ -166,19 +174,14 @@ impl Selection {
             .collect()
     }
     pub fn memberships(&self) -> impl Iterator<Item = EventId> + '_ {
-        self.held.keys().copied()
+        self.held.iter().copied()
     }
     pub fn contains(&self, id: &EventId) -> bool {
-        self.held.contains_key(id)
-    }
-    pub fn into_events(self) -> Vec<Arc<Event>> {
-        let mut events: Vec<_> = self.held.into_values().map(|held| held.event).collect();
-        events.sort_by_key(|event| (Reverse(event.created_at), event.id));
-        events
+        self.held.contains(id)
     }
     #[cfg(test)]
-    pub fn events(&self) -> impl Iterator<Item = &Arc<Event>> {
-        self.held.values().map(|held| &held.event)
+    pub fn all_signed(&self) -> bool {
+        self.unsigned.is_empty()
     }
     pub fn apply(
         &mut self,
@@ -195,20 +198,14 @@ impl Selection {
         }
         if let Some(record) = &change.event {
             let event = &record.event;
-            if let Some(held) = self.held.get_mut(&event.id) {
-                if held.event.sig.is_none() && event.sig.is_some() {
-                    held.event = Arc::clone(event);
+            if self.held.contains(&event.id) {
+                if event.sig.is_some() && self.unsigned.remove(&event.id) {
                     delta.push(ObservationChange::AddedOrUpdated(Arc::clone(event)), None);
                 }
                 // A current version arriving again after a replacement (its replacement was
-                // stopped) is held by every matching slot again, not only by its exact ones.
-                if held.replaced && !change.superseded && admits(record, admitted) {
-                    held.replaced = false;
-                    for slot in slots {
-                        if !held.filters.contains(slot) {
-                            held.filters.push(*slot);
-                        }
-                    }
+                // stopped) is held by every matching filter again, not only by exact ones.
+                if !change.superseded && admits(record, admitted) {
+                    self.replaced.remove(&event.id);
                 }
                 return delta;
             }
@@ -219,7 +216,7 @@ impl Selection {
                     .filter(|slot| !change.superseded || exact(&self.filters[*slot], event.id))
                     .collect();
                 if !slots.is_empty() {
-                    self.add(Arc::clone(event), change.superseded, slots);
+                    self.add(event, change.superseded);
                     delta.push(
                         ObservationChange::AddedOrUpdated(Arc::clone(event)),
                         Some(event.id),
@@ -229,27 +226,28 @@ impl Selection {
         }
         delta
     }
-    fn add(&mut self, event: Arc<Event>, replaced: bool, filters: Vec<usize>) {
-        self.held.insert(
-            event.id,
-            Held {
-                event,
-                filters,
-                replaced,
-            },
-        );
+    fn add(&mut self, event: &Event, replaced: bool) {
+        self.held.insert(event.id);
+        if replaced {
+            self.replaced.insert(event.id);
+        }
+        if event.sig.is_none() {
+            self.unsigned.insert(event.id);
+        }
     }
     fn replace(&mut self, id: EventId, delta: &mut Delta) {
-        if let Some(held) = self.held.get_mut(&id) {
-            held.replaced = true;
-            held.filters.retain(|slot| exact(&self.filters[*slot], id));
-            if held.filters.is_empty() {
+        if self.held.contains(&id) {
+            if self.filters.iter().any(|filter| exact(filter, id)) {
+                self.replaced.insert(id);
+            } else {
                 self.remove(id, delta);
             }
         }
     }
     fn remove(&mut self, id: EventId, delta: &mut Delta) {
-        if self.held.remove(&id).is_some() {
+        if self.held.remove(&id) {
+            self.replaced.remove(&id);
+            self.unsigned.remove(&id);
             delta.push(ObservationChange::Removed(id), Some(id));
         }
     }

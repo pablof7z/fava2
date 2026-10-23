@@ -75,7 +75,8 @@ Deleting a held event does not fetch another event to refill the backfill count.
 
 `FilterInput::live` follows a supplied `Live<Vec<Filter>>` and requires a Tokio runtime. Changing it
 updates the observation's registered filters, rematches held events and requests a new limited
-backfill. Still-matching held events survive, including events evicted from the cache; the limit
+backfill. Still-matching held events survive, including events evicted from the cache while any
+holder (usually the app) still has them; the limit
 applies to the new backfill rather than their combined membership.
 
 ```rust,no_run

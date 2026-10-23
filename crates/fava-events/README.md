@@ -130,6 +130,10 @@ after a newer version replaced it or a coordinate deletion removed the newer ver
 Results are ordered by descending `created_at`, then ascending ID, with each filter's limit
 applied to the combined records. `fava-events` adds only NIP-40: it leaves expired events out.
 
+`fava-events` keeps one copy of each event in memory: delivered changes and `query` results hand
+out the same `Arc<Event>` for an event that any holder still has alive, and a map of weak
+references, read by `event(id)`, finds it by ID. The map keeps nothing alive.
+
 ```rust
 # fn example(events: &fava_events::FavaEvents, filters: &[nostr::prelude::Filter]) {
 for record in events.query(filters) {

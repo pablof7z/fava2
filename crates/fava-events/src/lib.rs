@@ -5,10 +5,11 @@ use fava_event_model::{
     DeletionTarget, EventChange, EventChangeCallback, EventRank, EventRecord, EventRecordCallback,
     EventStopCallback, EventWithRelays, deletion_targets, expired,
 };
+use fava_event_model::Event;
 use fava_event_store::{CacheWrite, EventCache};
 use nostr::prelude::{EventId, Filter, Timestamp};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::Duration;
 
 /// Decides which event is current for a coordinate and reports NIP-09 deletion and
@@ -22,6 +23,47 @@ struct Inner {
     cache: Arc<dyn EventCache>,
     input: mpsc::Sender<Input>,
     output: Arc<OnceLock<EventChangeCallback>>,
+    interner: Arc<Interner>,
+}
+
+/// Maps each event ID to its one live copy. Holds no event alive: an entry whose last
+/// holder dropped it is dead and swept once the map has doubled.
+#[derive(Default)]
+struct Interner {
+    events: Mutex<(HashMap<EventId, Weak<Event>>, usize)>,
+}
+impl Interner {
+    const SWEEP_FLOOR: usize = 1024;
+
+    /// The live copy of `event`, or `event` itself when none is alive. A signed copy replaces
+    /// a live unsigned one.
+    fn intern(&self, event: &Arc<Event>) -> Arc<Event> {
+        let mut guard = self.events.lock().expect("interner lock poisoned");
+        let (map, swept) = &mut *guard;
+        if let Some(live) = map.get(&event.id).and_then(Weak::upgrade)
+            && (live.sig.is_some() || event.sig.is_none())
+        {
+            return live;
+        }
+        if map.len() >= (*swept).max(Self::SWEEP_FLOOR) * 2 {
+            map.retain(|_, weak| weak.strong_count() > 0);
+            *swept = map.len();
+        }
+        map.insert(event.id, Arc::downgrade(event));
+        Arc::clone(event)
+    }
+    fn get(&self, id: &EventId) -> Option<Arc<Event>> {
+        let guard = self.events.lock().expect("interner lock poisoned");
+        guard.0.get(id).and_then(Weak::upgrade)
+    }
+    fn record(&self, record: EventRecord) -> EventRecord {
+        let event = self.intern(record.event());
+        if Arc::ptr_eq(&event, record.event()) {
+            record
+        } else {
+            EventRecord::new(event, record.relays().clone())
+        }
+    }
 }
 
 enum Input {
@@ -32,6 +74,7 @@ enum Input {
 struct Worker {
     cache: Arc<dyn EventCache>,
     output: Arc<OnceLock<EventChangeCallback>>,
+    interner: Arc<Interner>,
     deadlines: BTreeMap<Timestamp, BTreeSet<EventId>>,
 }
 
@@ -41,15 +84,18 @@ impl FavaEvents {
     pub fn new(cache: Arc<dyn EventCache>) -> Self {
         let (input, receiver) = mpsc::channel();
         let output = Arc::new(OnceLock::new());
+        let interner = Arc::new(Interner::default());
         let worker = Worker {
             cache: Arc::clone(&cache),
             output: Arc::clone(&output),
+            interner: Arc::clone(&interner),
             deadlines: BTreeMap::new(),
         };
         let inner = Arc::new(Inner {
             cache,
             input,
             output,
+            interner,
         });
         std::thread::spawn(move || worker.run(receiver));
         Self { inner }
@@ -99,7 +145,16 @@ impl FavaEvents {
         if !expirations.is_empty() {
             self.inner.send(Input::Expirations(expirations));
         }
-        records.into_iter().map(EventWithRelays::from).collect()
+        records
+            .into_iter()
+            .map(|record| EventWithRelays::from(self.inner.interner.record(record)))
+            .collect()
+    }
+
+    /// The event with this ID if any holder (an observation's app, the cache, a publication)
+    /// still has it alive. This is the same copy that delivery and `query` hand out.
+    pub fn event(&self, id: &EventId) -> Option<Arc<Event>> {
+        self.inner.interner.get(id)
     }
 }
 
@@ -132,6 +187,7 @@ impl Worker {
     }
 
     fn accept(&mut self, record: EventRecord) {
+        let record = self.interner.record(record);
         let change = {
             let event = record.event();
             let state = event
@@ -264,7 +320,9 @@ impl Worker {
             }
         }
         self.cache.write(write);
-        let restored = restored.filter(|version| !expired(version.event(), Timestamp::now()));
+        let restored = restored
+            .map(|version| self.interner.record(version))
+            .filter(|version| !expired(version.event(), Timestamp::now()));
         if let Some(version) = &restored {
             self.schedule(expirations(std::slice::from_ref(version)));
         }
@@ -493,6 +551,7 @@ mod tests {
         Worker {
             cache: cache.clone(),
             output: Arc::new(OnceLock::from(callback)),
+            interner: Arc::default(),
             deadlines: BTreeMap::new(),
         }
         .run(receiver);
@@ -587,10 +646,11 @@ mod tests {
             changes.recv().unwrap().event,
             Some(confirmed.clone().into())
         );
+        // A repeat of the unsigned copy is delivered as the live signed one.
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(unsigned.clone().into()));
+        assert_eq!(changes.recv().unwrap().event, Some(confirmed.clone().into()));
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(unsigned.into()));
+        assert_eq!(changes.recv().unwrap().event, Some(confirmed.clone().into()));
         assert_eq!(events.query(&[Filter::new()]), vec![confirmed.into()]);
     }
 
@@ -1010,5 +1070,64 @@ mod tests {
         assert_eq!(changes.recv().unwrap().event, Some(target.into()));
         events.accept(between.clone());
         assert_eq!(changes.recv().unwrap().event, Some(between.into()));
+    }
+
+    #[test]
+    fn delivery_and_query_share_one_copy_of_a_live_event() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let record = record(&Keys::generate(), 1, vec![]);
+        events.accept(record.clone());
+        let delivered = changes.recv().unwrap().event.unwrap().event;
+        let queried = events.query(&[Filter::new().id(record.id())]);
+        assert!(Arc::ptr_eq(&delivered, &queried[0].event));
+        // A repeat from another relay carries a different copy; the live one is delivered.
+        let repeat = EventRecord::new(
+            Arc::new((**record.event()).clone()),
+            [(RelayUrl::parse("wss://r.example").unwrap(), None)].into(),
+        );
+        events.accept(repeat);
+        let again = changes.recv().unwrap().event.unwrap().event;
+        assert!(Arc::ptr_eq(&delivered, &again));
+        assert!(Arc::ptr_eq(
+            &delivered,
+            &events.event(&record.id()).unwrap()
+        ));
+    }
+
+    #[test]
+    fn an_event_nobody_holds_is_not_kept_alive_by_the_map() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let keys = Keys::generate();
+        let ephemeral: Event = EventBuilder::new(Kind::Custom(20_000), "")
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        let id = ephemeral.id;
+        events.accept(EventRecord::new(Arc::new(ephemeral), Default::default()));
+        let delivered = changes.recv().unwrap().event.unwrap().event;
+        assert!(events.event(&id).is_some());
+        drop(delivered);
+        assert!(events.event(&id).is_none());
+    }
+
+    #[test]
+    fn a_signed_arrival_replaces_a_live_unsigned_copy() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let signed = record(&Keys::generate(), 1, vec![]);
+        let mut unsigned = (**signed.event()).clone();
+        unsigned.sig = None;
+        events.accept(EventRecord::new(Arc::new(unsigned), Default::default()));
+        let first = changes.recv().unwrap().event.unwrap().event;
+        assert!(first.sig.is_none());
+        events.accept(signed.clone());
+        let second = changes.recv().unwrap().event.unwrap().event;
+        assert!(second.sig.is_some());
+        assert!(Arc::ptr_eq(&second, &events.event(&signed.id()).unwrap()));
+        // An unsigned repeat afterwards gets the signed copy.
+        let mut unsigned = (**signed.event()).clone();
+        unsigned.sig = None;
+        events.accept(EventRecord::new(Arc::new(unsigned), Default::default()));
+        let third = changes.recv().unwrap().event.unwrap().event;
+        assert!(Arc::ptr_eq(&second, &third));
     }
 }

@@ -356,7 +356,7 @@ fn observation_burst() {
                 if phase == "signatures" {
                     for view in &views {
                         let selection = view.inner.selection.lock().unwrap();
-                        assert!(selection.events().all(|event| event.sig.is_some()));
+                        assert!(selection.all_signed());
                     }
                 }
             }
@@ -386,7 +386,7 @@ fn observation_burst() {
                     expected.remove(&event.id);
                 }
                 let selection = view.inner.selection.lock().unwrap();
-                let actual: BTreeSet<_> = selection.events().map(|event| event.id).collect();
+                let actual: BTreeSet<_> = selection.memberships().collect();
                 assert_eq!(actual, expected);
             }
         }

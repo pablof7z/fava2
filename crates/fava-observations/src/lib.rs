@@ -2,6 +2,7 @@
 #![doc = include_str!("../README.md")]
 
 use std::cell::OnceCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -149,13 +150,15 @@ impl FavaObservations {
         filters: &[Filter],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<Arc<Event>> {
-        Selection::default()
-            .backfilled(
-                filters.iter().cloned().map(Arc::new).collect(),
-                read(&self.events, filters),
-                admitted_relays,
-            )
-            .into_events()
+        let (_, events) = Selection::default().backfilled(
+            filters.iter().cloned().map(Arc::new).collect(),
+            read(&self.events, filters),
+            admitted_relays,
+            |_| None,
+        );
+        let mut events: Vec<_> = events.into_values().collect();
+        events.sort_by_key(|event| (Reverse(event.created_at), event.id));
+        events
     }
     #[cfg(test)]
     fn update(&self, change: EventChange) {
@@ -276,12 +279,13 @@ impl View {
                     &prepared_filters,
                     self.admitted_relays.as_ref(),
                 );
-            let next = selection.backfilled(
+            let (next, events) = selection.backfilled(
                 prepared_filters,
                 read(&self.source, filters),
                 self.admitted_relays.as_ref(),
+                |id| self.source.event(id),
             );
-            let delta = selection.difference(&next);
+            let delta = selection.difference(&next, &events);
             let touched = selection
                 .memberships()
                 .chain(next.memberships())

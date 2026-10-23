@@ -863,11 +863,8 @@ fn verify(
         let (actual, signed) = {
             let selection = view.inner.selection.lock().unwrap();
             (
-                selection
-                    .events()
-                    .map(|event| event.id)
-                    .collect::<BTreeSet<_>>(),
-                selection.events().all(|event| event.sig.is_some()),
+                selection.memberships().collect::<BTreeSet<_>>(),
+                selection.all_signed(),
             )
         };
         assert!(

@@ -995,6 +995,20 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
 
 ## Assumptions
 
+- A50. **One live copy of each event (2026-10-23, user-agreed design; implemented).**
+  User: "the consumer would directly manage retrieving the event object directly with something
+  like fava.event(<event-id>) which would retrieve the object via fava-events and thus fava-events
+  is able to know all the events that are currently in memory anywhere". The agent's counter-
+  proposal, accepted ("sounds good about the alternative you propose for fava.event() lookup"):
+  `FavaEvents` keeps a map from event ID to `Weak<Event>`. Arrivals, stop restorations and
+  `query` results all pass through it, so an event alive anywhere is returned as the same `Arc`
+  and only a missing one is taken from the cache. A signed arrival replaces a live unsigned
+  entry; an unsigned arrival for a live signed event gets the signed copy. The map holds nothing
+  alive, needs no register or unregister protocol, and is swept of dead entries when it has
+  doubled since the last sweep. `FavaEvents::event(id)` reads only this map; it is the by-ID
+  getter, not a second path. fava-observations uses it to rematch held IDs the backfill did not
+  return ([fava-observations](observations.md) A14–A15).
+
 - A49. **Stopping an unfinished publication undoes it (2026-10-23, user-agreed flow; implemented).**
   `FavaPublications::stop` calls the callback installed with `FavaPublications::on_stop` with the
   event ID, instead of re-emitting the record. The facade wires it to `FavaEvents::stop_callback()`,
