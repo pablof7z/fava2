@@ -836,13 +836,14 @@ matching semantics and public cache interfaces remain unchanged.
   stored event and relay history. Supplied ranks, deletion cutoffs and explicit removals are
   applied transactionally; removal deletes the event, tags and associations while retaining
   coordinate/deletion metadata. The backend does not rank versions or interpret deletion events.
-  Bound SQL selects IDs using the existing filter predicates: dimensions are ANDed, alternatives
+  Bound SQL selects parsed event fields using the existing filter predicates: dimensions are ANDed, alternatives
   and filters are ORed, and each single-letter tag condition uses its name and first value from
   the same tag position. Empty scalar collections stay unconstrained; empty tag alternatives
   match nothing. Backend reads ignore `limit` and `search`, return the complete matching union,
   and reconstruct only matching events, tags and associations. Event ID, author/kind/time and
-  tag-value indexes support candidate rejection. Each filter queries candidate IDs, unioned before
-  reconstruction. A filter exceeding the connection's bound-variable limit is split across one
+  tag-value indexes support candidate rejection. Candidate queries collect each event's fields
+  once by ID; ordered tags and associations are then loaded in sets. All selection and hydration
+  reads share one transaction. A filter exceeding the connection's bound-variable limit is split across one
   alternative set into equivalent queries; this imposes no new filter-value cap.
   `StoreBackend`/`EventCache`, pending visibility, failure reporting and ephemeral exclusion keep
   their existing owners. This replaces full-record JSON persistence; it adds no migration,
@@ -1095,7 +1096,8 @@ keep an old version forever merely because an existing observation still holds i
 ### SQLite storage
 
 fava-event-store-sqlite stores event fields and ordered tag fields directly, with binary IDs,
-keys and signatures. Indexed SQL filters candidate IDs before reconstructing events. Backend
+keys and signatures. Indexed SQL collects matching event fields by ID, then loads their ordered
+tags and relay associations in sets within the same read transaction. Backend
 matching returns every match without applying result limits; fava-events and fava-observations
 retain coherent selection and per-operation limits.
 
