@@ -16,14 +16,13 @@ successful absent results. Backend failures are counted by `EventStore::status`;
 queries return an empty vector.
 
 ```rust,ignore
-let records = cache.query(&filters);
+for record in cache.query(&filters) {
+    println!("{}: {}", record.id(), record.event().content);
+}
 if let Some(state) = cache.latest(&coordinate) {
     println!("winner: {:?}", state.latest);
 }
 ```
-
-`CacheRead` carries coherent `records` and explicit `replaced`/`removed` ID decisions for read
-consumers.
 
 ## Submit updates
 

@@ -1,103 +1,56 @@
 # fava-publications-store-json
 
-An app-provided `fava_publications::PublicationStore` that keeps each publication intent as one
-JSON file: `<directory>/<publication-id>.json`.
+JSON persistence for unfinished publication intents. `JsonPublicationStore` implements
+`fava_publications::PublicationStore`, keeping each publication at
+`<directory>/<publication-id>.json`. Saving a terminal record removes its file.
 
-## `JsonPublicationStore`
+## Open a store
 
 ```rust
-use fava_publications_store_json::JsonPublicationStore;
-
+# use fava_publications_store_json::JsonPublicationStore;
 let store = JsonPublicationStore::new("/path/to/publications");
 ```
 
-`new(directory)` takes any `impl Into<PathBuf>`; it does nothing with the filesystem yet — the
-directory is created lazily, on the first `save`.
+`new(directory)` accepts a path and creates the directory on the first nonterminal save.
 
-- **`load`** reads every `*.json` file in the directory and deserializes each into a
-  `PublicationRecord`. A missing directory is not a failure: `load` returns an empty `Vec` the same
-  as an empty one. Errors opening the directory, reading a file or decoding its contents become
-  `StoreFailure`; unreadable directory entries are skipped.
-- **`save`** creates the directory if needed (`create_dir_all`), then writes
-  `<directory>/<id>.json`. This adapter has no retention or garbage-collection policy: a
-  publication's file stays on disk, at its last-saved state, for the life of the directory.
+## Save progress and release finished intents
 
-Non-`.json` entries in the directory are ignored by `load`, so an app is free to keep other files
-alongside the store's.
+`save(&publication)` writes the complete `PublicationRecord`, including its event, resolved
+scope, destinations and relay answers. Each save replaces that publication's file.
+When `publication.is_terminal()` is true, `save` removes the file; saving that terminal record
+again also succeeds if the file is already absent. fava-publications supplies terminality;
+this adapter owns the file-retention policy.
 
-## Round-tripping a record
+```rust,ignore
+store.save(&publication)?;
 
-```rust
-use std::sync::Arc;
-
-use fava_event_model::{Event, EventRecord};
-use fava_publications::{PublicationStore, FavaPublications};
-use fava_publications_store_json::JsonPublicationStore;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Timestamp};
-
-let directory = std::env::temp_dir().join(format!("fava-pub-json-readme-{}", std::process::id()));
-let store = JsonPublicationStore::new(&directory);
-
-assert!(store.load().unwrap().is_empty()); // directory does not exist yet: not an error
-
-let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "hello")
-    .custom_created_at(Timestamp::from_secs(1))
-    .finalize(&Keys::generate())
-    .unwrap();
-let record = EventRecord::new(Arc::new(Event::from(signed)), Default::default());
-let publications = FavaPublications::open(store.clone()).unwrap();
-publications.on_event(Arc::new(|_| {}));
-let id = publications.publish(record, Default::default()).unwrap();
-let publication = publications.publication(id).unwrap(); // owner allocated the stable id
-
-assert!(directory.join(format!("{}.json", publication.id)).exists());
-assert_eq!(store.load().unwrap(), vec![publication]);
-
-std::fs::remove_dir_all(directory).unwrap();
+// A later transition supplies a terminal record for the same ID.
+assert!(finished.is_terminal());
+store.save(&finished)?;
 ```
 
-## Composing with `FavaPublications`
+Filesystem and JSON errors return `StoreFailure` through the `PublicationStore` interface.
 
-Reopening with the same directory restores the full record,
-including the `ResolvedScope` that directed it:
+## Load retained intents
+
+`load()` decodes the directory's `*.json` files into `Vec<PublicationRecord>`. A missing directory
+returns an empty vector. Non-JSON files and unreadable directory entries are skipped; reading
+or decoding a selected file can fail the load.
+
+```rust,ignore
+for publication in store.load()? {
+    println!("{}: {}", publication.id, publication.event_record.event().content);
+}
+```
+
+To resume from that directory, supply the store to `FavaPublications::open`:
 
 ```rust
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
-use fava_event_model::{Event, EventRecord};
-use fava_publications::FavaPublications;
-use fava_publications_store_json::JsonPublicationStore;
-use fava_scope::{ResolvedScope, Scope, Sources};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
-
-let directory = std::env::temp_dir().join(format!("fava-pub-json-readme-publications-{}", std::process::id()));
-let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let scope = ResolvedScope::from(Scope {
-    sources: Sources { on_relays: Some(BTreeSet::from([relay.clone()])), ..Default::default() },
-    ..Default::default()
-});
-let signed: nostr::prelude::Event = EventBuilder::new(Kind::TextNote, "offline")
-    .custom_created_at(Timestamp::from_secs(7))
-    .finalize(&Keys::generate())
-    .unwrap();
-let event: Event = signed.into();
-
-// The caller supplies the callback for new events and later record updates.
-let emitted = Arc::new(|_record: EventRecord| {});
-let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
-publications.on_event(emitted.clone());
-let id = publications
-    .publish(EventRecord::new(Arc::new(event), Default::default()), scope.clone())
-    .unwrap();
-drop(publications); // nothing left running; the file on disk is the only surviving state
-
-let reopened = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
-reopened.on_event(emitted);
-let publication = reopened.publication(id).unwrap();
-
-assert_eq!(publication.scope, scope);
-assert_eq!(publication.event_record.relays().get(&relay), Some(&None)); // the intended destination survived
-
-std::fs::remove_dir_all(directory).unwrap();
+# use fava_publications::FavaPublications;
+# use fava_publications_store_json::JsonPublicationStore;
+# let store = JsonPublicationStore::new(std::env::temp_dir().join(format!(
+#     "fava-json-readme-{}", std::process::id()
+# )));
+let publications = FavaPublications::open(store)?;
+# Ok::<(), fava_publications::StoreFailure>(())
 ```

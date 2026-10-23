@@ -792,7 +792,7 @@ authorized the narrowed plan with “Implement the plan.” A41 records its conc
 
 2026-10-21, current Codex conversation; exact UTC time and session attribution unavailable.
 Authorizes targeted event metadata and indexed pending visibility. Observation filter matching
-remains a separate design discussion; typed SQLite event storage remains the later adapter slice.
+belongs to fava-observations; A43 defines implemented typed SQLite storage.
 
 ### Event terminology
 
@@ -820,7 +820,16 @@ to describe the finished design before implementation. The user approved:
 storage slice deferred under A40. Schema, encodings and indexes are agent decisions; ownership,
 matching semantics and public cache interfaces remain unchanged.
 
+> 1. finish cleaning up CacheReads and anything else that still needs updating/cleaning up
+
+2026-10-23, current Codex conversation; exact UTC message time unavailable. Remove the unused
+cache result envelope and reconcile current documentation with the implemented targeted reads.
+
 ## Assumptions
+
+- A45. **Obsolete result removal (2026-10-23).** The cache returns matching `EventRecord`s
+  and targeted coordinate/deletion metadata. Coherent selection decisions belong to fava-events'
+  timestamp-free `QueryResult`; fava-event-store exposes no separate selection-result envelope.
 
 - A43. **Parsed SQLite storage (2026-10-23 approved adapter design).** The physical backend keeps
   event ID/public key/signature as binary fields, kind as an integer and content as text. Unsigned
@@ -861,14 +870,11 @@ matching semantics and public cache interfaces remain unchanged.
   SQLite's parsed event/association representation. This replaces A41's broad-facts method shape without changing its
   coherent-source query outcome or failure isolation.
 
-- A41. **Scoped query contract (2026-10-20), facts shape replaced by A42.** `EventCache::query(filters)` returns
-  `Vec<EventRecord>`, equivalent to fava-publications' matching-record operation. Separate
-  `read_facts(lookup) -> Option<EventFacts>` returns `Some` for a successful lookup, including
-  empty facts, and `None` for failure. fava-events discards that query's complete cache contribution
-  on fact failure while preserving additional-source records. `StoreBackend` methods keep their
-  existing `Result` shapes; `CacheRead`/`EventFacts` remain in use. Storage owns same-ID additive
-  merging, so fava-events submits each arrival without stored-history premerge. This changes
-  A31/A36's method shape, not A39–A40's separate unimplemented metadata/index/storage target.
+- A41. **Scoped query contract (2026-10-20), metadata shape replaced by A42.**
+  `EventCache::query(filters)` returns `Vec<EventRecord>`, equivalent to fava-publications'
+  matching-record operation. fava-events preserves publication contributions when cache
+  metadata fails. Storage owns same-ID additive merging; ingestion submits each arrival
+  without stored-history premerge. A42 defines the current targeted metadata methods.
 
 - A39. **Target cache contract, agent design choice (2026-10-20), implemented by A42.** Replace
   broad `EventFacts` operations with additive event/association updates, explicit resolved
@@ -908,10 +914,9 @@ matching semantics and public cache interfaces remain unchanged.
   or separate user-facing policy framework. Exact entry representation is an implementation
   decision, not a requirement.
 
-- A36. **Runtime-source removal (2026-10-17).** `EventCache: Send + Sync` retains `read` and
-  `write` as its complete contract. The standalone source trait and EventStore's implementation
-  of it are removed. `CacheRead`, every `EventLookup`/`EventFacts` field and backend `read`/`read_facts`
-  remain unchanged; this removes an attachment mechanism without changing physical cache reads.
+- A36. **Runtime-source removal (2026-10-17), read methods replaced by A42.** The standalone
+  source trait and EventStore's implementation of it are removed. Cache dependencies are
+  installed once by fava-events; A42 defines the current query and metadata boundary.
 
 - A35. **Ephemeral write eligibility (2026-10-17, implemented 2026-10-19).** `EventStore::write`
   removes signed and unsigned records whose kind `is_ephemeral()` before enqueueing. It preserves
@@ -1010,13 +1015,13 @@ matching semantics and public cache interfaces remain unchanged.
   event is useful. The source-neutral behavior remains valuable. This does not approve r33's two
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
 
-- A29. **Physical-backend implementation decision (2026-10-13).** `StoreBackend` is below the
+- A29. **Historical physical-backend decision (2026-10-13), methods replaced by A42.** `StoreBackend` is below the
   future cache/fava-events composition and returns its own ordinary errors. It writes and reads full
   `EventRecord`s, reads named events and `EventFacts` facts, and physically contains and
   removes current records. fava-event-store-sqlite retains deletion events and the coordinate fact last directed by
   fava-events when their current record rows are retired; it makes no visibility, replacement, deletion,
   validation or trust decision of its own.
-- A30. **Runtime integration implementation decision (2026-10-14).** The optional concrete
+- A30. **Historical runtime integration (2026-10-14), replaced by A36 and A42.** The optional concrete
   `EventStore<B>` owns one physical backend and implements `EventCache`: a failed physical `read` or
   `read_facts` contributes an empty complete cache read and increments only its own `EventStoreStatus` failure
   count. It queues fava-events-selected full records and retired ids in order; a failed write skips that
@@ -1039,7 +1044,7 @@ matching semantics and public cache interfaces remain unchanged.
   already-expired deletion or coordinate winner to the runtime, the backend receives that full
   record and any retired ids in the ordinary queued write. It retains the physical support facts;
   fava-events remains the only owner of whether the event is useful or visible.
-- A34. **In-memory adapter proposal (2026-10-14), not implemented.** The proposed
+- A34. **Historical in-memory adapter proposal (2026-10-14), replaced by A37 and A42.** The proposed
   `fava-event-store-memory` implements the current `StoreBackend` with one configurable LRU of
   full records. All support is derived from retained entries; eviction and removal forget entries
   completely. Constructor names, entry-count capacity and recency policy remain design proposals,
@@ -1115,22 +1120,6 @@ separate from immutable `created_at`. Event removal also removes its tags and as
 retaining coordinate/deletion metadata. Typed metadata stores already-interpreted caller decisions.
 fava-event-store-sqlite owns prepared operations and transactions; the logical cache retains
 pending visibility and excludes ephemeral records before they reach a backend (A43).
-
-### Pre-redesign implementation names (historical)
-
-The following names describe the former Rust surface, not compatibility requirements. The broad
-fact-envelope operations are removed by A42.
-Following an independent naming-authority review of the public fava-event-model/fava-event-store surface
-(2026-10-18), `Names`/`Supporting`/`ChangeSink`/`RecordSink`/`read_named`/`support`/`merge_support` are
-`EventLookup`/`EventFacts`/`EventChangeCallback`/`EventRecordCallback`/`read_facts`/`read_facts`/
-`merge_facts`, with `Names.addresses` as `EventLookup.coordinates`, `Supporting.newest` as
-`EventFacts.latest_versions`, `CacheRead.support`/`CacheWrite.support` as `CacheRead.facts`/
-`CacheWrite.facts`, and `Event::signed` as `Event::to_signed_event`. A subsequent addition
-to that same review renames `EventCache::persist` to `EventCache::write`, with its parameter renamed
-from `write: CacheWrite` to `update: CacheWrite`. This is the canonical copy of that renamed-symbol
-map.
-
-Broad-facts reads/writes and pending-queue scans are removed; A42–A43 define their replacements.
 
 ## Replaced cache-store design (historical)
 
