@@ -219,11 +219,14 @@ impl StoreBackend for SqliteStoreBackend {
     }
 
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventRecord>, Self::Error> {
-        let connection = self
+        let mut connection = self
             .connection
             .lock()
             .expect("SQLite event store lock poisoned");
-        Ok(records::read(&connection, filters)?)
+        let transaction = connection.transaction()?;
+        let records = records::read(&transaction, filters)?;
+        transaction.commit()?;
+        Ok(records)
     }
 
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {

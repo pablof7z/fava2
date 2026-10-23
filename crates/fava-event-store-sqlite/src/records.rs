@@ -325,10 +325,12 @@ mod tests {
     use fava_event_store::{CacheWrite, StoreBackend};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, SingleLetterTag, Timestamp};
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::sync::mpsc;
 
     thread_local! {
         static SELECTS: Cell<usize> = const { Cell::new(0) };
+        static READ_HANDOFF: RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = const { RefCell::new(None) };
     }
 
     fn count_selects(event: TraceEvent<'_>) {
@@ -336,6 +338,19 @@ mod tests {
             && sql.trim_start().starts_with("SELECT")
         {
             SELECTS.with(|count| count.set(count.get() + 1));
+        }
+    }
+
+    fn update_associations_after_candidates(event: TraceEvent<'_>) {
+        if let TraceEvent::Profile(statement, _) = event
+            && statement.sql().starts_with("SELECT id FROM events")
+            && let Some((ready, completed)) =
+                READ_HANDOFF.with(|handoff| handoff.borrow_mut().take())
+        {
+            ready.send(()).unwrap();
+            completed
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
         }
     }
 
@@ -584,6 +599,77 @@ mod tests {
                 "duplicate arrivals do not load stored history"
             )
         });
+    }
+
+    #[test]
+    fn set_hydration_uses_one_snapshot_when_another_connection_commits() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-sqlite-snapshot-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let backend = SqliteStoreBackend::open(&path).unwrap();
+        // WAL permits the fixture's second connection to commit while this read holds a snapshot.
+        backend
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode = WAL;")
+            .unwrap();
+        let original = event(
+            &Keys::generate(),
+            Kind::TextNote,
+            1,
+            vec![Tag::hashtag("rust")],
+        );
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let original = EventRecord::new(
+            Arc::clone(original.event()),
+            [(relay.clone(), Some(Timestamp::from_secs(1)))].into(),
+        );
+        backend
+            .write(&CacheWrite {
+                records: vec![original.clone()],
+                ..Default::default()
+            })
+            .unwrap();
+        let writer = SqliteStoreBackend::open(&path).unwrap();
+        let updated = EventRecord::new(
+            Arc::clone(original.event()),
+            [(relay, Some(Timestamp::from_secs(2)))].into(),
+        );
+        let (ready, start) = mpsc::channel();
+        let (completed, done) = mpsc::channel();
+        let task = std::thread::spawn(move || {
+            start
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .unwrap();
+            writer
+                .write(&CacheWrite {
+                    records: vec![updated.clone()],
+                    ..Default::default()
+                })
+                .unwrap();
+            completed.send(()).unwrap();
+            updated
+        });
+        READ_HANDOFF.with(|handoff| *handoff.borrow_mut() = Some((ready, done)));
+        backend.connection.lock().unwrap().trace_v2(
+            TraceEventCodes::SQLITE_TRACE_PROFILE,
+            Some(update_associations_after_candidates),
+        );
+        let selected = backend.read(&[Filter::new().id(original.id())]).unwrap();
+        assert_eq!(selected, [original]);
+        let updated = task.join().unwrap();
+        assert_eq!(
+            backend.read(&[Filter::new().id(updated.id())]).unwrap(),
+            [updated]
+        );
+        drop(backend);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
