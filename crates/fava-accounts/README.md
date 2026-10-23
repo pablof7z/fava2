@@ -1,286 +1,99 @@
 # fava-accounts
 
-The one owner of which Nostr public keys fava2 knows about, which one is current, which signer is
-attached to each, and signing. `FavaAccounts::sign`/`wait_and_sign` are the only place an event gets a
-real signature; this crate neither re-derives nor re-checks one once a signer has returned it.
+`fava-accounts` owns known Nostr accounts, the current account, attached signers and one asynchronous
+signing operation. Callers supply a builder or an already-finalized unsigned event and await the
+signed event.
 
-## State
+## How it works
 
-- Known accounts, keyed by public key, each with its attached signer's last reported availability
-  (`Available`, `Unavailable`, or no signer attached at all).
-- At most one current account.
-- One monotonically increasing revision covering the whole level above, exposed as one immutable
-  `AccountsSnapshot`.
-- fava-accounts keeps nothing across restarts and chooses no storage. An application stores whichever
-  public keys, current selection and signer-restoration data it wants, and on startup calls
-  `add_account`/`add_signer`/`select_account` again to rebuild this live owner (see
-  [Reconstruct accounts on startup](#reconstruct-accounts-on-startup)).
-- A background scheduler thread, started with `FavaAccounts::new()`, dispatches each `wait_and_sign`
-  request onto its own worker thread once a signer becomes available for it. The scheduler's shared
-  state, including every still-pending request, stays alive as long as any strong reference to it
-  does: the scheduler thread's own, each in-flight signing worker thread's own, or the one inside
-  the last `FavaAccounts` handle. Whichever of those drops last is what actually closes a still-unstarted
-  `wait_and_sign` request with `None` — depending on what else is running at the time, that can
-  happen inline on the thread that dropped the last `FavaAccounts` handle, or later, on the scheduler or
-  a worker thread; no thread is joined or waited for. An already-dispatched worker thread keeps
-  whatever it needs to finish signing regardless of what else has dropped. Signer implementations
-  themselves are never part of the snapshot and are never handed back to a caller.
+`sign` fixes the event and its author, then waits for that author's signer to be attached and
+available. Account changes wake pending operations. The signer's blocking call runs away from the
+caller's thread, so a slow signer leaves other operations free to proceed.
 
-`FavaAccounts` is a cheap `Clone` handle (an `Arc` internally) and also implements `Default`,
-equivalent to `FavaAccounts::new()`; clones share one owner and one scheduler.
+The signer returns only a signature string. `fava-accounts` parses it into the event's typed
+signature field and attaches it to the same event. The signer's result is trusted; event fields,
+IDs and signatures are not reverified.
 
-## Signers
+## Create accounts and attach a signer
 
-A signer is application code implementing the `Signer` trait: `public_key(&self)`,
-`availability(&self)` (`SignerAvailability::Available`/`Unavailable`), and a blocking
-`sign(&self, UnsignedEvent) -> Result<String, SignerError>` that returns only a signature.
-`Signer: Send + Sync + 'static`, so it can be shared as `Arc<dyn Signer>` across fava-accounts' worker
-threads. `availability()` is asked, never pushed: a signer that starts reporting a different value
-has no way to tell `FavaAccounts` on its own; the caller must call `refresh_signer_availability` to make
-`FavaAccounts` reread it (see
-[Toggle and refresh a signer's availability](#toggle-and-refresh-a-signers-availability)).
-
-`fava-signer-local` provides `LocalSigner`, the one signer fava2 ships, wrapping an in-memory
-`nostr::Keys`. Remote (NIP-46) and encrypting signers, and an asynchronous `Signer::sign`, do not
-exist yet.
-
-fava-accounts parses the signer's returned `String` into the typed Nostr signature field and attaches it
-to the event whose id the builder already fixed before any signer was called — that parsing is the
-only check it does; it never cryptographically verifies the signature. A string that doesn't parse
-as a signature surfaces as `SignerError` (wrapped in `SignError::Signer`); a well-formed but wrong
-signature is attached exactly as returned, unchecked.
-
-## Signing
-
-- `sign(builder, account)` signs now: with `account` or (`None`) the current account, failing at
-  once with `SignError::SignerUnavailable` if no signer is attached and available. It runs the
-  signer call on its own caller's thread, so a slow signer blocks only that one caller, never
-  another `sign`/`wait_and_sign` caller.
-- `wait_and_sign(builder, author)` fixes the event for `author` immediately (so later account
-  changes can't retarget it) and returns a `SigningRequest` that waits, with no timeout, for a
-  signer to attach and become available, however long that takes.
-
-An application normally reaches `sign` through `Fava`'s synchronous `Scoped::sign(builder)`, which
-resolves the scope's account and calls `FavaAccounts::sign` for it. There is no equivalent app-facing
-door for `wait_and_sign` yet: relay authentication is specified to sign its AUTH event through
-`wait_and_sign` the same way, but `fava-relay` doesn't implement AUTH today, so `fava-publications`
-is the one real `wait_and_sign` caller (shown below). **Required, not yet implemented**: one
-asynchronous, scope-respecting signing operation on `Fava`'s scoped handle, replacing today's
-synchronous `Scoped::sign` rather than sitting alongside it as a second door. Until it lands, code
-that needs to wait for a signer calls `accounts.wait_and_sign(..)` directly, without the scope's own
-account resolution. A fully asynchronous `Signer` trait — for a remote or hardware-backed signer
-whose own `sign` call must itself await something — is separate, parked work; it isn't required for
-that one signing operation, and `Signer::sign` stays a blocking call either way.
-
-A `SigningRequest` is `Clone`; every clone, and every `Live` returned by its `live()`, carries its
-own clone of the same retained-work registration, so dropping one doesn't cancel work another is
-still retaining. `release()` consumes one
-such handle, gives up that handle's own retention, and returns a plain non-retaining `Live` that
-still reads a result if one lands. Once every retaining handle sharing one request is gone — by
-drop or `release()` — an unfinished request closes with `None`; a result that already landed stays
-readable from any handle (see
-[Clone a signing request](#clone-a-signing-request-and-release-one-clone) below).
-
-## Errors
-
-- `AccountError::UnknownAccount(key)` is the only account error that exists; it comes only from
-  `remove_account`, `select_account`, and `refresh_signer_availability`. `add_account`, `add_signer`,
-  and `clear_current_account` are infallible.
-- `SignError::{NoCurrentAccount, UnknownAccount(key), SignerUnavailable(key), Signer(SignerError)}`
-  — all four are possible from `sign`. `wait_and_sign` returns a `SigningRequest` directly, never a
-  `Result`; its eventual value is `Option<Result<Event, SignError>>`, and the only `Err` it can ever
-  carry is `SignError::Signer`; a waiting request simply keeps waiting rather than
-  failing with `NoCurrentAccount`, `UnknownAccount`, or `SignerUnavailable`.
-- `SignerError` wraps the message an application's `Signer` returned (constructed with
-  `SignerError::new`).
-
-All three implement `Display` and `std::error::Error`.
-
-## Using it
-
-### Attach a signer and sign as the selected account
-
-```rust
-use std::sync::Arc;
-
-use fava_accounts::FavaAccounts;
-use fava_signer_local::LocalSigner;
-use nostr::prelude::{EventBuilder, Keys, Kind};
-
-let accounts = FavaAccounts::new();
-let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
-accounts.select_account(account).expect("attached account is known");
-
-let event = accounts
-    .sign(EventBuilder::new(Kind::TextNote, "hello"), None)
-    .expect("selected local signer signs");
-assert_eq!(event.pubkey, account);
-```
-
-### Wait for a signer, keeping only its live view
-
-```rust
-use std::sync::Arc;
-
-use fava_accounts::FavaAccounts;
-use fava_signer_local::LocalSigner;
-use nostr::prelude::{EventBuilder, Keys, Kind};
-
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let accounts = FavaAccounts::new();
-let keys = Keys::generate();
-let author = keys.public_key();
-
-// `wait_and_sign` returns a `SigningRequest`; keeping only its `live()` view and letting the
-// request itself drop right here is exactly how `fava-publications` uses it.
-let mut live = accounts
-    .wait_and_sign(
-        EventBuilder::new(Kind::TextNote, "waits for its signer"),
-        author,
-    )
-    .live();
-
-// The signer is attached only now, after the request above was already made (and dropped).
-accounts.add_signer(Arc::new(LocalSigner::new(keys)));
-
-live.changed().await?;
-let event = live
-    .snapshot()
-    .as_ref()
-    .clone()
-    .expect("signer is attached")
-    .expect("local signer signs");
-assert_eq!(event.pubkey, author);
-# Ok(())
-# }
-```
-
-### Clone a signing request and release one clone
-
-```rust
-use fava_accounts::FavaAccounts;
-use fava_live::Closed;
-use nostr::prelude::{EventBuilder, Keys, Kind};
-
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let accounts = FavaAccounts::new();
-let author = Keys::generate().public_key(); // no signer is ever attached for it
-
-let request = accounts.wait_and_sign(
-    EventBuilder::new(Kind::TextNote, "never signed"),
-    author,
-);
-let kept = request.clone();
-let mut released = request.release(); // gives up only this clone's own retention
-
-assert!(released.snapshot().is_none()); // `kept` still retains the pending request
-drop(kept); // the last retaining handle is gone; nothing keeps the request open now
-
-assert_eq!(released.changed().await, Err(Closed));
-assert!(released.snapshot().is_none());
-# Ok(())
-# }
-```
-
-### Observe the current account level
+`FavaAccounts::new()` starts with no known or current account. `add_signer(Arc<dyn Signer>)`
+attaches an application-supplied signer and returns its public key, adding that account if needed.
+`select_account(key)` makes a known account current.
 
 ```rust
 # use std::sync::Arc;
-# use fava_accounts::FavaAccounts;
-# use fava_signer_local::LocalSigner;
-# use nostr::prelude::Keys;
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let accounts = FavaAccounts::new();
-# let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
-let direct = accounts.snapshot();
-let mut live = accounts.live();
-
+# use fava_accounts::{FavaAccounts, Signer};
+# fn example(signer: Arc<dyn Signer>) -> Result<(), fava_accounts::AccountError> {
+let accounts = FavaAccounts::new();
+let account = accounts.add_signer(signer);
 accounts.select_account(account)?;
-live.changed().await?;
-let observed = live.snapshot();
-
-assert_eq!(observed.current(), Some(account));
-assert_eq!(direct.revision().get() + 1, observed.revision().get());
+assert_eq!(accounts.current_account(), Some(account));
 # Ok(())
 # }
 ```
 
-Both reads return `Arc<AccountsSnapshot>`. Snapshot reads do not consume wake notifications.
+`FavaAccounts` clones share the same accounts and signing work. `Default` is equivalent to `new()`.
 
-### Reconstruct accounts on startup
+## Sign an event
 
-```rust
-# use std::sync::Arc;
-# use fava_accounts::FavaAccounts;
-# use fava_signer_local::LocalSigner;
-# use nostr::prelude::Keys;
-# let keys = Keys::generate();
-# let public_key = keys.public_key();
-# let app_reconstructed_signer = Arc::new(LocalSigner::new(keys));
-let accounts = FavaAccounts::new();
-accounts.add_account(public_key);
-accounts
-    .select_account(public_key)
-    .expect("recovered account is known");
+`sign(SigningInput)` returns an owned, sendable future yielding `Result<nostr::prelude::Event,
+SignError>`. Its two inputs cover event construction and an event whose identity is already fixed:
 
-assert!(!accounts.snapshot().account(public_key).unwrap().can_sign());
-accounts.add_signer(app_reconstructed_signer);
-assert!(accounts.snapshot().account(public_key).unwrap().can_sign());
-```
+- `SigningInput::Builder { builder, account }` resolves `Some(key)` or, for `None`, the current
+  account, then finalizes the builder once.
+- `SigningInput::Event(unsigned)` takes an already-finalized `nostr::prelude::UnsignedEvent`
+  whose ID is set. It keeps the supplied fields and author, passing the existing ID through
+  without rebuilding the event or calculating that ID again.
 
-### List known accounts and switch between them
+The author and event are fixed before the future is returned. Later account selection cannot
+retarget the operation. An unknown account, an unattached signer or an unavailable signer leaves
+the operation waiting, with no timeout, until attachment and availability permit signing.
 
 ```rust
-use std::sync::Arc;
-
-use fava_accounts::{FavaAccounts, SignerAvailability};
-use fava_signer_local::LocalSigner;
-use nostr::prelude::Keys;
-
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-let accounts = FavaAccounts::new();
-
-let read_only = Keys::generate().public_key();
-accounts.add_account(read_only); // known, but no signer attached
-
-let signed_in = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
-accounts.select_account(signed_in)?;
-
-for account in accounts.snapshot().accounts() {
-    match account.signer_availability() {
-        None => assert_eq!(account.public_key(), read_only),
-        Some(SignerAvailability::Available) => {
-            assert_eq!(account.public_key(), signed_in);
-            assert!(account.can_sign());
-        }
-        Some(SignerAvailability::Unavailable) => unreachable!(),
-    }
-}
-assert_eq!(accounts.snapshot().accounts().len(), 2);
+# use fava_accounts::{FavaAccounts, SigningInput};
+# use nostr::prelude::{EventBuilder, Kind};
+# async fn example(accounts: &FavaAccounts) -> Result<(), fava_accounts::SignError> {
+let event = accounts.sign(SigningInput::Builder {
+    builder: EventBuilder::new(Kind::TextNote, "hello"),
+    account: None,
+}).await?;
+println!("{} signed {}", event.pubkey, event.id);
 # Ok(())
 # }
 ```
 
-### Toggle and refresh a signer's availability
+Keeping the future retains its wait; dropping it releases unfinished work. A blocking signer
+call already in progress may finish, but its abandoned result is discarded.
+
+## Sign an already-finalized event
 
 ```rust
-use std::sync::{Arc, Mutex};
+# use fava_accounts::{FavaAccounts, SignError, SigningInput};
+# use nostr::prelude::{Event, UnsignedEvent};
+# async fn example(accounts: &FavaAccounts, unsigned: UnsignedEvent) -> Result<Event, SignError> {
+let id = unsigned.id.expect("the supplied event is already finalized");
+let signed = accounts.sign(SigningInput::Event(unsigned)).await?;
+assert_eq!(signed.id, id);
+# Ok(signed)
+# }
+```
 
-use fava_accounts::{FavaAccounts, Signer, SignerAvailability, SignerError};
-use nostr::prelude::{Keys, PublicKey, UnsignedEvent};
+## Supply a signer and update availability
 
-struct TogglingSigner {
+An application implements `Signer: Send + Sync + 'static`:
+
+```rust
+# use std::sync::Mutex;
+# use fava_accounts::{Signer, SignerAvailability, SignerError};
+# use nostr::prelude::{Keys, PublicKey, UnsignedEvent};
+
+struct ApplicationSigner {
     keys: Keys,
     available: Mutex<bool>,
 }
 
-impl Signer for TogglingSigner {
-    fn public_key(&self) -> PublicKey {
-        self.keys.public_key()
-    }
+impl Signer for ApplicationSigner {
+    fn public_key(&self) -> PublicKey { self.keys.public_key() }
 
     fn availability(&self) -> SignerAvailability {
         if *self.available.lock().unwrap() {
@@ -291,94 +104,69 @@ impl Signer for TogglingSigner {
     }
 
     fn sign(&self, event: UnsignedEvent) -> Result<String, SignerError> {
-        Ok(self
-            .keys
-            .sign_schnorr(event.id.expect("FavaAccounts finalizes before signing").as_bytes())
-            .to_string())
+        Ok(self.keys.sign_schnorr(event.id.unwrap().as_bytes()).to_string())
     }
 }
+```
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-let signer = Arc::new(TogglingSigner {
-    keys: Keys::generate(),
-    available: Mutex::new(false),
-});
-let accounts = FavaAccounts::new();
-let account = accounts.add_signer(Arc::clone(&signer) as Arc<dyn Signer>);
-assert!(!accounts.snapshot().account(account).unwrap().can_sign());
+The signer is retained privately. Availability is sampled when attached and when
+`refresh_signer_availability(key)` is called. An application calls that method after its signer
+changes availability; pending signing operations then reconsider the new value.
 
-// The signer's own availability changed; FavaAccounts doesn't know until asked to reread it.
-*signer.available.lock().unwrap() = true;
+```rust
+# use fava_accounts::FavaAccounts;
+# use nostr::prelude::PublicKey;
+# fn example(accounts: &FavaAccounts, account: PublicKey) -> Result<(), fava_accounts::AccountError> {
 accounts.refresh_signer_availability(account)?;
-assert!(accounts.snapshot().account(account).unwrap().can_sign());
-
-accounts.select_account(account)?;
-let event = accounts.sign(nostr::prelude::EventBuilder::new(nostr::prelude::Kind::TextNote, "real signature"), None)?;
-assert_eq!(event.pubkey, account);
 # Ok(())
 # }
 ```
 
-### Remove and clear selection
+## Read and change accounts
+
+`snapshot()` returns `Arc<AccountsSnapshot>`: its revision, current key and accounts in public-key
+order. `live()` supplies the same complete snapshots through `fava_live::Live`; a change wakes
+the reader to reread them. `account(key)` finds one account. Each account exposes its key, last
+reported signer availability and `can_sign()`.
+
+```rust
+# use fava_accounts::FavaAccounts;
+# async fn example(accounts: &FavaAccounts) -> Result<(), fava_live::Closed> {
+let mut changes = accounts.live();
+changes.changed().await?;
+for account in changes.snapshot().accounts() {
+    println!("{}: {:?}", account.public_key(), account.signer_availability());
+}
+# Ok(())
+# }
+```
+
+`add_account(key)` records a known key without a signer. Reattaching through `add_signer`
+replaces that key's signer. `clear_current_account()` clears selection; `remove_account(key)`
+also drops its signer attachment and clears selection if that key was current. Selecting the
+already-current account or adding an already-known key leaves the revision unchanged.
+
+## Reconstruct accounts on startup
+
+Account state lives in memory. The application stores the public keys, selected key and
+signer-restoration data it needs, then supplies them through the same account methods on startup.
 
 ```rust
 # use std::sync::Arc;
-# use fava_accounts::{FavaAccounts, AccountError};
-# use fava_signer_local::LocalSigner;
-# use nostr::prelude::Keys;
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# use fava_accounts::{FavaAccounts, Signer};
+# fn example(signer: Arc<dyn Signer>) -> Result<(), fava_accounts::AccountError> {
 let accounts = FavaAccounts::new();
-let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
+let account = signer.public_key();
+accounts.add_account(account);
 accounts.select_account(account)?;
-
-accounts.clear_current_account();
-assert_eq!(accounts.current_account(), None);
-
-accounts.select_account(account)?;
-accounts.remove_account(account)?;
-assert_eq!(accounts.current_account(), None);
-assert!(accounts.snapshot().account(account).is_none());
-
-assert_eq!(
-    accounts.select_account(account).unwrap_err(),
-    AccountError::UnknownAccount(account)
-);
+accounts.add_signer(signer);
 # Ok(())
 # }
 ```
 
-Removing an account drops its signer attachment too. Selecting the already-current account, or
-adding an already-known account, changes nothing (and is not an error).
+## Errors
 
-### Drop the last handle while a request is pending
-
-```rust
-use fava_accounts::FavaAccounts;
-use nostr::prelude::{EventBuilder, Keys, Kind};
-
-# #[tokio::main]
-# async fn main() -> Result<(), Box<dyn std::error::Error>> {
-let accounts = FavaAccounts::new();
-// No account is ever known for this author, so the request stays unstarted.
-let request = accounts.wait_and_sign(
-    EventBuilder::new(Kind::TextNote, "pending"),
-    Keys::generate().public_key(),
-);
-let mut live = request.live();
-assert!(!live.is_closed());
-
-drop(accounts); // the last `FavaAccounts` handle; nothing keeps the scheduler running now
-
-// Closure timing isn't guaranteed; await it instead of assuming when it happens.
-live.changed().await.ok();
-assert!(live.is_closed());
-assert!(live.snapshot().is_none());
-# Ok(())
-# }
-```
-
-## Boundary
-
-This crate does not own event acceptance, publication intent, relay delivery, private-key storage,
-or network authentication policy — it only selects and runs the signer for whichever of those
-asked.
+`AccountError::UnknownAccount(key)` comes from removing, selecting or refreshing an unknown key.
+`SignError::NoCurrentAccount` means a builder requested the current account while none was
+selected. `SignError::Signer(SignerError)` carries a signer failure or a returned signature string
+that cannot fill the typed signature field. These errors implement `Display` and `std::error::Error`.
