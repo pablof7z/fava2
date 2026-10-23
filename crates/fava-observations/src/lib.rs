@@ -435,6 +435,8 @@ fn without_limits(filters: &[Filter]) -> Vec<Filter> {
 #[cfg(test)]
 mod burst;
 #[cfg(test)]
+mod ingestion;
+#[cfg(test)]
 mod support;
 #[cfg(test)]
 mod tests;
