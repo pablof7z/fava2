@@ -6,6 +6,8 @@ were stopped during each capture. The parsed/indexed schema improves backfill an
 but exact-ID reads, broad kind reads and several physical-write phases regress. Storage grows
 28.8%. One repeat per source confirms those directions; ordinary app-visible delivery varies
 enough that these runs do not establish an improvement there.
+The later [direct-candidate read followup](#direct-candidate-read-followup) removes a redundant
+event-row lookup; its separate capture preserves the original comparison below.
 
 ## Scope and reproduction
 
@@ -165,7 +167,7 @@ samples is the maximum sample, not a stable tail estimate.
 
 The selective author/kind and topic reads improve about 12–13× and 21×. Exact-ID latency increases
 about 44–45%, approximately 2.8 µs per call. Broad kind reads are 72–92% slower in these captures.
-The new single-ID reconstruction executes four SELECTs plus a read transaction, versus one
+At `96f2a2d`, single-ID reconstruction executes four SELECTs plus a read transaction, versus one
 record SELECT before. A broad kind read still hydrates most stored events before final selection
 applies its limit; the new representation loads event fields, tag fields and relay associations
 separately. These are source-level cost differences, not measured attribution of each slowdown.
@@ -235,6 +237,44 @@ input/output cardinalities. The evidence supports improved backfill/selective re
 temporary deletion allocations, alongside slower physical ordinary/replacement writes, slower
 exact-ID/broad-kind queries, and a larger database. It does not support a blanket ingestion-speed
 claim or identify the exact SQL/index contribution without further profiling.
+
+## Direct-candidate read followup
+
+Captured the same command once at `bd38279d319837109c0660aa544d4b957efd97da`, with no other
+repository builds running. The harness is unchanged. This bounded change reads event fields
+directly from candidate queries, deduplicates those events, then hydrates their tags and relay
+associations. Single-ID reconstruction therefore uses three SELECTs instead of four, with the
+same coherent read transaction, schema, filters, API and write path. [Raw output](sqlite-ingestion-direct-candidates.txt)
+retains all phases and correctness results.
+
+| Backfill/open | Initial parsed capture ms | Parsed repeat ms | Direct-candidate capture ms |
+| --- | ---: | ---: | ---: |
+| 128 main observations | 77.239 | 76.094 | 72.859 |
+| 1,024 main observations | 615.720 | 599.858 | 567.707 |
+| 4,096 main observations | 2,516.276 | 2,368.710 | 2,319.898 |
+
+| 4,096-observation query | Initial parsed p50 µs | Parsed repeat p50 µs | Direct-candidate p50 µs |
+| --- | ---: | ---: | ---: |
+| Exact ID | 9.125 | 9.042 | 8.625 |
+| Author + kind, limit 20 | 292.667 | 286.583 | 289.208 |
+| Topic tag, limit 20 | 184.959 | 183.625 | 158.708 |
+| Kind, limit 20 | 9,591.458 | 10,829.500 | 10,159.917 |
+
+The single capture records a modest exact-ID reduction and lower topic/backfill times. Author/kind
+and broad-kind times remain within the earlier parsed captures' range; this does not demonstrate
+a broad-kind speedup. Against the original JSON baseline, exact-ID and broad-kind regressions
+remain: 6.333 → 8.625 µs and 5,592.375 → 10,159.917 µs respectively. These are captured values,
+not confidence intervals or isolated attribution to the removed SQL statement.
+
+All input/output/visible-input cardinalities and semantic/reopen oracles still pass. File size
+remains 3,112,960 bytes, with the same 3,204 events, 12,848 tag fields, 4,320 relay associations,
+64 coordinates and 96 deletion markers. Final process RSS is 241,136 KiB; the process-sampling
+limits described above still apply.
+
+The write path and durability settings are unchanged. This capture's ordinary visible/physical
+endpoints are 396.884 / 1,143.143 ms and its replacement endpoints are 80.762 / 81.178 ms.
+There is no demonstrated write improvement; the original physical-write regressions remain
+unresolved. No storage reduction or overall ingestion-speed gain is claimed for this followup.
 
 ## Raw record schemas
 
