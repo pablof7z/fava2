@@ -849,6 +849,24 @@ explanations of the other three proposals:
   and removals, avoiding repeated matching, timestamp-free observation inputs, consumer migration
   and renewed burst measurements. The user approved: "go ahead".
 
+- Observations hold event IDs, not events (2026-10-23, Claude Code session
+  `6f7b4939-1cfc-4c6b-9853-a082f046cdee`). At 11:46 UTC, in a forked side conversation (sent
+  mid-turn), the user questioned the held list of events:
+
+  > for observations holding events; I thought we had agreed that fava-observations was just going to communicate changes in the items, but that it wasn't going to hold the list of items; I think the only reason we were going to keep the list of events is so that we know to tell the consumer of fava-observations to add/replace/remove an item
+
+  The agent answered that observations still need IDs for dispatch and that the event itself should
+  not be held. Later the main-session agent asked whether observations keep the shared `Arc` or a
+  bare ID, with the cost that an event the cache evicted and the app dropped cannot be
+  author-checked by a later deletion of its ID. At 15:32 UTC the user answered:
+
+  > I think they should keep the event id, but I'm not sure; the "the cache evicted" scenario is a corner case that's not worth it unless we prove it's a problem
+
+  At 12:00 UTC, on observations that mix an `ids` filter with a broad filter (a replaced version
+  returned for the `ids` filter can also match the broad one), he had said:
+
+  > yes, this is a vey niche case though, so would be ok to leave either for later; if it adds a lot of machinery for this check we can simply not fix that corner case. Pragmatism.
+
 ## fava-events
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required
@@ -1245,6 +1263,18 @@ explanations of the other three proposals:
   2026-10-21, current Codex conversation; exact UTC time and session attribution unavailable.
   Authorizes the nonblocking fava-events worker and replacing the broad event-facts exchange.
   Optimizing active-observation filter matching remains a separate design discussion.
+
+- Events are looked up by ID through fava-events (2026-10-23, Claude Code session
+  `6f7b4939-1cfc-4c6b-9853-a082f046cdee`, forked side conversation, mid-turn). At 11:46 UTC the
+  user floated it, marked as exploration ("I'm exploring -- maybe these are not good ideas; don't
+  just agree"):
+
+  > the consumer would directly manage retrieving the event object directly with something like fava.event(<event-id>) which would retrieve the object via fava-events and thus fava-events is able to know all the events that are currently in memory anywhere
+
+  The agent proposed instead that fava-events keep a map from event ID to a weak reference, so an
+  event alive anywhere is returned as the same `Arc`, with a by-ID getter reading that same map. At
+  12:00 UTC the user answered: "sounds good about the alternative you propose for fava.event()
+  lookup."
 
 ## fava-subscriptions
 

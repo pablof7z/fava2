@@ -144,6 +144,20 @@ matching, timestamp-free inputs, consumer migration and renewed measurements. Th
 unavailable. This replaces observation snapshot delivery, not the readable state-value contract
 of fava-live. Exact-ID replacement and backfill-only limits still apply.
 
+### Observations hold event IDs
+
+> "for observations holding events; I thought we had agreed that fava-observations was just going to communicate changes in the items, but that it wasn't going to hold the list of items; I think the only reason we were going to keep the list of events is so that we know to tell the consumer of fava-observations to add/replace/remove an item"
+
+> "I think they should keep the event id, but I'm not sure; the "the cache evicted" scenario is a corner case that's not worth it unless we prove it's a problem"
+
+> "yes, this is a vey niche case though, so would be ok to leave either for later; if it adds a lot of machinery for this check we can simply not fix that corner case. Pragmatism."
+
+2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`: the first quote at 11:46
+UTC and the third at 12:00 in a forked side conversation (mid-turn), the second at 15:32 in the
+main session, answering which of a shared `Arc` or a bare ID observations keep. The by-ID lookup
+through fava-events that accompanies it is in [fava-events](events.md) A50. Recorded as A15 and
+A9.
+
 ## Assumptions
 
 - A15. **Per-item delivery (2026-10-22 agent API decision).**

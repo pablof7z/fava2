@@ -967,8 +967,21 @@ exposes a selection result; fava-events owns the timestamp-free query result des
 
 > "whatever is easiest/most-straightforward should be what we do, we can always revisit later to be more correct"
 
-2026-10-23, current conversation; exact UTC time and session attribution unavailable. Recorded
-as A47.
+2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`, forked side conversation
+(agent "what's Selection.held?"): the `superseded: true` and "own completely" quotes at 11:46
+UTC and 12:00, the "whatever is easiest" quote at 12:38 (all sent mid-turn). Recorded as A47.
+
+### One copy of each event, looked up through fava-events
+
+> "the consumer would directly manage retrieving the event object directly with something like fava.event(<event-id>) which would retrieve the object via fava-events and thus fava-events is able to know all the events that are currently in memory anywhere"
+
+> "sounds good about the alternative you propose for fava.event() lookup."
+
+> "I think they should keep the event id, but I'm not sure; the "the cache evicted" scenario is a corner case that's not worth it unless we prove it's a problem"
+
+2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`: the first quote at 11:46
+UTC and the second at 12:00 in the forked side conversation (mid-turn), the third at 15:32 in the
+main session. Recorded as A50.
 
 ### The query is the cache's query
 
