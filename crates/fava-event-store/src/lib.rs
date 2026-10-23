@@ -284,8 +284,9 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             return Vec::new();
         };
         // Version selection: a filter naming an ID gets that exact version; any other filter
-        // gets only the coordinate's current version.
-        let mut current = BTreeMap::<Coordinate, Option<EventId>>::new();
+        // gets only the coordinate's current version, and never one at or before the
+        // coordinate's deletion cutoff.
+        let mut current = BTreeMap::<Coordinate, CoordinateState>::new();
         for record in records.values() {
             let Some(coordinate) = record.event().coordinate() else {
                 continue;
@@ -296,7 +297,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             let Some(state) = self.latest(&coordinate) else {
                 return Vec::new();
             };
-            current.insert(coordinate, state.latest.map(|rank| rank.id));
+            current.insert(coordinate, state);
         }
         let mut records: Vec<_> = records.into_values().collect();
         records.sort_by(|left, right| {
@@ -317,11 +318,16 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                                 .ids
                                 .as_ref()
                                 .is_some_and(|ids| ids.contains(&record.id()))
-                                || record
-                                    .event()
-                                    .coordinate()
-                                    .and_then(|coordinate| current[&coordinate])
-                                    .is_none_or(|id| id == record.id()))
+                                || record.event().coordinate().is_none_or(|coordinate| {
+                                    let state = &current[&coordinate];
+                                    state
+                                        .latest
+                                        .as_ref()
+                                        .is_none_or(|rank| rank.id == record.id())
+                                        && state
+                                            .deleted_before
+                                            .is_none_or(|at| record.event().created_at > at)
+                                }))
                     })
                     .take(filter.limit.unwrap_or(usize::MAX))
                     .map(EventRecord::id),

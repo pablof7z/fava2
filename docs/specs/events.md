@@ -1062,7 +1062,9 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
     deletion removed e2 (A47), matching what a live `ids:[e1]` observation holds. Removed events
     are hard-deleted when fava-events says so (`CacheWrite.removed`), so the cache never returns a
     deleted event. A coordinate whose current row was removed has no current version: broad
-    filters return nothing for it. A record whose coordinate has no pointer at all is returned.
+    filters return nothing for it. A record whose coordinate has no pointer is returned by a broad
+    filter only if it is newer than the coordinate's deletion cutoff: a version at or before the
+    cutoff never is, pointer or not. An `ids` filter ignores the cutoff (a removed row is gone).
   - The cache also orders results (`created_at` descending, then ID ascending) and applies each
     filter's `limit`, which `select_records` did before. Relay admission stays in
     fava-observations (it removes limits for its backfill and applies admission before the limit).

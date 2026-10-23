@@ -1081,7 +1081,8 @@ The cache query returns the answer ([fava-events](events.md) A48): it selects th
 without `ids` gets the coordinate's current version, the one `latest(coordinate)` names; a filter
 naming an ID gets that stored version, replaced or not), never returns a removed event, orders
 results by descending `created_at` then ascending ID, and applies each filter's `limit`. A
-coordinate record with no `latest` pointer is returned. If an event or metadata read fails, the
+coordinate record with no `latest` pointer is returned unless a broad filter meets a version at or
+before the coordinate's `deleted_before` cutoff, which it never returns. If an event or metadata read fails, the
 query returns nothing for that call and counts a read failure. `EventStore` does this once above
 every backend, so the memory and SQLite adapters stay plain storage. The cache receives each
 same-ID arrival contribution and preserves stored signatures and relay information through its

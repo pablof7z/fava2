@@ -234,6 +234,50 @@ fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_ids() {
 }
 
 #[test]
+fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_without_a_pointer() {
+    let keys = Keys::generate();
+    let build = |at: u64| {
+        let event: Event = EventBuilder::new(Kind::Metadata, "x")
+            .custom_created_at(nostr::prelude::Timestamp::from_secs(at))
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        EventRecord::new(Arc::new(event), Default::default())
+    };
+    let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
+    let (v1, v2, v3) = (build(1), build(3), build(5));
+    let coordinate = v1.event().coordinate().unwrap();
+    // v1, v2 stored; a coordinate deletion at 4 removes v2 and leaves v1's row.
+    store.write(CacheWrite {
+        records: vec![v1.clone(), v2.clone()],
+        latest: [(coordinate.clone(), Some(EventRank::of(v2.event())))].into(),
+        ..Default::default()
+    });
+    store.write(CacheWrite {
+        removed: [v2.id()].into(),
+        deletions: vec![DeletionTarget::Coordinate {
+            coordinate: coordinate.clone(),
+            before: nostr::prelude::Timestamp::from_secs(4),
+        }],
+        ..Default::default()
+    });
+    // v3 is published and stopped unconfirmed: v1 is under the cutoff, so the pointer is cleared.
+    store.write(CacheWrite {
+        records: vec![v3.clone()],
+        latest: [(coordinate.clone(), Some(EventRank::of(v3.event())))].into(),
+        ..Default::default()
+    });
+    store.write(CacheWrite {
+        removed: [v3.id()].into(),
+        latest: [(coordinate, None)].into(),
+        ..Default::default()
+    });
+    let profiles = Filter::new().kind(Kind::Metadata);
+    assert!(store.query(&[profiles]).is_empty());
+    assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1]);
+}
+
+#[test]
 fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_runs() {
     let backend = SqliteStoreBackend::open(":memory:").unwrap();
     let (entered, _started) = mpsc::sync_channel(4);
