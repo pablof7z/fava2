@@ -200,7 +200,7 @@ fn filters(index: usize, keys: &[Keys]) -> Vec<Filter> {
             .until(Timestamp::from_secs(20_000))
             .limit(20),
     ];
-    if index % 16 == 0 {
+    if index.is_multiple_of(16) {
         filters.push(Filter::new().until(Timestamp::from_secs(20_000)).limit(20));
     }
     filters
