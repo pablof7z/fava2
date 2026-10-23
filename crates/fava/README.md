@@ -34,7 +34,7 @@ let fava = Fava::new(store, cache, transport)?;
 # }
 ```
 
-Construction loads unfinished publications silently, installs their query dependency and event
+Construction loads retained publications silently, installs their query dependency and event
 callback, then resumes their delivery. Restored publications keep their saved scopes. The
 application restores account/signers and operation defaults separately on each launch.
 

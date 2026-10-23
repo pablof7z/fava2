@@ -32,7 +32,7 @@ assert_eq!(accounts.current_account(), Some(account));
 # }
 ```
 
-`FavaAccounts` clones share the same accounts and signing work. `Default` is equivalent to `new()`.
+`FavaAccounts` clones share account state. `Default` is equivalent to `new()`.
 
 ## Sign an event
 
