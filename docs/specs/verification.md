@@ -588,6 +588,21 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 unavailable. This constrains the source and scope of per-crate executable scenarios; it does not
 replace other checks.
 
+> yeah, agreed; I guess it should be decided on a case by case basis -- when something is completely invented then it should not become a BDD scenario, when something is explicitly requested without anything prompting me to talk about the thing it should be covered by a BDD scenario. Things in between are subjective, the more they lean in one direction the clearer the choice and when the choice is not clear it should be asked to me directly.
+
+2026-10-23, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`; exact UTC message time
+unavailable. This clarifies how to select scenarios under the earlier scope rule: prompted decisions
+are judged case by case rather than automatically included or excluded.
+
+Asked whether the correction that deletion leaves 19 events rather than refilling to 20 belongs
+in BDD, with the context that the agent had proposed the refill and the user rejected it, the user
+chose:
+
+> Exclude from BDD
+
+2026-10-23, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`; exact UTC response time
+unavailable. This decides scenario inclusion, not observation behavior.
+
 ## Assumptions
 
 - A28. **Indexed observation burst evidence (2026-10-21).** The release-only
@@ -866,9 +881,14 @@ The event store has one trait-level conformance suite (A12). The event matcher a
 index are checked against plain oracles (A13). The E2E apps run their real scenarios in both
 Cargo and Bazel.
 
-Per-crate executable BDD covers only expectations the user explicitly described for the owning
-part of the system. It supplements unit tests and other checks. Agent-inferred requirements do not
-enter those scenarios.
+Per-crate executable BDD captures the user's expectations for the owning part of the system and
+supplements unit tests and other checks. Scenario selection is case by case: exclude completely
+invented behavior and include explicit requests made without prompting. Judge cases in between
+by how clearly they establish the user's intended behavior; ask the user directly when the choice
+is unclear.
+
+The correction that deletion leaves 19 events rather than refilling to 20 is excluded from BDD by
+the user's explicit choice.
 
 ### Documentation checks
 

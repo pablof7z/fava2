@@ -2232,6 +2232,13 @@ writes:
 - Each crate's BDD covers exclusively behavior the user explicitly requested for that part of the
   system. It supplements unit tests and other checks; agents must not expand its scenarios with
   guessed or hallucinated requirements (2026-10-23).
+- Later on 2026-10-23 the user clarified that BDD inclusion is decided case by case: completely
+  invented behavior is excluded; explicit requests made without prompting are included. Cases in
+  between are subjective, judged by which direction they lean; when the choice is unclear, ask the
+  user directly.
+- Asked whether the correction that deletion leaves 19 events rather than refilling to 20 belongs
+  in BDD, in the context of rejecting an agent's proposed refill, the user chose "Exclude from BDD"
+  (2026-10-23).
 - A test that asserts an old stored format can no longer be read is still backwards compatibility,
   "Positive or negative awareness are both awareness"; delete legacy handling instead (2026-07-28).
   In the predecessor the user was "in favour of the extreme _compat _legacy, deprecated gate"
