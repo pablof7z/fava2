@@ -2,10 +2,9 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    DeletionTarget, EventChange, EventChangeCallback, EventRank, EventRecord, EventRecordCallback,
-    EventStopCallback, EventWithRelays, deletion_targets, expired,
+    DeletionTarget, Event, EventChange, EventChangeCallback, EventRank, EventRecord,
+    EventRecordCallback, EventStopCallback, EventWithRelays, deletion_targets, expired,
 };
-use fava_event_model::Event;
 use fava_event_store::{CacheWrite, EventCache};
 use nostr::prelude::{EventId, Filter, Timestamp};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -648,9 +647,15 @@ mod tests {
         );
         // A repeat of the unsigned copy is delivered as the live signed one.
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(confirmed.clone().into()));
+        assert_eq!(
+            changes.recv().unwrap().event,
+            Some(confirmed.clone().into())
+        );
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(confirmed.clone().into()));
+        assert_eq!(
+            changes.recv().unwrap().event,
+            Some(confirmed.clone().into())
+        );
         assert_eq!(events.query(&[Filter::new()]), vec![confirmed.into()]);
     }
 
