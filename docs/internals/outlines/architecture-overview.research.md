@@ -1,5 +1,9 @@
 # Architecture overview — verified research
 
+Historical research from before the event/observation, relay-registry and signing changes.
+Its source locations and status labels describe that earlier snapshot. Current contracts are in
+the [architecture overview](../architecture-overview.md) and [owner specs](../../specs/README.md).
+
 Research backing `docs/internals/architecture-overview.md` and its outline
 (`architecture-overview.md` in this directory). Not part of either published document; kept here so
 the citation trail and status-labeling work already done isn't lost.

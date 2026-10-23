@@ -249,7 +249,7 @@ still leaves such a view once it is deleted or expires.
 
 NIP-40 expiry does not wait for new input. fava-events runs its own background worker that evicts an
 expired record and notifies holders on its own deadline, so an open view can lose a record with no
-new incoming event. fava-accounts runs a comparable scheduler for signing waits that have not resolved.
+new incoming event. Signing futures separately wait for account/signature changes through fava-accounts.
 
 ### Where a record came from
 
@@ -411,9 +411,14 @@ ordinary state, not a failure.
 A signer is asked for a signature over an already-fixed payload and returns a signature string,
 which fava-accounts attaches to the event as it stands.
 
-`FavaAccounts::wait_and_sign` exposes the attempt's outcome as `Live<Option<Result<Event, SignError>>>`
-— a live value any caller could watch. fava-publications is today's one consumer, for its own delivery,
-and it does not keep an `Err`: its signing step discards it and that delivery run ends, leaving the
+`FavaAccounts::sign` returns one owned future yielding a signed event or an error.
+`Scoped::sign(builder)` supplies the scoped account or current-account fallback before finalizing
+the builder. An already-finalized unsigned event instead keeps its author, fields and ID.
+Missing signer attachment or availability leaves the operation waiting; later account selection
+cannot retarget it. Dropping the future releases its wait.
+
+fava-publications awaits that same operation with its finalized unsigned event. It does not keep
+an `Err`: its signing step discards it and that delivery run ends, leaving the
 publication waiting exactly as if no attempt had happened. There is no retry policy, and, today, no
 signing-failure fact at all. The required outcome is a runtime fact — visible apart from the
 durable intent and from any relay answer, not itself durable — and that is a settled requirement,
@@ -680,11 +685,6 @@ publication intent is the one thing restart is built around.
 
 **Settled design, not built yet:**
 
-- **One asynchronous, scope-respecting signing door for app operations.** A signer can take real
-  time or be temporarily unavailable, and an app operation should be able to wait for one. Today
-  `Scoped::sign` fails immediately when no signer is available. The waiting mechanism itself already
-  exists and is public — `FavaAccounts::wait_and_sign` — with fava-publications as its one current consumer,
-  for its own delivery; what is missing is a scope-respecting operation on `Scoped` built on it.
 - **The ordered, asynchronous AUTH policy chain (§6).** Master has no authentication handling at
   all: no challenge handling, no policy, nothing for it in the wire protocol.
 - **Debounce, union and coverage across non-identical requests on one relay (§6).** Identical

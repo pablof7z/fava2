@@ -910,8 +910,8 @@ architecture. Unsure; changed by the messages below.
 
 - An agent then proposed revisions including that waiting for a signer and signing belong to
   fava-accounts rather than a new crate; the user answered "update the spec" (2026-09-10 09:21, Codex
-  session `01a084f9-a50f-7081-bf8f-e82609065468`). This changes the `fava-sign` crate idea: master
-  has `FavaAccounts::wait_and_sign` (A6).
+  session `01a084f9-a50f-7081-bf8f-e82609065468`). This changes the `fava-sign` crate idea:
+  fava-accounts owns waiting and signing. The 2026-10-23 single-operation direction is A37.
 
 > unsigned publications need to be included (i.e. I should be able to publish something while offline and see it as an unsigned event because my signer is not available right now) …
 
@@ -1332,7 +1332,7 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
 
 ## Assumptions
 
-- A37. **Single signing operation, reviewed agent proposal (2026-10-23).** fava-publications
+- A37. **Single signing operation (2026-10-23 reviewed implementation).** fava-publications
   awaits `FavaAccounts::sign(SigningInput::Event(unsigned))` for its already-finalized unsigned
   event (accounts A21–A22). The operation attaches a signature to that same author, fields and
   ID. A builder's scoped/current account is resolved before construction; that choice does not

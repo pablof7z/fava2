@@ -631,7 +631,7 @@ an account by its public key ([fava-accounts](accounts.md)).
   id, not only the refused ones, and waiting sends are written again.
 - A16. A send waiting for authentication has no reply deadline; it waits as long as the
   decision and the AUTH take.
-- A17. The AUTH event is signed through fava-accounts' `wait_and_sign`, which waits for the account's
+- A17. The AUTH event uses fava-accounts' single asynchronous `sign` operation, which waits for its author's
   signer without a timer. It is written only as an `AUTH` frame on the connection: it is not
   published, not a publication, and not given to fava-events.
 - A18. A connection's authentication state is private to `fava-relay`. No public API says that a

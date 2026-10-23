@@ -1,5 +1,8 @@
 # Offline-first — section plan
 
+Historical section plan from before the current event and signing contracts. The
+[published guide](../offline-first.md) records the reconciled behavior.
+
 Plans `docs/internals/offline-first.md`. For each section: what it teaches, and the
 illustrations it uses. Source/authority notes live separately, outside the repository.
 

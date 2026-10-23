@@ -306,6 +306,9 @@ Also parked in fava2, quoted in the specs (see the "Requested, not met by master
 
 ## 3. Proposed order of work (proposals, not his words)
 
+This is a historical planning sequence, not a current unfinished-work checklist. Source-presence
+statements below describe the original review snapshot; the owner specs record current contracts.
+
 Built from the "Order" and "Summary" sections of the fifteen resolution reviews, which sort each
 requested item as settled, decided by a standing rule, or open. Only settled and rule-decided items
 are ordered here; open items are in section 4. Each proposal names the area review (a file
@@ -340,7 +343,10 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 
 **P2. One door per thing (M; after P1).**
 1. Acting account recorded on a publication and passed to `Relay::send`; unscoped reads resolve to the current account; send-connection choice by acting account; delete `Conn::Author` (authentication review, items 4 and 5). Basis: "Eliminate ALL other ways of specifying an account other than fava.with_account(bob)" (2026-09-03 06:11).
-2. One signing door: one `FavaAccounts` operation returning a `SigningRequest`, immediate `sign` deleted (fava-accounts review; run the design review first). Basis: "one way of signing" (2026-08-19). Master: both `sign` and `wait_and_sign` are present in `crates/fava-accounts/src/lib.rs`.
+2. One signing door: `FavaAccounts::sign` returns one owned future, forwarded by `Scoped::sign`.
+   The builder input resolves its author before finalization; a finalized unsigned input keeps its
+   author, fields and ID. This replaces the former immediate call and retained-request interface
+   ([fava-accounts](../specs/accounts.md) A6, A21–A22; 2026-10-23).
 3. Done: `Fava::builder(Stores { event_cache, unpublished_queue }).transport(..).auth_policy(..).build()` is the one constructor; `Fava` has no store type parameter; `Fava::publications()` returns the snapshot. Left for item 5: `auth_policy` takes one policy; the ordered list (asked one by one, first decision wins) needs the chain there, and item 5 must walk it inside `fava-relay` and give `Relay::with_authentication` the ordered policies, not add a public chain type beside the builder.
 4. Protocol helpers take the scoped handle, so a scope reaches nested reads (protocols, scope, fava-subscriptions reviews). Basis: 2026-09-10 08:57. The mechanism is open (section 4, item 8).
 5. Shipped auth policies and the policy chain (authentication review, item 7; independent, any time). Master: only `Decline` exists.
