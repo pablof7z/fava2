@@ -100,23 +100,14 @@ connection and resend contract).
 ## Signing during delivery
 
 Automatic delivery sends an event that already has a signature as provided
-(`fava_event_model::Event::to_signed_event()` returns `Some`). For an unsigned event, it asks
-`fava_accounts::FavaAccounts::wait_and_sign(builder, author)`, rebuilding a fresh `EventBuilder` from
-the draft's `kind`, `tags`, `content` and `created_at`, with `author` being `scope.account()` if
-set, else the draft's own `pubkey`, and reads its `SigningRequest::live()`. Rebuilding means the
-final signed event's `pubkey` — and so its `id`, since both are hashed into it — can differ from
-the originally admitted draft's, whenever `scope.account()` names a different key.
+(`fava_event_model::Event::to_signed_event()` returns `Some`). For an unsigned event, delivery
+awaits `FavaAccounts::sign(SigningInput::Event(unsigned))`. The supplied author, fields and ID
+remain fixed, including when the scope names another account. Signing completes that same event
+without rebuilding it or calculating its ID again.
 
-A `SigningRequest` ends one of three ways:
-
-- a signer becomes available for `author` and signs successfully: `Ok(event)`. The now-signed event
-  replaces the unsigned one in the durable record, and sending proceeds.
-- a signer is available for `author` but its own `sign` call fails: `Err(SignError::Signer(error))`.
-- the request is released while still waiting (the caller drops its retaining handle): its `Live`
-  closes without ever producing a value at all.
-
-Either of the last two outcomes ends the per-publication delivery task. `stop(id)` cancels a
-publication's delivery task outright, including a signing wait still in progress.
+When the signer becomes available and signs, the signed event replaces the unsigned one in the
+retained record and sending proceeds. A signer error ends that delivery task. `stop(id)` cancels
+the task, releasing its unfinished signing wait.
 
 ## Routing
 

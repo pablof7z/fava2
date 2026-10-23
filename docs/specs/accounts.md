@@ -466,9 +466,6 @@ The user decided these; master does not do them.
   `Account::can_sign()`, whether an attached signer is available now (A16).
 - NIP-04/NIP-44 encryption as a reusable primitive, upgrading to NIP-44 on save (2026-08-12, NMP).
   Firm, parked by the same 2026-09-24 words (parked, not unmet). Master has no encryption (A17).
-- One signing path: "one way of signing" and "signing to go through one door" (2026-08-19).
-  The 2026-10-23 direction below settles one asynchronous signing operation. The separate immediate
-  `sign` and retained `wait_and_sign` source interfaces must be reconciled with that target (A6).
 
 > err on the side of deleting checks; these checks are too stupid and trying to protect across boundaries they dont own...
 >
@@ -535,14 +532,16 @@ The request authorizes target README proposals and independent review before imp
   no save callback and no payload.
 - A4. A signer reports one availability, `Available` or `Unavailable`, when asked. It cannot push a
   change: the app tells fava-accounts to reread it with `refresh_signer_availability`.
-- A5. `Signer::sign` is a plain blocking call. fava-accounts runs each waited-for signing on its own
-  thread so a slow signer blocks no caller. An asynchronous signer trait belongs to the parked
-  signer work.
+- A5. `Signer::sign` is a plain blocking call. Each signing future waits through the existing live
+  accounts state, then runs the available signer's call in Tokio's existing blocking pool. The
+  future is polled within Tokio. This is an agent implementation choice for current consumers,
+  avoiding an OS thread per signature without adding a pool or configuration. Waiting for
+  attachment submits no blocking work. State locks are released before invoking the signer;
+  unrelated signing can continue. An asynchronous signer trait belongs to the parked signer work.
 - A6. One asynchronous `FavaAccounts::sign` operation waits for an attached, available signer and
-  returns one signed event or error. This replaces the immediate-fail `sign`, `wait_and_sign` and
-  public `SigningRequest` interfaces; there is no second readiness mode or observable signing
-  state. `Scoped::sign` delegates to it. The 2026-10-23 ruling settles the single-operation choice;
-  the concrete input/future spelling in A21 is an agent proposal. A5's blocking signer interface
+  returns one signed event or error. `Scoped::sign` delegates to it. The 2026-10-23 ruling settles
+  the single-operation choice; the concrete input/future spelling in A21 is the independently
+  reviewed and implemented agent API choice. A5's blocking signer interface
   remains unchanged.
 - A7. Signing work is in memory and retained by its future. Dropping that future releases unfinished
   work; a blocking signer call already running may finish, with its abandoned result discarded.
@@ -595,7 +594,7 @@ The request authorizes target README proposals and independent review before imp
   the same as any other record, through the installed fava-events input callback
   ([fava-publications](publications.md) A8); [fava-subscriptions](subscriptions.md) shows it too. fava-accounts
   only produces the real signature.
-- A21. **Concrete single-operation proposal (2026-10-23).** `SigningInput` distinguishes
+- A21. **Concrete single-operation contract (2026-10-23).** `SigningInput` distinguishes
   `Builder { builder: EventBuilder, account: Option<PublicKey> }` from
   `Event(UnsignedEvent)`. The latter is an already-finalized event with its ID set. The one method
   is `FavaAccounts::sign(input) -> impl Future<Output = Result<nostr::prelude::Event, SignError>> + Send +
@@ -606,12 +605,13 @@ The request authorizes target README proposals and independent review before imp
 - A22. **Fixed publication boundary reconciliation (2026-10-23).** A publication that already
   holds a finalized unsigned event passes that event to A21's `Event` input; its author, fields
   and ID remain fixed. A builder resolves its account before construction. Earlier publications
-  A2/A5 apply scoped author fallback too broadly to fixed unsigned events, and current Rust
-  rebuilds a builder during signing. Those are agent assumptions/implementation evidence, not
-  a user authorization to rewrite an already-finalized event. The concrete conflict to reconcile
-  in the publication spec is `publish(Event { pubkey: alice, id: alice_id, sig: None })` under a
+  A2/A5 applied scoped author fallback too broadly to fixed unsigned events, and earlier Rust
+  rebuilt a builder during signing. Those were agent assumptions/implementation evidence, not
+  a user authorization to rewrite an already-finalized event. The reconciled publication contract
+  is `publish(Event { pubkey: alice, id: alice_id, sig: None })` under a
   Bob account scope: fixed input remains Alice's event, whereas a builder in that scope is first
-  finalized as Bob. This proposal adds no mismatch check or new publication rejection.
+  finalized as Bob. The implemented handoff preserves the fixed event without a mismatch check
+  or new publication rejection.
 
 ## Design
 

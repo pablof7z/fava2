@@ -194,6 +194,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let signed = fava
         .default()
         .sign(EventBuilder::new(Kind::TextNote, "assembled"))
+        .await
         .unwrap();
     let event: Event = signed.clone().into();
     let id = fava

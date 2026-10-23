@@ -77,6 +77,7 @@ impl Commands for App {
                 });
                 let signed = scoped
                     .sign(EventBuilder::new(Kind::from(kind), content))
+                    .await
                     .map_err(|e| CommandError::from_error(&e))?;
                 let id = scoped
                     .publish(EventRecord::new(Arc::new(signed.into()), BTreeMap::new()))

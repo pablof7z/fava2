@@ -1,12 +1,8 @@
 # fava-signer-local
 
 `LocalSigner` adapts an in-memory `nostr::Keys` key pair to `fava_accounts::Signer`, so an
-application that deliberately holds a local key can attach it to `FavaAccounts` like any other signer.
-
-## State
-
-`LocalSigner` owns one `Arc<nostr::Keys>`. It is always `SignerAvailability::Available`: an
-in-process key pair has no "unavailable" state.
+application that holds a local key can attach it to `FavaAccounts`. It always reports
+`SignerAvailability::Available`. The application supplies the keys and owns their storage.
 
 ## Implementing `Signer`
 
@@ -21,46 +17,44 @@ in-process key pair has no "unavailable" state.
 
 ### Attach to fava-accounts and sign through the common interface
 
-```rust
-use std::sync::Arc;
+Await the signing operation within Tokio.
 
-use fava_accounts::FavaAccounts;
-use fava_signer_local::LocalSigner;
-use nostr::prelude::{EventBuilder, Keys, Kind};
+```rust
+# use std::sync::Arc;
+# use fava_accounts::{FavaAccounts, SigningInput};
+# use fava_signer_local::LocalSigner;
+# use nostr::prelude::{EventBuilder, Keys, Kind};
+# async fn example() -> Result<(), fava_accounts::SignError> {
 
 let accounts = FavaAccounts::new();
 let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
 accounts.select_account(account).expect("attached account is known");
 
 let event = accounts
-    .sign(EventBuilder::new(Kind::TextNote, "hello"), None)
-    .expect("selected local signer signs");
+    .sign(SigningInput::Builder {
+        builder: EventBuilder::new(Kind::TextNote, "hello"),
+        account: None,
+    })
+    .await?;
 assert_eq!(event.pubkey, account);
+# Ok(())
+# }
 ```
-
-Attach the value as `Arc<dyn Signer>` to `FavaAccounts` and sign through it; application code has no
-reason to call `LocalSigner::sign` directly outside of a custom `Signer` implementation.
 
 ### Calling `Signer` directly
 
 ```rust
-use fava_accounts::{Signer, SignerAvailability};
-use fava_signer_local::LocalSigner;
-use nostr::prelude::{EventBuilder, FinalizeUnsignedEvent, Keys, Kind};
+# use fava_accounts::{Signer, SignerAvailability};
+# use fava_signer_local::LocalSigner;
+# use nostr::prelude::{EventBuilder, FinalizeUnsignedEvent, Keys, Kind};
 
 let signer = LocalSigner::new(Keys::generate());
 let author = signer.public_key();
 let mut unsigned = EventBuilder::new(Kind::TextNote, "local signature").finalize_unsigned(author);
 unsigned.ensure_id();
 
-let _signature = signer.sign(unsigned)?;
+let signature = signer.sign(unsigned)?;
+println!("{signature}");
 assert_eq!(signer.availability(), SignerAvailability::Available);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
-
-## Boundary
-
-This is the one local-key adapter; it does not persist a key (the application owns the `Keys`
-value and its storage), select or know about any account, decide where a signed event is
-published, or implement remote (NIP-46) or encrypting signing — those are separate, unbuilt signer
-crates.

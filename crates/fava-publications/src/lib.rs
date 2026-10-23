@@ -334,7 +334,7 @@ impl FavaPublications {
     /// Installs automatic signing, routing and relay delivery, and resumes missing work
     /// for the loaded publications. Loading itself is not an event arrival.
     ///
-    /// `accounts` signs unsigned events (via `wait_and_sign`), `routing` discovers relay targets
+    /// `accounts` signs fixed unsigned events, `routing` discovers relay targets
     /// for a non-exclusive scope, and `relay` is a factory called once per `(RelayUrl,
     /// Option<PublicKey>)` pair delivery needs to reach. Spawns a delivery task per record
     /// with unfinished work, so this method must run
@@ -723,26 +723,26 @@ impl FavaPublications {
             return Some(event);
         }
         let event = record.event_record.event();
-        let builder = nostr::prelude::EventBuilder::new(event.kind, event.content.clone())
-            .tags(event.tags.clone())
-            .custom_created_at(event.created_at);
-        let author = record.scope.account().unwrap_or(event.pubkey);
-        let mut signing = delivery.accounts.wait_and_sign(builder, author).live();
-        loop {
-            if let Some(result) = signing.snapshot().as_ref() {
-                let signed = result.as_ref().ok()?.clone();
-                let event: Event = signed.clone().into();
-                self.change(id, |publication| {
-                    publication.event_record = EventRecord::new(
-                        Arc::new(event),
-                        publication.event_record.relays().clone(),
-                    );
-                })
-                .ok()?;
-                return Some(signed);
-            }
-            signing.changed().await.ok()?;
-        }
+        let unsigned = nostr::prelude::UnsignedEvent {
+            id: Some(event.id),
+            pubkey: event.pubkey,
+            created_at: event.created_at,
+            kind: event.kind,
+            tags: event.tags.clone(),
+            content: event.content.clone(),
+        };
+        let signed = delivery
+            .accounts
+            .sign(fava_accounts::SigningInput::Event(unsigned))
+            .await
+            .ok()?;
+        let event: Event = signed.clone().into();
+        self.change(id, |publication| {
+            publication.event_record =
+                EventRecord::new(Arc::new(event), publication.event_record.relays().clone());
+        })
+        .ok()?;
+        Some(signed)
     }
 
     fn add_targets(
@@ -1346,9 +1346,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reopens_signs_and_sends_a_saved_intent() {
+    async fn reopens_and_signs_fixed_event_without_using_scope_or_current_author() {
         let keys = Keys::generate();
-        let account = keys.public_key();
+        let other = Keys::generate().public_key();
         let signed = EventBuilder::new(Kind::TextNote, "saved")
             .finalize(&keys)
             .unwrap();
@@ -1358,7 +1358,7 @@ mod tests {
         };
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
         let scope = ResolvedScope::from(Scope {
-            account: Update::set(Some(account)),
+            account: Update::set(Some(other)),
             sources: Sources {
                 exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
                 ..Default::default()
@@ -1373,6 +1373,8 @@ mod tests {
 
         let accounts = FavaAccounts::new();
         accounts.add_signer(Arc::new(LocalSigner::new(keys)));
+        accounts.add_account(other);
+        accounts.select_account(other).unwrap();
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
@@ -1410,6 +1412,11 @@ mod tests {
             _ => panic!("publication wrote a non-event"),
         };
         assert_eq!(event.id, signed.id);
+        assert_eq!(event.pubkey, signed.pubkey);
+        assert_eq!(event.created_at, signed.created_at);
+        assert_eq!(event.kind, signed.kind);
+        assert_eq!(event.tags, signed.tags);
+        assert_eq!(event.content, signed.content);
         incoming
             .send(Ok(InboundFrame::Ok {
                 event_id: event.id,
@@ -1434,7 +1441,7 @@ mod tests {
             publication.answers.get(&relay_url),
             Some(RelayAnswer::Accepted { message, .. }) if message == "stored"
         ));
-        assert_eq!(*acquired_as.lock().unwrap(), vec![Some(account)]);
+        assert_eq!(*acquired_as.lock().unwrap(), vec![Some(other)]);
     }
 
     #[tokio::test]

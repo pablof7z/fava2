@@ -9,7 +9,4 @@ description = "Account selection and signer ownership for fava2"
 [dependencies]
 fava-live.workspace = true
 nostr.workspace = true
-
-[dev-dependencies]
-fava-signer-local.workspace = true
 tokio.workspace = true

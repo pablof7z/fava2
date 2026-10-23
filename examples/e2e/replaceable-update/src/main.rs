@@ -25,7 +25,11 @@ struct PublicationOptions {
 }
 
 impl PublicationOptions {
-    fn publish(self, session: &Session, mut builder: EventBuilder) -> Result<Output, CommandError> {
+    async fn publish(
+        self,
+        session: &Session,
+        mut builder: EventBuilder,
+    ) -> Result<Output, CommandError> {
         if let Some(at) = self.created_at {
             builder = builder.custom_created_at(Timestamp::from_secs(at));
         }
@@ -38,6 +42,7 @@ impl PublicationOptions {
         });
         let signed = scoped
             .sign(builder)
+            .await
             .map_err(|e| CommandError::from_error(&e))?;
         let output = event_output(&signed);
         let event_id = signed.id;
@@ -65,7 +70,7 @@ enum EventCommand {
     },
 }
 impl EventCommand {
-    fn run(self, session: &Session) -> Result<Output, CommandError> {
+    async fn run(self, session: &Session) -> Result<Output, CommandError> {
         let Self::Publish {
             content,
             kind,
@@ -78,7 +83,7 @@ impl EventCommand {
                 builder = builder.tag(Tag::parse(row).map_err(|e| CommandError::from_error(&e))?);
             }
         }
-        options.publish(session, builder)
+        options.publish(session, builder).await
     }
 }
 
@@ -106,7 +111,7 @@ impl Commands for UpdateApp {
         match self {
             Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
-            Self::Event(command) => command.run(session),
+            Self::Event(command) => command.run(session).await,
             Self::Scope(command) => command.run(session).await,
             Self::Follow(command) => command.run(session).await,
         }
@@ -244,7 +249,7 @@ impl FollowCommand {
                     .edits
                     .remove(&edit)
                     .ok_or_else(|| CommandError::new(format!("no built edit {edit}")))?;
-                publish.publish(session, built)
+                publish.publish(session, built).await
             }
         }
     }
