@@ -1,8 +1,7 @@
 # fava-publications
 
 Saved outgoing events and their delivery progress: an app hands `FavaPublications` one event and a
-resolved scope, and it retains everything about delivering that one event — its targets, each
-relay's answer, whether routing is finished, and whether the app stopped it — across restarts.
+resolved scope, and it tracks delivery targets, relay answers, routing and stopping.
 Encoding, files and retention belong to an app-supplied `PublicationStore`; `FavaPublications` only
 tells it what changed and loads what it returns. `FavaPublications::open` manages that durable ledger
 for a caller that drives delivery itself. `FavaPublications::start_delivery` automates delivery
@@ -13,8 +12,8 @@ without emitting arrivals. `on_event(callback)` attaches event delivery after lo
 
 - Every publication's current `PublicationRecord`, keyed by `PublicationId`, held in memory and
   mirrored to the app's `PublicationStore` on every durable change.
-- One `EventRecordCallback` from `fava-event-model`: it carries the `EventRecord` and its relay
-  facts, pushed synchronously every time a retained record changes durably — on the caller's own
+- One `EventRecordCallback` from `fava-event-model`: it carries the `EventRecord` and its relays,
+  pushed synchronously every time a retained record changes durably — on the caller's own
   thread for `publish`/`answer`/`stop`, or a background delivery task's thread for
   signing/routing/send progress (see the store contract below for what's locked just before this
   push, during `save`). `publication(id)` reads the full current `PublicationRecord` on demand,
@@ -36,6 +35,8 @@ with each known relay's intended/observed timestamp — see `fava-event-model`'s
 relay it's supposed to reach), `answers` (what each relay that answered said), `routing_finished`
 (whether a router-discovered target set can still grow) and `stopped` (whether the app ended its
 delivery). `unanswered_relays()` is `targets` minus the keys of `answers`.
+`is_terminal()` is true when stopped, or when the event is signed, routing has finished and
+every target has answered. Stores use that fact to choose terminal-record retention.
 
 `query(filters)` returns the matching records of every publication that is not yet stopped and
 still has work outstanding — unsigned, routing unfinished, or some relay still unanswered. A
@@ -60,7 +61,8 @@ pub trait PublicationStore: Send + Sync + 'static {
 
 `load` runs once, at `FavaPublications::open`, to seed the ledger; a `load`
 failure aborts construction. `save` receives one publication's complete current record each time
-anything about it changes durably, and replaces whatever it has stored for that id.
+anything about it changes durably. The store chooses how to retain each supplied record,
+including terminal transitions.
 `PublicationRecord`, `PublicationId` and `RelayAnswer` all derive `serde::{Serialize, Deserialize}`
 (so do `EventRecord` and `ResolvedScope`, the nested types a record carries); `fava-publications-
 store-json`'s `JsonPublicationStore` leans on that directly for a real, persistent implementation
@@ -94,8 +96,8 @@ be answered for, whether or not it's one of the publication's `targets` — `tar
 the publication was admitted or routed with. An `Accepted` answer sets that relay's observed
 timestamp in the retained `EventRecord`; a `Refused` answer leaves that relay's existing facts as
 they were (see the store contract above for what else one `answer` call still does). A caller
-reads `targets`, `answers` and `unanswered_relays()` itself to decide whether a publication is
-done.
+reads `targets`, `answers` and `unanswered_relays()` to assess delivery, and `is_terminal()` to
+check whether work has ended.
 
 With `start_delivery`, every destination without a settled answer is held with
 `relay.send(event)`; its `SendOutcome::Accepted`/`SendOutcome::Refused` are turned into the
@@ -140,73 +142,6 @@ Under `FavaPublications::open`, `routing_finished` stays at whatever value `publ
 to (`true` for an exclusive scope, `false` for one that uses routers); the caller drives delivery
 and decides for itself when routing is done.
 
-## API
-
-```text
-struct PublicationId(/* private */); // allocated by FavaPublications::publish
-
-enum RelayAnswer {
-    Accepted { message: String, at: nostr::prelude::Timestamp },
-    Refused { message: String },
-}
-
-struct PublicationRecord {
-    id: PublicationId,
-    event_record: fava_event_model::EventRecord,
-    scope: fava_scope::ResolvedScope,
-    targets: BTreeSet<RelayUrl>,
-    answers: BTreeMap<RelayUrl, RelayAnswer>,
-    routing_finished: bool,
-    stopped: bool,
-}
-impl PublicationRecord {
-    fn unanswered_relays(&self) -> impl Iterator<Item = &RelayUrl>
-}
-
-struct StoreFailure(/* message: String */);
-impl StoreFailure {
-    fn new(message: impl Into<String>) -> StoreFailure
-}
-// StoreFailure: Display + std::error::Error
-
-trait PublicationStore: Send + Sync + 'static {
-    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure>;
-    fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure>;
-}
-
-enum PublishError {
-    NoDeliveryPath,
-    Store(StoreFailure),
-}
-// PublishError: Display + std::error::Error
-
-impl FavaPublications { // Clone
-    fn open(store: impl PublicationStore)
-        -> Result<FavaPublications, StoreFailure>
-    fn on_event(&self, on_record: EventRecordCallback)
-    fn start_delivery(
-        &self,
-        accounts: fava_accounts::FavaAccounts,
-        routing: fava_routing::FavaRouting,
-        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> fava_relay::Relay + Send + Sync + 'static,
-    )
-    fn publish(&self, record: fava_event_model::EventRecord, scope: fava_scope::ResolvedScope)
-        -> Result<PublicationId, PublishError>
-    fn publication(&self, id: PublicationId) -> Option<PublicationRecord>
-    fn query(&self, filters: &[nostr::prelude::Filter]) -> Vec<fava_event_model::EventRecord>
-    fn answer(&self, id: PublicationId, relay: RelayUrl, answer: RelayAnswer)
-        -> Result<(), StoreFailure>
-    fn stop(&self, id: PublicationId) -> Result<(), StoreFailure>
-}
-
-type EventRecordCallback = std::sync::Arc<dyn Fn(fava_event_model::EventRecord) + Send + Sync>;
-```
-
-An external crate names these shared values from its own dependencies:
-`fava-event-model` (`EventRecord`, `Event`, `EventRecordCallback`),
-`fava-scope` (`ResolvedScope`, `Scope`, `Sources`, `Update`), `fava-accounts` (`FavaAccounts`,
-`SignError`) and `fava-relay`/`fava-routing` for the delivery assembly (`Relay`, `FavaRouting`).
-
 ## Using it
 
 ### Drive delivery yourself
@@ -215,32 +150,26 @@ An external crate names these shared values from its own dependencies:
 answer through `answer`. The example uses an in-memory store.
 
 ```rust
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-
-use fava_event_model::{Event, EventRecord};
-use fava_publications::{
-    PublicationId, PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
-};
-use fava_scope::{ResolvedScope, Scope, Sources};
-use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
-
-#[derive(Clone, Default)]
-struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
-
-impl PublicationStore for MemoryStore {
-    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-        Ok(self.0.lock().unwrap().clone())
-    }
-
-    fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
-        let mut records = self.0.lock().unwrap();
-        records.retain(|record| record.id != publication.id);
-        records.push(publication.clone());
-        Ok(())
-    }
-}
+# use std::collections::{BTreeMap, BTreeSet};
+# use std::sync::atomic::{AtomicUsize, Ordering};
+# use std::sync::{Arc, Mutex};
+# use fava_event_model::{Event, EventRecord};
+# use fava_publications::{PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure};
+# use fava_scope::{ResolvedScope, Scope, Sources};
+# use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+# #[derive(Clone, Default)]
+# struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
+# impl PublicationStore for MemoryStore {
+#     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+#         Ok(self.0.lock().unwrap().clone())
+#     }
+#     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+#         let mut records = self.0.lock().unwrap();
+#         records.retain(|record| record.id != publication.id);
+#         records.push(publication.clone());
+#         Ok(())
+#     }
+# }
 
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let event: Event = EventBuilder::new(Kind::TextNote, "gm")
@@ -252,7 +181,8 @@ let event: Event = EventBuilder::new(Kind::TextNote, "gm")
 let emitted_count = Arc::new(AtomicUsize::new(0));
 let emitted = {
     let emitted_count = Arc::clone(&emitted_count);
-    Arc::new(move |_record: EventRecord| {
+    Arc::new(move |record: EventRecord| {
+        println!("{}: {}", record.id(), record.event().content);
         emitted_count.fetch_add(1, Ordering::SeqCst);
     })
 };
@@ -313,64 +243,9 @@ assert!(matches!(
 // It still saves and re-emits the otherwise-unchanged record.
 assert_eq!(emitted_count.load(Ordering::SeqCst), 3);
 
-```
+publications.stop(id).unwrap();
+assert!(publications.publication(id).unwrap().is_terminal());
 
-### Every way admission can be refused
-
-```rust
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-
-use fava_event_model::{Event, EventRecord};
-use fava_publications::{
-    PublicationRecord, PublicationStore, FavaPublications, PublishError, StoreFailure,
-};
-use fava_scope::{ResolvedScope, Scope, Sources, Update};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
-
-#[derive(Clone, Default)]
-struct AlwaysFailingStore;
-
-impl PublicationStore for AlwaysFailingStore {
-    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
-        Ok(Vec::new())
-    }
-
-    fn save(&self, _: &PublicationRecord) -> Result<(), StoreFailure> {
-        Err(StoreFailure::new("disk unavailable"))
-    }
-}
-
-fn record() -> EventRecord {
-    let event: Event = EventBuilder::new(Kind::TextNote, "gm")
-        .finalize(&Keys::generate())
-        .unwrap()
-        .into();
-    EventRecord::new(Arc::new(event), BTreeMap::new())
-}
-
-let publications = FavaPublications::open(AlwaysFailingStore).unwrap();
-publications.on_event(Arc::new(|_record| {}));
-
-// Nowhere to deliver to: the delivery-path check runs before the store is ever
-// touched, so this fails admission before any `save`.
-let no_delivery_path = ResolvedScope::from(Scope {
-    sources: Sources {
-        exclusive_relays: Update::set(Some(BTreeSet::new())),
-        ..Default::default()
-    },
-    ..Default::default()
-});
-assert!(matches!(
-    publications.publish(record(), no_delivery_path),
-    Err(PublishError::NoDeliveryPath)
-));
-
-// Somewhere to deliver to this time, but the store always fails: admission fails with it.
-assert!(matches!(
-    publications.publish(record(), ResolvedScope::default()),
-    Err(PublishError::Store(_))
-));
 ```
 
 ### Automatic signing, a relay's answer, and reopening after

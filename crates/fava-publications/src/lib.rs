@@ -95,12 +95,20 @@ pub struct PublicationRecord {
     /// scope names an exclusive relay set (routing never runs); otherwise flips to `true` once
     /// routing reports it has no more relays to add.
     pub routing_finished: bool,
-    /// Whether the app ended this publication's delivery via [`FavaPublications::stop`]. The durable
-    /// record and any already-recorded answers are kept regardless.
+    /// Whether the app ended this publication's delivery via [`FavaPublications::stop`].
     pub stopped: bool,
 }
 
 impl PublicationRecord {
+    /// Whether delivery has ended: explicitly stopped, or signed with routing finished and
+    /// every target answered. Stores can use this fact to choose terminal-record retention.
+    pub fn is_terminal(&self) -> bool {
+        self.stopped
+            || (self.event_record.event().sig.is_some()
+                && self.routing_finished
+                && self.unanswered_relays().next().is_none())
+    }
+
     /// Every target relay with no recorded answer yet: `targets` minus the keys of `answers`.
     pub fn unanswered_relays(&self) -> impl Iterator<Item = &RelayUrl> {
         self.targets
@@ -142,8 +150,8 @@ pub trait PublicationStore: Send + Sync + 'static {
     /// `stop`/`publication` on.
     fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure>;
 
-    /// Replaces whatever is stored for `publication.id` with its complete current record — there
-    /// is no partial update and no delete. Called every time anything about a publication changes
+    /// Supplies the complete current record for `publication.id`; the adapter chooses its
+    /// representation and terminal-record retention. Called every time a publication changes
     /// durably: the first call comes from `publish`, before anything is held in memory; later
     /// calls (from `answer`, `stop`, or delivery's signing/routing progress) run while a shared
     /// records lock is held, so a slow or blocking implementation delays every other call on that
@@ -457,12 +465,7 @@ impl FavaPublications {
             .lock()
             .expect("publication records lock poisoned")
             .values()
-            .filter(|p| {
-                !p.stopped
-                    && (p.event_record.event().sig.is_none()
-                        || !p.routing_finished
-                        || p.unanswered_relays().next().is_some())
-            })
+            .filter(|p| !p.is_terminal())
             .filter(|p| {
                 filters
                     .iter()
@@ -473,8 +476,9 @@ impl FavaPublications {
     }
 
     /// Marks a publication `stopped` and cancels its in-flight delivery task, if any — including a
-    /// signing wait still in progress — without erasing its durable record or any answers already
-    /// recorded. Unknown `id`s are silently ignored. [`answer`](Self::answer) keeps working on a
+    /// signing wait still in progress. Its in-memory receipt and recorded answers remain;
+    /// terminal persistence follows the store's policy. Unknown `id`s are silently ignored.
+    /// [`answer`](Self::answer) keeps working on a
     /// stopped publication afterward: delivery state and the durable record are separate things.
     /// There is no way to resume delivery for a stopped publication from this crate.
     ///

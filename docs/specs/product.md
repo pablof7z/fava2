@@ -1180,7 +1180,7 @@ connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 | `FavaObservations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([fava-observations](observations.md)) |
 | `FavaPublications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
 | Publication JSON storage | `fava-publications-store-json` | App-directory files, JSON encoding and terminal-file deletion ([fava-publications](publications.md) A18, A19) |
-| `RelayPool`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay connections, REQs, sends, AUTH, NIP-11 ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) |
+| `FavaRelayPools`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay identity/reuse; each relay's connection, REQs, sends, AUTH and NIP-11 ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) |
 | `FavaRouting` | `fava-routing` | The installed routers and each request's route ([fava-routing](routing.md)) |
 | `FavaSubscriptions` | `fava-subscriptions` | Relay routing and per-relay demand and progress ([fava-subscriptions](subscriptions.md)) |
 | `Scope` | `fava-scope` | The defaults an operation runs under ([fava-scope](scope.md)) |

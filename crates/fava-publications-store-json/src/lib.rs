@@ -46,6 +46,13 @@ impl PublicationStore for JsonPublicationStore {
     }
 
     fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+        if publication.is_terminal() {
+            return match fs::remove_file(self.path(publication.id)) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(StoreFailure::new(error.to_string())),
+            };
+        }
         fs::create_dir_all(&self.directory)
             .map_err(|error| StoreFailure::new(error.to_string()))?;
         let bytes = serde_json::to_vec(publication)
@@ -105,6 +112,100 @@ mod tests {
         assert_eq!(publication.scope, scope);
         assert_eq!(publication.event_record.relays().get(&relay), Some(&None));
 
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn terminal_receipts_stay_in_memory_while_only_unfinished_intents_reopen() {
+        use fava_publications::PublicationStore;
+
+        let directory = std::env::temp_dir().join(format!(
+            "fava-publications-json-terminal-{}",
+            std::process::id()
+        ));
+        let store = JsonPublicationStore::new(&directory);
+        let publications = FavaPublications::open(store.clone()).unwrap();
+        let record = |content| {
+            let event = EventBuilder::new(Kind::TextNote, content)
+                .finalize(&Keys::generate())
+                .unwrap();
+            EventRecord::new(Arc::new(event.into()), BTreeMap::new())
+        };
+        let unfinished = publications
+            .publish(record("waiting"), Default::default())
+            .unwrap();
+        let stopped = publications
+            .publish(record("stopped"), Default::default())
+            .unwrap();
+        assert!(store.path(stopped).exists());
+
+        publications.stop(stopped).unwrap();
+        let receipt = publications.publication(stopped).unwrap();
+        assert!(receipt.is_terminal());
+        assert!(!store.path(stopped).exists());
+        store.save(&receipt).unwrap();
+        assert!(store.path(unfinished).exists());
+        drop(publications);
+
+        let reopened = FavaPublications::open(store).unwrap();
+        assert!(reopened.publication(stopped).is_none());
+        assert!(reopened.publication(unfinished).is_some());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn every_destination_answer_ends_retention_even_when_refused() {
+        use fava_publications::{PublicationStore, RelayAnswer};
+        use fava_scope::Update;
+
+        let directory = std::env::temp_dir().join(format!(
+            "fava-publications-json-answered-{}",
+            std::process::id()
+        ));
+        let store = JsonPublicationStore::new(&directory);
+        let publications = FavaPublications::open(store.clone()).unwrap();
+        let relays: Vec<_> = ["wss://first.example", "wss://second.example"]
+            .into_iter()
+            .map(|url| RelayUrl::parse(url).unwrap())
+            .collect();
+        let scope = ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(relays.iter().cloned().collect())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let event = EventBuilder::new(Kind::TextNote, "delivery")
+            .finalize(&Keys::generate())
+            .unwrap();
+        let id = publications
+            .publish(
+                EventRecord::new(Arc::new(event.into()), BTreeMap::new()),
+                scope,
+            )
+            .unwrap();
+
+        for (index, relay) in relays.into_iter().enumerate() {
+            publications
+                .answer(
+                    id,
+                    relay,
+                    RelayAnswer::Refused {
+                        message: "no".into(),
+                    },
+                )
+                .unwrap();
+            let receipt = publications.publication(id).unwrap();
+            assert_eq!(receipt.is_terminal(), index == 1);
+            assert_eq!(store.path(id).exists(), index == 0);
+        }
+        assert!(store.load().unwrap().is_empty());
+        assert!(
+            publications
+                .query(&[nostr::prelude::Filter::new()])
+                .is_empty()
+        );
+        assert_eq!(publications.publication(id).unwrap().answers.len(), 2);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

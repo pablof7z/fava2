@@ -944,6 +944,11 @@ The wording correction and illustrative event shape are recorded in
 2026-10-22, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC message time
 unavailable. This constrains both change delivery and observation backfill queries.
 
+> 1. finish cleaning up CacheReads and anything else that still needs updating/cleaning up
+
+2026-10-23, current Codex conversation; exact UTC message time unavailable. The cache no longer
+exposes a selection result; fava-events owns the timestamp-free query result described in A46.
+
 ## Assumptions
 
 - A46. **Timestamp-free projection (2026-10-22 agent API decision).**
@@ -966,7 +971,8 @@ unavailable. This constrains both change delivery and observation backfill queri
   describes author-qualified IDs or same-author coordinate cutoffs interpreted by fava-events.
   `EventChange.deletions` carries those effects to held events absent from the cache. Storage
   exposes `latest(coordinate)` and `is_deleted(id, author)`; no broad event-facts lookup remains.
-  `CacheRead` carries coherent records plus explicit replaced/removed ID sets. Active-filter matching/index optimization is outside this implementation.
+  A46 defines the timestamp-free `QueryResult`; fava-observations owns indexed active-filter matching
+  ([fava-observations](observations.md)).
 
 - A43. **Fixed read dependencies and silent loading (2026-10-21), implemented.**
   `FavaEvents::new` installs fava-publications and the cache once; A45 installs the change callback
@@ -978,18 +984,16 @@ unavailable. This constrains both change delivery and observation backfill queri
   retains that processing state alone, preserving producer lifetime without a publication cycle.
   This replaces A42's per-query additional function; no new metadata interface is introduced.
 
-- A42. **Scoped query and vocabulary correction (2026-10-20), facts shape replaced by A44.** The event cache and
-  fava-publications each expose `query(filters) -> Vec<EventRecord>`. `FavaEvents::query` invokes the
-  cache and installed fava-publications dependency (updated by A43), combines records and
-  retained `EventFacts`, and returns coherent ordered/limited records in `CacheRead`. Shared pure
-  selection lives in fava-event-model.
+- A42. **Scoped query correction (2026-10-20), metadata and result shapes replaced by A44–A46.**
+  The event cache and fava-publications each expose `query(filters) -> Vec<EventRecord>`.
+  `FavaEvents::query` combines their records before coherent selection, using the shared pure
+  selector in fava-event-model.
   fava only wires callbacks. Same-ID ingestion submits each arrival contribution without loading
   stored events/relays to premerge or suppress duplicates; the cache owns stored-data merging.
-  `EventCache::read_facts` returns `Option<EventFacts>`: `None` discards the whole cache contribution
-  to that query; `Some(empty)` succeeds. Additional-source records survive cache failure. These
+  Publication-source records survive cache metadata failure. These
   failure/signature details are approved implementation choices, not verbatim user requirements.
-  This corrects A38's query/merging split. A40 implements the worker separately; A41's targeted
-  metadata remains separate work. This query correction retains `CacheRead`/`EventFacts`.
+  This corrects A38's query/merging split. A40 implements the worker; A44 defines targeted metadata
+  and A46 defines the current result shape.
 
 - A40. **Ingestion worker (2026-10-20 design, implemented 2026-10-21).**
   One fava-events-owned worker processes handed-over records and due expirations. The producer only
@@ -1280,10 +1284,12 @@ names are replaced by A41, rather than a compatibility surface to preserve.
 
 ### Observation boundary
 
-fava-events emits event changes. fava-observations finds affected
-views, retains explicit IDs when replaced, applies final relay admission, and
-publishes event snapshots ([fava-observations](observations.md)). fava-subscriptions manages the
+fava-events emits timestamp-free event changes and resolved effects. fava-observations routes
+them by event ID, coordinate and active filters, retains explicit IDs when replaced, applies
+relay admission, and delivers individual added/updated events and removed IDs
+([fava-observations](observations.md)). fava-subscriptions manages the
 relay work those views request; neither owner repeats fava-events' replacement/deletion decisions.
 
-Parsed typed SQLite events and separate event–relay storage remain the
-later adapter slice; observation matching optimization remains separate discussion.
+fava-event-store-sqlite stores parsed event fields with separate event–relay associations
+([fava-event-store](event-store.md) A43). Physical storage and observation matching remain
+with their respective owners.

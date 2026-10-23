@@ -13,9 +13,8 @@ this guide assumes them and goes deeper only where offline behavior adds somethi
 A read's relay work and a read's result are two different things. `Scope.sources.use_relays` decides
 whether a `subscribe` opens any REQs at all; it has no effect on what that same read can already
 see. With relay work off, or with every relay simply unreachable, a read still resolves against
-the same combined selection the architecture overview describes (§3): direct accepted records —
-your own accepted publications included, signed or not — plus whatever the app's optional cache
-contributes, plus any other attached source.
+the cache and every unfinished publication, signed or unsigned. Open observations also retain
+their matching held events across cache eviction.
 
 ```rust
 let offline = fava.scoped(Scope {
@@ -37,18 +36,13 @@ let drafts = offline.subscribe(
 let notes = offline.query(&[Filter::new().kind(Kind::TextNote).author(me)]);
 ```
 
-The event cache is optional at every step of this. A cache that's
-configured can still fail one particular read — its own disk access, a lock, whatever the
-backend's reason — and that failure stays local to that read: the caller gets an ordinary result
-built from everything else, the cache owner's own status counts the failure, and the next read
-tries the cache again on its own terms. None of these conditions disables another source's
-contribution:
+The app supplies one event cache. Its physical reads can fail independently of publication
+reads: cache status counts the failure and a later read tries again.
 
 | Situation | What's missing | What still answers |
 |---|---|---|
-| no cache configured at all | the cache's contribution, permanently, for every read | direct records, every other attached source |
-| this read's cache turned off (`sources.cache = Some(false)`) | the cache's contribution, for this one read | the same cache answers a different read with `cache: true` |
-| a configured cache's read failing | that call's cache records and facts; `read_facts: None` is failure, `Some(empty)` succeeds | ordinary records from the additional query still answer; a later call tries the cache again |
+| cache record query fails | matching stored records | unfinished publications |
+| a targeted cache metadata read fails | that query's whole cache contribution | unfinished publications, resolved together before caller filtering |
 | no relay reachable | new relay-sourced records, new relay confirmation | everything already accepted — direct, cached, or relay-sourced from before the relay went unreachable, provenance included |
 
 ## 2. Publishing as durable intent
@@ -96,12 +90,10 @@ scope and grow as routing resolves, as many as there are and whenever each looku
 (architecture overview §6). A destination is sent to as soon as it's committed and the event has
 a signature, whether or not routing elsewhere has finished.
 
-The committed record reaches fava-events through the same one shared sink a relay connection uses for
-its own inbound events — fava's one ordered full-record drain (architecture overview §5, "One
-sink, two producers"). A read becomes able to see it once that drain applies it through fava-events'
-ordinary selection and admission; that hop is asynchronous, with no scheduling or latency
-guarantee either way. A signature arriving
-later, or a destination's answer landing, re-emits the same record the same way.
+New publication records and later signature or relay-answer updates enter fava-events through
+its ordinary nonblocking event callback. Its worker interprets each arrival and delivers
+resolved changes to observations. A fresh query can already read unfinished publication state
+directly; returning from `publish` does not mean an observation has consumed its queued change.
 
 ## 3. Reconnecting
 

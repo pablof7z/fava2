@@ -6,6 +6,18 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
 ## Product
 
+- On 2026-10-23, the user requested cleanup and README proposals for the remaining architecture
+  work. Points 2 and 3 request reviewed proposals before implementation:
+
+  > 1. finish cleaning up CacheReads and anything else that still needs updating/cleaning up
+  > 1.1. either ask me or resolve the inconsistency of publication persistence.
+  >
+  > 2. complete work of removing relay registry inside fava. Start by propsing a README.md for that crate per $write-readme -- before completing have a subagent re-review it to ensure that it makes logical sense, that it's not a stupid idea, that it's properly SRP and well designed and that it doesn't make any dogmatic/unjustified design decisions, as well as that the readme is written in the proper way and not that it accumulates garbage, useless paragraphs/sentences, etc.
+  >
+  > 3. Yes, one async signing operation; we might revisit this in the future but for now a single async signing. Same approach: update the relevant crates README with the proposals per $write-readme and do the same subagent re-review as for point 2.
+
+  Current Codex conversation; exact UTC message time and session attribution unavailable.
+
 - On 2026-10-22: “agents keep referring to events as "event bodies"... I absolutely hate it;
   where the fuck is this "body" word coming from; I want to fucking obliterate it”.
 - Later on 2026-10-22, the user further rejected the terminology and gave an illustrative shape:

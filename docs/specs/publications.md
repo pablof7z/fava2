@@ -1317,7 +1317,23 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 The wording correction and illustrative event shape are recorded in
 [Product](product.md#event-terminology).
 
+> 1.1. either ask me or resolve the inconsistency of publication persistence.
+
+2026-10-23, current Codex conversation; exact UTC message time unavailable. The inconsistency
+was the JSON adapter retaining terminal files while A19 selected immediate deletion. A33
+reconciles the implementation with that existing decision and the user's 2026-10-07 adapter
+ownership ruling; it introduces no new retention option.
+
 ## Assumptions
+
+- A33. **Terminal persistence reconciliation (2026-10-23).** `PublicationRecord::is_terminal()`
+  exposes the complement of the existing unfinished-query predicate: stopped, or signed with
+  routing finished and no unanswered targets. A refusal counts as an answer; acceptance is not
+  required for terminality. fava-publications uses this fact for query membership and supplies
+  every transition to `PublicationStore::save`. fava-publications-store-json removes the file
+  on a terminal save, including when already absent, and writes nonterminal records as JSON.
+  This implements A19's immediate-deletion policy without copying lifecycle rules into storage.
+  In-memory terminal receipts remain readable for the current process.
 
 - A36. **Silent loading and fixed event delivery (2026-10-21), implemented.**
   `FavaPublications::open(store)` loads queryable records without emitting them. `on_event`
