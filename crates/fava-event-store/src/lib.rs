@@ -4,7 +4,7 @@
 use fava_event_model::{
     CoordinateState, DeletionTarget, EventRank, EventRecord, matches_filter, merge_record,
 };
-use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
+use nostr::prelude::{Coordinate, EventId, Filter, PublicKey, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +30,9 @@ pub trait EventCache: Send + Sync {
     fn query(&self, filters: &[Filter]) -> Vec<EventRecord>;
     /// `None` is failure; a default state is a successful unknown coordinate.
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState>;
+    /// Every stored version of a coordinate, replaced ones included, newest first. `None` is
+    /// failure.
+    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>>;
     /// Exact author-qualified ID marker; coordinate cutoffs are read separately.
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool>;
     fn write(&self, update: CacheWrite);
@@ -39,9 +42,32 @@ pub trait EventCache: Send + Sync {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheWrite {
     pub records: Vec<EventRecord>,
-    pub latest: BTreeMap<Coordinate, EventRank>,
+    /// Each coordinate's current-version pointer; `None` clears it.
+    pub latest: BTreeMap<Coordinate, Option<EventRank>>,
     pub deletions: Vec<DeletionTarget>,
     pub removed: BTreeSet<EventId>,
+    /// Markers of a stopped deletion. An ID marker is removed. A coordinate cutoff is cleared
+    /// only when it equals the target's `before`.
+    pub unmarks: Vec<DeletionTarget>,
+}
+
+impl CacheWrite {
+    /// The coordinates and author-qualified IDs whose metadata this write changes.
+    fn metadata(&self) -> (BTreeSet<&Coordinate>, BTreeSet<(EventId, PublicKey)>) {
+        let mut coordinates: BTreeSet<_> = self.latest.keys().collect();
+        let mut ids = BTreeSet::new();
+        for target in self.deletions.iter().chain(&self.unmarks) {
+            match target {
+                DeletionTarget::Id { id, author } => {
+                    ids.insert((*id, *author));
+                }
+                DeletionTarget::Coordinate { coordinate, .. } => {
+                    coordinates.insert(coordinate);
+                }
+            }
+        }
+        (coordinates, ids)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,12 +82,21 @@ struct Status {
     write_failures: AtomicU64,
 }
 
+/// An unflushed change to a coordinate's metadata, applied in write order over the stored state.
+#[derive(Clone, Copy)]
+enum CoordinateOp {
+    Latest(Option<EventRank>),
+    Cutoff(Timestamp),
+    Uncut(Timestamp),
+}
+
 #[derive(Default)]
 struct Pending {
     next: u64,
     records: BTreeMap<EventId, (u64, Option<EventRecord>)>,
-    coordinates: BTreeMap<Coordinate, (u64, CoordinateState)>,
-    deletions: BTreeMap<(EventId, PublicKey), u64>,
+    coordinates: BTreeMap<Coordinate, Vec<(u64, CoordinateOp)>>,
+    /// `true` is a marker, `false` a removed marker.
+    deletions: BTreeMap<(EventId, PublicKey), (u64, bool)>,
 }
 
 impl Pending {
@@ -78,22 +113,33 @@ impl Pending {
         for id in &update.removed {
             self.records.insert(*id, (seq, None));
         }
+        let mut coordinate_op = |coordinate: &Coordinate, op| {
+            self.coordinates
+                .entry(coordinate.clone())
+                .or_default()
+                .push((seq, op));
+        };
         for (coordinate, rank) in &update.latest {
-            let entry = self.coordinates.entry(coordinate.clone()).or_default();
-            entry.0 = seq;
-            entry.1.latest = Some(*rank);
+            coordinate_op(coordinate, CoordinateOp::Latest(*rank));
         }
         for deletion in &update.deletions {
-            match deletion {
-                DeletionTarget::Id { id, author } => {
-                    self.deletions.insert((*id, *author), seq);
-                }
-                DeletionTarget::Coordinate { coordinate, before } => {
-                    let entry = self.coordinates.entry(coordinate.clone()).or_default();
-                    entry.0 = seq;
-                    entry.1.deleted_before =
-                        Some(entry.1.deleted_before.map_or(*before, |at| at.max(*before)));
-                }
+            if let DeletionTarget::Coordinate { coordinate, before } = deletion {
+                coordinate_op(coordinate, CoordinateOp::Cutoff(*before));
+            }
+        }
+        for unmark in &update.unmarks {
+            if let DeletionTarget::Coordinate { coordinate, before } = unmark {
+                coordinate_op(coordinate, CoordinateOp::Uncut(*before));
+            }
+        }
+        for deletion in &update.deletions {
+            if let DeletionTarget::Id { id, author } = deletion {
+                self.deletions.insert((*id, *author), (seq, true));
+            }
+        }
+        for unmark in &update.unmarks {
+            if let DeletionTarget::Id { id, author } = unmark {
+                self.deletions.insert((*id, *author), (seq, false));
             }
         }
         seq
@@ -114,27 +160,22 @@ impl Pending {
                 self.records.remove(&id);
             }
         }
-        for coordinate in update
-            .latest
-            .keys()
-            .chain(update.deletions.iter().filter_map(|target| match target {
-                DeletionTarget::Coordinate { coordinate, .. } => Some(coordinate),
-                _ => None,
-            }))
-        {
-            if self
-                .coordinates
-                .get(coordinate)
-                .is_some_and(|(current, _)| *current == seq)
-            {
-                self.coordinates.remove(coordinate);
+        let (coordinates, ids) = update.metadata();
+        for coordinate in coordinates {
+            if let Some(ops) = self.coordinates.get_mut(coordinate) {
+                ops.retain(|(op_seq, _)| *op_seq != seq);
+                if ops.is_empty() {
+                    self.coordinates.remove(coordinate);
+                }
             }
         }
-        for target in &update.deletions {
-            if let DeletionTarget::Id { id, author } = target
-                && self.deletions.get(&(*id, *author)) == Some(&seq)
+        for id in ids {
+            if self
+                .deletions
+                .get(&id)
+                .is_some_and(|(marker_seq, _)| *marker_seq == seq)
             {
-                self.deletions.remove(&(*id, *author));
+                self.deletions.remove(&id);
             }
         }
     }
@@ -204,17 +245,16 @@ impl<B: Clone> Clone for EventStore<B> {
     }
 }
 
-impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
-    fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
+impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
+    /// Every stored version matching any filter, unflushed writes included, limits ignored.
+    fn stored(&self, filters: &[Filter]) -> Option<BTreeMap<EventId, EventRecord>> {
         let pending = self
             .pending
             .lock()
             .expect("cache pending lock poisoned")
             .records
             .clone();
-        let Some(stored) = self.read(self.backend.read(filters)) else {
-            return Vec::new();
-        };
+        let stored = self.read(self.backend.read(filters))?;
         let mut records: BTreeMap<_, _> = stored.into_iter().map(|r| (r.id(), r)).collect();
         for (id, (_, record)) in pending {
             match record {
@@ -234,6 +274,15 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                 _ => {}
             }
         }
+        Some(records)
+    }
+}
+
+impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
+    fn query(&self, filters: &[Filter]) -> Vec<EventRecord> {
+        let Some(records) = self.stored(filters) else {
+            return Vec::new();
+        };
         // Version selection: a filter naming an ID gets that exact version; any other filter
         // gets only the coordinate's current version.
         let mut current = BTreeMap::<Coordinate, Option<EventId>>::new();
@@ -291,28 +340,49 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             .get(coordinate)
             .cloned();
         let mut state = self.read(self.backend.latest(coordinate))?;
-        if let Some((_, pending)) = pending {
-            if let Some(rank) = pending.latest
-                && state.latest.is_none_or(|known| rank.newer_than(known))
-            {
-                state.latest = Some(rank);
-            }
-            if let Some(at) = pending.deleted_before {
-                state.deleted_before = Some(state.deleted_before.map_or(at, |old| old.max(at)));
+        for (_, op) in pending.into_iter().flatten() {
+            match op {
+                CoordinateOp::Latest(rank) => state.latest = rank,
+                CoordinateOp::Cutoff(at) => {
+                    state.deleted_before = Some(state.deleted_before.map_or(at, |old| old.max(at)));
+                }
+                CoordinateOp::Uncut(at) => {
+                    if state.deleted_before == Some(at) {
+                        state.deleted_before = None;
+                    }
+                }
             }
         }
         Some(state)
     }
 
+    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>> {
+        let mut versions: Vec<_> = self
+            .stored(&[Filter::new()
+                .kind(coordinate.kind)
+                .author(coordinate.public_key)])?
+            .into_values()
+            .filter(|record| record.event().coordinate().as_ref() == Some(coordinate))
+            .collect();
+        versions.sort_by(|left, right| {
+            right
+                .event()
+                .created_at
+                .cmp(&left.event().created_at)
+                .then_with(|| left.id().cmp(&right.id()))
+        });
+        Some(versions)
+    }
+
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
-        if self
+        if let Some((_, marked)) = self
             .pending
             .lock()
             .expect("cache pending lock poisoned")
             .deletions
-            .contains_key(&(*id, *author))
+            .get(&(*id, *author))
         {
-            return Some(true);
+            return Some(*marked);
         }
         self.read(self.backend.is_deleted(id, author))
     }

@@ -987,9 +987,40 @@ as A47.
 
 2026-10-23, Claude Code session `6f7b4939-1cfc-4c6b-9853-a082f046cdee`: the first quote at 12:58
 UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The flow overturns the 2026-09-07 ruling that an unpublished event does not belong in the event cache
-([fava-publications](publications.md)). Recorded as A48; the stop step is not built yet.
+([fava-publications](publications.md)). Recorded as A48 and A49.
+
+> "a false negative is preferrable to that performance impact"
+
+2026-10-19 (see `docs/EXPLICIT_REQUIREMENTS.md`). A49 applies it to a stopped coordinate deletion.
 
 ## Assumptions
+
+- A49. **Stopping an unfinished publication undoes it (2026-10-23, user-agreed flow; implemented).**
+  `FavaPublications::stop` calls the callback installed with `FavaPublications::on_stop` with the
+  event ID, instead of re-emitting the record. The facade wires it to `FavaEvents::stop_callback()`,
+  which queues the ID on the same worker as the records, so a stop is ordered after the arrivals
+  before it. The worker then applies this rule:
+  - The cached record has an observed relay (any `Some` time): nothing happens. A relay confirmed
+    the event, so it is a real event. A record the cache no longer holds: nothing happens.
+  - Otherwise the row is hard-deleted and observers get `deletes: [id]`.
+  - A stopped deletion (kind 5): its markers go too (`CacheWrite.unmarks`). An ID marker is
+    removed. A coordinate cutoff is cleared only when it equals the stopped deletion's
+    `created_at`; a different value belongs to another deletion and stays. The deleted targets are
+    not restored: their rows stay gone until a relay sends them again, which the removed markers no
+    longer block. Two deletions that name the same target or set the same cutoff share one marker,
+    so stopping one clears the other's effect (a missed deletion, accepted).
+  - A stopped current version of a coordinate: the newest remaining stored version (replaced
+    versions keep their rows, A48) that is newer than the coordinate's deletion cutoff becomes
+    current again (`CacheWrite.latest`), and the change carries it as `event` beside
+    `deletes: [id]`, so observations that lost it to the replacement get it back. With none
+    remaining the pointer is cleared (`CacheWrite.latest` maps the coordinate to `None`), so an
+    older version a relay sends afterwards is current, not `superseded`.
+  - A relay confirming the event later arrives as an ordinary record (A47). One event published by
+    two publications is removed when either stops while unconfirmed; the other publication's next
+    relay answer brings it back.
+  - fava-publications emits a publication's records and its stop under the publication lock, so
+    they reach fava-events in order. After the stop it emits the record only once a relay has
+    confirmed it: a late refusal, signature or route change does not bring the event back.
 
 - A48. **`FavaEvents::query` is the cache query (2026-10-23, user-agreed design; implemented).**
   `FavaEvents::new(cache)` takes only the cache and `query(filters)` returns
@@ -1019,8 +1050,7 @@ UTC, the second at 15:15, the flow at 15:27 (the last two sent mid-turn). The fl
     ([fava-publications](publications.md)): with a memory cache, publications restored at startup
     do not appear in queries or observations until delivery re-emits them (a persistent cache
     already holds them). LRU eviction can also drop one from reads.
-  - Not built here: stopping a publication removes an unconfirmed event from the cache and from
-    observers, and the in-memory interning of events.
+  - Stopping an unconfirmed publication is A49. Not built here: the in-memory interning of events.
   - A42's combined sources, A43's fixed publication dependency and A46's `QueryResult` are
     replaced by this assumption.
 
@@ -1324,6 +1354,7 @@ stored same-ID event/relay history or suppress a repeated arrival. The cache per
 stored-data merging. The same worker processes due expirations between arrivals. Callbacks execute
 on that worker after cache visibility; producers return without waiting for them. Query remains
 synchronous and reflects currently readable state rather than waiting for queued arrivals.
+`stop_callback()` queues a publication stop on the same worker (A49).
 
 ### Targeted ingestion and metadata
 

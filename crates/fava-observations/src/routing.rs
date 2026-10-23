@@ -190,6 +190,13 @@ impl Routing {
             .filter(|context| self.completed.get(&(event, *context)).is_none())
             .collect()
     }
+    /// Drops the routing memo of an event that left the observations, so a later arrival of the
+    /// same event (a stopped publication confirmed by a relay, a restored version) is routed again.
+    pub fn forget(&mut self, event: EventId) {
+        for context in self.contexts.keys() {
+            self.completed.pop(&(event, *context));
+        }
+    }
     pub fn complete(&mut self, event: EventId, contexts: &[usize]) {
         for context in contexts {
             self.completed.put((event, *context), ());

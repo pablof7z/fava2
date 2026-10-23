@@ -168,6 +168,9 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
     let views = {
         let mut registry = inner.lock().expect("observations lock poisoned");
         let mut affected = BTreeMap::<usize, Vec<usize>>::new();
+        for id in change.replaces.iter().chain(&change.deletes) {
+            registry.routing.forget(*id);
+        }
         if let Some(record) = &change.event {
             let contexts = registry.routing.pending(record.event.id, &record.relays);
             if !contexts.is_empty() {

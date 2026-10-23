@@ -404,9 +404,12 @@ async fn exact_id_held_replacement_stays_replaced_after_eviction_and_refilter() 
     source.put(record(&alice, Kind::Metadata, 2, None));
     source.evict();
     assert_eq!(ids(&view), vec![old.id()]);
-    // A later same-ID contribution must not reset the interpreted disposition.
+    // A later same-ID contribution must not reset the interpreted disposition. fava-events
+    // sends a replaced version's re-arrival as `superseded`; only a current version (a stopped
+    // replacement gave it back) arrives unmarked.
     views.update(EventChange {
         event: Some(old.into()),
+        superseded: true,
         ..Default::default()
     });
     let mut changed = view.events().changes();
@@ -418,6 +421,70 @@ async fn exact_id_held_replacement_stays_replaced_after_eviction_and_refilter() 
         .unwrap()
         .unwrap();
     assert!(ids(&view).is_empty());
+}
+
+#[tokio::test]
+async fn restored_version_returns_to_broad_and_exact_observations() {
+    let source = Source::new();
+    let views = source.views.clone();
+    let alice = Keys::generate();
+    let old = record(&alice, Kind::Metadata, 1, None);
+    let new = record(&alice, Kind::Metadata, 2, None);
+    source.put(old.clone());
+    let broad = views.observe(Filter::new().kind(Kind::Metadata), None);
+    let exact = views.observe(Filter::new().id(old.id()), None);
+    source.put(new.clone());
+    assert_eq!(ids(&broad), vec![new.id()]);
+    assert_eq!(ids(&exact), vec![old.id()]);
+    // The new version's publication was stopped: it leaves and the old one is current again.
+    views.update(EventChange {
+        event: Some(old.clone().into()),
+        deletes: vec![new.id()],
+        ..Default::default()
+    });
+    assert_eq!(ids(&broad), vec![old.id()]);
+    assert_eq!(ids(&exact), vec![old.id()]);
+    // Replaced again, the old version leaves the broad observation as before.
+    views.update(EventChange {
+        event: Some(new.clone().into()),
+        replaces: vec![old.id()],
+        ..Default::default()
+    });
+    assert_eq!(ids(&broad), vec![new.id()]);
+    assert_eq!(ids(&exact), vec![old.id()]);
+}
+
+#[tokio::test]
+async fn removed_event_is_routed_again_when_it_arrives_again() {
+    let source = Source::new();
+    let views = source.views.clone();
+    let alice = Keys::generate();
+    let old = record(&alice, Kind::Metadata, 1, None);
+    let new = record(&alice, Kind::Metadata, 2, None);
+    let note = record(&alice, Kind::TextNote, 3, None);
+    let view = views.observe(Filter::new().kinds([Kind::Metadata, Kind::TextNote]), None);
+    source.put(old.clone());
+    source.put(new.clone());
+    source.put(note.clone());
+    assert_eq!(ids(&view), vec![note.id(), new.id()]);
+    // A stopped publication leaves; the relay confirming it later brings it back.
+    views.update(EventChange {
+        deletes: vec![note.id()],
+        ..Default::default()
+    });
+    assert_eq!(ids(&view), vec![new.id()]);
+    views.update(EventChange {
+        event: Some(note.clone().into()),
+        ..Default::default()
+    });
+    assert_eq!(ids(&view), vec![note.id(), new.id()]);
+    // The replacement's stop: no observation holds the old version, and it returns anyway.
+    views.update(EventChange {
+        event: Some(old.clone().into()),
+        deletes: vec![new.id()],
+        ..Default::default()
+    });
+    assert_eq!(ids(&view), vec![note.id(), old.id()]);
 }
 
 #[test]
@@ -508,6 +575,9 @@ impl EventCache for GatedReads {
     }
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
         self.cache.latest(coordinate)
+    }
+    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>> {
+        self.cache.versions(coordinate)
     }
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
         self.cache.is_deleted(id, author)

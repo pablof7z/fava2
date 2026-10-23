@@ -827,6 +827,16 @@ cache result envelope and reconcile current documentation with the implemented t
 
 ## Assumptions
 
+- A47. **Undoing an unconfirmed publication (2026-10-23; see [fava-events](events.md) A49),
+  implemented.** `CacheWrite` gains `unmarks` (a stopped deletion's interpreted markers: an ID
+  marker is removed, a coordinate cutoff is cleared only when it equals the target's `before`), and
+  `latest` maps a coordinate to `Option<EventRank>`: `None` clears the current-version pointer.
+  `EventCache::versions(coordinate)` returns every stored version of a coordinate, replaced ones
+  included, newest first. The unflushed overlay applies `latest`, cutoffs and `unmarks` as ordered
+  operations over the stored state, and an ID marker is a present or removed flag, so a pointer can
+  move back and a marker can disappear before the writer runs. Both backends apply `latest`,
+  markers, `unmarks`, then removals, in that order.
+
 - A46. **Cache owns version selection (2026-10-23, user-agreed; see [fava-events](events.md) A48).**
   `EventCache::query` returns the final answer: current versions for filters without `ids`, the
   exact version for filters naming an ID (a replaced version keeps its row; `coordinates.latest_id`

@@ -29,6 +29,11 @@ every target has answered. Stores use that fact to choose terminal-record retent
 A stopped or fully finished publication remains inspectable by ID through `publication(id)`.
 Reading unfinished publications as events is not this crate's job: `publish` emits the record
 through `on_event`, so it reaches the event cache and `FavaEvents::query` like any other event.
+`stop` does not re-emit the record: it calls the callback installed with `on_stop(callback)` with
+the event ID, and fava-events removes the event from the cache and observers unless a relay has
+confirmed it. After the stop, the record is emitted again only once it has a relay confirmation,
+so a late refusal does not bring the event back. Records and the stop are emitted in the order
+they happened.
 
 `publish` can refuse admission before anything is retained, two ways. `PublishError::NoDeliveryPath`
 is for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in

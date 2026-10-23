@@ -166,8 +166,8 @@ impl StoreBackend for SqliteStoreBackend {
                     coordinate.kind.as_u16(),
                     coordinate.public_key.as_bytes(),
                     coordinate.identifier,
-                    rank.id.as_bytes(),
-                    values::timestamp(rank.created_at)
+                    rank.map(|rank| rank.id.to_bytes()),
+                    rank.map(|rank| values::timestamp(rank.created_at))
                 ])?;
         }
         for deletion in &update.deletions {
@@ -198,6 +198,31 @@ impl StoreBackend for SqliteStoreBackend {
                 }
             }
         }
+        for unmark in &update.unmarks {
+            match unmark {
+                DeletionTarget::Id { id, author } => {
+                    transaction
+                        .prepare_cached(
+                            "DELETE FROM deleted_ids WHERE event_id = ?1 AND author = ?2",
+                        )?
+                        .execute(params![id.as_bytes(), author.as_bytes()])?;
+                }
+                DeletionTarget::Coordinate { coordinate, before } => {
+                    transaction
+                        .prepare_cached(
+                            "UPDATE coordinates SET deleted_before = NULL
+                         WHERE kind = ?1 AND pubkey = ?2 AND identifier = ?3
+                           AND deleted_before = ?4",
+                        )?
+                        .execute(params![
+                            coordinate.kind.as_u16(),
+                            coordinate.public_key.as_bytes(),
+                            coordinate.identifier,
+                            values::timestamp(*before)
+                        ])?;
+                }
+            }
+        }
         for id in &update.removed {
             records::remove(&transaction, id)?;
         }
@@ -209,6 +234,11 @@ impl StoreBackend for SqliteStoreBackend {
         for target in &update.deletions {
             if let DeletionTarget::Id { id, author } = target {
                 deleted.insert((*id, *author));
+            }
+        }
+        for target in &update.unmarks {
+            if let DeletionTarget::Id { id, author } = target {
+                deleted.remove(&(*id, *author));
             }
         }
         Ok(())
@@ -280,7 +310,7 @@ mod tests {
         backend
             .write(&CacheWrite {
                 records: vec![new.clone()],
-                latest: [(coordinate.clone(), EventRank::of(new.event()))].into(),
+                latest: [(coordinate.clone(), Some(EventRank::of(new.event())))].into(),
                 ..Default::default()
             })
             .unwrap();
@@ -418,7 +448,7 @@ mod tests {
         let coordinate = event.event().coordinate().unwrap();
         let update = CacheWrite {
             records: vec![event.clone()],
-            latest: [(coordinate.clone(), EventRank::of(event.event()))].into(),
+            latest: [(coordinate.clone(), Some(EventRank::of(event.event())))].into(),
             deletions: vec![
                 DeletionTarget::Id {
                     id: event.id(),
@@ -552,7 +582,7 @@ mod tests {
             let backend = SqliteStoreBackend::open(&path).unwrap();
             backend
                 .write(&CacheWrite {
-                    latest: [(coordinate.clone(), EventRank::of(record.event()))].into(),
+                    latest: [(coordinate.clone(), Some(EventRank::of(record.event())))].into(),
                     deletions: vec![
                         DeletionTarget::Id {
                             id: record.id(),

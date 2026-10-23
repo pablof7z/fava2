@@ -8,12 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::FavaAccounts;
-use fava_event_model::EventRecordCallback;
-use fava_event_model::{Event, EventRecord};
+use fava_event_model::{Event, EventRecord, EventRecordCallback, EventStopCallback};
 use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
 use fava_scope::ResolvedScope;
-use nostr::prelude::{PublicKey, RelayUrl, Timestamp};
+use nostr::prelude::{EventId, PublicKey, RelayUrl, Timestamp};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -226,6 +225,7 @@ pub struct FavaPublications {
     store: Arc<dyn PublicationStore>,
     records: Arc<Mutex<BTreeMap<PublicationId, PublicationRecord>>>,
     emitted: Arc<Mutex<Option<EventRecordCallback>>>,
+    stopped: Arc<Mutex<Option<EventStopCallback>>>,
     delivery: Arc<Mutex<Option<Delivery>>>,
     running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
 }
@@ -314,9 +314,20 @@ impl FavaPublications {
             store,
             records: Arc::new(Mutex::new(records)),
             emitted: Arc::new(Mutex::new(None)),
+            stopped: Arc::new(Mutex::new(None)),
             delivery: Arc::new(Mutex::new(None)),
             running: Arc::new(Mutex::new(BTreeMap::new())),
         })
+    }
+
+    /// Attaches the callback that receives the event ID of each publication
+    /// [`stop`](Self::stop) ends. A stop is not a record, so it has its own door. Every clone
+    /// shares the callback.
+    pub fn on_stop(&self, on_stop: EventStopCallback) {
+        *self
+            .stopped
+            .lock()
+            .expect("publication callback lock poisoned") = Some(on_stop);
     }
 
     /// Attaches the callback for new events and later record information. Attachment
@@ -484,17 +495,33 @@ impl FavaPublications {
             .records
             .lock()
             .expect("publication records lock poisoned");
-        let Some(publication) = records.get(&id).cloned() else {
+        let Some(mut publication) = records.get(&id).cloned() else {
             return Ok(());
         };
-        let mut publication = publication;
+        let was_stopped = publication.stopped;
         change(&mut publication);
         let record = publication.event_record.clone();
         records.insert(id, publication.clone());
         let _ = self.store.save(&publication);
-        drop(records);
-        self.emit(record);
+        // Emitted under the lock, so a publication's records and its stop reach fava-events in
+        // the order they happened. A stopped publication emits only a relay confirmation.
+        if publication.stopped && !was_stopped {
+            self.emit_stop(record.event().id);
+        } else if !publication.stopped || record.relays().values().any(Option::is_some) {
+            self.emit(record);
+        }
         Ok(())
+    }
+
+    fn emit_stop(&self, id: EventId) {
+        let callback = self
+            .stopped
+            .lock()
+            .expect("publication callback lock poisoned")
+            .clone();
+        if let Some(callback) = callback {
+            callback(id);
+        }
     }
 
     fn emit(&self, record: EventRecord) {
@@ -1142,6 +1169,66 @@ mod tests {
         assert_eq!(
             records.try_recv().unwrap().relays().get(&relay),
             Some(&Some(accepted_at))
+        );
+    }
+
+    #[test]
+    fn stop_emits_the_event_id_and_afterwards_only_a_confirmation() {
+        let (refusing, confirming) = (
+            RelayUrl::parse("wss://refusing.example").unwrap(),
+            RelayUrl::parse("wss://confirming.example").unwrap(),
+        );
+        let event: Event = EventBuilder::new(Kind::TextNote, "stop")
+            .finalize(&Keys::generate())
+            .unwrap()
+            .into();
+        let event_id = event.id;
+        let (emitted, mut records) = mpsc::unbounded_channel();
+        let publications = open(MemoryStore::default(), sink(emitted)).unwrap();
+        let (stops, mut stopped) = mpsc::unbounded_channel();
+        publications.on_stop(Arc::new(move |id| stops.send(id).unwrap()));
+        let id = publications
+            .publish(
+                EventRecord::new(Arc::new(event), BTreeMap::new()),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        on_relays: Some(BTreeSet::from([refusing.clone(), confirming.clone()])),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        records.try_recv().unwrap();
+        publications.stop(id).unwrap();
+        publications.stop(id).unwrap();
+        assert_eq!(stopped.try_recv().unwrap(), event_id);
+        assert!(stopped.try_recv().is_err());
+        assert!(records.try_recv().is_err());
+        publications
+            .answer(
+                id,
+                refusing,
+                RelayAnswer::Refused {
+                    message: "late".into(),
+                },
+            )
+            .unwrap();
+        assert!(records.try_recv().is_err());
+        let at = Timestamp::from_secs(7);
+        publications
+            .answer(
+                id,
+                confirming.clone(),
+                RelayAnswer::Accepted {
+                    message: "stored".into(),
+                    at,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            records.try_recv().unwrap().relays().get(&confirming),
+            Some(&Some(at))
         );
     }
 

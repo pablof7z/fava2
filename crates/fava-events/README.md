@@ -39,6 +39,11 @@ let events = fava_events::FavaEvents::new(cache);
 (`Arc<dyn Fn(EventChange) + Send + Sync>`) that receives resolved changes. Install it before
 feeding events; changes resolved earlier are not replayed.
 
+`stop_callback()` returns the `fava_event_model::EventStopCallback` the publisher calls with the ID
+of a stopped publication's event. It runs on the same worker as the records. An event no relay has
+confirmed leaves the cache and observers get `deletes: [id]`; a stopped deletion's markers go with
+it; a stopped current version gives the previous version back. A confirmed event stays.
+
 `FavaEvents` clones share processing, expiry scheduling, cache and callback.
 
 ## Submit a record

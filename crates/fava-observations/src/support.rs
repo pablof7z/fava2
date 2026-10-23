@@ -130,6 +130,9 @@ impl EventCache for TestCache {
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
         self.store.latest(coordinate)
     }
+    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>> {
+        self.store.versions(coordinate)
+    }
     fn is_deleted(&self, id: &EventId, author: &nostr::prelude::PublicKey) -> Option<bool> {
         self.store.is_deleted(id, author)
     }
@@ -260,7 +263,7 @@ impl Source {
                 }
                 _ => incoming,
             };
-            latest.insert(coordinate, winner);
+            latest.insert(coordinate, Some(winner));
         }
         let deletions = deletion_targets(event);
         let deletes: BTreeSet<_> = deletions
@@ -289,6 +292,7 @@ impl Source {
             latest,
             deletions,
             removed: deletes.clone(),
+            ..Default::default()
         });
         self.views.update(EventChange {
             event: Some(record.into()),

@@ -228,6 +228,11 @@ of fava-live. Exact-ID replacement and backfill-only limits still apply.
     names it. A held ID kept this way is marked replaced, so a later refilter matches it only
     through `ids` filters.
   - `event` with `superseded` is offered only to filters whose `ids` name it.
+  - A current `event` (not `superseded`) whose ID an observation already holds as replaced is
+    held by every matching filter again: a stopped replacement gave the version back
+    ([fava-events](events.md) A49). `replaces` and `deletes` also drop the routing memo for those
+    IDs, so a removed event that arrives again (a stopped publication a relay later confirms) is
+    routed again.
   - An event matching an observation's mixed array of `ids` and broad filters is not handled
     specially (user: "this is a vey niche case though ... Pragmatism").
   Holders are found by event ID only; no coordinate index exists. A held event that the cache

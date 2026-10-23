@@ -1368,7 +1368,9 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
   delivery, durability and terminal-record eligibility are unchanged. Consequence: restored
   publications are not replayed (A36), so with a memory cache they stay out of queries until delivery
   re-emits them; a persistent cache already holds them. Stopping an unconfirmed publication out of
-  the cache is a separate, unbuilt step.
+  the cache is [fava-events](events.md) A49: `stop` no longer re-emits the record; it calls the
+  `FavaPublications::on_stop` callback with the event ID (a stop is not a record, so it has its own
+  door), which the facade wires to `FavaEvents::stop_callback()`.
 
 - A34. **Event-flow producer and read boundary (2026-10-17).** fava-publications emits its ordinary
   full record through the injected fava-events input on admission and later changes. The callback

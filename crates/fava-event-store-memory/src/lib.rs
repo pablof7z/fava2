@@ -53,12 +53,12 @@ impl StoreBackend for MemoryStoreBackend {
         for (coordinate, rank) in &update.latest {
             let key = Key::Coordinate(coordinate.clone());
             match entries.get_mut(&key) {
-                Some(Entry::Coordinate(state)) => state.latest = Some(*rank),
+                Some(Entry::Coordinate(state)) => state.latest = *rank,
                 _ => {
                     entries.put(
                         key,
                         Entry::Coordinate(CoordinateState {
-                            latest: Some(*rank),
+                            latest: *rank,
                             ..Default::default()
                         }),
                     );
@@ -86,6 +86,21 @@ impl StoreBackend for MemoryStoreBackend {
                                 }),
                             );
                         }
+                    }
+                }
+            }
+        }
+        for target in &update.unmarks {
+            match target {
+                DeletionTarget::Id { id, author } => {
+                    entries.pop(&Key::Deleted(*id, *author));
+                }
+                DeletionTarget::Coordinate { coordinate, before } => {
+                    if let Some(Entry::Coordinate(state)) =
+                        entries.get_mut(&Key::Coordinate(coordinate.clone()))
+                        && state.deleted_before == Some(*before)
+                    {
+                        state.deleted_before = None;
                     }
                 }
             }
@@ -199,7 +214,7 @@ mod tests {
         backend
             .write(&CacheWrite {
                 records: vec![new.clone()],
-                latest: [(coordinate.clone(), EventRank::of(new.event()))].into(),
+                latest: [(coordinate.clone(), Some(EventRank::of(new.event())))].into(),
                 ..Default::default()
             })
             .unwrap();
@@ -215,6 +230,49 @@ mod tests {
             Some(EventRank::of(new.event()))
         );
         assert!(!backend.contains(&new.id()).unwrap());
+    }
+
+    #[test]
+    fn unmarks_clear_only_the_matching_marker_and_none_clears_the_pointer() {
+        let backend = MemoryStoreBackend::new(NonZeroUsize::new(8).unwrap());
+        let keys = Keys::generate();
+        let new = record(&keys, 2);
+        let coordinate = new.event().coordinate().unwrap();
+        let id = DeletionTarget::Id {
+            id: new.id(),
+            author: keys.public_key(),
+        };
+        let cutoff = |at| DeletionTarget::Coordinate {
+            coordinate: coordinate.clone(),
+            before: Timestamp::from_secs(at),
+        };
+        backend
+            .write(&CacheWrite {
+                latest: [(coordinate.clone(), Some(EventRank::of(new.event())))].into(),
+                deletions: vec![id.clone(), cutoff(5)],
+                ..Default::default()
+            })
+            .unwrap();
+        backend
+            .write(&CacheWrite {
+                unmarks: vec![cutoff(4)],
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            backend.latest(&coordinate).unwrap().deleted_before,
+            Some(Timestamp::from_secs(5))
+        );
+        backend
+            .write(&CacheWrite {
+                unmarks: vec![id, cutoff(5)],
+                latest: [(coordinate.clone(), None)].into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let state = backend.latest(&coordinate).unwrap();
+        assert_eq!((state.latest, state.deleted_before), (None, None));
+        assert!(!backend.is_deleted(&new.id(), &keys.public_key()).unwrap());
     }
 
     #[test]

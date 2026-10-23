@@ -50,6 +50,7 @@ impl Fava {
         let observations = FavaObservations::new(events.clone());
         let records = events.event_callback();
         publications.on_event(Arc::clone(&records));
+        publications.on_stop(events.stop_callback());
         let relays = FavaRelayPools::new(transport, records);
         let inner = Arc::new(Inner {
             accounts: FavaAccounts::new(),

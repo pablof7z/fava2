@@ -91,6 +91,9 @@ pub struct EventRecord {
 /// Receives a full event record.
 pub type EventRecordCallback = Arc<dyn Fn(EventRecord) + Send + Sync>;
 
+/// Receives the ID of an event whose publication the app stopped.
+pub type EventStopCallback = Arc<dyn Fn(EventId) + Send + Sync>;
+
 /// An event and the relay URLs available for admission decisions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventWithRelays {

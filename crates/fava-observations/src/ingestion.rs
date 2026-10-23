@@ -145,6 +145,9 @@ impl EventCache for Cache {
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
         self.store.latest(coordinate)
     }
+    fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>> {
+        self.store.versions(coordinate)
+    }
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
         self.store.is_deleted(id, author)
     }

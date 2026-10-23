@@ -3,7 +3,7 @@
 
 use fava_event_model::{
     DeletionTarget, EventChange, EventChangeCallback, EventRank, EventRecord, EventRecordCallback,
-    EventWithRelays, deletion_targets, expired,
+    EventStopCallback, EventWithRelays, deletion_targets, expired,
 };
 use fava_event_store::{CacheWrite, EventCache};
 use nostr::prelude::{EventId, Filter, Timestamp};
@@ -26,6 +26,7 @@ struct Inner {
 
 enum Input {
     Record(EventRecord),
+    Stopped(EventId),
     Expirations(Vec<(EventId, Timestamp)>),
 }
 struct Worker {
@@ -75,6 +76,13 @@ impl FavaEvents {
         Arc::new(move |record| inner.send(Input::Record(record)))
     }
 
+    /// Supplies the same stop input to every producer: the app stopped publishing this event.
+    /// Applied in order with the records. An event that no relay has confirmed is removed.
+    pub fn stop_callback(&self) -> EventStopCallback {
+        let inner = Arc::clone(&self.inner);
+        Arc::new(move |id| inner.send(Input::Stopped(id)))
+    }
+
     /// The cache's query: matching current events, newest first. The cache owns version
     /// selection and never returns a deleted event. Expired events are left out, and the
     /// returned events' expiry deadlines are scheduled.
@@ -115,6 +123,7 @@ impl Worker {
             };
             match input {
                 Ok(Input::Record(record)) => self.accept(record),
+                Ok(Input::Stopped(id)) => self.stop(id),
                 Ok(Input::Expirations(expirations)) => self.schedule(expirations),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -157,7 +166,7 @@ impl Worker {
                     }
                     _ => incoming,
                 };
-                latest.insert(coordinate, winner);
+                latest.insert(coordinate, Some(winner));
             }
             let deletions = deletion_targets(event);
             let mut deletes = BTreeSet::new();
@@ -198,6 +207,7 @@ impl Worker {
                 latest,
                 deletions,
                 removed,
+                ..Default::default()
             });
             // An expired deletion or newer version keeps its effects but is not itself shown.
             let event = (!expired).then(|| EventWithRelays::from(record));
@@ -211,6 +221,58 @@ impl Worker {
         if change.event.is_some() || !change.replaces.is_empty() || !change.deletes.is_empty() {
             self.emit(change);
         }
+    }
+
+    /// Undoes an unconfirmed publication. An event any relay has confirmed stays: it is a real
+    /// event now. Otherwise its row leaves the cache, a deletion's markers go with it, and a
+    /// current version gives its coordinate back to the previous one.
+    fn stop(&mut self, id: EventId) {
+        let Some(record) = self.cache.query(&[Filter::new().id(id)]).into_iter().next() else {
+            return;
+        };
+        if record.relays().values().any(Option::is_some) {
+            return;
+        }
+        let event = record.event();
+        let mut write = CacheWrite {
+            removed: BTreeSet::from([id]),
+            unmarks: deletion_targets(event),
+            ..Default::default()
+        };
+        let mut restored = None;
+        if let Some(coordinate) = event.coordinate() {
+            let state = self.cache.latest(&coordinate).unwrap_or_default();
+            if state.latest.is_some_and(|rank| rank.id == id) {
+                // Versions come newest first. One at or before a coordinate cutoff is deleted.
+                restored = self
+                    .cache
+                    .versions(&coordinate)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|version| {
+                        version.id() != id
+                            && state
+                                .deleted_before
+                                .is_none_or(|cutoff| version.event().created_at > cutoff)
+                    });
+                write.latest.insert(
+                    coordinate,
+                    restored
+                        .as_ref()
+                        .map(|version| EventRank::of(version.event())),
+                );
+            }
+        }
+        self.cache.write(write);
+        let restored = restored.filter(|version| !expired(version.event(), Timestamp::now()));
+        if let Some(version) = &restored {
+            self.schedule(expirations(std::slice::from_ref(version)));
+        }
+        self.emit(EventChange {
+            event: restored.map(EventWithRelays::from),
+            deletes: vec![id],
+            ..Default::default()
+        });
     }
 
     fn emit(&self, change: EventChange) {
@@ -308,6 +370,10 @@ mod tests {
             self.entered.send(()).unwrap();
             self.release.lock().unwrap().recv().unwrap();
             self.cache.latest(coordinate)
+        }
+
+        fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventRecord>> {
+            self.cache.versions(coordinate)
         }
 
         fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Option<bool> {
@@ -482,7 +548,7 @@ mod tests {
         backend
             .write(&CacheWrite {
                 records: vec![new.clone()],
-                latest: [(coordinate, EventRank::of(new.event()))].into(),
+                latest: [(coordinate, Some(EventRank::of(new.event())))].into(),
                 ..Default::default()
             })
             .unwrap();
@@ -606,7 +672,7 @@ mod tests {
                 records: vec![old.clone()],
                 latest: [(
                     old.event().coordinate().unwrap(),
-                    EventRank::of(old.event()),
+                    Some(EventRank::of(old.event())),
                 )]
                 .into(),
                 ..Default::default()
@@ -644,6 +710,9 @@ mod tests {
             }
             fn latest(&self, _: &Coordinate) -> Option<CoordinateState> {
                 panic!("ordinary input read coordinate history");
+            }
+            fn versions(&self, _: &Coordinate) -> Option<Vec<EventRecord>> {
+                panic!("ordinary input read coordinate versions");
             }
             fn is_deleted(&self, _: &EventId, _: &PublicKey) -> Option<bool> {
                 Some(false)
@@ -837,5 +906,109 @@ mod tests {
             changes.recv_timeout(Duration::from_secs(3)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
+    }
+
+    fn confirmed(record: &EventRecord) -> EventRecord {
+        EventRecord::new(
+            Arc::clone(record.event()),
+            BTreeMap::from([(
+                RelayUrl::parse("wss://relay.example").unwrap(),
+                Some(Timestamp::from_secs(9)),
+            )]),
+        )
+    }
+
+    #[test]
+    fn stopping_an_unconfirmed_event_removes_it_and_a_confirmed_one_stays() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let stop = events.stop_callback();
+        let unconfirmed = record(&Keys::generate(), 1, vec![]);
+        events.accept(unconfirmed.clone());
+        changes.recv().unwrap();
+        stop(unconfirmed.id());
+        let removal = changes.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(removal.event.is_none());
+        assert_eq!(removal.deletes, vec![unconfirmed.id()]);
+        assert!(events.query(&[Filter::new()]).is_empty());
+        let kept = confirmed(&record(&Keys::generate(), 1, vec![]));
+        events.accept(kept.clone());
+        changes.recv().unwrap();
+        stop(kept.id());
+        assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(events.query(&[Filter::new()]), vec![kept.into()]);
+    }
+
+    #[test]
+    fn stopped_replacement_gives_the_previous_version_back() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let keys = Keys::generate();
+        let previous = confirmed(&record(&keys, 1, vec![]));
+        let replacement = record(&keys, 2, vec![]);
+        events.accept(previous.clone());
+        events.accept(replacement.clone());
+        changes.recv().unwrap();
+        changes.recv().unwrap();
+        assert!(events.query(&[Filter::new().id(previous.id())]).len() == 1);
+        events.stop_callback()(replacement.id());
+        let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(change.event, Some(previous.clone().into()));
+        assert!(!change.superseded);
+        assert_eq!(change.deletes, vec![replacement.id()]);
+        assert_eq!(
+            events.query(&[Filter::new().kind(Kind::Metadata)]),
+            vec![previous.into()]
+        );
+    }
+
+    #[test]
+    fn stopped_first_version_leaves_no_current_version_behind() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let keys = Keys::generate();
+        let stopped = record(&keys, 2, vec![]);
+        events.accept(stopped.clone());
+        changes.recv().unwrap();
+        events.stop_callback()(stopped.id());
+        changes.recv_timeout(Duration::from_secs(3)).unwrap();
+        // An older version a relay sends afterwards is the current one, not superseded.
+        let older = record(&keys, 1, vec![]);
+        events.accept(older.clone());
+        let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(change.event, Some(older.clone().into()));
+        assert!(!change.superseded);
+        assert_eq!(
+            events.query(&[Filter::new().kind(Kind::Metadata)]),
+            vec![older.into()]
+        );
+    }
+
+    #[test]
+    fn stopped_deletion_lets_its_targets_back_in() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let keys = Keys::generate();
+        let target = record(&keys, 1, vec![]);
+        let coordinate = target.event().coordinate().unwrap();
+        events.accept(target.clone());
+        changes.recv().unwrap();
+        let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
+            .tags([Tag::event(target.id()), Tag::coordinate(coordinate, None)])
+            .custom_created_at(Timestamp::from_secs(3))
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        let deletion = EventRecord::new(Arc::new(deletion), Default::default());
+        events.accept(deletion.clone());
+        assert_eq!(changes.recv().unwrap().deletes, vec![target.id()]);
+        // While the deletion stands, the target and a version before its cutoff are rejected.
+        let between = record(&keys, 2, vec![]);
+        events.accept(target.clone());
+        events.accept(between.clone());
+        assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
+        events.stop_callback()(deletion.id());
+        let removal = changes.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(removal.deletes, vec![deletion.id()]);
+        events.accept(target.clone());
+        assert_eq!(changes.recv().unwrap().event, Some(target.into()));
+        events.accept(between.clone());
+        assert_eq!(changes.recv().unwrap().event, Some(between.into()));
     }
 }

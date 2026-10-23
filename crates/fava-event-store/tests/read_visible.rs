@@ -56,7 +56,7 @@ fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
     let coordinate = record.event().coordinate().unwrap();
     store.write(CacheWrite {
         records: vec![record.clone()],
-        latest: [(coordinate.clone(), EventRank::of(record.event()))].into(),
+        latest: [(coordinate.clone(), Some(EventRank::of(record.event())))].into(),
         deletions: vec![DeletionTarget::Id {
             id: record.id(),
             author: record.event().pubkey,
@@ -154,18 +154,19 @@ fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
     let coordinate = first.event().coordinate().unwrap();
     store.write(CacheWrite {
         records: vec![first.clone()],
-        latest: [(coordinate.clone(), EventRank::of(first.event()))].into(),
+        latest: [(coordinate.clone(), Some(EventRank::of(first.event())))].into(),
         ..Default::default()
     });
     started.recv().unwrap();
     store.write(CacheWrite {
         records: vec![second.clone()],
-        latest: [(coordinate.clone(), EventRank::of(second.event()))].into(),
+        latest: [(coordinate.clone(), Some(EventRank::of(second.event())))].into(),
         deletions: vec![DeletionTarget::Id {
             id: first.id(),
             author: keys.public_key(),
         }],
         removed: [first.id()].into(),
+        ..Default::default()
     });
     permit.send(()).unwrap();
     done.recv().unwrap();
@@ -205,7 +206,7 @@ fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_ids() {
     let coordinate = v1.event().coordinate().unwrap();
     store.write(CacheWrite {
         records: vec![v1.clone(), v2.clone(), note1, note2.clone()],
-        latest: [(coordinate, EventRank::of(v2.event()))].into(),
+        latest: [(coordinate, Some(EventRank::of(v2.event())))].into(),
         ..Default::default()
     });
     let profiles = Filter::new().kind(Kind::Metadata);
@@ -230,4 +231,74 @@ fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_ids() {
     assert!(store.query(&[profiles]).is_empty());
     assert!(store.query(&[Filter::new().id(v2.id())]).is_empty());
     assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1]);
+}
+
+#[test]
+fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_runs() {
+    let backend = SqliteStoreBackend::open(":memory:").unwrap();
+    let (entered, _started) = mpsc::sync_channel(4);
+    let (permit, release) = mpsc::sync_channel(4);
+    let (applied, done) = mpsc::sync_channel(4);
+    let store = EventStore::new(Gated {
+        backend: backend.clone(),
+        entered,
+        release: Arc::new(Mutex::new(release)),
+        applied,
+    });
+    let keys = Keys::generate();
+    let build = |at: u64| {
+        let event: Event = EventBuilder::new(Kind::Metadata, "x")
+            .custom_created_at(nostr::prelude::Timestamp::from_secs(at))
+            .finalize(&keys)
+            .unwrap()
+            .into();
+        EventRecord::new(Arc::new(event), Default::default())
+    };
+    let (v1, v2) = (build(1), build(2));
+    let coordinate = v1.event().coordinate().unwrap();
+    let cutoff = DeletionTarget::Coordinate {
+        coordinate: coordinate.clone(),
+        before: nostr::prelude::Timestamp::from_secs(5),
+    };
+    let marker = DeletionTarget::Id {
+        id: v1.id(),
+        author: keys.public_key(),
+    };
+    store.write(CacheWrite {
+        records: vec![v1.clone(), v2.clone()],
+        latest: [(coordinate.clone(), Some(EventRank::of(v2.event())))].into(),
+        deletions: vec![cutoff.clone(), marker.clone()],
+        ..Default::default()
+    });
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    // The stop is unflushed: the writer is blocked on it.
+    store.write(CacheWrite {
+        removed: [v2.id()].into(),
+        latest: [(coordinate.clone(), Some(EventRank::of(v1.event())))].into(),
+        unmarks: vec![cutoff, marker],
+        ..Default::default()
+    });
+    let state = store.latest(&coordinate).unwrap();
+    assert_eq!(state.latest, Some(EventRank::of(v1.event())));
+    assert_eq!(state.deleted_before, None);
+    assert_eq!(store.is_deleted(&v1.id(), &keys.public_key()), Some(false));
+    assert_eq!(store.versions(&coordinate).unwrap(), vec![v1.clone()]);
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    assert_eq!(
+        backend.latest(&coordinate).unwrap().latest,
+        Some(EventRank::of(v1.event()))
+    );
+    assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
+    assert!(!backend.is_deleted(&v1.id(), &keys.public_key()).unwrap());
+    // Clearing the pointer leaves nothing current.
+    store.write(CacheWrite {
+        latest: [(coordinate.clone(), None)].into(),
+        ..Default::default()
+    });
+    assert_eq!(store.latest(&coordinate).unwrap().latest, None);
+    permit.send(()).unwrap();
+    done.recv().unwrap();
+    assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
 }

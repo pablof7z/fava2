@@ -200,6 +200,16 @@ impl Selection {
                     held.event = Arc::clone(event);
                     delta.push(ObservationChange::AddedOrUpdated(Arc::clone(event)), None);
                 }
+                // A current version arriving again after a replacement (its replacement was
+                // stopped) is held by every matching slot again, not only by its exact ones.
+                if held.replaced && !change.superseded && admits(record, admitted) {
+                    held.replaced = false;
+                    for slot in slots {
+                        if !held.filters.contains(slot) {
+                            held.filters.push(*slot);
+                        }
+                    }
+                }
                 return delta;
             }
             if admits(record, admitted) {
