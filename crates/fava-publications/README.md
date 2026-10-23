@@ -8,21 +8,9 @@ for a caller that drives delivery itself. `FavaPublications::start_delivery` aut
 using the supplied signing, routing and relay interfaces. Loading restores queryable state
 without emitting arrivals. `on_event(callback)` attaches event delivery after loading.
 
-## State
-
-- Every publication's current `PublicationRecord`, keyed by `PublicationId`, held in memory and
-  mirrored to the app's `PublicationStore` on every durable change.
-- One `EventRecordCallback` from `fava-event-model`: it carries the `EventRecord` and its relays,
-  pushed synchronously every time a retained record changes durably — on the caller's own
-  thread for `publish`/`answer`/`stop`, or a background delivery task's thread for
-  signing/routing/send progress (see the store contract below for what's locked just before this
-  push, during `save`). `publication(id)` reads the full current `PublicationRecord` on demand,
-  each time it is called.
-- After `start_delivery`, each restored or newly published record gets a Tokio delivery task.
-  `FavaPublications::open` runs ledger operations synchronously.
-- A publication's delivery run continues until it completes or `stop` cancels it, independently of
-  what the caller does with its own `FavaPublications` clones.
-- `FavaPublications` is a cheap `Clone` handle onto all of the above.
+`FavaPublications` clones share state. After `start_delivery`, each restored or newly published
+intent gets a Tokio delivery task that continues until completion or `stop`, independently of
+the original handle.
 
 ## The durable record
 
@@ -63,10 +51,8 @@ pub trait PublicationStore: Send + Sync + 'static {
 failure aborts construction. `save` receives one publication's complete current record each time
 anything about it changes durably. The store chooses how to retain each supplied record,
 including terminal transitions.
-`PublicationRecord`, `PublicationId` and `RelayAnswer` all derive `serde::{Serialize, Deserialize}`
-(so do `EventRecord` and `ResolvedScope`, the nested types a record carries); `fava-publications-
-store-json`'s `JsonPublicationStore` leans on that directly for a real, persistent implementation
-(see that crate's own README).
+`PublicationRecord`, `PublicationId` and `RelayAnswer` derive `serde::{Serialize, Deserialize}`,
+including the nested event record and resolved scope.
 
 The first `save`, inside `publish`, runs before the in-memory record exists, with no lock held.
 Every later `save` — from `answer`, `stop`, or routing/signing progress during delivery — runs
@@ -79,6 +65,9 @@ continue.
 
 `answer` and `stop` leave an unknown `id` entirely unchanged; a known `id` always goes through
 `save` and the `EventRecordCallback`, even when the call itself changes nothing.
+
+The callback carries the updated `EventRecord` and runs synchronously on the caller's thread for
+`publish`/`answer`/`stop`, or on the background task for signing/routing/send progress.
 
 ## Relay answers
 
@@ -255,25 +244,19 @@ The `Transport` below is a minimal, in-process one, standing in for a real netwo
 factory pools one `Relay` per `(RelayUrl, Option<PublicKey>)` pair it's asked for.
 
 ```rust
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-
-use fava_accounts::FavaAccounts;
-use fava_event_model::{Event, EventRecord};
-use fava_publications::{
-    PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
-};
-use fava_relay::{
-    BoxFuture, InboundFrame, OutboundFrame, Relay, Transport, TransportError, TransportSession,
-    TransportWriter,
-};
-use fava_routing::FavaRouting;
-use fava_scope::{ResolvedScope, Scope, Sources, Update};
-use fava_signer_local::LocalSigner;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl};
-use tokio::sync::{mpsc, oneshot};
+# use std::collections::{BTreeMap, BTreeSet};
+# use std::future::Future;
+# use std::pin::Pin;
+# use std::sync::{Arc, Mutex};
+# use fava_accounts::FavaAccounts;
+# use fava_event_model::{Event, EventRecord};
+# use fava_publications::{PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure};
+# use fava_relay::{BoxFuture, InboundFrame, OutboundFrame, Relay, Transport, TransportError, TransportSession, TransportWriter};
+# use fava_routing::FavaRouting;
+# use fava_scope::{ResolvedScope, Scope, Sources, Update};
+# use fava_signer_local::LocalSigner;
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl};
+# use tokio::sync::{mpsc, oneshot};
 
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
