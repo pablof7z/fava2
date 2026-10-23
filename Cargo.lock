@@ -710,6 +710,7 @@ dependencies = [
  "fava-publications",
  "lru",
  "nostr",
+ "rusqlite",
  "tokio",
 ]
 

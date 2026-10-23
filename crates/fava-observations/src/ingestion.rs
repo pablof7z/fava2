@@ -220,6 +220,19 @@ fn percentile(values: &mut [u64], percentile: usize) -> f64 {
     values[values.len() * percentile / 100] as f64 / 1000.0
 }
 
+fn rss_kib() -> u64 {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
 struct Corpus {
     initial: Vec<EventRecord>,
     phases: Vec<Phase>,
@@ -468,6 +481,8 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
             ..Default::default()
         })
         .unwrap();
+    let registered_rust_before = super::burst::allocation_stats().0;
+    let rss_before = rss_kib();
     let (commits, physical) = mpsc::channel();
     let progress = Arc::new(Progress {
         expected: corpus
@@ -560,10 +575,18 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
         views.len() + 1,
         opened.elapsed().as_secs_f64() * 1000.0
     );
+    println!(
+        "registration_memory,{count},{},{},{}",
+        super::burst::allocation_stats().0 as i128 - registered_rust_before as i128,
+        rss_before,
+        rss_kib()
+    );
     for (index, phase) in corpus.phases.iter().enumerate() {
         active.store(index, Ordering::Relaxed);
         progress.max_worker_queue.store(0, Ordering::Relaxed);
         progress.max_writer_queue.store(0, Ordering::Relaxed);
+        super::burst::reset_peak();
+        let memory_before = super::burst::allocation_stats();
         let started = Instant::now();
         let mut handoff = Vec::with_capacity(phase.records.len());
         for (record, timing) in phase.records.iter().zip(&phase.timings) {
@@ -581,8 +604,20 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
         events.accept(phase.marker.clone());
         let (id, observed_at) = visible.recv_timeout(Duration::from_secs(120)).unwrap();
         assert_eq!(id, phase.marker.id());
+        let memory_visible = super::burst::allocation_stats();
         let (id, committed_at) = physical.recv_timeout(Duration::from_secs(120)).unwrap();
         assert_eq!(id, phase.marker.id());
+        let memory_after = super::burst::allocation_stats();
+        println!(
+            "phase_memory,{count},{},{},{},{},{},{},{}",
+            phase.name,
+            memory_visible.0 as i128 - memory_before.0 as i128,
+            memory_after.0 as i128 - memory_before.0 as i128,
+            memory_after.1.saturating_sub(memory_before.0),
+            memory_after.2 - memory_before.2,
+            memory_after.3 - memory_before.3,
+            rss_kib()
+        );
         let mut first: Vec<_> = phase
             .timings
             .iter()
@@ -704,6 +739,39 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
         std::fs::metadata(&path).unwrap().len(),
         std::fs::metadata(format!("{}-wal", path.display())).map_or(0, |metadata| metadata.len())
     );
+    let inspection = rusqlite::Connection::open(&path).unwrap();
+    let journal: String = inspection
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    let pages: i64 = inspection
+        .query_row("PRAGMA page_count", [], |row| row.get(0))
+        .unwrap();
+    let page_size: i64 = inspection
+        .query_row("PRAGMA page_size", [], |row| row.get(0))
+        .unwrap();
+    let free: i64 = inspection
+        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
+        .unwrap();
+    println!("sqlite_layout,{count},{journal},{pages},{page_size},{free}");
+    let tables: Vec<String> = inspection
+        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for table in tables {
+        let rows: i64 = inspection
+            .query_row(
+                &format!("SELECT count(*) FROM \"{}\"", table.replace('"', "\"\"")),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        println!("table_rows,{count},{table},{rows}");
+    }
+    println!("final_rss_kib,{count},{}", rss_kib());
+    drop(inspection);
     drop(marker_view);
     drop(views);
     drop(observations);

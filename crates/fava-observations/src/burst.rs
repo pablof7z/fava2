@@ -15,6 +15,18 @@ static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
 static PEAK_BYTES: AtomicUsize = AtomicUsize::new(0);
 static TOTAL_BYTES: AtomicUsize = AtomicUsize::new(0);
 static TOTAL_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn allocation_stats() -> (usize, usize, usize, usize) {
+    (
+        LIVE_BYTES.load(Ordering::Relaxed),
+        PEAK_BYTES.load(Ordering::Relaxed),
+        TOTAL_BYTES.load(Ordering::Relaxed),
+        TOTAL_CALLS.load(Ordering::Relaxed),
+    )
+}
+pub(super) fn reset_peak() {
+    PEAK_BYTES.store(LIVE_BYTES.load(Ordering::Relaxed), Ordering::Relaxed);
+}
 fn requested(bytes: usize) {
     TOTAL_BYTES.fetch_add(bytes, Ordering::Relaxed);
     TOTAL_CALLS.fetch_add(1, Ordering::Relaxed);
