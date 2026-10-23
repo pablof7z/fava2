@@ -62,7 +62,7 @@ pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec
     let maximum = usize::try_from(connection.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER)?)
         .expect("SQLite variable limit is nonnegative");
     let mut pending = filters.to_vec();
-    let mut ids = BTreeSet::new();
+    let mut loaded = BTreeMap::new();
     while let Some(filter) = pending.pop() {
         if filter.generic_tags.values().any(BTreeSet::is_empty) {
             continue;
@@ -74,18 +74,25 @@ pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec
             continue;
         }
         let mut statement = connection.prepare_cached(&sql)?;
-        for id in statement.query_map(params_from_iter(parameters.iter()), |row| {
-            values::blob(row, 0, |bytes| Ok(EventId::from_slice(bytes)?))
-        })? {
-            ids.insert(id?);
+        let mut rows = statement.query(params_from_iter(parameters.iter()))?;
+        while let Some(row) = rows.next()? {
+            let id = values::blob(row, 0, |bytes| Ok(EventId::from_slice(bytes)?))?;
+            if let std::collections::btree_map::Entry::Vacant(entry) = loaded.entry(id) {
+                entry.insert(Loaded {
+                    event: event_fields(row, id)?,
+                    relays: BTreeMap::new(),
+                });
+            }
         }
     }
-    let ids: Vec<_> = ids.into_iter().collect();
-    let mut records = Vec::with_capacity(ids.len());
+    let ids: Vec<_> = loaded.keys().copied().collect();
     for chunk in ids.chunks(maximum) {
-        records.extend(load(connection, chunk)?);
+        hydrate(connection, chunk, &mut loaded)?;
     }
-    Ok(records)
+    Ok(loaded
+        .into_values()
+        .map(|Loaded { event, relays }| EventRecord::new(Arc::new(event), relays))
+        .collect())
 }
 
 fn alternatives(
@@ -160,7 +167,7 @@ fn query(filter: &Filter) -> (String, Vec<Value>) {
         parameters.push(Value::Text(letter.to_string()));
         parameters.extend(values.iter().cloned().map(Value::Text));
     }
-    let mut sql = "SELECT id FROM events".to_owned();
+    let mut sql = "SELECT id, pubkey, created_at, kind, content, sig FROM events".to_owned();
     if !conditions.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&conditions.join(" AND "));
@@ -220,40 +227,30 @@ fn parse_tag(fields: Vec<String>) -> rusqlite::Result<Tag> {
     })
 }
 
-fn load(connection: &Connection, ids: &[EventId]) -> rusqlite::Result<Vec<EventRecord>> {
+fn event_fields(row: &rusqlite::Row<'_>, id: EventId) -> rusqlite::Result<Event> {
+    Ok(Event {
+        id,
+        pubkey: values::blob(row, 1, |bytes| Ok(PublicKey::from_slice(bytes)?))?,
+        created_at: values::read_timestamp(row, 2)?,
+        kind: Kind::from(row.get::<_, u16>(3)?),
+        tags: Tags::default(),
+        content: row.get(4)?,
+        sig: if matches!(row.get_ref(5)?, rusqlite::types::ValueRef::Null) {
+            None
+        } else {
+            Some(values::blob(row, 5, |bytes| {
+                Ok(Signature::from_slice(bytes)?)
+            })?)
+        },
+    })
+}
+
+fn hydrate(
+    connection: &Connection,
+    ids: &[EventId],
+    loaded: &mut BTreeMap<EventId, Loaded>,
+) -> rusqlite::Result<()> {
     let placeholders = vec!["?"; ids.len()].join(",");
-    let mut statement = connection.prepare_cached(&format!(
-        "SELECT id, pubkey, created_at, kind, content, sig FROM events WHERE id IN ({placeholders})"
-    ))?;
-    let mut loaded = BTreeMap::new();
-    for event in
-        statement.query_map(params_from_iter(ids.iter().map(EventId::as_bytes)), |row| {
-            Ok(Event {
-                id: values::blob(row, 0, |bytes| Ok(EventId::from_slice(bytes)?))?,
-                pubkey: values::blob(row, 1, |bytes| Ok(PublicKey::from_slice(bytes)?))?,
-                created_at: values::read_timestamp(row, 2)?,
-                kind: Kind::from(row.get::<_, u16>(3)?),
-                tags: Tags::default(),
-                content: row.get(4)?,
-                sig: if matches!(row.get_ref(5)?, rusqlite::types::ValueRef::Null) {
-                    None
-                } else {
-                    Some(values::blob(row, 5, |bytes| {
-                        Ok(Signature::from_slice(bytes)?)
-                    })?)
-                },
-            })
-        })?
-    {
-        let event = event?;
-        loaded.insert(
-            event.id,
-            Loaded {
-                event,
-                relays: BTreeMap::new(),
-            },
-        );
-    }
     let mut statement = connection.prepare_cached(&format!(
         "SELECT event_id, tag_position, field_position, value FROM event_tags
          WHERE event_id IN ({placeholders}) ORDER BY event_id, tag_position, field_position"
@@ -311,10 +308,7 @@ fn load(connection: &Connection, ids: &[EventId]) -> rusqlite::Result<Vec<EventR
         let (id, relay, at) = association?;
         loaded.get_mut(&id).unwrap().relays.insert(relay, at);
     }
-    Ok(loaded
-        .into_values()
-        .map(|Loaded { event, relays }| EventRecord::new(Arc::new(event), relays))
-        .collect())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -343,7 +337,9 @@ mod tests {
 
     fn update_associations_after_candidates(event: TraceEvent<'_>) {
         if let TraceEvent::Profile(statement, _) = event
-            && statement.sql().starts_with("SELECT id FROM events")
+            && statement
+                .sql()
+                .starts_with("SELECT id, pubkey, created_at, kind, content, sig FROM events")
             && let Some((ready, completed)) =
                 READ_HANDOFF.with(|handoff| handoff.borrow_mut().take())
         {
@@ -550,6 +546,65 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_candidate_filters_hydrate_each_complete_record_once() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let alice = Keys::generate();
+        let bob = Keys::generate();
+        let first = event(
+            &alice,
+            Kind::TextNote,
+            1,
+            vec![
+                Tag::hashtag("rust"),
+                Tag::parse(["odd", "kept", "third"]).unwrap(),
+            ],
+        );
+        let first = EventRecord::new(
+            Arc::clone(first.event()),
+            [
+                (
+                    RelayUrl::parse("wss://one.example").unwrap(),
+                    Some(Timestamp::from_secs(3)),
+                ),
+                (RelayUrl::parse("wss://two.example").unwrap(), None),
+            ]
+            .into(),
+        );
+        let second = event(&bob, Kind::TextNote, 2, vec![Tag::hashtag("rust")]);
+        let excluded = event(&alice, Kind::Metadata, 3, vec![Tag::hashtag("other")]);
+        backend
+            .write(&CacheWrite {
+                records: vec![first.clone(), second.clone(), excluded],
+                ..Default::default()
+            })
+            .unwrap();
+        let filters = [
+            Filter::new()
+                .author(alice.public_key())
+                .kind(Kind::TextNote),
+            Filter::new().hashtag("rust"),
+            Filter::new().id(first.id()),
+        ];
+        backend
+            .connection
+            .lock()
+            .unwrap()
+            .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count_selects));
+        SELECTS.with(|count| count.set(0));
+        let selected = backend.read(&filters).unwrap();
+        let mut expected = vec![first, second];
+        expected.sort_by_key(EventRecord::id);
+        assert_eq!(selected, expected);
+        SELECTS.with(|count| {
+            assert!(
+                count.get() <= 5,
+                "{} SQL reads for 3 overlapping filters",
+                count.get()
+            )
+        });
+    }
+
+    #[test]
     fn broad_reads_hydrate_selected_events_in_sets_without_per_event_queries() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let keys = Keys::generate();
@@ -584,7 +639,7 @@ mod tests {
                 .unwrap()),
             ids(&records)
         );
-        SELECTS.with(|count| assert!(count.get() <= 4, "{} SQL reads for 80 events", count.get()));
+        SELECTS.with(|count| assert!(count.get() <= 3, "{} SQL reads for 80 events", count.get()));
         SELECTS.with(|count| count.set(0));
         backend
             .write(&CacheWrite {
