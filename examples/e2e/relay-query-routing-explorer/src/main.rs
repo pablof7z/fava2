@@ -264,7 +264,7 @@ impl RelayCommand {
         let fava = session.fava().clone();
         match self {
             Self::Document { relay } => {
-                let mut document = fava.relay(relay.clone(), None).nip11();
+                let mut document = fava.relays().relay(relay.clone(), None).nip11();
                 let level = wait_until(&mut document, |state| match state {
                     None => Ok(false),
                     Some(Ok(_)) => Ok(true),

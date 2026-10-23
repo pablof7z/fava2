@@ -1,11 +1,10 @@
 //! Thin assembly. Domain owners retain their own state and operations.
 #![doc = include_str!("../README.md")]
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::FavaAccounts;
-use fava_event_model::{Event, EventRecord, EventRecordCallback};
+use fava_event_model::{Event, EventRecord};
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::Live;
@@ -15,29 +14,19 @@ use fava_publications::{
     FavaPublications, PublicationId, PublicationRecord, PublicationStore, PublishError,
     StoreFailure,
 };
-use fava_relay::{Relay, Transport};
+use fava_relay::Transport;
+use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use fava_subscriptions::FavaSubscriptions;
 pub use fava_subscriptions::RelayRequest;
-use nostr::prelude::{Filter, PublicKey, RelayUrl};
-
-/// The relay registry, transport and record sink relay creation needs.
-/// Held on its own, separate from the rest of `Inner`, so a `relay_for`
-/// closure handed to `FavaSubscriptions`/`FavaPublications` can own exactly this and
-/// nothing more: an infallible factory with no dependency on `Fava` itself
-/// surviving.
-struct RelayRegistry {
-    transport: Arc<dyn Transport>,
-    relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>,
-    records: EventRecordCallback,
-}
+use nostr::prelude::{Filter, RelayUrl};
 
 struct Inner {
     accounts: FavaAccounts,
     observations: FavaObservations,
     routing: FavaRouting,
-    registry: Arc<RelayRegistry>,
+    relays: FavaRelayPools,
     defaults: Mutex<ResolvedScope>,
 }
 
@@ -61,27 +50,20 @@ impl Fava {
         let observations = FavaObservations::new(events.clone());
         let records = events.event_callback();
         publications.on_event(Arc::clone(&records));
-        let registry = Arc::new(RelayRegistry {
-            transport,
-            relays: Mutex::new(BTreeMap::new()),
-            records: Arc::clone(&records),
-        });
+        let relays = FavaRelayPools::new(transport, records);
         let inner = Arc::new(Inner {
             accounts: FavaAccounts::new(),
             observations,
             routing: FavaRouting::new(),
-            registry: Arc::clone(&registry),
+            relays: relays.clone(),
             defaults: Mutex::new(ResolvedScope::default()),
         });
         let relay_for = {
-            let registry = Arc::clone(&registry);
-            Arc::new(move |url: &RelayUrl, account| relay(&registry, url.clone(), account))
+            let relays = relays.clone();
+            Arc::new(move |url: &RelayUrl, account| relays.relay(url.clone(), account))
         };
         let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for);
-        let relay_for = {
-            let registry = Arc::clone(&registry);
-            move |url, account| relay(&registry, url, account)
-        };
+        let relay_for = move |url, account| relays.relay(url, account);
         publications.start_delivery(inner.accounts.clone(), inner.routing.clone(), relay_for);
         Ok(Self {
             inner,
@@ -98,9 +80,9 @@ impl Fava {
     pub fn routing(&self) -> FavaRouting {
         self.inner.routing.clone()
     }
-    /// The relay identified by this exact URL and required account.
-    pub fn relay(&self, url: RelayUrl, required_account: Option<PublicKey>) -> Relay {
-        relay(&self.inner.registry, url, required_account)
+    /// The shared relay registry, with lookup by URL and required account.
+    pub fn relays(&self) -> FavaRelayPools {
+        self.inner.relays.clone()
     }
     /// Changes the operation defaults every later `default()` and `scoped()` resolve against.
     /// Omitted fields in `scope` keep their current default.
@@ -143,20 +125,6 @@ impl Fava {
                 .clone(),
         }
     }
-}
-
-fn relay(registry: &RelayRegistry, url: RelayUrl, account: Option<PublicKey>) -> Relay {
-    let mut relays = registry.relays.lock().expect("Fava relays lock poisoned");
-    relays
-        .entry((url.clone(), account))
-        .or_insert_with(|| {
-            Relay::new(
-                url,
-                Arc::clone(&registry.transport),
-                registry.records.clone(),
-            )
-        })
-        .clone()
 }
 
 /// A snapshot of configured operation context. All app operations enter here.
@@ -319,8 +287,11 @@ mod tests {
         )
         .unwrap();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
-        let mut unscoped = fava.relay(url.clone(), None).nip11();
-        let mut required = fava.relay(url, Some(Keys::generate().public_key())).nip11();
+        let mut unscoped = fava.relays().relay(url.clone(), None).nip11();
+        let mut required = fava
+            .relays()
+            .relay(url, Some(Keys::generate().public_key()))
+            .nip11();
 
         unscoped.changed().await.unwrap();
         required.changed().await.unwrap();

@@ -92,7 +92,7 @@ not awaited here. Both it and `nip11()` close only when the relay's whole shared
 
 ## Accepted events
 
-`Relay::new` takes an `EventRecordCallback` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
+`Relay::new` takes a `fava_event_model::EventRecordCallback` (`Arc<dyn Fn(EventRecord) + std::marker::Send + Sync>`) as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
 once per accepted event, with no relay-internal lock held across the call. There are
 two distinct sources handed to it:
@@ -103,12 +103,6 @@ two distinct sources handed to it:
 - An `OK { accepted: true, .. }` re-emits the *caller's own* `Event` — the exact value given to
   `send(event)` — the same way, with no independent `verify()` call of its own (the caller is
   trusted to have signed what it asked to send). `OK { accepted: false, .. }` emits nothing.
-
-`EventRecordCallback` belongs to `fava-event-model`. The target assembly injects fava-events' quick
-record handoff: the callback invocation stays synchronous, but fava-events processes the record on
-its own worker, so cache reads and observation updates do not hold up frame processing. fava
-owns no forwarding queue and fava-relay need not know how fava-events schedules its work. Current fava-events
-still processes inline.
 
 ## NIP-11 document
 
@@ -127,10 +121,8 @@ or the transport's error text.
   has no match arm for it, so nothing surfaces it publicly yet. Which account authenticates a
   connection, and what happens when AUTH fails, is [Authentication](../../docs/specs/authentication.md)'s
   to decide; answering AUTH on the connection itself is still `fava-relay`'s unfinished work.
-- **A relay registry.** One already ships, outside this crate: `Fava::relay(url, required_account)`
-  (in the `fava` crate) keeps one `Relay` per `(RelayUrl, Option<PublicKey>)` pair, creating it
-  lazily and reusing it for an equal pair. Where that registry's getter should live long-term is
-  unsettled.
+- **A relay registry.** Callers can reuse `Relay` handles through a registry. Each `Relay` owns
+  the connection work requested through its handles.
 - Relay scoring, blocklists, address filtering, NIP-50 `search`, and NIP-77 negentropy are out of
   scope.
 

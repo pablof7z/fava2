@@ -1,0 +1,16 @@
+[package]
+name = "fava-relay-pools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Shared relay identity and reuse by URL and required account"
+
+[dependencies]
+fava-event-model.workspace = true
+fava-relay.workspace = true
+nostr.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio.workspace = true

@@ -22,6 +22,7 @@ members = [
     "crates/fava-publications",
     "crates/fava-publications-store-json",
     "crates/fava-relay",
+    "crates/fava-relay-pools",
     "crates/fava-router-fallback",
     "crates/fava-router-outbox",
     "crates/fava-transport-websocket",
@@ -66,6 +67,7 @@ fava-live = { path = "crates/fava-live" }
 fava-publications = { path = "crates/fava-publications" }
 fava-publications-store-json = { path = "crates/fava-publications-store-json" }
 fava-relay = { path = "crates/fava-relay" }
+fava-relay-pools = { path = "crates/fava-relay-pools" }
 fava-router-fallback = { path = "crates/fava-router-fallback" }
 fava-router-outbox = { path = "crates/fava-router-outbox" }
 fava-transport-websocket = { path = "crates/fava-transport-websocket" }

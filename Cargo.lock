@@ -740,6 +740,7 @@ dependencies = [
  "fava-publications",
  "fava-publications-store-json",
  "fava-relay",
+ "fava-relay-pools",
  "fava-routing",
  "fava-scope",
  "fava-signer-local",
@@ -886,6 +887,17 @@ version = "0.1.0"
 dependencies = [
  "fava-event-model",
  "fava-live",
+ "nostr",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "fava-relay-pools"
+version = "0.1.0"
+dependencies = [
+ "fava-event-model",
+ "fava-relay",
  "nostr",
  "serde_json",
  "tokio",

@@ -59,6 +59,7 @@ rust_library(
         "//crates/fava-live:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-relay:lib",
+        "//crates/fava-relay-pools:lib",
         "//crates/fava-routing:lib",
         "//crates/fava-scope:lib",
         "//crates/fava-subscriptions:lib",

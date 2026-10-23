@@ -435,8 +435,8 @@ context is recorded in [fava-observations](observations.md#incremental-event-del
   `fava.default()`, which returns the currently configured scope's handle. Exact signatures beyond
   that direction, and later convenience methods, remain open.
 - A9. `publications()` returns the current `PublicationsSnapshot`; `publication(id)` returns one
-  publication's handle, if it is retained. `Fava::relay(url, required_account)` returns the
-  managed `Relay` for that exact pair; there is no `relays()` pool accessor. A locally constructed
+  publication's handle, if it is retained. `Fava::relays()` returns the shared `FavaRelayPools`
+  owner; its `relay(url, required_account)` returns the managed `Relay` for that exact pair. A locally constructed
   event reaches the normal event flow through its producing handle, not a direct fava admission
   method.
 - A10. `Fava::new` builds fava-publications and fava-subscriptions with fava-routing and closures that retrieve
@@ -474,8 +474,8 @@ context is recorded in [fava-observations](observations.md#incremental-event-del
   publishing to fava-publications, and reads/subscriptions to fava-events. The read handles pass that
   scope's cache choice and admitted-relay projection directly to fava-events; fava adds no selection or
   admission rule. Scoped subscription demand and fava-publications delivery acquire a relay with the
-  retained scope account. `Fava::relay(url, required_account)` is the app's same lookup: fava keys
-  a runtime by relay URL and that account.
+  retained scope account. `Fava::relays()` exposes the same fava-relay-pools owner, which keys
+  relay identity by URL and that account.
 - A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
   fava-publications-owned record. The facade does not retain or reconstruct a second publication view.
 
@@ -520,8 +520,8 @@ Observation
 queries pass through fava-events with its fixed cache and fava-publications dependencies.
 Construction loads fava-publications silently, creates fava-events, attaches its processing-only
 event callback to producers, then resumes publication delivery. fava applies no event interpretation.
-Its relay registry creates one
-`Relay` for each `(URL, required account)` on `Fava::relay(url, required_account)`; the relay owns
+fava-relay-pools creates one
+`Relay` for each `(URL, required account)` through `fava.relays().relay(url, required_account)`; the relay owns
 its own connection work. What a policy decides is in [Authentication](authentication.md).
 
 fava-events owns its processing worker and targeted cache metadata. The facade installs owner
@@ -541,7 +541,7 @@ The app installs its routers on `fava.routing()` after construction. A router th
   ([fava-publications](publications.md)).
 - Context: fava holds the configured defaults. An app selects a handle with an explicit scope or
   `fava.default()` before operating. Later convenience methods remain out for now.
-- Relays: `relay(url, required_account)` returns that exact managed `Relay`; its own operations
+- Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url, required_account)` returns that exact managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 - fava-accounts: `accounts()` only (A6, A7; [fava-accounts](accounts.md)).
 

@@ -12,10 +12,15 @@ Supply an `Arc<dyn fava_relay::Transport>` and an `EventRecordCallback`. Each re
 accepted event records to that callback.
 
 ```rust
+# use std::sync::Arc;
+# use fava_event_model::EventRecordCallback;
+# use fava_relay_pools::FavaRelayPools;
+# fn example(transport: Arc<dyn fava_relay::Transport>) {
 let on_record: EventRecordCallback = Arc::new(|record| {
     println!("accepted event: {}", record.event().id);
 });
 let pools = FavaRelayPools::new(transport, on_record);
+# }
 ```
 
 Cloning `FavaRelayPools` shares the registry and its dependencies.
@@ -27,10 +32,15 @@ Call `relay(url, required_account)` inside a Tokio runtime. The key is
 handles at the same URL.
 
 ```rust
+# use fava_relay_pools::FavaRelayPools;
+# use nostr::prelude::{Filter, PublicKey};
+# fn example(pools: FavaRelayPools, alice: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
 let url = "wss://relay.example".parse()?;
 let relay = pools.relay(url, Some(alice));
 let request = relay.request(vec![Filter::new().author(alice)]);
 println!("request progress: {:?}", request.progress().snapshot());
+# Ok(())
+# }
 ```
 
 Requests and sends on the returned `Relay` drive its connection work and expose its progress.

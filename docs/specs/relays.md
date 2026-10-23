@@ -909,6 +909,8 @@ logic and consumer-value review before completion.
   Caller-held relays and work can outlive the registry. The lookup runs inside a Tokio runtime
   because relay creation starts fava-relay's task. This replaces A1's assembly-owned registry
   and resolves A35's ownership split for this slice without moving connection demand.
+  `Fava::relays()` returns the shared owner; relay lookup is exposed only by that owner's
+  `relay` method.
 
 - A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters)` is the
   relay owner's real read demand. It exposes one live `ReqProgress` with Pending, Active or
