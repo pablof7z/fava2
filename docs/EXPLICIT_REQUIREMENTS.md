@@ -620,6 +620,16 @@ explanations of the other three proposals:
 
 ## fava-event-store
 
+- On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an
+  agent proposed the SQLite storage phase: parsed event fields and indexed queries, separate
+  event–relay associations, additive duplicate writes without rewriting immutable events, and
+  baseline/target README/implementation/comparison in that order. The user approved:
+
+  > do it
+
+  This authorizes the previously deferred parsed-storage slice. Concrete schemas and query plans
+  remain agent implementation decisions, within the existing cache ownership boundary.
+
 - On 2026-10-17 12:48 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`,
   an agent asked whether this implementation should require an event-cache backend and include
   the configurable in-memory LRU adapter; the user selected "Require backend + LRU (Recommended)".

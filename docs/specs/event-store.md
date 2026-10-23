@@ -807,7 +807,46 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 The wording correction and illustrative event shape are recorded in
 [Product](product.md#event-terminology).
 
+### Parsed SQLite storage
+
+An agent proposed parsed event fields and indexed SQLite queries, separate event–relay
+associations, additive duplicate writes without rewriting immutable events, and measurement of
+the ingestion path before and after implementation. The plan included updating the adapter README
+to describe the finished design before implementation. The user approved:
+
+> do it
+
+2026-10-23, current Codex conversation; exact UTC message time unavailable. This authorizes the
+storage slice deferred under A40. Schema, encodings and indexes are agent decisions; ownership,
+matching semantics and public cache interfaces remain unchanged.
+
 ## Assumptions
+
+- A43. **Parsed SQLite storage (2026-10-23 approved adapter design).** The physical backend keeps
+  event ID/public key/signature as binary fields, kind as an integer and content as text. Unsigned
+  events have a null signature. Creation and relay-observation times use sortable eight-byte
+  big-endian values, preserving the full existing unsigned timestamp range.
+  Ordered tag-field rows preserve every field, duplicate and position. Separate event–relay rows
+  are keyed by event ID and relay URL, with observation time only on that association. Coordinate
+  state uses typed kind/public-key/identifier keys and winner/cutoff fields; exact ID/author
+  deletion markers retain their existing in-memory lookup index.
+  Writes insert immutable event fields and tags once. Same-ID writes can fill an absent signature
+  and upsert only supplied associations, preserving the greatest known observation time and
+  retaining it when an intended-only contribution arrives. They do not load or rewrite the
+  stored event and relay history. Supplied ranks, deletion cutoffs and explicit removals are
+  applied transactionally; removal deletes the event, tags and associations while retaining
+  coordinate/deletion metadata. The backend does not rank versions or interpret deletion events.
+  Bound SQL selects IDs using the existing filter predicates: dimensions are ANDed, alternatives
+  and filters are ORed, and each single-letter tag condition uses its name and first value from
+  the same tag position. Empty scalar collections stay unconstrained; empty tag alternatives
+  match nothing. Backend reads ignore `limit` and `search`, return the complete matching union,
+  and reconstruct only matching events, tags and associations. Event ID, author/kind/time and
+  tag-value indexes support candidate rejection. Each filter queries candidate IDs, unioned before
+  reconstruction. A filter exceeding the connection's bound-variable limit is split across one
+  alternative set into equivalent queries; this imposes no new filter-value cap.
+  `StoreBackend`/`EventCache`, pending visibility, failure reporting and ephemeral exclusion keep
+  their existing owners. This replaces full-record JSON persistence; it adds no migration,
+  old-schema detection, runtime option or new validation boundary.
 
 - A42. **Targeted metadata and pending visibility (2026-10-21), implemented.**
   `StoreBackend::write(&CacheWrite)` stores additive records, supplied ranks, interpreted
@@ -817,9 +856,8 @@ The wording correction and illustrative event shape are recorded in
   removals, coordinate state and ID-deletion keys are directly indexed. Per-update sequences
   ensure completion of an older physical write cannot erase newer pending state. Ordinary ID
   checks use exact in-memory keys; SQLite loads retained keys at opening. The memory adapter
-  retains one capacity-bounded LRU across event, coordinate and deletion entries. SQLite still
-  encodes full event records as JSON; parsed typed event/association storage remains A40's later
-  implementation slice. This replaces A41's broad-facts method shape without changing its
+  retains one capacity-bounded LRU across event, coordinate and deletion entries. A43 defines
+  SQLite's parsed event/association representation. This replaces A41's broad-facts method shape without changing its
   coherent-source query outcome or failure isolation.
 
 - A41. **Scoped query contract (2026-10-20), facts shape replaced by A42.** `EventCache::query(filters)` returns
@@ -840,14 +878,10 @@ The wording correction and illustrative event shape are recorded in
   newer pending state. Concrete method signatures and flush receipts are not selected.
   This replaces A28–A34/A38's broad-facts mechanics for the target, retaining their storage
   ownership and failure behavior.
-- A40. **Target adapters, agent design choice (2026-10-20), not implemented.** fava-event-store-sqlite stores
-  parsed typed fields and binary IDs/keys, with separate event–relay associations and observed
-  time only there. This follows the user's proposed decoded-storage direction; table names,
-  tag encodings and column layouts remain unspecified. Adapter-local LRUs may accelerate ranks
-  and exact deletion metadata. Cold verification may retract brief visibility; acceleration
-  eviction does not erase retained backing deletion knowledge. Bloom filters/fingerprints are
-  optional later work. fava-event-store-memory keeps one bounded LRU with associated indexes and no unbounded
-  history. fava-event-store-sqlite owns transactions and physical write grouping.
+- A40. **Adapter direction (2026-10-20), made concrete by A42–A43.** Parsed SQLite event fields
+  and separate event–relay associations follow the user's decoded-storage direction. A43 selects
+  their representation; A42 implements the targeted metadata and bounded memory adapter.
+  fava-event-store-sqlite owns transactions and physical write grouping.
 
 - A38. **Historical exploration (2026-10-19), target replaced by A39–A40.** The user proposes
   replacing the broad `EventFacts` exchange with targeted replacement/deletion support and
@@ -1058,13 +1092,20 @@ are separate entries in the same capacity budget; eviction does not create a sec
 retained-metadata lookups do not scan every deletion. No adapter is required to
 keep an old version forever merely because an existing observation still holds it.
 
-### Later SQLite storage slice
+### SQLite storage
 
-The implemented SQLite backend still stores event records as JSON. The later typed-storage
-target stores parsed event fields and binary IDs/keys. Event–relay associations have their
-own table; association insertion need not load/decode/rewrite the full event and relay history.
-fava-event-store-sqlite owns prepared operations and transaction grouping. Removing an event need not remove
-retained coordinate/deletion metadata. No table names, column layout or tag encoding are fixed.
+fava-event-store-sqlite stores event fields and ordered tag fields directly, with binary IDs,
+keys and signatures. Indexed SQL filters candidate IDs before reconstructing events. Backend
+matching returns every match without applying result limits; fava-events and fava-observations
+retain coherent selection and per-operation limits.
+
+Event–relay associations have their own table. An arrival inserts the immutable event and tags
+once, upgrades a missing signature when supplied, and merges each supplied relay association
+without reading stored event or relay history. Observation times merge monotonically and remain
+separate from immutable `created_at`. Event removal also removes its tags and associations while
+retaining coordinate/deletion metadata. Typed metadata stores already-interpreted caller decisions.
+fava-event-store-sqlite owns prepared operations and transactions; the logical cache retains
+pending visibility and excludes ephemeral records before they reach a backend (A43).
 
 ### Pre-redesign implementation names (historical)
 
@@ -1080,8 +1121,7 @@ to that same review renames `EventCache::persist` to `EventCache::write`, with i
 from `write: CacheWrite` to `update: CacheWrite`. This is the canonical copy of that renamed-symbol
 map.
 
-Broad-facts reads/writes and pending-queue scans are removed. SQLite JSON event serialization
-remains until the later typed-storage slice; A42 adds only targeted retained metadata storage.
+Broad-facts reads/writes and pending-queue scans are removed; A42–A43 define their replacements.
 
 ## Replaced cache-store design (historical)
 

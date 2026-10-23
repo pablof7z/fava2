@@ -1189,7 +1189,25 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 unavailable. The user subsequently approved incremental observation delivery with “go ahead”;
 [fava-observations](observations.md#incremental-event-delivery) records that proposal's context.
 
+### SQLite storage implementation
+
+An agent proposed parsed SQLite event fields and indexed queries, separate event–relay
+associations and additive writes that do not rewrite immutable events, while preserving the
+cache contract and measuring ingestion before and after the change. The user approved:
+
+> do it
+
+2026-10-23, current Codex conversation; exact UTC message time unavailable. This is adapter work
+within the existing cache boundary; it does not move Nostr interpretation or observation state.
+
 ## Assumptions
+
+- A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite
+  owns physical event/tag encoding, indexed SQL matching, separate event–relay rows, additive
+  persistence and transactions ([fava-event-store](event-store.md) A43). fava-event-store owns
+  pending visibility and ephemeral exclusion. fava-events supplies resolved coordinate/deletion
+  decisions; observations and producers require no storage-specific handling. Public cache
+  interfaces and their failure behavior remain unchanged.
 
 - A19. **Incremental observation boundary (2026-10-22 agent design).** fava-events projects
   coherent events and relay URLs for admission, excluding relay timestamps from both query and
@@ -1226,8 +1244,7 @@ unavailable. The user subsequently approved incremental observation delivery wit
   associations and indexed pending visibility (fava-event-store A39–A40). fava-events sends ordinary
   event/association updates without reading prior existence or relays. Targeted rank/deletion
   metadata replaces broad `EventFacts`. fava-observations owns direct held updates and coalescing;
-  it applies fava-events-resolved effects to events held past cache eviction. fava-event-store-sqlite owns physical transactions; its typed representation remains
-  a later storage slice. This
+  it applies fava-events-resolved effects to events held past cache eviction. fava-event-store-sqlite owns physical transactions and its parsed representation (A20). This
   updates A14's merge/inline mechanism; fava remains callback assembly with no forwarding worker.
 
 - A14. **Event-flow boundaries (2026-10-17), merge/input mechanism replaced by A15.** The required logical cache owns matching stored
@@ -1329,7 +1346,7 @@ and removed IDs; relay provenance has a separate, not-yet-selected API (A17/A19)
 fava-events, pending visibility to the cache, and view-oriented coalescing to fava-observations.
 Observation limits bound stored backfills; matching live arrivals grow the view past them (A18).
 fava connects them. The owner map's dependency inventory describes
-current Rust; A15 distinguishes implemented worker/metadata from later typed SQLite storage.
+current Rust; the parsed SQLite representation stays within the adapter (A20).
 
 - `fava-live`, `fava-event-model` and `fava-scope` depend on no other fava crate; `fava-accounts`
   depends only on `fava-live`.
