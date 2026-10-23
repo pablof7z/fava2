@@ -578,6 +578,16 @@ named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md)
 2026-10-22, current Codex conversation; exact UTC time and session identifier unavailable.
 The shared vocabulary is specified in [Product](product.md#event-terminology).
 
+### Per-crate BDD scope
+
+> …
+>
+> also: the idea for the BDD of each crate is that they will be used exclusively for the behavior I've explicitly requested, it's not a replacement for unit tests and stuff like that; BDD scenarios should cover the expectactions I've explicitly described for a part of the system, and should not be expanded to add guessed/hallucinated requirements from agents
+
+2026-10-23, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`; exact UTC message time
+unavailable. This constrains the source and scope of per-crate executable scenarios; it does not
+replace other checks.
+
 ## Assumptions
 
 - A28. **Indexed observation burst evidence (2026-10-21).** The release-only
@@ -753,10 +763,8 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
   The repository contents cache stays off in `tools/bazelw`: Bazel refuses one inside the checkout,
   and the output root is inside it. Not built: the two-worktree proof the user described (two
   worktrees whose binaries print different values, built concurrently, then one wiped and rebuilt).
-- A18. fava2 has no separate scenario layer (BDD files). Expected behavior is written in the specs
-  before implementation, and tests are written from it, which is how the user's 2026-07-28 demand that
-  implementers not choose their own scenarios is met. Open: whether the user wants executable scenario files
-  in fava2; recommendation: no.
+- A18. Per-crate BDD executes the scenarios themselves. The runner and scenario-file layout
+  remain undecided; the existing specs and ordinary Rust tests do not provide that executable layer.
 - A19. No script restates the Cargo workspace members. A crate without a `BUILD.bazel` contributes no
   target to the `//crates/...` pattern, so its tests do not run; nothing else checks parity between
   Cargo and Bazel.
@@ -857,6 +865,10 @@ combined-run-only explanation; no threshold was changed and no further investiga
 The event store has one trait-level conformance suite (A12). The event matcher and the subscription
 index are checked against plain oracles (A13). The E2E apps run their real scenarios in both
 Cargo and Bazel.
+
+Per-crate executable BDD covers only expectations the user explicitly described for the owning
+part of the system. It supplements unit tests and other checks. Agent-inferred requirements do not
+enter those scenarios.
 
 ### Documentation checks
 
