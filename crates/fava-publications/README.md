@@ -100,9 +100,9 @@ check whether work has ended.
 
 With `start_delivery`, every destination without a settled answer is held with
 `relay.send(event)`; its `SendOutcome::Accepted`/`SendOutcome::Refused` are turned into the
-`RelayAnswer` above automatically. If a destination has
-made twenty live connection attempts with no answer while some other destination has already been
-accepted, `FavaPublications` releases that send (`fava_relay::SendHandle::release`) instead of
+`RelayAnswer` above automatically. If a destination has made twenty live connection attempts with
+no answer while some other destination has already been accepted, `FavaPublications` releases that
+send (`fava_relay::SendHandle::release`) instead of
 continuing to hold and retry it; that relay then goes unanswered for the rest of this delivery run
 unless an answer was already on its way (see `fava-relay`'s README for `Relay::send`'s own
 connection and resend contract).
@@ -224,7 +224,7 @@ publications
 let publication = publications.publication(id).unwrap();
 assert!(matches!(
     publication.answers.get(&relay),
-    Some(RelayAnswer::Accepted { message, .. }) if message == "stored" // first answer kept
+    Some(RelayAnswer::Accepted { message }) if message == "stored" // first answer kept
 ));
 // It still saves the unchanged record but emits nothing: no relay was added.
 assert_eq!(emitted_count.load(Ordering::SeqCst), 2);
@@ -385,7 +385,7 @@ assert!(accepted.relays.contains(&relay_url));
 let publication = publications.publication(id).unwrap();
 assert!(matches!(
     publication.answers.get(&relay_url),
-    Some(RelayAnswer::Accepted { message, .. }) if message == "stored"
+    Some(RelayAnswer::Accepted { message }) if message == "stored"
 ));
 
 // Reopening restores the publication without emitting an arrival.

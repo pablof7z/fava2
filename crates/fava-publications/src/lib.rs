@@ -1507,7 +1507,7 @@ mod tests {
         assert!(publication.event.sig.is_some());
         assert!(matches!(
             publication.answers.get(&relay_url),
-            Some(RelayAnswer::Accepted { message, .. }) if message == "stored"
+            Some(RelayAnswer::Accepted { message }) if message == "stored"
         ));
         assert_eq!(*acquired_as.lock().unwrap(), vec![Some(other)]);
     }
@@ -1914,7 +1914,7 @@ mod tests {
                 loop {
                     if matches!(
                         publications.publication(id).unwrap().answers.get(&unreachable_relay),
-                        Some(RelayAnswer::Accepted { message, .. }) if message == "late stored"
+                        Some(RelayAnswer::Accepted { message }) if message == "late stored"
                     ) {
                         return;
                     }
@@ -1925,7 +1925,7 @@ mod tests {
             .unwrap();
             assert!(matches!(
                 store.load().unwrap()[0].answers.get(&unreachable_relay),
-                Some(RelayAnswer::Accepted { message, .. }) if message == "late stored"
+                Some(RelayAnswer::Accepted { message }) if message == "late stored"
             ));
 
             drop(late_incoming);
@@ -2017,7 +2017,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             publications.publication(id).unwrap().answers.get(&relay_url),
-            Some(RelayAnswer::Accepted { message, .. }) if message == "late"
+            Some(RelayAnswer::Accepted { message }) if message == "late"
         ));
     }
 }
