@@ -2352,6 +2352,9 @@ writes:
   order both events are first emitted, then hers is emitted as deleted (2026-10-23). The user
   requested updating the Pad, reviewing and updating relevant crate READMEs with `write-readme`,
   and binding those two selected scenarios (2026-10-24).
+- An agent recommended replacing the infrastructure-only BDD smoke scenario with the real cache
+  expectation that accepted events remain readable before physical writing finishes; the user
+  agreed: "ok, yeah, obviously that should be real and not bullshit" (2026-10-24).
 - A test that asserts an old stored format can no longer be read is still backwards compatibility,
   "Positive or negative awareness are both awareness"; delete legacy handling instead (2026-07-28).
   In the predecessor the user was "in favour of the extreme _compat _legacy, deprecated gate"
