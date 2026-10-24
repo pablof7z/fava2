@@ -106,15 +106,55 @@ before relay delivery.
 # use fava_event_model::Event;
 # fn example(fava: &Fava, event: Arc<Event>) -> Result<(), fava_publications::PublishError> {
 let publication = fava.default().publish(event)?;
-let state = fava.default().publication(publication);
-assert!(state.is_some());
+let progress = fava.default().publication(publication).expect("admitted publication");
+println!("targets: {:?}", progress.snapshot().record.targets);
 # Ok(())
 # }
 ```
 
 The publication's `targets` hold the relays it is intended for; the event cache links the event to
-a relay only once that relay accepts it or shows it. `publication(id)` reads retained
-publication state from any scope. Publishing and resuming unfinished delivery work require Tokio.
+a relay only once that relay accepts it or shows it. Publishing and resuming unfinished delivery
+work require Tokio.
+
+## Follow publication progress and stop delivery
+
+`publication(id)` returns the owner's `Live<PublicationState>` from any scope. Read its
+`record` for the event, targets, relay answers, routing and stopping; `signing_error` reports a
+failed signing attempt. An unsigned event with no error is awaiting its signature.
+
+```rust
+# use fava::Fava;
+# use fava_publications::PublicationId;
+# async fn example(fava: &Fava, id: PublicationId) -> Result<(), Box<dyn std::error::Error>> {
+let scoped = fava.default();
+let mut progress = scoped.publication(id).expect("retained publication");
+loop {
+    let state = progress.snapshot();
+    println!("answers: {:?}", state.record.answers);
+    if let Some(error) = &state.signing_error {
+        eprintln!("signing failed: {error}");
+        break;
+    }
+    if state.record.is_terminal() {
+        break;
+    }
+    progress.changed().await?;
+}
+# Ok(())
+# }
+```
+
+`stop_publication(id)` forwards cancellation to the same owner and leaves the receipt readable:
+
+```rust
+# use fava::Fava;
+# use fava_publications::{PublicationId, StoreFailure};
+# fn example(fava: &Fava, id: PublicationId) -> Result<(), StoreFailure> {
+fava.default().stop_publication(id)?;
+assert!(fava.default().publication(id).unwrap().snapshot().record.stopped);
+# Ok(())
+# }
+```
 
 ## Query and subscribe
 

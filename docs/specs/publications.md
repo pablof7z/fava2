@@ -1341,7 +1341,40 @@ ownership ruling; it introduces no new retention option.
 delivery uses the same signing operation as app-facing signing. A37 records the reviewed input
 distinction, preserving the user's fixed-event identity and construction-ownership requirements.
 
+### Live publication progress
+
+The assistant proposed live publication progress covering waiting for a signer, signed events
+and signing failures; per-relay pending, accepted and rejected delivery; and completion or
+cancellation. The proposed sequence was a README/API proposal and independent review, followed
+by implementation through fava-publications, the scoped fava API and the existing demo. The
+user answered:
+
+> go ahead
+
+2026-10-24, current Codex conversation; exact UTC message time and session attribution
+unavailable. The API spelling and runtime-state mechanism below are agent choices within this
+approved outcome.
+
 ## Assumptions
+
+- A39. **Live progress proposal (2026-10-24 agent API decision).** `publish` continues to
+  return `PublicationId`. The sole `publication(id)` read returns
+  `Option<Live<PublicationState>>`, with public `record: PublicationRecord` and
+  `signing_error: Option<fava_accounts::SignError>` fields. The live state contains the owner's
+  canonical record; there is no second mutable record or independently maintained progress
+  copy. Callers receive read-only snapshots. Each changed state is committed before readers
+  are notified, outside the records lock; ordinary fava-live change signals mean reread the
+  latest state. Progress includes target additions, routing completion, signatures, errors,
+  new relay answers and stopping, separately from A38's narrower event callbacks.
+  A missing signature with no error means awaiting a signature, including an active signing
+  call. Pending targets are those with no factual answer. Answers retain the relay's exact
+  message. A signing failure ends the current attempt and is runtime-only; the durable record,
+  `PublicationRecord::is_terminal()` and the adapter retention policy remain A33. The view
+  remains available for actual later changes, including factual answers after stop. This
+  replaces the earlier copied getter and A7's open error-interface choice without adding
+  retry or a delivery-success threshold. The separate configurable `published()` outcome
+  requested in A13a remains unimplemented by this slice; durable terminality does not stand
+  in for that success policy.
 
 - A38. **Intended relays stay here; the cache gets accepted relays (2026-10-23; see
   [fava-events](events.md) A51), implemented.** `PublicationRecord.event` is the `Arc<Event>`
@@ -1434,9 +1467,9 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
   fava-publications) push the other way. That three-dated tension is open, not decided here; nothing new
   is invented to close it, and "read-only session" is not redefined beyond the ledger's own words.
 - A7. fava-publications asks fava-accounts for the fixed payload's signature and continues when it arrives;
-  it does not compare returned payload fields or verify the signature again. A signing error must
-  be visible to the app somehow; no interface for that is settled, and none is invented here to
-  fill the gap. The old returned-event comparison is replaced by the 2026-10-01 ruling. A signer
+  it does not compare returned payload fields or verify the signature again. A signing error is
+  visible through `PublicationState::signing_error` (A39). The old returned-event comparison is
+  replaced by the 2026-10-01 ruling. A signer
   returns only its signature string; fava-accounts attaches it to the fixed payload
   ([fava-accounts](accounts.md) A8).
 - A8. **Producer integration (2026-10-14), emission points narrowed by A38.** fava-publications
@@ -1471,20 +1504,13 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
   observations do not count. Give-up records no result, no count and no durable state; a later
   factual `Accepted` or `Refused` remains the destination's first answer. There is no deadline,
   invented refusal, intent-wide failure or relay retry policy here.
-- A13. A stopped or failed publication is terminal immediately and releases signing, routing and
-  unsettled sends. Normal completion is terminal when the event is accepted, every destination
-  has settled and the destination set is closed. A routed
-  publication's set closes when its route reports `finished()` ([fava-routing](routing.md), A27): the
-  owner then adds the route's last destinations and clears `routing` in one commit, and drops the
-  route, so `Publication::route()` returns `None` and a
-  restart does not route it again. The route stays open, and the publication non-terminal, until
-  then; destinations already found are sent to while it stays open (A10). A publication whose
-  finished routers found no relay is terminal over an empty set and never
-  done ("at least one relay"); its result stays in memory but is not in the durable queue (A19). There is no
-  `all_destinations_accepted()`: it was a second "is it done" predicate and false for every routed
-  publication. An app that means "every relay accepted" reads `answers()`.
-  An app-retained route clone has its own lifetime.
-- A13a. `PublicationState::published()` is the app's "done". The app supplies one function,
+- A13. **Delivery ending, reconciled with A33/A39.** A stopped publication releases signing,
+  routing and unsettled sends. Durable terminality is A33's signed event with routing finished
+  and every target answered, or stopped. A signing error ends the current attempt and is exposed
+  separately by A39. Routing can discover targets while signing or sending; A10 supplies them
+  as they arrive. Factual answers distinguish acceptance from refusal.
+- A13a. **Separate requested published policy, not implemented by A39.**
+  `PublicationState::published()` is the earlier proposed spelling for the app's "done". The app supplies one function,
   `Fn(&PublicationState) -> bool`, when it constructs `Fava` (`FavaBuilder::done_when`, passed to
   `FavaPublications::new`), for every publication, recovered ones included. The default,
   `default_done_when`, is public so an app can compose it: not while `routing()` (the routers are
@@ -1495,14 +1521,15 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
   commit and for every state read back at startup; it is never written to the wire. There is no
   `Fava::published()`: `fava.publications()` and `fava.publication(id)` return the states.
   `is_terminal()` stays: "nothing more will happen" is a different fact from "done".
-- A14. `Publication::stop()` records the stopped fact, then ends signing, routing and unsettled
-  sends; stopping again changes nothing. The event, destinations and answers stay; an unsettled
-  destination stays unsettled, and an answer arriving after the stop is not recorded. A stop has
-  no reason.
-- A15. `Publication::changed()` waits for that publication's next committed change, each clone
-  tracking its own, and returns false once the owner's last handle has dropped and the handle has
-  reported its last change. Dropping a handle changes nothing durable.
-- A16. An app lists publications through `Fava::publications()`, a revisioned
+- A14. **Stopping, updated by A32/A35/A39.** `FavaPublications::stop(id)` records the stopped
+  fact, then cancels unfinished signing, routing and sends. The event, destinations and answers
+  stay; unsettled destinations stay unsettled, and factual late answers remain recordable.
+  A39's live view reflects those retained facts. The scoped forwarding operation is
+  `stop_publication(id)`.
+- A15. **Live reads, replacing the earlier custom handle (A39).** Each returned
+  `Live<PublicationState>` reads the latest state and independently awaits changes according
+  to fava-live's normal contract. Dropping a view leaves publication delivery unchanged.
+- A16. **Separate listing proposal, not implemented by A39.** The earlier proposal lists publications through `Fava::publications()`, a revisioned
   `PublicationsSnapshot` (the owner's `current()`), and wakes on one publication's `changed()`;
   `FavaPublications::subscribe_changes()` wakes on any change but `Fava` does not hand out the owner.
   There is no separate pending list. The event input (`EventInput`) carries only the event; relays and account come from
@@ -1606,34 +1633,30 @@ distinction, preserving the user's fixed-event identity and construction-ownersh
 
 ### Publishing
 
-An app publishes through a scoped/default `FavaHandle`, giving an `EventInput`: an
-`EventBuilder` (the usual case) or a complete `Event`. The handle's resolved scope becomes
-the canonical `ResolvedScope` ([fava-scope](scope.md)), and the call goes
-to `FavaPublications::publish` in `fava-publications`. Publishing checks the delivery path (A17) and
-the author's signer (A2, A6), fixes the event (A3, A4, A5), commits it (A17), and returns a
-`Publication` handle at once. Nothing on the network is needed for that: publishing works offline.
+An app publishes an `Arc<Event>` through its scoped/default handle. The event already has its
+author, fields and ID; it may await a signature. `FavaPublications::publish` receives the event
+and resolved scope, checks its delivery path and initial store save (A17), then returns a
+`PublicationId`. Delivery proceeds as signing, routing and connections permit. The scoped
+`publication(id)` read forwards the owner's live progress view (A39).
 
-```rust
-// Illustrative.
-let publication = scope_handle.publish(EventBuilder::text_note("gm"))?;
-
-while publication.changed().await {
-    let state = publication.current().expect("retained");
-    let sent: Vec<_> = state.answers().collect(); // relay -> Accepted/Refused { message }
-    let all: Vec<_> = state.destinations().collect();
-    // "published to sent.len() of all.len() relays"
-}
+```rust,ignore
+let id = scoped.publish(event)?;
+let mut progress = scoped.publication(id).expect("admitted publication");
+let state = progress.snapshot();
+println!("{:?}", state.record.answers);
+progress.changed().await?;
+println!("{:?}", progress.snapshot().record.answers);
 ```
 
 ### One publication
 
-`PublicationState` is everything a publication is: `id()`, `author()`, `routing()` (whether
-routers may still add relays), `event()`, `destinations()`, `answers()` and `answer(relay)` (A9),
-`is_terminal()` and `published()` (A13, A13a). A runtime signing failure must be visible to the app
-somehow; no interface for that is settled (A7). The event
-exists from admission; before signing its signature is absent (A4). The adapter's
-`PublicationRecord` carries what its owner needs to resume it;
-the runtime observation exposes the deliberate getters above rather than mutable record access.
+`PublicationState` exposes its `record` and runtime `signing_error` (A39). The record supplies
+the event, intended destinations, factual answers, `routing_finished` and `stopped`.
+`unanswered_relays()` identifies pending targets, and `is_terminal()` reports A33's existing
+durable terminality. The event exists from admission; its signature is absent until signed.
+The same state reports a signing failure without changing the persisted record. A retained
+view reads the latest state and awaits changes; cancellation remains `stop(id)`, forwarded
+by the scoped API as `stop_publication(id)`.
 
 ### Signing and acceptance
 
@@ -1678,15 +1701,12 @@ no relay answer is given up locally only when another destination accepted the i
 send has made 20 real connection attempts (A12). It records neither a result nor an attempt count;
 its target stays unchanged and a later answer remains recordable.
 
-### Stop, wait and list
+### Stop and await progress
 
-`Publication::stop()` ends a publication's remaining work and keeps what it has (A14).
-`Publication::changed()` wakes on that publication's changes (A15). `Publication::route()` returns
-the retained `Route` of a routed publication until it is stopped, and
-`None` for an explicit one (A23). `Fava::publication(id)` returns
-a handle for a retained id; `Fava::publications()` returns the snapshot that lists every
-publication (A16). Retained publications are
-kept as results in memory; only unfinished publications survive restart (A19).
+`stop(id)` ends the publication's remaining work and keeps its receipt (A14).
+`publication(id)` returns its live state; callers read `snapshot()` and await `changed()` (A15).
+Retained results stay inspectable in memory, including after stopping. The JSON adapter removes
+durably terminal records (A19/A33). Listing all publications remains the separate proposal in A16.
 
 ### Storage and restart
 

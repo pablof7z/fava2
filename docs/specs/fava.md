@@ -375,7 +375,25 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 unavailable. The user approved the resulting incremental delivery plan with “go ahead”; its
 context is recorded in [fava-observations](observations.md#incremental-event-delivery).
 
+### Live publication progress
+
+The user approved a README/API proposal and implementation of live publication progress
+through fava-publications, the scoped API and the existing demo, covering signing, relay
+answers, completion and cancellation:
+
+> go ahead
+
+2026-10-24, current Codex conversation; exact UTC message time and session attribution
+unavailable. Full approval context is in [fava-publications](publications.md#live-publication-progress).
+
 ## Assumptions
+
+- A21. **Publication progress forwarding (2026-10-24 agent API choice).**
+  `Scoped::publication(id)` forwards `Option<Live<PublicationState>>` from fava-publications
+  unchanged, replacing the copied record getter. `Scoped::stop_publication(id)` directly
+  forwards `FavaPublications::stop(id)`. Progress fields, runtime signing errors and durable
+  terminality remain owned by fava-publications (A39 there); the facade maintains no progress
+  copy or interpretation.
 
 - A20. **Subscription callback (2026-10-22 agent API decision).**
   `Scoped::subscribe(filters, on_change)` forwards the creation-time observation callback
@@ -434,8 +452,8 @@ context is recorded in [fava-observations](observations.md#incremental-event-del
   An app performs those operations through a handle made from an explicit scope or
   `fava.default()`, which returns the currently configured scope's handle. Exact signatures beyond
   that direction, and later convenience methods, remain open.
-- A9. `publications()` returns the current `PublicationsSnapshot`; `publication(id)` returns one
-  publication's handle, if it is retained. `Fava::relays()` returns the shared `FavaRelayPools`
+- A9. `Scoped::publication(id)` returns the live state of a retained publication (A21).
+  `Fava::relays()` returns the shared `FavaRelayPools`
   owner; its `relay(url, required_account)` returns the managed `Relay` for that exact pair. A locally constructed
   event reaches the normal event flow through its producing handle, not a direct fava admission
   method.
@@ -476,8 +494,9 @@ context is recorded in [fava-observations](observations.md#incremental-event-del
   admission rule. Scoped subscription demand and fava-publications delivery acquire a relay with the
   retained scope account. `Fava::relays()` exposes the same fava-relay-pools owner, which keys
   relay identity by URL and that account.
-- A17. **Agent assumption (2026-10-14).** `Scoped::publication(id)` is a direct inspection of the
-  fava-publications-owned record. The facade does not retain or reconstruct a second publication view.
+- A17. **Direct publication access (2026-10-14, live forwarding in A21).**
+  `Scoped::publication(id)` directly exposes fava-publications-owned state. The facade does not
+  retain or reconstruct a second publication view.
 
 ## Design
 
@@ -537,8 +556,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
 
 - Operations: `sign`, `publish`, `query` and `subscribe` are handle operations
   ([fava-scope](scope.md)); fava itself has no second direct door (A8).
-- Publishing state: `publications` (the current snapshot) and `publication`
-  ([fava-publications](publications.md)).
+- Publication progress: scoped `publication(id)` reads the live state and
+  `stop_publication(id)` cancels delivery ([fava-publications](publications.md), A21).
 - Context: fava holds the configured defaults. An app selects a handle with an explicit scope or
   `fava.default()` before operating. Later convenience methods remain out for now.
 - Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url, required_account)` returns that exact managed `Relay`; its own operations

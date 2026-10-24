@@ -1,26 +1,55 @@
 # publication-progress
 
-Inspect current publication facts. `/publication publish` signs and submits an event;
-`/publication show <number>` explicitly reads its current `PublicationRecord`: event id, signature
-presence, targets, exact relay answers/messages, `routing_finished` and `stopped`.
+Publish an event and follow its signature, routing and per-relay delivery progress through the
+scoped `fava` API. The demo admits an unsigned event so its signature can arrive later.
+
+## Publish before attaching a signer
+
+Supply the ordinary relay fixture through `FAVA_E2E_ORDINARY_RELAY_BIN`. It provides accepting
+and refusing relay URLs. `--relay` selects exclusive destinations; omitting it uses the installed
+fallback router targeting both fixture relays.
 
 ```sh
-examples/e2e/publication-progress/run.sh < examples/e2e/publication-progress/scripts/progress.txt
+examples/e2e/publication-progress/run.sh
 ```
-
-Set `FAVA_E2E_ORDINARY_RELAY_BIN` to the declared ordinary relay executable. The shared fixture
-provides accepting/refusing relay URLs. Supplying `--relay` sets exclusive destinations; omitting
-it uses the installed fallback router targeting those two relays.
 
 ```text
 $alice = /key generate
+$sent = /publication publish "hello" --kind 1 --as $alice.public_key --relay $env.FAVA_E2E_ACCEPT_URL
+/publication show $sent.publication
 /account add-signer $alice.secret_key
-/account select $alice.public_key
-$sent = /publication publish "hello" --kind 1 --relay $env.FAVA_E2E_ACCEPT_URL
+/publication wait $sent.publication
+```
+
+`publish` returns a publication number and its initial state. `show` reads its current state;
+`wait` awaits its next change and returns the updated state. A state with a durable terminal
+record or a signing error is returned immediately. Repeat `wait` to follow subsequent changes.
+
+The output includes the event ID, signature presence, pending destinations, accepted/refused
+answers and their messages, routing completion, cancellation and any signing error. An absent
+signature with no error means awaiting a signature, including while signing is running.
+
+## Stop delivery
+
+```text
+/publication stop $sent.publication
 /publication show $sent.publication
 ```
 
-Repeat `show` manually to inspect later answers. This demo has no progress polling, completion
-policy, synthesized published/terminal state or fake change signal. Its script checks synchronous
-submission and snapshot facts; it does not claim to prove asynchronous relay acceptance or refusal.
-Delivery and exact answers are covered separately by the owner tests and relay-backed examples.
+`stop` forwards `Scoped::stop_publication`; the retained state reports `stopped`. A late relay
+answer remains visible.
+
+## Use the live publication state
+
+The demo keeps the `Live<PublicationState>` returned by `Scoped::publication(id)`. `show` reads
+`snapshot()`; `wait` uses `changed().await` before reading again. Signing errors come from that
+same state, while relay refusals keep the relay's own message.
+
+```rust,ignore
+let mut progress = scoped.publication(id).expect("retained publication");
+let state = progress.snapshot();
+println!("answers: {:?}", state.record.answers);
+progress.changed().await?;
+let state = progress.snapshot();
+println!("answers: {:?}; signing error: {:?}", state.record.answers, state.signing_error);
+```

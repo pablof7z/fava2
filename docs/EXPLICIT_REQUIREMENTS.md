@@ -1407,6 +1407,14 @@ explanations of the other three proposals:
 
 ## fava-publications
 
+- On 2026-10-24 the user answered **"go ahead"** to the proposal to add live publication
+  progress: waiting for a signer, signed or signing failed; pending, accepted or rejected
+  delivery per relay; completion or cancellation. The approved sequence starts with a
+  README/API proposal and independent review, then implementation through fava-publications,
+  the scoped fava API and the existing publication-progress demo. These describe the preceding
+  assistant proposal as approval context; the user did not prescribe its API types or storage.
+  Current Codex conversation; exact UTC message time and session attribution unavailable.
+
 - On 2026-10-21 the user rejected restoration replay and assigning deletion interpretation to
   fava-publications: "no, that's not fucking up to publications to decide how deletions work ffs! IT MUST NOT FUCKING REPLAY SHIT!"
 
