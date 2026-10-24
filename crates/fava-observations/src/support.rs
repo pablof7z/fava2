@@ -2,42 +2,22 @@
 //! `FavaObservations`.
 
 use super::*;
-use fava_event_model::{
-    CoordinateState, DeletionTarget, EventRank, EventWithRelays, expired, matches_filter, merge,
-};
+use fava_event_model::{CoordinateState, EventWithRelays, matches_filter, merge};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
-use nostr::prelude::{Coordinate, Timestamp};
+use nostr::prelude::Coordinate;
 use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc;
 
-/// Whether a deletion target removes `event`, for the measurement harnesses' oracle only.
-/// A coordinate deletion removes only the coordinate's current version in `latest`, and only
-/// when that version is not newer than the deletion; older versions stay.
-pub(super) fn applies(
-    target: &DeletionTarget,
-    event: &Event,
-    latest: &BTreeMap<Coordinate, EventRank>,
-) -> bool {
-    match target {
-        DeletionTarget::Id { id, author } => *id == event.id && *author == event.pubkey,
-        DeletionTarget::Coordinate { coordinate, before } => {
-            event.created_at <= *before
-                && latest
-                    .get(coordinate)
-                    .is_some_and(|current| current.id == event.id)
-        }
-    }
-}
-
-/// A plain workload oracle for the measurement harnesses: matching current events, newest
-/// first, with each filter's limit applied after relay admission. `replaced` versions are kept
-/// only for filters naming their ID; `removed` ones never.
-pub(super) fn select_records(
+/// A plain workload oracle for the measurement harnesses: the events matching `filters`,
+/// newest first, with each filter's limit applied after relay admission. It resolves no
+/// replacement, deletion or expiry: the caller states in `hidden` the events the workload
+/// replaces or deletes by construction, and they never appear.
+pub(super) fn plain_selection(
     input: Vec<EventWithRelays>,
     filters: &[Filter],
     admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    replaced: &BTreeSet<EventId>,
-    removed: &BTreeSet<EventId>,
+    hidden: &BTreeSet<EventId>,
 ) -> Vec<EventWithRelays> {
     let mut records = BTreeMap::<EventId, EventWithRelays>::new();
     for record in input {
@@ -46,24 +26,10 @@ pub(super) fn select_records(
             .and_modify(|held| merge(held, &record))
             .or_insert(record);
     }
-    let mut latest = BTreeMap::<Coordinate, EventRank>::new();
-    for record in records.values() {
-        if let Some(coordinate) = record.event.coordinate() {
-            latest
-                .entry(coordinate)
-                .and_modify(|latest| {
-                    if EventRank::of(&record.event).newer_than(*latest) {
-                        *latest = EventRank::of(&record.event);
-                    }
-                })
-                .or_insert_with(|| EventRank::of(&record.event));
-        }
-    }
     let mut records: Vec<_> = records
         .into_values()
         .filter(|record| {
-            !expired(&record.event, Timestamp::now())
-                && !removed.contains(&record.id())
+            !hidden.contains(&record.id())
                 && admitted_relays.is_none_or(|relays| !record.relays.is_disjoint(relays))
         })
         .collect();
@@ -79,19 +45,7 @@ pub(super) fn select_records(
         included.extend(
             records
                 .iter()
-                .filter(|record| {
-                    matches_filter(&record.event, filter)
-                        && (filter
-                            .ids
-                            .as_ref()
-                            .is_some_and(|ids| ids.contains(&record.id()))
-                            || (!replaced.contains(&record.id())
-                                && !record.event.coordinate().is_some_and(|coordinate| {
-                                    latest.get(&coordinate).is_some_and(|newer| {
-                                        newer.newer_than(EventRank::of(&record.event))
-                                    })
-                                })))
-                })
+                .filter(|record| matches_filter(&record.event, filter))
                 .take(filter.limit.unwrap_or(usize::MAX))
                 .map(EventWithRelays::id),
         );
@@ -102,23 +56,43 @@ pub(super) fn select_records(
         .collect()
 }
 
+/// The ID `Source::settle` stops to learn that the `FavaEvents` worker has finished every
+/// earlier input.
+fn settle_id() -> EventId {
+    EventId::from_byte_array([0; 32])
+}
+
 /// The SQLite cache, counting reads and able to hide records as if the cache had evicted them.
 pub(super) struct TestCache {
     store: EventStore<SqliteStoreBackend>,
     pub(super) reads: AtomicUsize,
     hidden: Mutex<BTreeSet<EventId>>,
+    settled: mpsc::Sender<()>,
+    settling: Mutex<mpsc::Receiver<()>>,
 }
 impl TestCache {
     pub(super) fn new() -> Arc<Self> {
+        let (settled, settling) = mpsc::channel();
         Arc::new(Self {
             store: EventStore::new(SqliteStoreBackend::open(":memory:").unwrap()),
             reads: AtomicUsize::new(0),
             hidden: Mutex::default(),
+            settled,
+            settling: Mutex::new(settling),
         })
     }
 }
 impl EventCache for TestCache {
     fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
+        if let [filter] = filters
+            && filter
+                .ids
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&settle_id()))
+        {
+            self.settled.send(()).unwrap();
+            return Vec::new();
+        }
         self.reads.fetch_add(1, Ordering::Relaxed);
         let hidden = self.hidden.lock().unwrap();
         let mut records = self.store.query(filters);
@@ -207,8 +181,8 @@ impl CollectedObservation {
     }
 }
 
-/// Stored events behind a real `FavaEvents`. `put` and `remove` write the cache the way
-/// `FavaEvents` resolves an arrival, then deliver the change to the observations directly.
+/// Stored events behind a real `FavaEvents`. `put` goes through it; `remove` writes a change the
+/// test states by hand and delivers it to the observations directly.
 pub(super) struct Source {
     pub(super) cache: Arc<TestCache>,
     pub(super) views: TestObservations,
@@ -242,66 +216,26 @@ impl Source {
             .extend(all.iter().map(EventWithRelays::id));
     }
 
+    /// Hands `record` to the real `FavaEvents`, which resolves replacement, deletion and expiry,
+    /// and returns once the observations have received the resulting change.
     pub(super) fn put(&self, record: EventWithRelays) {
-        let event = &record.event;
-        let mut superseded = false;
-        let mut replaces = Vec::new();
-        if let Some(coordinate) = event.coordinate()
-            && let Some(known) = self
-                .cache
-                .latest(&coordinate)
-                .and_then(|state| state.latest)
-        {
-            let incoming = EventRank::of(event);
-            if known.newer_than(incoming) {
-                superseded = true;
-            } else if incoming.newer_than(known) {
-                replaces.push(known.id);
-            }
-        }
-        let deletes: BTreeSet<_> = fava_event_model::deletion_targets(event)
-            .iter()
-            .flat_map(|target| match target {
-                DeletionTarget::Id { id, author } => self
-                    .cache
-                    .store
-                    .query(&[Filter::new().id(*id)])
-                    .into_iter()
-                    .filter(|held| held.event.pubkey == *author)
-                    .map(|held| held.id())
-                    .collect::<Vec<_>>(),
-                DeletionTarget::Coordinate { coordinate, before } => self
-                    .cache
-                    .latest(coordinate)
-                    .and_then(|state| state.latest)
-                    .filter(|current| current.created_at <= *before)
-                    .map(|current| current.id)
-                    .into_iter()
-                    .collect(),
-            })
-            .collect();
-        let mut change = EventChange {
-            event: Some(record),
-            superseded,
-            replaces,
-            deletes: deletes.into_iter().collect(),
-        };
-        self.cache.write(&change);
-        // `FavaEvents` delivers the copy it interned; reading the record back through it gets
-        // that copy. This read is the harness's, not the observations'.
-        let delivered = change.event.as_mut().unwrap();
-        if let Some(interned) = self
-            .views
-            .events
-            .query(&[Filter::new().id(delivered.event.id)])
-            .pop()
-        {
-            delivered.event = interned.event;
-        }
-        self.cache.reads.fetch_sub(1, Ordering::Relaxed);
-        self.views.update(change);
+        self.views.events.accept(record);
+        self.settle();
     }
 
+    /// Returns once the `FavaEvents` worker has finished every earlier input: it handles inputs
+    /// in order, and stopping a record the cache does not hold only reads the cache.
+    fn settle(&self) {
+        self.views.events.stop_callback()(settle_id());
+        self.cache
+            .settling
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("fava-events worker did not settle");
+    }
+
+    /// Removes `id` as a change the test states, with no resolution.
     pub(super) fn remove(&self, id: EventId) {
         self.cache.write(&EventChange {
             deletes: vec![id],

@@ -1,6 +1,6 @@
 //! Release-only reproducible dispatch diagnostic; run the ignored test alone.
 
-use super::support::select_records;
+use super::support::plain_selection;
 use super::*;
 use fava_event_model::Event;
 use fava_event_model::EventWithRelays;
@@ -367,16 +367,11 @@ fn observation_burst() {
             }
             // Exact membership parity against a plain workload oracle, outside measurements.
             for (view, filters) in views.iter().zip(&filters) {
-                let mut expected: BTreeSet<_> = select_records(
-                    stored.clone(),
-                    filters,
-                    None,
-                    &Default::default(),
-                    &Default::default(),
-                )
-                .iter()
-                .map(EventWithRelays::id)
-                .collect();
+                let mut expected: BTreeSet<_> =
+                    plain_selection(stored.clone(), filters, None, &Default::default())
+                        .iter()
+                        .map(EventWithRelays::id)
+                        .collect();
                 expected.extend(
                     corpus[640..]
                         .iter()

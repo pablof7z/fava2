@@ -1,8 +1,8 @@
 //! File-backed full-pipeline release diagnostic. Run alone with one test thread.
 
-use super::support::{applies, select_records};
+use super::support::plain_selection;
 use super::*;
-use fava_event_model::{CoordinateState, EventRank, deletion_targets, merge};
+use fava_event_model::{CoordinateState, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
 use nostr::prelude::{
@@ -238,8 +238,17 @@ struct Corpus {
     phases: Vec<Phase>,
     old_profiles: Vec<EventWithRelays>,
     all: BTreeMap<EventId, EventWithRelays>,
+    /// The old profile versions, which the workload replaces by construction.
     replaced: BTreeSet<EventId>,
-    removed: BTreeSet<EventId>,
+    /// The events the workload's deletions target, stated by construction, including targets
+    /// that arrive after their deletion and are never stored.
+    deleted: BTreeSet<EventId>,
+}
+impl Corpus {
+    /// What no broad query returns: replaced versions and deleted events.
+    fn hidden(&self) -> BTreeSet<EventId> {
+        self.replaced.union(&self.deleted).copied().collect()
+    }
 }
 fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
     let notes: Vec<_> = (0..3072)
@@ -346,6 +355,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         old_profiles.push(old);
         new_profiles.push(new);
     }
+    let mut deleted = BTreeSet::new();
     let mut deletions = Phase::new("deletions", Vec::new(), marker(3));
     for index in 0..32 {
         let own = &notes[2048 + index];
@@ -371,6 +381,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         let slot = deletions.records.len();
         deletions.added.insert(deletion.id(), (slot, slot));
         deletions.removed.insert(own.id(), slot);
+        deleted.extend([own.id(), future.id()]);
         deletions
             .records
             .extend([associated(&deletion, a), associated(&future, b)]);
@@ -389,6 +400,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         let slot = deletions.records.len();
         deletions.added.insert(deletion.id(), (slot, slot));
         deletions.removed.insert(current.id(), slot);
+        deleted.insert(current.id());
         deletions.records.push(associated(&deletion, a));
     }
     let mut phases = vec![ordinary, signatures, replacements, deletions];
@@ -408,49 +420,14 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             .and_modify(|held| merge(held, record))
             .or_insert_with(|| record.clone());
     }
-    let mut latest = BTreeMap::new();
-    for record in all.values() {
-        if let Some(coordinate) = record.event.coordinate() {
-            let rank = EventRank::of(&record.event);
-            latest
-                .entry(coordinate)
-                .and_modify(|held| {
-                    if rank.newer_than(*held) {
-                        *held = rank;
-                    }
-                })
-                .or_insert(rank);
-        }
-    }
-    let targets: Vec<_> = all
-        .values()
-        .flat_map(|record| deletion_targets(&record.event))
-        .collect();
-    let removed = all
-        .values()
-        .filter(|record| {
-            targets
-                .iter()
-                .any(|target| applies(target, &record.event, &latest))
-        })
-        .map(EventWithRelays::id)
-        .collect();
-    let replaced = all
-        .values()
-        .filter(|record| {
-            record.event.coordinate().is_some_and(|coordinate| {
-                latest[&coordinate].newer_than(EventRank::of(&record.event))
-            })
-        })
-        .map(EventWithRelays::id)
-        .collect();
+    let replaced = old_profiles.iter().map(EventWithRelays::id).collect();
     Corpus {
         initial,
         phases,
         old_profiles,
         all,
         replaced,
-        removed,
+        deleted,
     }
 }
 
@@ -698,7 +675,7 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
     let mut expected: BTreeSet<_> = corpus
         .all
         .keys()
-        .filter(|id| !corpus.removed.contains(id))
+        .filter(|id| !corpus.deleted.contains(id))
         .copied()
         .collect();
     expected.extend(corpus.phases.iter().map(|phase| phase.marker.id()));
@@ -724,7 +701,7 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
         ("tag", Filter::new().hashtag("topic-0").limit(20)),
         ("kind", Filter::new().kind(Kind::TextNote).limit(20)),
     ] {
-        let expected = select_records(
+        let expected = plain_selection(
             corpus
                 .all
                 .values()
@@ -733,8 +710,7 @@ fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
                 .collect(),
             std::slice::from_ref(&filter),
             None,
-            &corpus.replaced,
-            &corpus.removed,
+            &corpus.hidden(),
         );
         let mut samples = Vec::with_capacity(16);
         for _ in 0..16 {
@@ -827,11 +803,10 @@ fn verify(
                 .or_insert_with(|| {
                     let filters = filters(index, keys);
                     let admission = admission(index, a, b);
-                    let candidates = select_records(
+                    let candidates = plain_selection(
                         corpus.initial.clone(),
                         &filters,
                         admission.as_ref(),
-                        &Default::default(),
                         &Default::default(),
                     )
                     .into_iter()
@@ -849,25 +824,16 @@ fn verify(
                             filter
                         })
                         .collect();
-                    select_records(
-                        candidates,
-                        &unlimited,
-                        admission.as_ref(),
-                        &corpus.replaced,
-                        &corpus.removed,
-                    )
-                    .iter()
-                    .map(EventWithRelays::id)
-                    .collect::<BTreeSet<_>>()
+                    plain_selection(candidates, &unlimited, admission.as_ref(), &corpus.hidden())
+                        .iter()
+                        .map(EventWithRelays::id)
+                        .collect::<BTreeSet<_>>()
                 })
                 .clone()
         } else {
             let old = &corpus.old_profiles[index - count];
-            if corpus.removed.contains(&old.id()) {
-                BTreeSet::new()
-            } else {
-                [old.id()].into()
-            }
+            // An exact-ID observation keeps a replaced version.
+            [old.id()].into()
         };
         let (actual, signed) = {
             let selection = view.inner.selection.lock().unwrap();
