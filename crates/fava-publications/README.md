@@ -85,7 +85,7 @@ The callback carries the event with its accepting relays and runs synchronously 
 
 ```text
 pub enum RelayAnswer {
-    Accepted { message: String, at: Timestamp },
+    Accepted { message: String },
     Refused { message: String },
 }
 ```
@@ -100,7 +100,7 @@ check whether work has ended.
 
 With `start_delivery`, every destination without a settled answer is held with
 `relay.send(event)`; its `SendOutcome::Accepted`/`SendOutcome::Refused` are turned into the
-`RelayAnswer` above automatically (`Accepted` gets `at: Timestamp::now()`). If a destination has
+`RelayAnswer` above automatically. If a destination has
 made twenty live connection attempts with no answer while some other destination has already been
 accepted, `FavaPublications` releases that send (`fava_relay::SendHandle::release`) instead of
 continuing to hold and retry it; that relay then goes unanswered for the rest of this delivery run
@@ -146,7 +146,7 @@ answer through `answer`. The example uses an in-memory store.
 # use fava_event_model::{Event, EventWithRelays};
 # use fava_publications::{PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure};
 # use fava_scope::{ResolvedScope, Scope, Sources};
-# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
 # impl PublicationStore for MemoryStore {
@@ -206,7 +206,6 @@ publications
         relay.clone(),
         RelayAnswer::Accepted {
             message: "stored".into(),
-            at: Timestamp::now(),
         },
     )
     .unwrap();
@@ -219,7 +218,6 @@ publications
         relay.clone(),
         RelayAnswer::Accepted {
             message: "ignored".into(),
-            at: Timestamp::now(),
         },
     )
     .unwrap();

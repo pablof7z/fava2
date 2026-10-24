@@ -12,7 +12,7 @@ use fava_event_model::{Event, EventCallback, EventStopCallback, EventWithRelays}
 use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
 use fava_scope::ResolvedScope;
-use nostr::prelude::{EventId, PublicKey, RelayUrl, Timestamp};
+use nostr::prelude::{EventId, PublicKey, RelayUrl};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -58,8 +58,6 @@ pub enum RelayAnswer {
     Accepted {
         /// The relay's own human-readable response text.
         message: String,
-        /// When the relay reported acceptance.
-        at: Timestamp,
     },
     /// The relay declined the event. It stays out of the relays the event is emitted with.
     Refused {
@@ -267,7 +265,7 @@ impl FavaPublications {
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
     /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
-    /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
     ///
     /// #[derive(Clone, Default)]
     /// struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -312,7 +310,7 @@ impl FavaPublications {
     ///     .answer(
     ///         id,
     ///         relay,
-    ///         RelayAnswer::Accepted { message: "ok".into(), at: Timestamp::from_secs(1) },
+    ///         RelayAnswer::Accepted { message: "ok".into() },
     ///     )
     ///     .unwrap();
     ///
@@ -717,14 +715,7 @@ impl FavaPublications {
     ) -> Result<(), StoreFailure> {
         match answer {
             SendOutcome::Accepted { message } => {
-                self.answer(
-                    id,
-                    relay,
-                    RelayAnswer::Accepted {
-                        message,
-                        at: Timestamp::now(),
-                    },
-                )?;
+                self.answer(id, relay, RelayAnswer::Accepted { message })?;
                 accepted.send_replace(true);
             }
             SendOutcome::Refused { message } => {
@@ -1168,17 +1159,20 @@ mod tests {
         // Published: the intended relay is not in the emitted relays.
         assert!(records.try_recv().unwrap().relays.is_empty());
 
-        let accepted = |at| RelayAnswer::Accepted {
-            message: "stored".into(),
-            at: Timestamp::from_secs(at),
+        let accepted = |message: &str| RelayAnswer::Accepted {
+            message: message.into(),
         };
-        publications.answer(id, relay.clone(), accepted(7)).unwrap();
+        publications
+            .answer(id, relay.clone(), accepted("stored"))
+            .unwrap();
         assert_eq!(
             records.try_recv().unwrap().relays,
             BTreeSet::from([relay.clone()])
         );
         // A repeat answer carries nothing new for the cache.
-        publications.answer(id, relay, accepted(8)).unwrap();
+        publications
+            .answer(id, relay, accepted("repeated"))
+            .unwrap();
         assert!(records.try_recv().is_err());
     }
 
@@ -1270,14 +1264,12 @@ mod tests {
             )
             .unwrap();
         assert!(records.try_recv().is_err());
-        let at = Timestamp::from_secs(7);
         publications
             .answer(
                 id,
                 confirming.clone(),
                 RelayAnswer::Accepted {
                     message: "stored".into(),
-                    at,
                 },
             )
             .unwrap();
@@ -2020,7 +2012,6 @@ mod tests {
                 relay_url.clone(),
                 RelayAnswer::Accepted {
                     message: "late".into(),
-                    at: Timestamp::from_secs(9),
                 },
             )
             .unwrap();

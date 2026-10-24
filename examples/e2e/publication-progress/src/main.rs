@@ -125,20 +125,14 @@ fn snapshot(number: u64, publication: &PublicationRecord) -> Output {
                     .answers
                     .iter()
                     .map(|(relay, answer)| {
-                        let (name, message, observed_at) = match answer {
-                            RelayAnswer::Accepted { message, at } => {
-                                ("Accepted", message, Some(at.as_secs()))
-                            }
-                            RelayAnswer::Refused { message } => ("Refused", message, None),
+                        let (name, message) = match answer {
+                            RelayAnswer::Accepted { message } => ("Accepted", message),
+                            RelayAnswer::Refused { message } => ("Refused", message),
                         };
                         Output::record([
                             ("relay", relay.into()),
                             ("answer", name.into()),
                             ("message", message.as_str().into()),
-                            (
-                                "observed_at",
-                                observed_at.map(Output::Number).unwrap_or(Output::Null),
-                            ),
                         ])
                     })
                     .collect(),
