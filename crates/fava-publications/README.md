@@ -123,7 +123,7 @@ assert!(progress.snapshot().record.stopped);
 
 `on_event(callback)` supplies `EventWithRelays` on admission, signing and each new `Accepted`
 answer. Its relay set contains accepting relays, initially empty; intended destinations remain
-in `record.targets`. Routing changes and refusals update publication progress alone.
+in `record.targets`. Routing changes and refusals notify progress readers.
 
 `on_stop(callback)` receives the event ID when a publication becomes stopped. Event and stop
 callbacks run synchronously in transition order. A stopped publication can emit an event after
