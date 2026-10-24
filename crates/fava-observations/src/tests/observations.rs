@@ -256,6 +256,11 @@ fn resolved_deletion_reaches_evicted_holders_without_refill() {
     assert_eq!(ids(&view).len(), 20);
     let reads = source.reads();
     source.evict();
+    // The view applies the deletion fava-events resolved, never the tags: another author's
+    // deletion of the same event removes nothing.
+    source.put(deletion_of(&Keys::generate(), target.id(), 22));
+    assert_eq!(ids(&view).len(), 20);
+    assert_eq!(ids(&exact), vec![target.id()]);
     source.put(deletion_of(&alice, target.id(), 22));
     assert_eq!(ids(&view).len(), 19);
     assert!(ids(&exact).is_empty());
@@ -373,13 +378,8 @@ fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
     view.close();
     let mut registry = views.inner.lock().unwrap();
     assert!(registry.holders.is_empty());
-    let contexts = registry.routing.pending(event.id, &BTreeSet::new());
-    assert!(
-        registry
-            .routing
-            .matching(&event, &PreparedEvent::new(&event), &contexts, None)
-            .is_empty()
-    );
+    // Closing the only observation admitted by `a` drops that relay's routing state.
+    assert!(registry.routing.pending(event.id, &[a].into()).is_empty());
 }
 
 #[tokio::test]
@@ -702,9 +702,17 @@ fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
         different.id = EventId::from_byte_array(id);
         registry.events.accept(wrap(different));
     }
-    source.put(event);
+    source.put(event.clone());
     assert!(ids(&rejected).is_empty());
     rejected.close();
+    // The last close leaves no routing state behind.
+    let mut registry = registry.inner.lock().unwrap();
+    assert!(
+        registry
+            .routing
+            .pending(event.id(), &BTreeSet::new())
+            .is_empty()
+    );
 }
 
 #[tokio::test]
@@ -749,6 +757,13 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
     );
     let observation = held.lock().unwrap().take().unwrap();
     assert!(observation.filters().is_closed());
+    let mut registry = registry.inner.lock().unwrap();
+    assert!(
+        registry
+            .routing
+            .pending(first.id(), &BTreeSet::new())
+            .is_empty()
+    );
 }
 
 #[test]
