@@ -804,10 +804,13 @@ dependencies = [
 name = "fava-events"
 version = "0.1.0"
 dependencies = [
+ "cucumber",
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-sqlite",
+ "fava-test-support",
  "nostr",
+ "tokio",
 ]
 
 [[package]]
