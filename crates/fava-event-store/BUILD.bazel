@@ -3,7 +3,8 @@ load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
 
 rust_test(
     name = "tests",
-    srcs = ["tests/read_visible.rs"],
+    srcs = ["tests/read_visible.rs", "tests/support/mod.rs"],
+    crate_root = "tests/read_visible.rs",
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-model:lib", "//crates/fava-event-store-sqlite:lib"],
@@ -13,11 +14,12 @@ rust_test(
 rust_test(
     name = "bdd",
     crate_name = "fava_event_store_bdd",
-    srcs = ["tests/bdd.rs"],
+    srcs = ["tests/bdd.rs", "tests/support/mod.rs"],
+    crate_root = "tests/bdd.rs",
     edition = crate_edition(),
     use_libtest_harness = False,
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-model:lib", "//crates/fava-test-support:lib"],
+    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-model:lib", "//crates/fava-event-store-sqlite:lib", "//crates/fava-test-support:lib"],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     data = glob(["tests/features/**/*.feature"]),
 )

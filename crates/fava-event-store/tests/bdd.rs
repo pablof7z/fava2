@@ -1,32 +1,107 @@
+mod support;
+
 use cucumber::{World, given, then, when};
+use fava_event_model::{EventChange, EventWithRelays};
+use fava_event_store::{EventCache, EventStore, StoreBackend};
+use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_test_support::{actor, note};
+use nostr::prelude::Filter;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+use support::{Gated, gated};
 
-#[derive(Debug, Default, World)]
+#[derive(Default, World)]
 struct W {
-    keys: Option<nostr::prelude::Keys>,
-    event: Option<fava_event_model::Event>,
+    fixture: Option<Fixture>,
+    event: Option<EventWithRelays>,
 }
 
-#[given(expr = "actor {string}")]
-fn actor_named(w: &mut W, name: String) {
-    w.keys = Some(actor(&name));
+impl std::fmt::Debug for W {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("W").field("event", &self.event).finish()
+    }
 }
 
-#[when(expr = "she signs a note {string}")]
-fn signs_note(w: &mut W, content: String) {
-    w.event = Some(note(w.keys.as_ref().unwrap(), &content, 1));
+struct Fixture {
+    backend: SqliteStoreBackend,
+    cache: EventStore<Gated>,
+    started: mpsc::Receiver<()>,
+    permit: mpsc::SyncSender<()>,
+    done: mpsc::Receiver<()>,
+    accepted: bool,
 }
 
-#[then(expr = "the note verifies and has content {string}")]
-fn note_verifies(w: &mut W, content: String) {
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if self.accepted {
+            // Release only at scenario teardown, after its assertions (also on failure).
+            self.permit.send(()).unwrap();
+            self.done.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+    }
+}
+
+#[given("physical writes are blocked")]
+fn block_writes(w: &mut W) {
+    let (backend, cache, started, permit, done) = gated(1);
+    w.fixture = Some(Fixture {
+        backend,
+        cache,
+        started,
+        permit,
+        done,
+        accepted: false,
+    });
+}
+
+#[when("the cache accepts event A")]
+fn accept_event(w: &mut W) {
+    let event = EventWithRelays {
+        event: Arc::new(note(&actor("alice"), "event A", 1)),
+        relays: Default::default(),
+    };
+    let fixture = w.fixture.as_mut().unwrap();
+    fixture.cache.write(&EventChange {
+        event: Some(event.clone()),
+        ..Default::default()
+    });
+    fixture.accepted = true;
+    // The physical writer has reached the closed gate, so this is an uncompleted write,
+    // not merely a write that happened not to run before the query.
+    fixture
+        .started
+        .recv_timeout(Duration::from_secs(3))
+        .expect("the physical writer did not reach the gate");
+    w.event = Some(event);
+}
+
+#[then("a matching cache query returns event A")]
+fn event_readable(w: &mut W) {
     let event = w.event.as_ref().unwrap();
-    assert!(event.to_signed_event().unwrap().verify().is_ok());
-    assert_eq!(event.content, content);
+    assert_eq!(
+        w.fixture
+            .as_ref()
+            .unwrap()
+            .cache
+            .query(&[Filter::new().id(event.id())]),
+        vec![event.clone()]
+    );
+}
+
+#[then("the physical backend still lacks event A")]
+fn event_not_written(w: &mut W) {
+    assert!(
+        !w.fixture
+            .as_ref()
+            .unwrap()
+            .backend
+            .contains(&w.event.as_ref().unwrap().id())
+            .unwrap()
+    );
 }
 
 #[tokio::main]
 async fn main() {
-    // Read at runtime: Bazel runs the test in its runfiles tree, where this resolves too.
     let dir =
         std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/features");
     W::cucumber().fail_on_skipped().run_and_exit(dir).await;
