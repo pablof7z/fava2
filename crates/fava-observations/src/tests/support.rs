@@ -1,7 +1,7 @@
 //! Test fixtures: a real `FavaEvents` over an in-memory SQLite cache, observed by a real
 //! `FavaObservations`.
 
-use super::*;
+use crate::*;
 use fava_event_model::{CoordinateState, EventWithRelays, matches_filter, merge};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -80,6 +80,18 @@ impl TestCache {
             settled,
             settling: Mutex::new(settling),
         })
+    }
+
+    /// Returns once the `events` worker has finished every earlier input: it handles inputs in
+    /// order, and stopping a record the cache does not hold only reads the cache. `events` reads
+    /// this cache, directly or through a wrapper that forwards reads.
+    pub(super) fn settle(&self, events: &FavaEvents) {
+        events.stop_callback()(settle_id());
+        self.settling
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("fava-events worker did not settle");
     }
 }
 impl EventCache for TestCache {
@@ -181,8 +193,8 @@ impl CollectedObservation {
     }
 }
 
-/// Stored events behind a real `FavaEvents`. `put` goes through it; `remove` writes a change the
-/// test states by hand and delivers it to the observations directly.
+/// Stored events behind a real `FavaEvents`. `put` and `remove` go through it, so the
+/// observations receive the changes it resolves.
 pub(super) struct Source {
     pub(super) cache: Arc<TestCache>,
     pub(super) views: TestObservations,
@@ -223,27 +235,14 @@ impl Source {
         self.settle();
     }
 
-    /// Returns once the `FavaEvents` worker has finished every earlier input: it handles inputs
-    /// in order, and stopping a record the cache does not hold only reads the cache.
     fn settle(&self) {
-        self.views.events.stop_callback()(settle_id());
-        self.cache
-            .settling
-            .lock()
-            .unwrap()
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("fava-events worker did not settle");
+        self.cache.settle(&self.views.events);
     }
 
-    /// Removes `id` as a change the test states, with no resolution.
+    /// Stops publishing the unconfirmed `id`: `FavaEvents` removes it and gives back the version
+    /// it replaced.
     pub(super) fn remove(&self, id: EventId) {
-        self.cache.write(&EventChange {
-            deletes: vec![id],
-            ..Default::default()
-        });
-        self.views.update(EventChange {
-            deletes: vec![id],
-            ..Default::default()
-        });
+        self.views.events.stop_callback()(id);
+        self.settle();
     }
 }

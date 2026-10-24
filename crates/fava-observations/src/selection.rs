@@ -161,11 +161,7 @@ impl Selection {
         self.filters
             .iter()
             .enumerate()
-            .filter_map(|(slot, filter)| {
-                #[cfg(test)]
-                super::burst::work(|work| work.predicates += 1);
-                prepared.matches(filter).then_some(slot)
-            })
+            .filter_map(|(slot, filter)| prepared.matches(filter).then_some(slot))
             .collect()
     }
     pub fn memberships(&self) -> impl Iterator<Item = EventId> + '_ {
@@ -173,10 +169,6 @@ impl Selection {
     }
     pub fn contains(&self, id: &EventId) -> bool {
         self.held.contains(id)
-    }
-    #[cfg(test)]
-    pub fn all_signed(&self) -> bool {
-        self.unsigned.is_empty()
     }
     pub fn apply(
         &mut self,

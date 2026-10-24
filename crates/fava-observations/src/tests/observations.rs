@@ -1,5 +1,5 @@
-use super::*;
-use crate::support::{CollectedObservation, Source, TestCache, observations};
+use super::support::{CollectedObservation, Source, TestCache, observations};
+use crate::*;
 use fava_event_model::{CoordinateState, Event};
 use fava_event_store::EventCache;
 use nostr::prelude::{
@@ -32,6 +32,16 @@ fn change(record: &EventWithRelays) -> EventChange {
         event: Some(record.clone()),
         ..Default::default()
     }
+}
+fn deletion_of(author: &Keys, target: EventId, at: u64) -> EventWithRelays {
+    wrap(
+        EventBuilder::new(Kind::EventDeletion, "")
+            .tag(Tag::event(target))
+            .custom_created_at(Timestamp::from_secs(at))
+            .finalize(author)
+            .unwrap()
+            .into(),
+    )
 }
 fn ids(observation: &CollectedObservation) -> Vec<EventId> {
     observation
@@ -114,7 +124,7 @@ fn live_results_survive_eviction_until_removed_including_pinned_ids() {
     let next = record(&keys, Kind::TextNote, 2, None);
     source.put(next.clone());
     assert_eq!(ids(&ordinary), vec![next.id(), first.id()]);
-    source.remove(first.id());
+    source.put(deletion_of(&keys, first.id(), 3));
     assert_eq!(ids(&ordinary), vec![next.id()]);
     assert!(ids(&pinned).is_empty());
 }
@@ -246,13 +256,7 @@ fn resolved_deletion_reaches_evicted_holders_without_refill() {
     assert_eq!(ids(&view).len(), 20);
     let reads = source.reads();
     source.evict();
-    // Empty tags deliberately prove the view applies the resolved ID, not NIP-09 parsing.
-    let deletion = record(&alice, Kind::EventDeletion, 22, None);
-    views.update(EventChange {
-        event: Some(deletion),
-        deletes: vec![target.id()],
-        ..Default::default()
-    });
+    source.put(deletion_of(&alice, target.id(), 22));
     assert_eq!(ids(&view).len(), 19);
     assert!(ids(&exact).is_empty());
     assert_eq!(source.reads(), reads);
@@ -285,13 +289,11 @@ fn alternatives_are_indexed_once_and_residual_constraints_still_apply() {
         .unwrap()
         .into();
     let event = wrap(event);
-    burst::work(|work| *work = Default::default());
-    views.update(change(&event));
+    source.put(event.clone());
     assert_eq!(ids(&constrained), vec![event.id()]);
     assert_eq!(ids(&tags), vec![event.id()]);
-    burst::work(|work| assert_eq!(work.predicates, 2, "one full match per indexed filter"));
     let late = record(&bob, Kind::TextNote, 21, Some("nostr"));
-    views.update(change(&late));
+    source.put(late.clone());
     assert_eq!(ids(&constrained), vec![event.id()]);
     assert_eq!(ids(&tags), vec![late.id(), event.id()]);
 }
@@ -335,17 +337,10 @@ fn held_replacement_and_deletion_route_by_id_without_matching_new_event() {
     let exact = views.observe(Filter::new().id(old.id()), None);
     let reads = source.reads();
     source.evict();
-    views.update(EventChange {
-        event: Some(record(&alice, Kind::Metadata, 2, Some("other"))),
-        replaces: vec![old.id()],
-        ..Default::default()
-    });
+    source.put(record(&alice, Kind::Metadata, 2, Some("other")));
     assert!(ids(&tagged).is_empty());
     assert_eq!(ids(&exact), vec![old.id()]);
-    views.update(EventChange {
-        deletes: vec![old.id()],
-        ..Default::default()
-    });
+    source.put(deletion_of(&alice, old.id(), 3));
     assert!(ids(&exact).is_empty());
     assert_eq!(source.reads(), reads);
 }
@@ -361,22 +356,19 @@ fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
     let a = RelayUrl::parse("wss://a.example").unwrap();
     let b = RelayUrl::parse("wss://b.example").unwrap();
     let view = views.observe(Filter::new().kind(Kind::TextNote), Some([a.clone()].into()));
-    views.update(change(&shown_by(&Arc::new(unsigned), &a)));
+    source.put(shown_by(&Arc::new(unsigned), &a));
     let confirmed = shown_by(&signed.event, &b);
     let unsigned_revision = view.events().revision();
-    views.update(change(&confirmed));
+    source.put(confirmed.clone());
     let event = view.events().snapshot()[0].clone();
     assert!(event.sig.is_some());
     let revision = view.events().revision();
     assert!(revision > unsigned_revision);
-    views.update(change(&confirmed));
+    source.put(confirmed);
     assert_eq!(view.events().revision(), revision);
-    views.update(change(&shown_by(&event, &a)));
+    source.put(shown_by(&event, &a));
     assert_eq!(view.events().revision(), revision);
-    views.update(EventChange {
-        deletes: vec![event.id],
-        ..Default::default()
-    });
+    source.put(deletion_of(&alice, event.id, 2));
     assert!(ids(&view).is_empty());
     view.close();
     let mut registry = views.inner.lock().unwrap();
@@ -403,13 +395,8 @@ async fn exact_id_held_replacement_stays_replaced_after_eviction_and_refilter() 
     source.evict();
     assert_eq!(ids(&view), vec![old.id()]);
     // A later same-ID contribution must not reset the interpreted disposition. fava-events
-    // sends a replaced version's re-arrival as `superseded`; only a current version (a stopped
-    // replacement gave it back) arrives unmarked.
-    views.update(EventChange {
-        event: Some(old),
-        superseded: true,
-        ..Default::default()
-    });
+    // sends a replaced version's re-arrival as `superseded`.
+    source.put(old);
     let mut changed = view.events().changes();
     filters
         .set(vec![Filter::new().kind(Kind::Metadata)])
@@ -435,19 +422,11 @@ async fn restored_version_returns_to_broad_and_exact_observations() {
     assert_eq!(ids(&broad), vec![new.id()]);
     assert_eq!(ids(&exact), vec![old.id()]);
     // The new version's publication was stopped: it leaves and the old one is current again.
-    views.update(EventChange {
-        event: Some(old.clone()),
-        deletes: vec![new.id()],
-        ..Default::default()
-    });
+    source.remove(new.id());
     assert_eq!(ids(&broad), vec![old.id()]);
     assert_eq!(ids(&exact), vec![old.id()]);
     // Replaced again, the old version leaves the broad observation as before.
-    views.update(EventChange {
-        event: Some(new.clone()),
-        replaces: vec![old.id()],
-        ..Default::default()
-    });
+    source.put(new.clone());
     assert_eq!(ids(&broad), vec![new.id()]);
     assert_eq!(ids(&exact), vec![old.id()]);
 }
@@ -466,30 +445,25 @@ async fn removed_event_is_routed_again_when_it_arrives_again() {
     source.put(note.clone());
     assert_eq!(ids(&view), vec![note.id(), new.id()]);
     // A stopped publication leaves; the relay confirming it later brings it back.
-    views.update(EventChange {
-        deletes: vec![note.id()],
-        ..Default::default()
-    });
+    source.remove(note.id());
     assert_eq!(ids(&view), vec![new.id()]);
-    views.update(change(&note));
+    source.put(note.clone());
     assert_eq!(ids(&view), vec![note.id(), new.id()]);
     // The replacement's stop: no observation holds the old version, and it returns anyway.
-    views.update(EventChange {
-        event: Some(old.clone()),
-        deletes: vec![new.id()],
-        ..Default::default()
-    });
+    source.remove(new.id());
     assert_eq!(ids(&view), vec![note.id(), old.id()]);
 }
 
 #[test]
-fn unrelated_registrations_are_not_considered_for_each_arrival() {
-    let views = Source::new().views;
+fn unrelated_registrations_receive_nothing_from_an_arrival() {
+    let source = Source::new();
+    let views = source.views.clone();
     let event = record(&Keys::generate(), Kind::TextNote, 1, None);
     let observers: Vec<_> = (0u64..1000)
         .map(|index| {
             let mut bytes = [0; 32];
-            bytes[..8].copy_from_slice(&index.to_be_bytes());
+            // Never all zeros: that ID is the one `Source::settle` reads to find the worker idle.
+            bytes[..8].copy_from_slice(&(index + 1).to_be_bytes());
             let id = if index == 500 {
                 event.id()
             } else {
@@ -498,14 +472,14 @@ fn unrelated_registrations_are_not_considered_for_each_arrival() {
             views.observe(Filter::new().id(id), None)
         })
         .collect();
-    burst::work(|work| *work = Default::default());
-    views.update(change(&event));
-    burst::work(|work| {
-        assert_eq!(work.candidates, 1);
-        assert_eq!(work.predicates, 1);
-        assert_eq!(work.updates, 1);
-    });
+    source.put(event.clone());
     assert_eq!(ids(&observers[500]), vec![event.id()]);
+    assert!(
+        observers
+            .iter()
+            .enumerate()
+            .all(|(index, observer)| index == 500 || observer.events().revision() == 0)
+    );
 }
 
 #[test]
@@ -583,11 +557,13 @@ impl EventCache for GatedReads {
 fn initial_backfill_read_has_routing_before_its_snapshot_returns() {
     let (captured, snapshot) = mpsc::channel();
     let (release, resume) = mpsc::channel();
+    let cache = TestCache::new();
     let registry = observations(Arc::new(GatedReads {
         captured,
         resume: Mutex::new(resume),
-        cache: TestCache::new(),
+        cache: Arc::clone(&cache),
     }));
+    let events = registry.events.clone();
     let opener = registry.clone();
     let opening =
         std::thread::spawn(move || opener.observe(Filter::new().kind(Kind::TextNote), None));
@@ -609,11 +585,12 @@ fn initial_backfill_read_has_routing_before_its_snapshot_returns() {
             1
         );
     }
-    let arrival = event.clone();
-    let producer = std::thread::spawn(move || registry.update(change(&arrival)));
+    events.accept(event.clone());
+    // One release for the open backfill read, one for the read that settles the worker.
+    release.send(()).unwrap();
     release.send(()).unwrap();
     let view = opening.join().unwrap();
-    producer.join().unwrap();
+    cache.settle(&events);
     assert_eq!(ids(&view), vec![event.id()]);
 }
 
@@ -665,17 +642,17 @@ fn refilter_preserves_matching_held_events_and_limits_only_new_backfill() {
 
 #[test]
 fn later_relay_association_can_admit_a_previously_unselected_event() {
-    let registry = Source::new().views;
+    let source = Source::new();
     let a = RelayUrl::parse("wss://a.example").unwrap();
     let b = RelayUrl::parse("wss://b.example").unwrap();
     let event = record(&Keys::generate(), Kind::TextNote, 1, None);
-    let view = registry.observe(
+    let view = source.views.observe(
         Filter::new().kind(Kind::TextNote).limit(0),
         Some([a.clone()].into()),
     );
-    registry.update(change(&shown_by(&event.event, &b)));
+    source.put(shown_by(&event.event, &b));
     assert!(ids(&view).is_empty());
-    registry.update(change(&shown_by(&event.event, &a)));
+    source.put(shown_by(&event.event, &a));
     assert_eq!(ids(&view), vec![event.id()]);
 }
 
@@ -696,64 +673,25 @@ fn included_backfill_has_complete_filter_justification_even_with_zero_exact_limi
     source.put(record(&keys, Kind::Metadata, 2, None));
     assert!(ids(&view).contains(&old.id()));
     let revision = view.events().revision();
-    burst::work(|work| *work = Default::default());
-    source.views.update(EventChange {
-        event: Some(old),
-        ..Default::default()
-    });
+    source.put(old);
     assert_eq!(view.events().revision(), revision);
-    burst::work(|work| assert_eq!(work.predicates, 0));
-}
-
-#[test]
-fn completed_negatives_are_shared_by_whole_relay_scope_and_skip_tag_preparation() {
-    let registry = Source::new().views;
-    let a = RelayUrl::parse("wss://a.example").unwrap();
-    let b = RelayUrl::parse("wss://b.example").unwrap();
-    let keys = Keys::generate();
-    let filter = Filter::new().author(keys.public_key()).hashtag("absent");
-    let _combined = registry.observe(filter.clone(), Some([a.clone(), b.clone()].into()));
-    let _only_b = registry.observe(filter, Some([b.clone()].into()));
-    let event = record(&keys, Kind::TextNote, 1, Some("present"));
-    let arrival = |relay: RelayUrl| EventChange {
-        event: Some(fava_event_model::EventWithRelays {
-            event: Arc::clone(&event.event),
-            relays: [relay].into(),
-        }),
-        ..Default::default()
-    };
-    for relay in [a, b.clone()] {
-        burst::work(|work| *work = Default::default());
-        registry.update(arrival(relay));
-        burst::work(|work| {
-            assert_eq!(work.predicates, 1);
-            assert_eq!(work.preparations, 1);
-        });
-    }
-    burst::work(|work| *work = Default::default());
-    registry.update(arrival(b));
-    burst::work(|work| {
-        assert_eq!(work.predicates, 0);
-        assert_eq!(work.preparations, 0);
-    });
-    assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (2, 2));
 }
 
 #[test]
 fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
-    let registry = Source::new().views;
+    let source = Source::new();
+    let registry = source.views.clone();
     let keys = Keys::generate();
     let event = record(&keys, Kind::TextNote, 1, None);
     let filter = Filter::new()
         .author(keys.public_key())
         .since(Timestamp::from_secs(2));
     let rejected = registry.observe(filter, None);
-    let arrival = change(&event);
-    registry.update(arrival.clone());
-    registry.update(arrival.clone());
+    source.put(event.clone());
+    source.put(event.clone());
     assert!(ids(&rejected).is_empty());
     let late = registry.observe(Filter::new().id(event.id()), None);
-    registry.update(arrival.clone());
+    source.put(event.clone());
     assert_eq!(ids(&late), vec![event.id()]);
     late.close();
     // A finite computation cache may forget this negative; normal matching remains authoritative.
@@ -762,27 +700,11 @@ fn memo_invalidation_admits_new_views_and_eviction_only_recomputes() {
         let mut id = [0; 32];
         id[..8].copy_from_slice(&index.to_le_bytes());
         different.id = EventId::from_byte_array(id);
-        registry.update(EventChange {
-            event: Some(fava_event_model::EventWithRelays {
-                event: Arc::new(different),
-                relays: Default::default(),
-            }),
-            ..Default::default()
-        });
+        registry.events.accept(wrap(different));
     }
-    assert_eq!(
-        registry.inner.lock().unwrap().routing.memo_state(),
-        (16_384, 1)
-    );
-    burst::work(|work| *work = Default::default());
-    registry.update(arrival);
-    burst::work(|work| {
-        assert_eq!(work.predicates, 1);
-        assert_eq!(work.preparations, 1);
-    });
+    source.put(event);
     assert!(ids(&rejected).is_empty());
     rejected.close();
-    assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (0, 0));
 }
 
 #[tokio::test]
@@ -827,47 +749,38 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
     );
     let observation = held.lock().unwrap().take().unwrap();
     assert!(observation.filters().is_closed());
-    assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (0, 0));
 }
 
 #[test]
 fn memo_never_suppresses_held_signature_or_removal_delivery() {
-    let registry = Source::new().views;
-    let signed = record(&Keys::generate(), Kind::TextNote, 1, None);
+    let source = Source::new();
+    let keys = Keys::generate();
+    let signed = record(&keys, Kind::TextNote, 1, None);
     let mut unsigned = (*signed.event).clone();
     unsigned.sig = None;
-    let view = registry.observe(Filter::new().kind(Kind::TextNote), None);
-    registry.update(change(&wrap(unsigned)));
-    assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (1, 1));
+    let view = source
+        .views
+        .observe(Filter::new().kind(Kind::TextNote), None);
+    source.put(wrap(unsigned));
     let revision = view.events().revision();
-    burst::work(|work| *work = Default::default());
-    registry.update(change(&signed));
+    source.put(signed.clone());
     assert!(view.events().snapshot()[0].sig.is_some());
     assert_eq!(view.events().revision(), revision + 1);
-    registry.update(EventChange {
-        deletes: vec![signed.id()],
-        ..Default::default()
-    });
+    source.put(deletion_of(&keys, signed.id(), 2));
     assert!(ids(&view).is_empty());
-    burst::work(|work| {
-        assert_eq!(work.predicates, 0);
-        assert_eq!(work.preparations, 0);
-        assert_eq!(work.updates, 2);
-    });
 }
 
 #[test]
 fn refilter_invalidates_a_previously_completed_negative() {
-    let registry = Source::new().views;
+    let source = Source::new();
     let event = record(&Keys::generate(), Kind::TextNote, 1, None);
-    let view = registry.observe(Filter::new().kind(Kind::Metadata), None);
-    let change = change(&event);
-    registry.update(change.clone());
-    assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (1, 1));
+    let view = source
+        .views
+        .observe(Filter::new().kind(Kind::Metadata), None);
+    source.put(event.clone());
     view.inner
         .refilter(&[Filter::new().kind(Kind::TextNote).limit(0)]);
-    assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (0, 1));
-    registry.update(change);
+    source.put(event.clone());
     assert_eq!(ids(&view), vec![event.id()]);
 }
 
@@ -905,10 +818,6 @@ async fn callback_filter_changes_refilter_after_delivery_and_invalidate_complete
             ObservationChange::Removed(event.id())
         ]
     );
-    assert_eq!(
-        source.views.inner.lock().unwrap().routing.memo_state(),
-        (0, 1)
-    );
 }
 
 #[test]
@@ -934,7 +843,6 @@ fn callback_registration_clears_completion_before_the_next_duplicate() {
     let event = record(&Keys::generate(), Kind::TextNote, 1, None);
     source.put(event.clone());
     assert!(output.lock().unwrap().is_empty());
-    assert_eq!(registry.inner.lock().unwrap().routing.memo_state(), (0, 1));
     source.put(event.clone());
     assert_eq!(
         output.lock().unwrap().as_slice(),

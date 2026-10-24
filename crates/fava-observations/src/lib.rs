@@ -160,10 +160,6 @@ impl FavaObservations {
         events.sort_by_key(|event| (Reverse(event.created_at), event.id));
         events
     }
-    #[cfg(test)]
-    fn update(&self, change: EventChange) {
-        deliver(&self.inner, change);
-    }
 }
 
 fn deliver(inner: &Mutex<Registry>, change: EventChange) {
@@ -177,8 +173,6 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
         if let Some(record) = &change.event {
             let contexts = registry.routing.pending(record.event.id, &record.relays);
             if !contexts.is_empty() {
-                #[cfg(test)]
-                burst::work(|work| work.preparations += 1);
                 let event = prepared.get_or_init(|| PreparedEvent::new(&record.event));
                 affected = registry.routing.matching(
                     &record.event,
@@ -215,8 +209,6 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
             .collect::<Vec<_>>()
     };
     for (view, slots, generation) in views {
-        #[cfg(test)]
-        burst::work(|work| work.updates += 1);
         view.apply(&change, &slots, generation, &prepared);
     }
 }
@@ -415,11 +407,5 @@ fn without_limits(filters: &[Filter]) -> Vec<Filter> {
         })
         .collect()
 }
-#[cfg(test)]
-mod burst;
-#[cfg(test)]
-mod ingestion;
-#[cfg(test)]
-mod support;
 #[cfg(test)]
 mod tests;

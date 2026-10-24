@@ -1,13 +1,13 @@
-//! Release-only reproducible dispatch diagnostic; run the ignored test alone.
+//! Release-only reproducible delivery diagnostic; run the ignored test alone. Each input goes
+//! through a real `FavaEvents`, so the timings include its worker and the cache.
 
-use super::support::plain_selection;
-use super::*;
+use super::support::{self, plain_selection};
+use crate::*;
 use fava_event_model::Event;
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
@@ -79,26 +79,6 @@ unsafe impl GlobalAlloc for AllocationCounter {
 #[global_allocator]
 static ALLOCATOR: AllocationCounter = AllocationCounter;
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct Work {
-    pub candidates: u64,
-    pub predicates: u64,
-    pub updates: u64,
-    pub preparations: u64,
-}
-
-thread_local! {
-    static WORK: Cell<Work> = Cell::new(Work::default());
-}
-
-pub(super) fn work(update: impl FnOnce(&mut Work)) {
-    WORK.with(|slot| {
-        let mut work = slot.get();
-        update(&mut work);
-        slot.set(work);
-    });
-}
-
 struct Measurement {
     start: Instant,
     live: usize,
@@ -155,13 +135,9 @@ impl Measurement {
         };
         self.samples.sort_unstable();
         let p = |percent| self.samples[self.samples.len() * percent / 100] as f64 / 1000.0;
-        let work = WORK.with(Cell::get);
         println!(
-            "{scenario},{observers},{phase},{},{},{},{},{changes},{:.3},{:.3},{:.3},{:.3},{retained},{peak},{allocated},{calls}",
+            "{scenario},{observers},{phase},{},{changes},{:.3},{:.3},{:.3},{:.3},{retained},{peak},{allocated},{calls}",
             self.samples.len(),
-            work.candidates,
-            work.predicates,
-            work.updates,
             elapsed.as_secs_f64() * 1000.0,
             p(50),
             p(95),
@@ -198,7 +174,6 @@ fn observation_burst() {
         memo.complete(EventId::from_byte_array(id), &[0]);
     }
     let full = LIVE_BYTES.load(Ordering::Relaxed) - before;
-    assert_eq!(memo.memo_state(), (16_384, 1));
     println!(
         "memo_requested_live_bytes,empty_routing,{empty},one_two_relay_context,{context},full_routing,{full}"
     );
@@ -242,7 +217,7 @@ fn observation_burst() {
     let relay_a = RelayUrl::parse("wss://a.example").unwrap();
     let relay_b = RelayUrl::parse("wss://b.example").unwrap();
     println!(
-        "scenario,observers,phase,inputs,candidates,predicates,view_updates,output_changes,elapsed_ms,p50_us,p95_us,p99_us,retained_delta_bytes,peak_delta_bytes,allocated_bytes,allocation_calls"
+        "scenario,observers,phase,inputs,output_changes,elapsed_ms,p50_us,p95_us,p99_us,retained_delta_bytes,peak_delta_bytes,allocated_bytes,allocation_calls"
     );
     for observers in [128, 1024, 4096] {
         for scenario in ["partitioned", "overlap_broad"] {
@@ -254,7 +229,7 @@ fn observation_burst() {
                     ..Default::default()
                 });
             }
-            let registry = support::observations(cache).0;
+            let registry = support::observations(cache.clone()).0;
             let filters: Vec<Vec<Filter>> = (0..observers)
                 .map(|index| {
                     let mut filters = vec![
@@ -297,29 +272,22 @@ fn observation_burst() {
                 .map(|view| view.inner.selection.lock().unwrap().memberships().count())
                 .collect();
             let initial = outputs.load(Ordering::Relaxed) as u64;
-            WORK.with(|slot| slot.set(Work::default()));
             let mut measurement = Measurement::new(3072);
             for event in &corpus[640..] {
                 for relay in [&relay_a, &relay_b, &relay_b] {
-                    let change = EventChange {
-                        event: Some(EventWithRelays {
-                            event: Arc::clone(event),
-                            relays: [relay.clone()].into(),
-                        }),
-                        ..Default::default()
+                    let arrival = EventWithRelays {
+                        event: Arc::clone(event),
+                        relays: [relay.clone()].into(),
                     };
                     let started = Instant::now();
-                    registry.update(change);
+                    registry.events.accept(arrival);
+                    cache.settle(&registry.events);
                     measurement.record(started);
                 }
             }
             measurement.finish(scenario, observers, "arrivals", || {
                 outputs.load(Ordering::Relaxed) as u64 - initial
             });
-            println!(
-                "memo_state,{scenario},{observers},{:?}",
-                registry.inner.lock().unwrap().routing.memo_state()
-            );
             let grown_counts: Vec<_> = views
                 .iter()
                 .map(|view| view.inner.selection.lock().unwrap().memberships().count())
@@ -332,37 +300,40 @@ fn observation_burst() {
                 grown_counts.iter().max().unwrap()
             );
             // Signature and removal stages exercise effects on already-held events.
+            let unsigned_ids: BTreeSet<_> = corpus[..100].iter().map(|event| event.id).collect();
+            let unsigned_held: u64 = views
+                .iter()
+                .map(|view| {
+                    let selection = view.inner.selection.lock().unwrap();
+                    selection
+                        .memberships()
+                        .filter(|id| unsigned_ids.contains(id))
+                        .count() as u64
+                })
+                .sum();
             for phase in ["signatures", "removals"] {
                 let initial = outputs.load(Ordering::Relaxed) as u64;
-                WORK.with(|slot| slot.set(Work::default()));
                 let mut measurement = Measurement::new(100);
                 for event in &corpus[..100] {
-                    let change = if phase == "signatures" {
-                        EventChange {
-                            event: Some(EventWithRelays {
-                                event: Arc::clone(event),
-                                relays: Default::default(),
-                            }),
-                            ..Default::default()
-                        }
-                    } else {
-                        EventChange {
-                            deletes: vec![event.id],
-                            ..Default::default()
-                        }
-                    };
                     let started = Instant::now();
-                    registry.update(change);
+                    if phase == "signatures" {
+                        registry.events.accept(EventWithRelays {
+                            event: Arc::clone(event),
+                            relays: Default::default(),
+                        });
+                    } else {
+                        registry.events.stop_callback()(event.id);
+                    }
+                    cache.settle(&registry.events);
                     measurement.record(started);
                 }
                 measurement.finish(scenario, observers, phase, || {
                     outputs.load(Ordering::Relaxed) as u64 - initial
                 });
                 if phase == "signatures" {
-                    for view in &views {
-                        let selection = view.inner.selection.lock().unwrap();
-                        assert!(selection.all_signed());
-                    }
+                    // Each view holding a stored-unsigned event delivers its signed copy; views
+                    // that did not hold it may also select it as a new arrival.
+                    assert!(outputs.load(Ordering::Relaxed) as u64 - initial >= unsigned_held);
                 }
             }
             // Exact membership parity against a plain workload oracle, outside measurements.

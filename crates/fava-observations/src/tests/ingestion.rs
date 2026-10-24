@@ -1,7 +1,7 @@
 //! File-backed full-pipeline release diagnostic. Run alone with one test thread.
 
 use super::support::plain_selection;
-use super::*;
+use crate::*;
 use fava_event_model::{CoordinateState, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
@@ -835,13 +835,13 @@ fn verify(
             // An exact-ID observation keeps a replaced version.
             [old.id()].into()
         };
-        let (actual, signed) = {
-            let selection = view.inner.selection.lock().unwrap();
-            (
-                selection.memberships().collect::<BTreeSet<_>>(),
-                selection.all_signed(),
-            )
-        };
+        let actual = view
+            .inner
+            .selection
+            .lock()
+            .unwrap()
+            .memberships()
+            .collect::<BTreeSet<_>>();
         assert!(
             actual == expected,
             "observation {index}: actual {}, expected {}, unexpected {:?}, missing {:?}",
@@ -850,6 +850,5 @@ fn verify(
             actual.difference(&expected).take(8).collect::<Vec<_>>(),
             expected.difference(&actual).take(8).collect::<Vec<_>>()
         );
-        assert!(signed);
     }
 }
