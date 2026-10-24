@@ -27,7 +27,8 @@ record or a signing error is returned immediately. Repeat `wait` to follow subse
 
 The output includes the event ID, signature presence, pending destinations, accepted/refused
 answers and their messages, routing completion, cancellation and any signing error. An absent
-signature with no error means awaiting a signature, including while signing is running.
+signature with no error means awaiting a signature while the publication is unstopped, including
+while signing is running.
 
 ## Stop delivery
 
@@ -49,7 +50,9 @@ same state, while relay refusals keep the relay's own message.
 let mut progress = scoped.publication(id).expect("retained publication");
 let state = progress.snapshot();
 println!("answers: {:?}", state.record.answers);
-progress.changed().await?;
+if !state.record.is_terminal() && state.signing_error.is_none() {
+    progress.changed().await?;
+}
 let state = progress.snapshot();
 println!("answers: {:?}; signing error: {:?}", state.record.answers, state.signing_error);
 ```

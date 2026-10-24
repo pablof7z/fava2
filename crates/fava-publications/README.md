@@ -10,7 +10,7 @@ separately deliver the changes needed by event consumers.
 
 ## Open and resume publications
 
-`FavaPublications::open(store)` loads the records returned by the supplied `PublicationStore`.
+`FavaPublications::open(store)` silently loads the records returned by the supplied `PublicationStore`.
 Clones share the same publications. Attach event consumers, then supply signing, routing and
 relay lookup through `start_delivery` to resume unfinished delivery inside Tokio.
 
@@ -39,8 +39,8 @@ publications.start_delivery(accounts, routing, relay_for);
 # }
 ```
 
-Loading restores publication state silently. Delivery continues independently of progress
-readers; dropping a view leaves the intent retained by the owner.
+Delivery continues independently of progress readers; dropping a view leaves the intent retained
+by the owner.
 
 ## Publish and observe progress
 
@@ -56,8 +56,8 @@ finished publications. Unknown IDs return `None`.
 - `routing_finished` and `stopped`: destination discovery has finished, and delivery was
   cancelled.
 
-`PublicationState::signing_error` is an `Option<fava_accounts::SignError>`. An unsigned event
-with no error is awaiting a signature, including while the signing call is running. An error
+`PublicationState::signing_error` is an `Option<fava_accounts::SignError>`. An unstopped unsigned
+event with no error is awaiting a signature, including while the signing call is running. An error
 reports why that delivery attempt ended. This error is runtime state; `PublicationStore` saves
 the `PublicationRecord`.
 
@@ -138,6 +138,20 @@ with the scope's relays and adds destinations reported by its `fava_routing::Rou
 Each unanswered target retains a `Relay::send`. After another target accepts, a send with twenty
 connection attempts is released; it stays unanswered unless a factual reply arrives.
 
+Callers can drive relay delivery for a signed event and an exclusive relay set using `open`,
+`publish`, `answer` and `stop`. `answer(id, relay, answer)` records a relay's first factual answer;
+accepted relays can include relays outside the intended targets.
+
+```rust
+# use fava_publications::{FavaPublications, PublicationId, RelayAnswer, StoreFailure};
+# use nostr::prelude::RelayUrl;
+# fn example(publications: &FavaPublications, id: PublicationId, relay: RelayUrl, message: String)
+#     -> Result<(), StoreFailure> {
+publications.answer(id, relay, RelayAnswer::Accepted { message })?;
+# Ok(())
+# }
+```
+
 ## Supply a publication store
 
 ```text
@@ -157,7 +171,3 @@ Later save failures leave in-memory progress and event delivery running. The own
 records lock across later saves and event/stop callbacks; implementations must return without
 reading or changing publications through that same owner. Progress readers are notified after
 the updated state is committed and the records lock is released.
-
-Callers can drive relay delivery for a signed event and an exclusive relay set using `open`,
-`publish`, `answer` and `stop`. `answer(id, relay, answer)` records a relay's first factual answer;
-accepted relays can include relays outside the intended targets.

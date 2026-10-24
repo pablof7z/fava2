@@ -120,7 +120,7 @@ work require Tokio.
 
 `publication(id)` returns the owner's `Live<PublicationState>` from any scope. Read its
 `record` for the event, targets, relay answers, routing and stopping; `signing_error` reports a
-failed signing attempt. An unsigned event with no error is awaiting its signature.
+failed signing attempt. An unstopped unsigned event with no error is awaiting its signature.
 
 ```rust
 # use fava::Fava;

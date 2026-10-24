@@ -1366,8 +1366,8 @@ approved outcome.
   are notified, outside the records lock; ordinary fava-live change signals mean reread the
   latest state. Progress includes target additions, routing completion, signatures, errors,
   new relay answers and stopping, separately from A38's narrower event callbacks.
-  A missing signature with no error means awaiting a signature, including an active signing
-  call. Pending targets are those with no factual answer. Answers retain the relay's exact
+  An unstopped event with a missing signature and no error is awaiting a signature, including
+  an active signing call. Pending targets are those with no factual answer. Answers retain the relay's exact
   message. A signing failure ends the current attempt and is runtime-only; the durable record,
   `PublicationRecord::is_terminal()` and the adapter retention policy remain A33. The view
   remains available for actual later changes, including factual answers after stop. This
