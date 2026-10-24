@@ -2,8 +2,8 @@
 
 One relay: a reconnecting WebSocket-shaped session that writes NIP-01 `EVENT`/`REQ`/`CLOSE` frames,
 reads back `OK`/`EVENT`/`EOSE`/`CLOSED`/`NOTICE`, and fetches a relay's NIP-11 document over HTTP.
-It owns the NIP-01 wire codec and the `Transport` contract that a network crate (such as
-`fava-transport-websocket`) implements; `fava-relay` itself never opens a socket.
+It owns the NIP-01 wire codec and asks a caller-supplied `Transport` to open connections and
+fetch relay documents.
 
 A `Relay` does no signature/id verification of what it sends, and verifies both the id and the
 signature of an inbound `EVENT` before handing it on (see [Accepted events](#accepted-events)). It
@@ -153,7 +153,7 @@ implementation's own concern.
 
 `document` answers a NIP-11 fetch without opening a `connect` session: `Ok(Some(fields))` for a
 document, `Ok(None)` for a relay that serves none (such as an HTTP 404), `Err(..)` for a transport
-failure. `fava-transport-websocket`'s README shows the production implementation.
+failure.
 
 ## API
 
@@ -224,8 +224,8 @@ closure are that crate's contract, used here as shown below.
 
 ## Using it
 
-Every example below defines a small in-process `Transport` to stand in for a real network
-connection; `fava-transport-websocket`'s README shows the real one talking to an actual relay.
+The examples below use in-process transports to show frames, progress and lifetime through the
+same `Transport` interface a network implementation supplies.
 
 ### Send an event through a real sink, then watch the relay disconnect on its own
 
@@ -278,8 +278,7 @@ async fn main() {
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
 
-    // A real sink: forward every accepted record to a channel instead of
-    // discarding it, the way `fava`'s own assembly does (see Accepted events).
+    // Forward each accepted or returned event to the consumer's channel.
     let (sunk, mut arrived) = mpsc::unbounded_channel::<EventWithRelays>();
     let records: fava_event_model::EventCallback = Arc::new(move |record| {
         let _ = sunk.send(record);

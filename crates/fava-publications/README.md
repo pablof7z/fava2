@@ -28,18 +28,6 @@ delivery). `unanswered_relays()` is `targets` minus the keys of `answers`.
 every target has answered. Stores use that fact to choose terminal-record retention.
 
 A stopped or fully finished publication remains inspectable by ID through `publication(id)`.
-Reading unfinished publications as events is not this crate's job: `publish` emits the event
-through `on_event` (with no relays yet), so it reaches the event cache and `FavaEvents::query` like
-any other event. The event is emitted again, with the relays that accepted it, when it is signed and
-on each new `Accepted` answer. Target additions, refusals, routing progress and repeat answers carry
-nothing for the cache and emit nothing. `stop` does not re-emit the event: it calls the callback
-installed with `on_stop(callback)` with the event ID, and fava-events removes the event from the
-cache and observers unless a relay has accepted or shown it. After the stop, the event is emitted
-again only when a relay accepts it, so a late refusal does not bring the event back. Events and the
-stop are emitted in the order they happened.
-
-This crate alone keeps the relays a publication is intended for (`targets`). The event cache links
-an event only to relays that accepted or showed it.
 
 `publish` can refuse admission before anything is retained, two ways. `PublishError::NoDeliveryPath`
 is for a scope with relay work turned off entirely, or with an empty exclusive set and no routers in
@@ -47,7 +35,19 @@ play (`ResolvedScope::uses_relays()` false, or `work_relays()` empty with `uses_
 checked before the store is touched at all. `PublishError::Store(StoreFailure)` is for a failure of
 that first `save` itself.
 
-### The store contract
+## Receive event and stop callbacks
+
+`on_event(callback)` supplies `EventWithRelays` on admission, on signing and on each new
+`Accepted` answer. Its relays are the publication's accepting relays, initially empty. Delivery
+targets stay in `PublicationRecord::targets`. Target additions, refusals, routing progress and
+repeat answers leave event delivery unchanged.
+
+`on_stop(callback)` receives the event ID when a publication becomes stopped. Events and stops
+are delivered in the order they happened. A stopped publication can subsequently emit an event
+when a relay accepts it; its retained `stopped` flag remains set. The caller supplies the event
+and stop consumers.
+
+## The store contract
 
 ```text
 pub trait PublicationStore: Send + Sync + 'static {
@@ -65,9 +65,9 @@ including the nested event and resolved scope.
 
 The first `save`, inside `publish`, runs before the in-memory record exists, with no lock held.
 Every later `save` — from `answer`, `stop`, or routing/signing progress during delivery — runs
-while the record's own lock is held, released only afterward, before the `EventCallback`
-push: an implementation must return from `save` without calling back into the same `FavaPublications`
-value, which would deadlock on that lock.
+while the shared records lock is held, as do the event and stop callbacks for those updates.
+Store implementations and callbacks must return without reading or changing records through the
+same `FavaPublications` value.
 
 Later updates return `Ok(())` even when saving fails; in-memory progress and the record callback
 continue.
@@ -76,8 +76,8 @@ continue.
 `save`, even when the call itself changes nothing. Only a new `Accepted` answer reaches the
 `EventCallback`.
 
-The callback carries the event with its accepting relays and runs synchronously on the caller's thread for
-`publish`/`answer`/`stop`, or on the background task for signing/routing/send progress.
+Callbacks run synchronously on the caller's thread for `publish`/`answer`/`stop`, or on the
+background task for signing/routing/send progress.
 
 ## Relay answers
 
@@ -179,6 +179,9 @@ let emitted = {
 
 let publications = FavaPublications::open(MemoryStore::default()).unwrap();
 publications.on_event(emitted);
+let stopped_ids = Arc::new(Mutex::new(Vec::new()));
+let received_stops = Arc::clone(&stopped_ids);
+publications.on_stop(Arc::new(move |id| received_stops.lock().unwrap().push(id)));
 let scope = ResolvedScope::from(Scope {
     sources: Sources {
         on_relays: Some(BTreeSet::from([relay.clone()])),
@@ -231,6 +234,7 @@ assert_eq!(emitted_count.load(Ordering::SeqCst), 2);
 
 publications.stop(id).unwrap();
 assert!(publications.publication(id).unwrap().is_terminal());
+assert_eq!(*stopped_ids.lock().unwrap(), vec![publication.event.id]);
 
 ```
 

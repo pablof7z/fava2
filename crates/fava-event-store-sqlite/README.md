@@ -3,11 +3,9 @@
 SQLite storage for event records and supplied coordinate and deletion metadata. It implements
 `fava_event_store::StoreBackend` with indexed queries and transactional additive writes.
 
-Events are stored as parsed fields with binary IDs, public keys and signatures, and their full
-ordered tags as one JSON column. An internal integer sequence number identifies each event in the
-indexes, searchable tag rows and relay associations, so the 32-byte ID is stored once. Only
-single-letter tags are indexed, by name and first value, as NIP-01 filters match. Each event–relay
-association stores only its relay URL, independently of the event.
+Indexed event fields and single-letter tag values select matching events. Relay associations
+are stored separately, so another relay's acceptance adds an association rather than rewriting
+the event. Writes retain the event's full ordered tags and fixed `created_at`.
 
 ## Open a cache
 
@@ -23,6 +21,8 @@ let backend = SqliteStoreBackend::open(path)?;
 let cache = Arc::new(EventStore::new(backend));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
+
+Use that cache's `query` for pending visibility, current-version selection and result limits.
 
 ## Write event contributions
 
@@ -61,12 +61,13 @@ backend.write(&EventChange {
 
 ## Read records
 
-`StoreBackend::read(filters)` returns records matching any supplied filter, ordered by event ID. IDs, authors, kinds,
+`StoreBackend::read(filters)` reads physical records matching any supplied filter, ordered by event ID. IDs, authors, kinds,
 inclusive `since`/`until` bounds and single-letter tag conditions select candidates through SQLite
 indexes. Values within one field are alternatives; different fields and tag names must all match.
 The returned records include their full ordered tags and accumulated relay associations.
 
-Reads return every matching record, leaving result limits to the caller. Empty IDs, authors or
+Reads return every matching stored version, leaving version selection and result limits to the
+logical cache. Empty IDs, authors or
 kinds leave that field unconstrained; an empty tag-value set matches nothing.
 
 ```rust

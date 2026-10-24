@@ -39,7 +39,7 @@ pub struct Sources {
     /// Relay URLs used in addition to destinations discovered by routers.
     pub on_relays: Option<BTreeSet<RelayUrl>>,
     /// The complete relay work set; supplying it suppresses routers.
-    /// Reads also admit attribution or retained intent from on_relays.
+    /// Reads admit events accepted or returned on a REQ by either relay set.
     pub exclusive_relays: Update<Option<BTreeSet<RelayUrl>>>,
 }
 

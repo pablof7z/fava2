@@ -34,9 +34,10 @@ let fava = Fava::new(store, cache, transport)?;
 # }
 ```
 
-Construction loads retained publications silently, installs their query dependency and event
-callback, then resumes their delivery. Restored publications keep their saved scopes. The
-application restores account/signers and operation defaults separately on each launch.
+Construction loads retained publications silently, connects their event and stop callbacks, then
+resumes delivery. Stored events come from the supplied cache. Restored publications keep their
+saved scopes. The application restores accounts, signers and operation defaults separately on
+each launch.
 
 `accounts()`, `routing()` and `relays()` return the shared `FavaAccounts`, `FavaRouting` and
 `FavaRelayPools` owners. Account management, router installation and direct relay lookup go through
@@ -120,7 +121,7 @@ publication state from any scope. Publishing and resuming unfinished delivery wo
 `Scoped::query(filters)` performs a one-shot stored selection and returns `Vec<Arc<Event>>`.
 `subscribe(filters, on_change)` combines a live observation with this scope's relay demand.
 Both use `fava-observations` selection over `FavaEvents::query`, which is the cache's query;
-unfinished publications are in the cache like any other event.
+new publications enter that cache through the same event-processing path as relay arrivals.
 
 ```rust
 # use std::sync::Arc;
@@ -143,7 +144,8 @@ Initial backfill calls finish before `subscribe` returns. Later event membership
 changes use the same callback, serialized per observation. Each filter limits its one-shot query
 result. A subscription applies limits only to stored backfill at opening or refiltering;
 matching held events survive refiltering, and later arrivals can grow beyond the limit.
-`requests()` exposes relay demand and each relay's progress independently.
+`requests()` exposes relay demand and each relay's progress independently. EOSE reports that a
+relay finished its initial response; the subscription continues delivering later events.
 
 Keeping a subscription or its requests value retains its observation and demand independently of
 the original `Fava` handle. Relay-enabled subscriptions require Tokio.

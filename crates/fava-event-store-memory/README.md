@@ -1,13 +1,28 @@
 # fava-event-store-memory
 
-One configurable LRU of event records and their associated fava-events-resolved metadata. Clones
-share it; eviction forgets retained entries without creating an unbounded history store.
-Construct `MemoryStoreBackend::new(NonZeroUsize)` and wrap it in `fava_event_store::EventStore`.
+An in-memory `fava_event_store::StoreBackend` that keeps events, coordinate state and
+author-qualified deletion markers in one configurable LRU. Clones share the same retained entries.
 
-Records, coordinate state and author-qualified deletion markers have direct LRU keys. Each
-retained entry counts against the same configured capacity. `latest` and `is_deleted` retrieve
-only the requested metadata; they do not walk retained deletion events.
+## Open a bounded cache
 
-Removing an event leaves any separately retained coordinate state and deletion markers intact.
-Matching reads update record recency;
-named-ID reads and metadata reads use direct keys.
+Construct `MemoryStoreBackend::new(NonZeroUsize)` and wrap it in `EventStore` for read-visible
+writes and final query selection.
+
+```rust
+# use std::num::NonZeroUsize;
+# use fava_event_store::{EventCache, EventStore};
+# use fava_event_store_memory::MemoryStoreBackend;
+# use nostr::prelude::Filter;
+let backend = MemoryStoreBackend::new(NonZeroUsize::new(1_000).unwrap());
+let cache = EventStore::new(backend);
+assert!(cache.query(&[Filter::new()]).is_empty());
+```
+
+## Retention and reads
+
+Events, coordinate state and deletion markers have separate keys, and each retained entry counts
+against the same capacity. Eviction forgets that entry. Removing an event leaves separately
+retained coordinate state and deletion markers intact.
+
+Matching reads update event recency. Named-ID reads, `latest` and `is_deleted` use direct keys;
+metadata reads access only the requested coordinate or author-qualified marker.

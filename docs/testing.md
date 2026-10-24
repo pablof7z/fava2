@@ -68,8 +68,9 @@ Executable Gherkin scenarios run with `cucumber` (cucumber-rs). Layout, per crat
 - `crates/fava-test-support`: deterministic actors and events shared by scenarios and tests. It
   depends only on `fava-event-model` and `nostr`, never on a crate under test.
 
-Run one with `tools/bazelw test //crates/fava-event-store:bdd` or
-`cargo test -p fava-event-store --test bdd`. `//crates/...` picks it up. Adding a crate:
+Run the selected deletion-authorship scenarios with
+`tools/bazelw test //crates/fava-events:bdd` or `cargo test -p fava-events --test bdd`.
+`//crates/...` picks up each crate's `bdd` target. Adding a crate:
 
 1. `Cargo.toml` dev-dependencies: `cucumber.workspace = true`, `tokio.workspace = true`,
    `fava-test-support.workspace = true` (if used); add the `[[test]]` entry above and set
@@ -77,8 +78,8 @@ Run one with `tools/bazelw test //crates/fava-event-store:bdd` or
 2. `BUILD.bazel`: copy the `bdd` `rust_test` from `crates/fava-event-store/BUILD.bazel`
    (`use_libtest_harness = False`, `data = glob(["tests/features/**/*.feature"])`, `:lib` and the
    support crate in `deps`).
-3. Add `tests/bdd.rs` and `tests/features/`. Scenarios cover only behavior the user explicitly
-   requested ([verification](specs/verification.md)).
+3. Add `tests/bdd.rs` and `tests/features/`. Select product scenarios case by case from the user's
+   expectations; ask the user when inclusion is unclear ([verification](specs/verification.md)).
 
 `crates/fava-event-store/tests/features/harness_smoke.feature` only proves the runner executes; it
 specifies no product behavior.

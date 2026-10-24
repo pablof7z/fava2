@@ -85,7 +85,7 @@ transport option). Neither is configurable. Two further `Commands` methods custo
 around those two fixed choices, both optional and distinct from each other:
 `Commands::event_cache() -> Result<Arc<dyn EventCache>, _>` is called *before*
 construction and supplies the required cache `Fava::new` is built with (default: a memory LRU
-holding up to 1,000 records); `Commands::configure(fava: Fava) -> Result<Fava, _>` runs *after*, on the already-fully-
+holding up to 1,000 event and metadata entries); `Commands::configure(fava: Fava) -> Result<Fava, _>` runs *after*, on the already-fully-
 built `Fava` — installing routers with `fava.routing().install(..)` is the common case — and so
 can't replace the publication store, the transport, or the cache `event_cache` already chose; it
 defaults to returning the `Fava` unchanged. See

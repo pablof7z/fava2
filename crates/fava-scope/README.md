@@ -26,8 +26,8 @@ assert!(!context.uses_routers());
 
 `on_relays` adds destinations to routers. An `exclusive_relays` set replaces network destinations
 and suppresses routers. Read admission is unrestricted without exclusivity; with exclusivity,
-events attributed to either the exclusive or additive relay set qualify. Intended attribution
-qualifies as well as observed attribution.
+an event qualifies once a relay in either the exclusive or additive set accepts it or returns it
+on a REQ. A publication awaiting its first qualifying relay remains outside that selection.
 
 `use_relays: false` prevents REQs and publishing delivery; it does not hide events already known
 locally. Publishing with relay work disabled fails rather than creating an undeliverable intent.

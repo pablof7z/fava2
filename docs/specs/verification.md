@@ -603,6 +603,32 @@ chose:
 2026-10-23, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`; exact UTC response time
 unavailable. This decides scenario inclusion, not observation behavior.
 
+> ok, let's make the BDD scenario "Deletion respects authorship in both arrival orders"
+>
+> we probably need a few scenarios?
+>
+> alice deletes event 1 and event 2
+> event 1 (alice's) arrives in fava-events => nothing is emitted (since event 1 is deleted)
+> event 2 (bob's) arrives in fava-events => emitted since alice can't delete bob's event
+>
+> and the opposite order?
+>
+> event 1 and 2 arrive, both are emitted
+> alice deletes event 1 and event 2
+> event 1 is emitted as deleted
+>
+> ----
+>
+> something like that? thoughts? don't just agree
+
+2026-10-23 09:09, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`. The user proposed these
+two arrival-order stories and asked for feedback. The later request authorizes executable bindings:
+
+> update the pad, review+update all relevant crates' readmes following $write-readme , bind the 2 selected scenarios
+
+2026-10-24, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`; exact UTC message time
+unavailable.
+
 ## Assumptions
 
 - A28. **Indexed observation burst evidence (2026-10-21).** The release-only
@@ -782,8 +808,11 @@ unavailable. This decides scenario inclusion, not observation behavior.
   scenarios has `tests/features/*.feature`, `tests/bdd.rs` (a `harness = false` test that runs the
   features directory) and a Bazel `bdd` target (`use_libtest_harness = False`, the `.feature` files as
   `data`). Shared deterministic actors and events live in `crates/fava-test-support`, which depends only
-  on `fava-event-model` and `nostr`. So far only `fava-event-store` has the harness, with one scenario,
-  `harness_smoke.feature`, that proves the runner executes and states no product behavior. Recipe:
+  on `fava-event-model` and `nostr`. `fava-event-store` has one infrastructure scenario,
+  `harness_smoke.feature`, that proves the runner executes and states no product behavior.
+  `fava-events/tests/features/deletion_authorship.feature` binds the two selected product scenarios:
+  deletion before its targets and deletion after their emission, including logical storage of the
+  deletion event. Recipe:
   [testing](../testing.md#bdd). `futures-util` is pinned at `=0.3.32` because `cucumber` 0.23 needs
   `futures` `^0.3.32`.
 - A19. No script restates the Cargo workspace members. A crate without a `BUILD.bazel` contributes no

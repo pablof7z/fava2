@@ -126,16 +126,16 @@ result: it never returns a deleted event, and it picks the version. A filter wit
 only a coordinate's current version; a filter naming an ID gets that exact stored version, even
 after a newer version replaced it or a coordinate deletion removed the newer version.
 Results are ordered by descending `created_at`, then ascending ID, with each filter's limit
-applied to the combined records. `fava-events` adds only NIP-40: it leaves expired events out.
+applied by the cache. `fava-events` adds only NIP-40: it leaves expired events out.
 
-`fava-events` keeps one copy of each event in memory: delivered changes and `query` results hand
-out the same `Arc<Event>` for an event that any holder still has alive, and a map of weak
-references, read by `event(id)`, finds it by ID. The map keeps nothing alive.
+Callback delivery, queries and `event(id)` share live `Arc<Event>` values by ID. A signed arrival
+upgrades an unsigned event. `event(id)` returns `Option<Arc<Event>>` through a weak lookup:
+the cache or a consumer must retain the event for a later lookup to find it.
 
 ```rust
 # fn example(events: &fava_events::FavaEvents, filters: &[nostr::prelude::Filter]) {
 for record in events.query(filters) {
-    println!("event: {}", record.event.id);
+    println!("{}: {}", record.event.id, record.event.content);
 }
 # }
 ```

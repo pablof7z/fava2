@@ -2,7 +2,8 @@
 
 `fava-observations` keeps filtered Nostr event selections live. Each observation delivers added
 or updated events and removed event IDs, starting with a limited stored backfill. It owns filter
-matching, relay admission and the events each observation holds.
+matching, relay admission and event-ID membership. Callbacks supply shared `Arc<Event>` values
+for consumers to retain when they need the events later.
 
 ## How it works
 
@@ -15,8 +16,8 @@ Signature updates and removals reuse held event-ID membership. A relay-only upda
 for eligible observations that do not hold the event and whose match has not been remembered.
 Replacement removes the old version where appropriate and matches the new event against filters.
 
-Completed matches, including nonmatches, are remembered in a bounded memo for each event and relay
-admission scope. Registration and filter changes invalidate that computation; a miss recomputes it.
+Completed matches, including nonmatches, are reused for repeated arrivals in the same relay
+admission scope. Registration and filter changes invalidate that work.
 
 ## Open and consume an observation
 

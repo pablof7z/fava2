@@ -91,7 +91,7 @@ let outbox = Outbox::new(&fava, [indexer], OutboxConfig::default());
 fava.routing().install(Routers::new().with(outbox).with(Fallback::new([fallback])));
 ```
 
-Public surface exercised includes `Fava::{new, relay, routing, scoped, default}`, `Scoped::{sign,
+Public surface exercised includes `Fava::{new, relays, routing, scoped, default}`, `FavaRelayPools::relay`, `Scoped::{sign,
 publish, subscribe}`, `Scope`, `Sources`, `EventCache`, `EventStore`, `SqliteStoreBackend`,
 `Routers::{new, with}`, `Outbox::new`, `Fallback::new`, `Relay::nip11`, `fava_follows::follows`,
 `Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::requests`, `ObservationChange`,

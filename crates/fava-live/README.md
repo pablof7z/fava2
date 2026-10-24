@@ -1,9 +1,8 @@
 # fava-live
 
 Shared observation of values that change while an app holds them, and values derived from other
-live values. Every owner of changing state across fava2 (the current account, a subscription's
-results, a protocol crate's follow set, a relay's connection state) shows it as a `Live<T>`, so a
-reader always reads the same way regardless of which crate produced the value.
+live values. Producers update a `Value<T>`; readers use `Live<T>` to read its current snapshot,
+await changes and derive related values.
 
 ## State
 
