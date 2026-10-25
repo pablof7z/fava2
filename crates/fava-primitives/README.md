@@ -11,25 +11,32 @@ on no fava crate. The design is in `docs/specs/primitives.md`.
 `Event` is one Nostr event: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, and
 `sig: Option<Signature>`. The signature is absent while a locally created event is still waiting
 to be signed; everything else is already fixed. `coordinate()` returns the replaceable or
-addressable `Coordinate` the event belongs to (`None` for an ordinary event). `to_signed_event()`
-returns the wire `nostr::Event` once `sig` is `Some`. `Event` implements `Serialize` and
-`Deserialize`.
+addressable `Coordinate` the event belongs to (`None` for an ordinary event). `Event` implements
+`Serialize` and `Deserialize` as the NIP-01 event object.
+
+`EventBuilder::new(kind, content)` takes `.tag(..)`, `.tags(..)` and `.created_at(..)`.
+`.finalize(pubkey)` sets the author and computes the id; the result has no signature. A signer
+adds it ([fava-accounts](../fava-accounts/README.md)); the builder never signs.
 
 ```rust
-use fava_primitives::Event;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+use fava_primitives::EventBuilder;
+use nostr::prelude::{Kind, PublicKey, Timestamp};
 
-let keys = Keys::generate();
-let signed: nostr::prelude::Event =
-    EventBuilder::new(Kind::Metadata, "{}").finalize(&keys).unwrap();
-let event = Event::from(signed);
+let author = PublicKey::from_hex(
+    "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+)
+.unwrap();
+let event = EventBuilder::new(Kind::Metadata, "{}")
+    .created_at(Timestamp::from_secs(1_700_000_000))
+    .finalize(author);
 
 assert!(event.coordinate().is_some()); // Kind::Metadata is replaceable
-assert_eq!(event.to_signed_event().unwrap().id, event.id);
-
-let unsigned = Event { sig: None, ..event };
-assert_eq!(unsigned.to_signed_event(), None);
+assert_eq!(event.id, event.compute_id());
+assert_eq!(event.sig, None);
 ```
+
+`verify()` checks that `id` is the hash of the fields and that `sig` is the author's BIP-340
+signature over it. An unsigned event fails with `VerifyError::Unsigned`.
 
 ## Filter matching
 
@@ -47,18 +54,19 @@ single-letter tag values once. Its `matches(&Filter)` uses the same rules as `ma
 ```rust
 use std::collections::BTreeSet;
 
-use fava_primitives::{Event, PreparedEvent, matches_filter};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, SingleLetterTag, Tag, Timestamp};
+use fava_primitives::{EventBuilder, PreparedEvent, matches_filter};
+use nostr::prelude::{Filter, Kind, PublicKey, SingleLetterTag, Tag, Timestamp};
 
-let keys = Keys::generate();
-let event: Event = EventBuilder::new(Kind::TextNote, "note")
-    .tags([Tag::hashtag("nostr")])
-    .custom_created_at(Timestamp::from_secs(500))
-    .finalize(&keys)
-    .unwrap()
-    .into();
+let author = PublicKey::from_hex(
+    "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+)
+.unwrap();
+let event = EventBuilder::new(Kind::TextNote, "note")
+    .tag(Tag::hashtag("nostr"))
+    .created_at(Timestamp::from_secs(500))
+    .finalize(author);
 
-let filter = Filter::new().kind(Kind::TextNote).author(keys.public_key());
+let filter = Filter::new().kind(Kind::TextNote).author(author);
 assert!(matches_filter(&event, &filter));
 assert!(!matches_filter(&event, &Filter::new().kind(Kind::Metadata)));
 

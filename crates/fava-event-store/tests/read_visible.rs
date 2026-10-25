@@ -3,18 +3,21 @@ mod support;
 use fava_event_model::{EventChange, EventRank, EventWithRelays};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_primitives::Event;
-use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+use fava_primitives::{Event, EventBuilder};
+use fava_test_support::TestAccount;
+use nostr::prelude::{Filter, Kind, Tag, Timestamp};
 use std::sync::Arc;
 use support::gated;
 
-fn signed(keys: &Keys, kind: Kind, at: u64, tags: Vec<Tag>) -> EventWithRelays {
-    let event: Event = EventBuilder::new(kind, "x")
-        .tags(tags)
-        .custom_created_at(Timestamp::from_secs(at))
-        .finalize(keys)
-        .unwrap()
-        .into();
+async fn signed(account: &TestAccount, kind: Kind, at: u64, tags: Vec<Tag>) -> EventWithRelays {
+    let event = account
+        .sign(
+            EventBuilder::new(kind, "x")
+                .tags(tags)
+                .created_at(Timestamp::from_secs(at))
+                .finalize(account.public_key()),
+        )
+        .await;
     EventWithRelays {
         event: Arc::new(event),
         relays: Default::default(),
@@ -28,13 +31,19 @@ fn change(event: &EventWithRelays) -> EventChange {
     }
 }
 
-#[test]
-fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
+#[tokio::test]
+async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
     let (backend, store, started, permit, done) = gated(4);
-    let keys = Keys::generate();
-    let record = signed(&keys, Kind::Metadata, 1, vec![]);
+    let author = TestAccount::new("author");
+    let record = signed(&author, Kind::Metadata, 1, vec![]).await;
     let coordinate = record.event.coordinate().unwrap();
-    let deleter = signed(&keys, Kind::EventDeletion, 2, vec![Tag::event(record.id())]);
+    let deleter = signed(
+        &author,
+        Kind::EventDeletion,
+        2,
+        vec![Tag::event(record.id())],
+    )
+    .await;
     store.write(&change(&record));
     store.write(&change(&deleter));
     started.recv().unwrap();
@@ -58,15 +67,15 @@ fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
     done.recv().unwrap();
 }
 
-#[test]
-fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
+#[tokio::test]
+async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
     let (backend, store, started, permit, done) = gated(1);
 
-    let ephemeral = signed(&Keys::generate(), Kind::Custom(20001), 1, vec![]);
+    let ephemeral = signed(&TestAccount::new("author"), Kind::Custom(20001), 1, vec![]).await;
     store.write(&change(&ephemeral));
     assert!(store.query(&[Filter::new().id(ephemeral.id())]).is_empty());
 
-    let ordinary = signed(&Keys::generate(), Kind::TextNote, 1, vec![]);
+    let ordinary = signed(&TestAccount::new("other"), Kind::TextNote, 1, vec![]).await;
     store.write(&change(&ordinary));
 
     // The gate only fires for a write that actually reaches the backend, so this is the
@@ -81,11 +90,11 @@ fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
     assert!(backend.contains(&ordinary.id()).unwrap());
 }
 
-#[test]
-fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
+#[tokio::test]
+async fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
     let (_backend, store, _started, permit, done) = gated(4);
-    let keys = Keys::generate();
-    let full = signed(&keys, Kind::TextNote, 1, vec![]);
+    let author = TestAccount::new("author");
+    let full = signed(&author, Kind::TextNote, 1, vec![]).await;
     let unsigned = EventWithRelays {
         event: Arc::new(Event {
             sig: None,
@@ -109,13 +118,19 @@ fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
     done.recv().unwrap();
 }
 
-#[test]
-fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
+#[tokio::test]
+async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
     let (backend, store, started, permit, done) = gated(4);
-    let keys = Keys::generate();
-    let first = signed(&keys, Kind::Metadata, 1, vec![]);
-    let second = signed(&keys, Kind::Metadata, 2, vec![]);
-    let deleter = signed(&keys, Kind::EventDeletion, 3, vec![Tag::event(first.id())]);
+    let author = TestAccount::new("author");
+    let first = signed(&author, Kind::Metadata, 1, vec![]).await;
+    let second = signed(&author, Kind::Metadata, 2, vec![]).await;
+    let deleter = signed(
+        &author,
+        Kind::EventDeletion,
+        3,
+        vec![Tag::event(first.id())],
+    )
+    .await;
     let coordinate = first.event.coordinate().unwrap();
     store.write(&change(&first));
     started.recv().unwrap();
@@ -142,7 +157,7 @@ fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
         vec![second]
     );
     assert_eq!(
-        store.is_deleted(&first.id(), &keys.public_key()),
+        store.is_deleted(&first.id(), &author.public_key()),
         Some(true)
     );
     for _ in 0..2 {
@@ -151,13 +166,19 @@ fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
     }
 }
 
-#[test]
-fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_ids() {
-    let keys = Keys::generate();
-    let build = |kind: Kind, at: u64| signed(&keys, kind, at, vec![]);
+#[tokio::test]
+async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_ids() {
+    let author = TestAccount::new("author");
+    let build = async |kind: Kind, at: u64| signed(&author, kind, at, vec![]).await;
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
-    let (v1, v2) = (build(Kind::Metadata, 1), build(Kind::Metadata, 2));
-    let (note1, note2) = (build(Kind::TextNote, 3), build(Kind::TextNote, 4));
+    let (v1, v2) = (
+        build(Kind::Metadata, 1).await,
+        build(Kind::Metadata, 2).await,
+    );
+    let (note1, note2) = (
+        build(Kind::TextNote, 3).await,
+        build(Kind::TextNote, 4).await,
+    );
     for event in [&v1, &v2, &note1, &note2] {
         store.write(&change(event));
     }
@@ -185,12 +206,12 @@ fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_ids() {
     assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1]);
 }
 
-#[test]
-fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
-    let keys = Keys::generate();
+#[tokio::test]
+async fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
+    let author = TestAccount::new("author");
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
-    let old = signed(&keys, Kind::Metadata, 1, vec![]);
-    let new = signed(&keys, Kind::Metadata, 2, vec![]);
+    let old = signed(&author, Kind::Metadata, 1, vec![]).await;
+    let new = signed(&author, Kind::Metadata, 2, vec![]).await;
     let coordinate = new.event.coordinate().unwrap();
     store.write(&change(&new));
     store.write(&EventChange {
@@ -209,23 +230,26 @@ fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
     assert_eq!(store.query(&[Filter::new().id(old.id())]), vec![old]);
 }
 
-#[test]
-fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_without_a_pointer() {
-    let keys = Keys::generate();
-    let build = |at: u64| signed(&keys, Kind::Metadata, at, vec![]);
+#[tokio::test]
+async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_without_a_pointer() {
+    let author = TestAccount::new("author");
+    let build = async |at: u64| signed(&author, Kind::Metadata, at, vec![]).await;
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
-    let (v1, v2, v3) = (build(1), build(3), build(5));
+    let (v1, v2, v3) = (build(1).await, build(3).await, build(5).await);
     let coordinate = v1.event.coordinate().unwrap();
     // v1, v2 stored; a coordinate deletion at 4 removes v2 and leaves v1's row.
     store.write(&change(&v1));
     store.write(&change(&v2));
     store.write(&EventChange {
-        event: Some(signed(
-            &keys,
-            Kind::EventDeletion,
-            4,
-            vec![Tag::coordinate(coordinate.clone(), None)],
-        )),
+        event: Some(
+            signed(
+                &author,
+                Kind::EventDeletion,
+                4,
+                vec![Tag::coordinate(coordinate.clone(), None)],
+            )
+            .await,
+        ),
         deletes: vec![v2.id()],
         ..Default::default()
     });
@@ -237,37 +261,41 @@ fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_without_a_p
     assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1]);
 }
 
-#[test]
-fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_runs() {
+#[tokio::test]
+async fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_runs() {
     let (backend, store, _started, permit, done) = gated(8);
-    let keys = Keys::generate();
+    let author = TestAccount::new("author");
     let (v1, v2) = (
-        signed(&keys, Kind::Metadata, 1, vec![]),
-        signed(&keys, Kind::Metadata, 2, vec![]),
+        signed(&author, Kind::Metadata, 1, vec![]).await,
+        signed(&author, Kind::Metadata, 2, vec![]).await,
     );
     let coordinate = v1.event.coordinate().unwrap();
     let deleter = signed(
-        &keys,
+        &author,
         Kind::EventDeletion,
         5,
         vec![
             Tag::event(v1.id()),
             Tag::coordinate(coordinate.clone(), None),
         ],
-    );
+    )
+    .await;
     for event in [&v1, &v2, &deleter] {
         store.write(&change(event));
         permit.send(()).unwrap();
         done.recv().unwrap();
     }
-    assert_eq!(store.is_deleted(&v1.id(), &keys.public_key()), Some(true));
+    assert_eq!(store.is_deleted(&v1.id(), &author.public_key()), Some(true));
     // The stops are unflushed: the writer is blocked on them.
     store.stop(&deleter.event, None);
     store.stop(&v2.event, Some(&v1));
     let state = store.latest(&coordinate).unwrap();
     assert_eq!(state.latest, Some(EventRank::of(&v1.event)));
     assert_eq!(state.deleted_before, None);
-    assert_eq!(store.is_deleted(&v1.id(), &keys.public_key()), Some(false));
+    assert_eq!(
+        store.is_deleted(&v1.id(), &author.public_key()),
+        Some(false)
+    );
     assert_eq!(store.versions(&coordinate).unwrap(), vec![v1.clone()]);
     for _ in 0..2 {
         permit.send(()).unwrap();
@@ -278,7 +306,7 @@ fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_runs() {
         Some(EventRank::of(&v1.event))
     );
     assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
-    assert!(!backend.is_deleted(&v1.id(), &keys.public_key()).unwrap());
+    assert!(!backend.is_deleted(&v1.id(), &author.public_key()).unwrap());
     // Stopping the version the pointer names, with nothing to restore, leaves nothing current.
     store.stop(&v1.event, None);
     assert_eq!(store.latest(&coordinate).unwrap().latest, None);
@@ -287,13 +315,13 @@ fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_runs() {
     assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
 }
 
-#[test]
-fn stopping_a_version_the_pointer_does_not_name_leaves_the_pointer() {
-    let keys = Keys::generate();
+#[tokio::test]
+async fn stopping_a_version_the_pointer_does_not_name_leaves_the_pointer() {
+    let author = TestAccount::new("author");
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
     let (v1, v2) = (
-        signed(&keys, Kind::Metadata, 1, vec![]),
-        signed(&keys, Kind::Metadata, 2, vec![]),
+        signed(&author, Kind::Metadata, 1, vec![]).await,
+        signed(&author, Kind::Metadata, 2, vec![]).await,
     );
     let coordinate = v1.event.coordinate().unwrap();
     store.write(&change(&v1));

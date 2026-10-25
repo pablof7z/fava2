@@ -3,11 +3,11 @@ use clap::Subcommand;
 use e2e_repl::{AccountCommand, CommandError, Commands, KeyCommand, Output, Session};
 use fava::{Fava, Scope, Sources, Update};
 use fava_live::Live;
-use fava_primitives::Event;
+use fava_primitives::EventBuilder;
 use fava_publications::{PublicationId, PublicationState, RelayAnswer};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
-use nostr::prelude::{EventBuilder, FinalizeUnsignedEvent, Kind, PublicKey, RelayUrl};
+use nostr::prelude::{Kind, PublicKey, RelayUrl};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::process::ExitCode;
@@ -85,18 +85,7 @@ impl Commands for App {
                         ..Default::default()
                     },
                 });
-                let mut unsigned =
-                    EventBuilder::new(Kind::from(kind), content).finalize_unsigned(author);
-                unsigned.ensure_id();
-                let event = Event {
-                    id: unsigned.id.expect("finalized event ID"),
-                    pubkey: unsigned.pubkey,
-                    created_at: unsigned.created_at,
-                    kind: unsigned.kind,
-                    tags: unsigned.tags,
-                    content: unsigned.content,
-                    sig: None,
-                };
+                let event = EventBuilder::new(Kind::from(kind), content).finalize(author);
                 let id = scoped
                     .publish(Arc::new(event))
                     .map_err(|e| CommandError::from_error(&e))?;
@@ -217,9 +206,11 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use fava_accounts::{FavaAccounts, Signer, SignerAvailability, SignerError};
+    use fava_primitives::Event;
     use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
     use fava_routing::FavaRouting;
-    use nostr::prelude::{FinalizeEvent, Keys, UnsignedEvent};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::Signature;
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -244,22 +235,15 @@ mod tests {
         fn availability(&self) -> SignerAvailability {
             SignerAvailability::Available
         }
-        fn sign(&self, _: UnsignedEvent) -> Result<String, SignerError> {
+        fn sign(&self, _: &Event) -> Result<Signature, SignerError> {
             Err(SignerError::new("Alice declined signing"))
         }
     }
 
     #[tokio::test]
     async fn wait_and_output_report_an_actual_signing_failure_then_cancellation() {
-        let keys = Keys::generate();
-        let author = keys.public_key();
-        let event = Arc::new(Event {
-            sig: None,
-            ..EventBuilder::new(Kind::TextNote, "declined")
-                .finalize(&keys)
-                .unwrap()
-                .into()
-        });
+        let author = TestAccount::new("alice").public_key();
+        let event = Arc::new(EventBuilder::new(Kind::TextNote, "declined").finalize(author));
         let owner = FavaPublications::open(Store::default()).unwrap();
         let accounts = FavaAccounts::new();
         owner.start_delivery(accounts.clone(), FavaRouting::new(), |_, _| {

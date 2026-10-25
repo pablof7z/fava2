@@ -13,7 +13,8 @@ use e2e_repl::{
 };
 use fava::{Scope, Sources, Subscription, Update};
 use fava_follows::{follow, unfollow};
-use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
+use fava_primitives::EventBuilder;
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 
 #[derive(Args)]
 struct PublicationOptions {
@@ -30,7 +31,7 @@ impl PublicationOptions {
         mut builder: EventBuilder,
     ) -> Result<Output, CommandError> {
         if let Some(at) = self.created_at {
-            builder = builder.custom_created_at(Timestamp::from_secs(at));
+            builder = builder.created_at(Timestamp::from_secs(at));
         }
         let scoped = session.fava().scoped(Scope {
             sources: Sources {
@@ -39,14 +40,19 @@ impl PublicationOptions {
             },
             ..Default::default()
         });
+        let author = session
+            .fava()
+            .accounts()
+            .current_account()
+            .ok_or_else(|| CommandError::new("no account selected"))?;
         let signed = scoped
-            .sign(builder)
+            .sign(builder.finalize(author))
             .await
             .map_err(|e| CommandError::from_error(&e))?;
         let output = event_output(&signed);
         let event_id = signed.id;
         let publication = scoped
-            .publish(Arc::new(signed.into()))
+            .publish(Arc::new(signed))
             .map_err(|e| CommandError::from_error(&e))?;
         Ok(Output::record([
             ("event_id", event_id.into()),
@@ -185,12 +191,14 @@ impl Follows {
         }
     }
 
-    fn keep(&mut self, edit: EventBuilder) -> Output {
+    /// Keeps `edit`, shown as the event `author` would publish.
+    fn keep(&mut self, author: PublicKey, edit: EventBuilder) -> Output {
         self.last_edit += 1;
+        let shown = edit.clone().finalize(author);
         let output = Output::record([
             ("edit", self.last_edit.into()),
-            ("content", edit.content.as_str().into()),
-            ("tags", tags_output(&edit.tags)),
+            ("content", shown.content.as_str().into()),
+            ("tags", tags_output(&shown.tags)),
         ]);
         self.edits.insert(self.last_edit, edit);
         output
@@ -226,21 +234,19 @@ impl FollowCommand {
                     .iter()
                     .find(|record| record.id == event)
                     .unwrap();
-                Ok(event_output(
-                    &record.to_signed_event().expect("observed event is signed"),
-                ))
+                Ok(event_output(record))
             }
             Self::Add { author, keys } => {
                 let follows = session.state::<Follows>();
                 let selected = follows.selected(author)?;
-                Ok(follows.keep(follow(selected.as_deref(), keys)))
+                Ok(follows.keep(author, follow(selected.as_deref(), keys)))
             }
             Self::Remove { author, keys } => {
                 let follows = session.state::<Follows>();
                 let selected = follows
                     .selected(author)?
                     .ok_or_else(|| CommandError::new("no list is shown to remove from"))?;
-                Ok(follows.keep(unfollow(&selected, keys)))
+                Ok(follows.keep(author, unfollow(&selected, keys)))
             }
             Self::Publish { edit, publish } => {
                 let built = session

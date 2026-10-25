@@ -4,7 +4,10 @@ load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
 rust_doc_test(
     name = "doc",
     crate = ":lib",
-    deps = all_crate_deps(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + [
+        "//crates/fava-test-support:lib",
+        "//crates/fava-primitives:lib",
+    ],
 )
 
 rust_library(
@@ -29,6 +32,7 @@ rust_test(
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True) + [
+        "//crates/fava-test-support:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-live:lib",
     ],

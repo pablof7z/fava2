@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
 use fava_live::{Changes, Value};
+use fava_primitives::EventBuilder;
 use fava_router_fallback::Fallback;
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
 };
-use nostr::prelude::{
-    EventBuilder, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag, Tags,
-};
+use fava_test_support::TestAccount;
+use nostr::prelude::{Filter, Kind, PublicKey, RelayUrl, Tag, Tags};
 
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
@@ -80,8 +80,8 @@ impl RouterWork for FixedEarlierWork {
 
 #[tokio::test]
 async fn later_coverage_refines_fallback_without_a_special_engine_path() {
-    let alice = Keys::generate().public_key();
-    let bob = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
     let earlier = Arc::new(Value::new(Vec::new()));
     let routing = FavaRouting::new();
     routing.install(
@@ -90,7 +90,7 @@ async fn later_coverage_refines_fallback_without_a_special_engine_path() {
             .with(Fallback::new([relay("fallback")])),
     );
 
-    let route = routing.route(RouteRequest::read([filter([alice, bob])], []));
+    let route = routing.route(RouteRequest::read([filter([alice, bob])]));
     assert_eq!(
         filters_on(&route, &relay("fallback")),
         vec![filter([alice, bob])]
@@ -126,7 +126,7 @@ fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them
     let filter = Filter::new().kind(Kind::TextNote);
     let routing = FavaRouting::new();
     routing.install(Routers::new().with(Fallback::new([relay("fallback")])));
-    let route = routing.route(RouteRequest::read([filter.clone()], []));
+    let route = routing.route(RouteRequest::read([filter.clone()]));
     assert_eq!(filters_on(&route, &relay("fallback")), vec![filter.clone()]);
 
     let carried = FavaRouting::new();
@@ -139,7 +139,7 @@ fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them
             }]))
             .with(Fallback::new([relay("fallback")])),
     );
-    let route = carried.route(RouteRequest::read([filter], []));
+    let route = carried.route(RouteRequest::read([filter]));
     assert!(
         route
             .snapshot()
@@ -151,8 +151,8 @@ fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them
 
 #[test]
 fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
-    let alice = Keys::generate().public_key();
-    let bob = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
     let limited = filter([alice, bob]).limit(5);
     let routing = FavaRouting::new();
     routing.install(
@@ -161,21 +161,19 @@ fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
             .with(Fallback::new([relay("fallback")])),
     );
 
-    let route = routing.route(RouteRequest::read([limited.clone()], []));
+    let route = routing.route(RouteRequest::read([limited.clone()]));
     assert_eq!(filters_on(&route, &relay("fallback")), vec![limited]);
 }
 
 #[test]
 fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
-    let author_keys = Keys::generate();
-    let author = author_keys.public_key();
-    let recipient = Keys::generate().public_key();
+    let author = TestAccount::new("author").public_key();
+    let recipient = TestAccount::new("recipient").public_key();
     let event = EventBuilder::new(Kind::TextNote, "hello")
         .tags(Tags::from_list(vec![
             Tag::parse(["p", recipient.to_hex().as_str()]).unwrap(),
         ]))
-        .finalize(&author_keys)
-        .unwrap();
+        .finalize(author);
 
     let partially_covered = FavaRouting::new();
     partially_covered.install(

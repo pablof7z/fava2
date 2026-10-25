@@ -1318,7 +1318,7 @@ entries used only in tests.
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-events` | Nostr replacement/deletion/expiry interpretation on its processing worker ([fava-events](events.md)) | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
 | `fava-observations` | membership, affected-reader matching and event-change delivery ([fava-observations](observations.md)) | `fava-event-model`, `fava-events`, `fava-live` | physical storage, signing, wire frames |
-| `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live` | storage of secrets, login policy |
+| `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live`, `fava-primitives` | storage of secrets, login policy |
 | `fava-signer-local` | one local secret key as a `Signer`: key generation and BIP-340 signing | `fava-accounts`, `fava-primitives` | account selection |
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
@@ -1350,7 +1350,7 @@ fava connects them. The owner map's dependency inventory describes
 current Rust; the parsed SQLite representation stays within the adapter (A20).
 
 - `fava-live`, `fava-primitives` and `fava-scope` depend on no other fava crate; `fava-event-model` depends only on `fava-primitives`; `fava-accounts`
-  depends only on `fava-live`.
+  depends only on `fava-live` and `fava-primitives`.
 - Owners do not import each other except where the table says so. `fava` is the only crate that
   connects them.
 - `fava` does not import protocol crates or fava-router-outbox. fava-router-hints receives the existing fava-event-store provider and reads cached

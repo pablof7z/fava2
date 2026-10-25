@@ -4,7 +4,7 @@ use cucumber::{World, given, then, when};
 use fava_event_model::{EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_test_support::{actor, note};
+use fava_test_support::TestAccount;
 use nostr::prelude::Filter;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -55,9 +55,9 @@ fn block_writes(w: &mut W) {
 }
 
 #[when("the cache accepts event A")]
-fn accept_event(w: &mut W) {
+async fn accept_event(w: &mut W) {
     let event = EventWithRelays {
-        event: Arc::new(note(&actor("alice"), "event A", 1)),
+        event: Arc::new(TestAccount::new("alice").note("event A", 1).await),
         relays: Default::default(),
     };
     let fixture = w.fixture.as_mut().unwrap();

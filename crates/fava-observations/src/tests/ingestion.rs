@@ -5,9 +5,9 @@ use crate::*;
 use fava_event_model::{CoordinateState, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-use nostr::prelude::{
-    Coordinate, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
-};
+use fava_primitives::EventBuilder;
+use fava_test_support::TestAccount;
+use nostr::prelude::{Coordinate, Kind, PublicKey, Tag, Timestamp};
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -163,22 +163,19 @@ impl EventCache for Cache {
     }
 }
 
-fn event(
-    keys: &Keys,
+async fn event(
+    keys: &TestAccount,
     kind: Kind,
     at: u64,
     content: impl Into<String>,
     tags: Vec<Tag>,
 ) -> EventWithRelays {
+    let event = EventBuilder::new(kind, content)
+        .tags(tags)
+        .created_at(Timestamp::from_secs(at))
+        .finalize(keys.public_key());
     EventWithRelays {
-        event: Arc::new(
-            EventBuilder::new(kind, content)
-                .tags(tags)
-                .custom_created_at(Timestamp::from_secs(at))
-                .finalize(keys)
-                .unwrap()
-                .into(),
-        ),
+        event: Arc::new(keys.sign(event).await),
         relays: Default::default(),
     }
 }
@@ -188,7 +185,7 @@ fn associated(record: &EventWithRelays, relay: &RelayUrl) -> EventWithRelays {
         relays: [relay.clone()].into(),
     }
 }
-fn filters(index: usize, keys: &[Keys]) -> Vec<Filter> {
+fn filters(index: usize, keys: &[TestAccount]) -> Vec<Filter> {
     let mut filters = vec![
         Filter::new()
             .author(keys[index % 32].public_key())
@@ -250,9 +247,10 @@ impl Corpus {
         self.replaced.union(&self.deleted).copied().collect()
     }
 }
-fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
-    let notes: Vec<_> = (0..3072)
-        .map(|i| {
+async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
+    let mut notes = Vec::new();
+    for i in 0..3072 {
+        notes.push(
             event(
                 &keys[i % 32],
                 Kind::TextNote,
@@ -267,8 +265,9 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
                     Tag::hashtag("shared"),
                 ],
             )
-        })
-        .collect();
+            .await,
+        );
+    }
     let initial: Vec<_> = notes[..2048]
         .iter()
         .enumerate()
@@ -307,7 +306,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
                 ]
             })
             .collect(),
-        marker(0),
+        marker(0).await,
     );
     for (slot, record) in notes[2048..].iter().enumerate() {
         ordinary.added.insert(record.id(), (slot * 3, slot * 3 + 1));
@@ -318,14 +317,14 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             .iter()
             .map(|record| associated(record, b))
             .collect(),
-        marker(1),
+        marker(1).await,
     );
     for (slot, record) in signatures.records.iter().enumerate() {
         signatures.added.insert(record.id(), (slot, slot));
     }
     let mut old_profiles = Vec::new();
     let mut new_profiles = Vec::new();
-    let mut replacements = Phase::new("replacements", Vec::new(), marker(2));
+    let mut replacements = Phase::new("replacements", Vec::new(), marker(2).await);
     for index in 0..64 {
         let tags = vec![
             Tag::identifier(index.to_string()),
@@ -337,14 +336,16 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             6000 + index as u64,
             "old profile",
             tags.clone(),
-        );
+        )
+        .await;
         let new = event(
             &keys[index % 32],
             Kind::from(30000),
             7000 + index as u64,
             "new profile",
             tags,
-        );
+        )
+        .await;
         let slot = replacements.records.len();
         replacements.added.insert(old.id(), (slot, slot));
         replacements.added.insert(new.id(), (slot + 1, slot + 1));
@@ -356,7 +357,7 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         new_profiles.push(new);
     }
     let mut deleted = BTreeSet::new();
-    let mut deletions = Phase::new("deletions", Vec::new(), marker(3));
+    let mut deletions = Phase::new("deletions", Vec::new(), marker(3).await);
     for index in 0..32 {
         let own = &notes[2048 + index];
         let other = &notes[2048 + 32 + (index + 1) % 32];
@@ -366,7 +367,8 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             8100 + index as u64,
             "target arriving after deletion",
             vec![Tag::hashtag(format!("topic-{index}"))],
-        );
+        )
+        .await;
         let deletion = event(
             &keys[index],
             Kind::EventDeletion,
@@ -377,7 +379,8 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
                 Tag::event(other.id()),
                 Tag::event(future.id()),
             ],
-        );
+        )
+        .await;
         let slot = deletions.records.len();
         deletions.added.insert(deletion.id(), (slot, slot));
         deletions.removed.insert(own.id(), slot);
@@ -396,7 +399,8 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
             7500,
             "",
             vec![Tag::coordinate(old.event.coordinate().unwrap(), None)],
-        );
+        )
+        .await;
         let slot = deletions.records.len();
         deletions.added.insert(deletion.id(), (slot, slot));
         deletions.removed.insert(current.id(), slot);
@@ -431,15 +435,15 @@ fn corpus(keys: &[Keys], a: &RelayUrl, b: &RelayUrl) -> Corpus {
     }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "file-backed full ingestion release measurement; run alone"]
-fn sqlite_ingestion() {
+async fn sqlite_ingestion() {
     assert!(
         !cfg!(debug_assertions),
         "run this diagnostic in release mode"
     );
     let keys: Vec<_> = (1..=32)
-        .map(|value| Keys::parse(&format!("{value:064x}")).unwrap())
+        .map(|value| TestAccount::new(&format!("k{value}")))
         .collect();
     let a = RelayUrl::parse("wss://a.example").unwrap();
     let b = RelayUrl::parse("wss://b.example").unwrap();
@@ -447,12 +451,12 @@ fn sqlite_ingestion() {
         "ingestion,observers,phase,inputs,outputs,visible_inputs,submit_ms,visible_drain_ms,physical_drain_ms,physical_minus_visible_ms,worker_queue_max,writer_queue_max,handoff_p50_us,handoff_p99_us,first_visible_p50_us,first_visible_p99_us,last_visible_p50_us,last_visible_p99_us,commit_p50_us,commit_p99_us,write_service_p50_us,write_service_p99_us"
     );
     for count in [128, 1024, 4096] {
-        run(count, &keys, &a, &b);
+        run(count, &keys, &a, &b).await;
     }
 }
 
-fn run(count: usize, keys: &[Keys], a: &RelayUrl, b: &RelayUrl) {
-    let corpus = Arc::new(corpus(keys, a, b));
+async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
+    let corpus = Arc::new(corpus(keys, a, b).await);
     let path = std::env::temp_dir().join(format!(
         "fava-sqlite-ingestion-{}-{count}-{}.sqlite",
         std::process::id(),
@@ -791,7 +795,7 @@ fn verify(
     corpus: &Corpus,
     views: &[Observation],
     count: usize,
-    keys: &[Keys],
+    keys: &[TestAccount],
     a: &RelayUrl,
     b: &RelayUrl,
 ) {

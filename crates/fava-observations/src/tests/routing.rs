@@ -1,21 +1,19 @@
 use crate::routing::Routing;
-use fava_primitives::{Event, PreparedEvent};
-use nostr::prelude::{
-    EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, SingleLetterTag, Tag, Timestamp,
-};
+use fava_primitives::{EventBuilder, PreparedEvent};
+use fava_test_support::TestAccount;
+use nostr::prelude::{EventId, Filter, Kind, SingleLetterTag, Tag, Timestamp};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-#[test]
-fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields() {
-    let keys = Keys::generate();
-    let other = Keys::generate();
-    let event: Event = EventBuilder::new(Kind::TextNote, "matching")
+#[tokio::test]
+async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields() {
+    let keys = TestAccount::new("k1");
+    let other = TestAccount::new("k2");
+    let event = EventBuilder::new(Kind::TextNote, "matching")
         .tags([Tag::hashtag("rust"), Tag::hashtag("nostr")])
-        .custom_created_at(Timestamp::from_secs(10))
-        .finalize(&keys)
-        .unwrap()
-        .into();
+        .created_at(Timestamp::from_secs(10))
+        .finalize(keys.public_key());
+    let event = keys.sign(event).await;
     let mut empty_fields = Filter::new();
     empty_fields.ids = Some(BTreeSet::new());
     empty_fields.authors = Some(BTreeSet::new());

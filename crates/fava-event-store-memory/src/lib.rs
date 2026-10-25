@@ -206,27 +206,33 @@ impl StoreBackend for MemoryStoreBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+    use fava_primitives::EventBuilder;
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{Kind, Tag, Timestamp};
 
-    fn event(keys: &Keys, at: u64) -> EventWithRelays {
-        let event: Event = EventBuilder::new(Kind::Metadata, "profile")
-            .custom_created_at(Timestamp::from_secs(at))
-            .finalize(keys)
-            .unwrap()
-            .into();
+    async fn event(account: &TestAccount, at: u64) -> EventWithRelays {
+        let event = account
+            .sign(
+                EventBuilder::new(Kind::Metadata, "profile")
+                    .created_at(Timestamp::from_secs(at))
+                    .finalize(account.public_key()),
+            )
+            .await;
         EventWithRelays {
             event: Arc::new(event),
             relays: Default::default(),
         }
     }
 
-    fn deletion(keys: &Keys, at: u64, tags: Vec<Tag>) -> EventWithRelays {
-        let event: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags(tags)
-            .custom_created_at(Timestamp::from_secs(at))
-            .finalize(keys)
-            .unwrap()
-            .into();
+    async fn deletion(account: &TestAccount, at: u64, tags: Vec<Tag>) -> EventWithRelays {
+        let event = account
+            .sign(
+                EventBuilder::new(Kind::EventDeletion, "")
+                    .tags(tags)
+                    .created_at(Timestamp::from_secs(at))
+                    .finalize(account.public_key()),
+            )
+            .await;
         EventWithRelays {
             event: Arc::new(event),
             relays: Default::default(),
@@ -240,12 +246,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn supplied_rank_survives_old_event_write_and_event_removal() {
+    #[tokio::test]
+    async fn supplied_rank_survives_old_event_write_and_event_removal() {
         let backend = MemoryStoreBackend::new(NonZeroUsize::new(8).unwrap());
-        let keys = Keys::generate();
-        let old = event(&keys, 1);
-        let new = event(&keys, 2);
+        let author = TestAccount::new("author");
+        let old = event(&author, 1).await;
+        let new = event(&author, 2).await;
         let coordinate = new.event.coordinate().unwrap();
         backend.write(&change(&new)).unwrap();
         backend
@@ -263,45 +269,46 @@ mod tests {
         assert!(!backend.contains(&new.id()).unwrap());
     }
 
-    #[test]
-    fn stopping_clears_only_the_matching_marker_and_none_clears_the_pointer() {
+    #[tokio::test]
+    async fn stopping_clears_only_the_matching_marker_and_none_clears_the_pointer() {
         let backend = MemoryStoreBackend::new(NonZeroUsize::new(8).unwrap());
-        let keys = Keys::generate();
-        let new = event(&keys, 2);
+        let author = TestAccount::new("author");
+        let new = event(&author, 2).await;
         let coordinate = new.event.coordinate().unwrap();
-        let cutoff = |at| {
+        let cutoff = async |at| {
             deletion(
-                &keys,
+                &author,
                 at,
                 vec![
                     Tag::event(new.id()),
                     Tag::coordinate(coordinate.clone(), None),
                 ],
             )
+            .await
         };
         backend.write(&change(&new)).unwrap();
-        let five = cutoff(5);
+        let five = cutoff(5).await;
         backend.write(&change(&five)).unwrap();
-        assert!(backend.is_deleted(&new.id(), &keys.public_key()).unwrap());
-        backend.stop(&cutoff(4).event, None).unwrap();
+        assert!(backend.is_deleted(&new.id(), &author.public_key()).unwrap());
+        backend.stop(&cutoff(4).await.event, None).unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().deleted_before,
             Some(Timestamp::from_secs(5))
         );
         backend.stop(&five.event, None).unwrap();
         assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
-        assert!(!backend.is_deleted(&new.id(), &keys.public_key()).unwrap());
+        assert!(!backend.is_deleted(&new.id(), &author.public_key()).unwrap());
         backend.stop(&new.event, None).unwrap();
         assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
         assert!(!backend.contains(&new.id()).unwrap());
     }
 
-    #[test]
-    fn stopping_restores_the_pointer_only_when_it_names_the_stopped_event() {
+    #[tokio::test]
+    async fn stopping_restores_the_pointer_only_when_it_names_the_stopped_event() {
         let backend = MemoryStoreBackend::new(NonZeroUsize::new(8).unwrap());
-        let keys = Keys::generate();
-        let old = event(&keys, 1);
-        let new = event(&keys, 2);
+        let author = TestAccount::new("author");
+        let old = event(&author, 1).await;
+        let new = event(&author, 2).await;
         let coordinate = new.event.coordinate().unwrap();
         backend.write(&change(&old)).unwrap();
         backend.write(&change(&new)).unwrap();
@@ -317,14 +324,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn author_qualified_markers_share_the_single_eviction_budget() {
+    #[tokio::test]
+    async fn author_qualified_markers_share_the_single_eviction_budget() {
         let backend = MemoryStoreBackend::new(NonZeroUsize::new(1).unwrap());
-        let alice = Keys::generate();
-        let bob = Keys::generate();
-        let target = event(&alice, 1);
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let target = event(&alice, 1).await;
         backend
-            .write(&change(&deletion(&alice, 2, vec![Tag::event(target.id())])))
+            .write(&change(
+                &deletion(&alice, 2, vec![Tag::event(target.id())]).await,
+            ))
             .unwrap();
         assert!(
             backend

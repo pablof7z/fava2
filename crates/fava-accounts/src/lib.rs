@@ -7,9 +7,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use fava_live::{Live, Notification, Value};
-use nostr::prelude::{
-    Event, EventBuilder, FinalizeUnsignedEvent, PublicKey, Signature, UnsignedEvent,
-};
+use fava_primitives::Event;
+use nostr::prelude::{PublicKey, Signature};
 
 /// The availability an attached signer currently reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,12 +27,12 @@ pub trait Signer: Send + Sync + 'static {
     /// Returns whether the signer can currently sign an event.
     fn availability(&self) -> SignerAvailability;
 
-    /// Returns the signature for a finalized event prepared for this signer's public key.
+    /// Returns the signature over a finalized event authored by this signer's public key.
     ///
     /// # Arguments
     ///
-    /// * `event` - finalized event whose author is this signer's public key
-    fn sign(&self, event: UnsignedEvent) -> Result<String, SignerError>;
+    /// * `event` - finalized event; the signature is BIP-340 over `event.id`
+    fn sign(&self, event: &Event) -> Result<Signature, SignerError>;
 }
 
 /// Failure reported by an application-owned signer.
@@ -158,34 +157,20 @@ impl fmt::Display for AccountError {
 
 impl std::error::Error for AccountError {}
 
-/// Failure selecting a builder's author or attaching the signer's signature.
+/// Failure attaching the signer's signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignError {
-    /// A builder requested the current account while none was selected.
-    NoCurrentAccount,
-    /// The signer failed or returned a string that cannot fill the signature field.
+    /// The signer failed.
     Signer(SignerError),
 }
 impl fmt::Display for SignError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoCurrentAccount => formatter.write_str("no current account"),
             Self::Signer(error) => error.fmt(formatter),
         }
     }
 }
 impl std::error::Error for SignError {}
-
-/// Event construction input or an already-finalized unsigned event.
-pub enum SigningInput {
-    /// Resolve the explicit or current author, then finalize this builder once.
-    Builder {
-        builder: EventBuilder,
-        account: Option<PublicKey>,
-    },
-    /// Preserve this event's author, fields and already-set ID.
-    Event(UnsignedEvent),
-}
 
 struct AttachedAccount {
     signer: Option<Arc<dyn Signer>>,
@@ -405,28 +390,17 @@ impl FavaAccounts {
         Ok(())
     }
 
-    /// Fixes the author and event now, then returns one asynchronous signing operation.
+    /// Returns one asynchronous signing operation for `event`, which `event.pubkey` authored.
     /// Missing attachment or availability leaves it waiting. The returned future owns its
-    /// account dependency; dropping it releases the wait. Fixed events keep their supplied ID.
-    /// Poll this future within a Tokio runtime.
+    /// account dependency; dropping it releases the wait. The event keeps its id and fields; the
+    /// result is the same event with the signer's signature. Poll this future within a Tokio
+    /// runtime.
     pub fn sign(
         &self,
-        input: SigningInput,
+        event: Event,
     ) -> impl Future<Output = Result<Event, SignError>> + Send + 'static {
-        let event = match input {
-            SigningInput::Builder { builder, account } => account
-                .or_else(|| self.current_account())
-                .ok_or(SignError::NoCurrentAccount)
-                .map(|author| {
-                    let mut event = builder.finalize_unsigned(author);
-                    event.ensure_id();
-                    event
-                }),
-            SigningInput::Event(event) => Ok(event),
-        };
         let accounts = self.clone();
         async move {
-            let event = event?;
             // Arm the change cursor before checking readiness, so attachment/refresh cannot
             // fall between an unavailable snapshot and the next await.
             let mut changes = accounts.live();
@@ -460,25 +434,9 @@ impl FavaAccounts {
         }
     }
 
-    fn sign_with(signer: Arc<dyn Signer>, unsigned: UnsignedEvent) -> Result<Event, SignError> {
-        let signature = signer
-            .sign(unsigned.clone())
-            .map_err(SignError::Signer)
-            .and_then(|signature| {
-                Signature::from_hex(&signature)
-                    .map_err(|error| SignError::Signer(SignerError::new(error.to_string())))
-            })?;
-        Ok(Event::new(
-            unsigned
-                .id
-                .expect("FavaAccounts only sends finalized events to signers"),
-            unsigned.pubkey,
-            unsigned.created_at,
-            unsigned.kind,
-            unsigned.tags,
-            unsigned.content,
-            signature,
-        ))
+    fn sign_with(signer: Arc<dyn Signer>, mut event: Event) -> Result<Event, SignError> {
+        event.sig = Some(signer.sign(&event).map_err(SignError::Signer)?);
+        Ok(event)
     }
 
     fn mutate<R>(&self, mutate: impl FnOnce(&mut State) -> (bool, R)) -> R {

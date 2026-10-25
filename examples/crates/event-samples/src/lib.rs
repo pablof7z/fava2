@@ -10,17 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::{Fava, ObservationChange, Scope, Sources, Update};
-use fava_accounts::Signer;
-use fava_primitives::Event as ObservedEvent;
+use fava_accounts::FavaAccounts;
+use fava_primitives::{Event, EventBuilder};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{ReqState, Transport};
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use nostr::prelude::RelayUrl;
-use nostr::prelude::{
-    Coordinate, Event, EventBuilder, EventId, Filter, FinalizeUnsignedEvent, Keys, Kind, PublicKey,
-    SecretKey, Signature, Tag, Timestamp, UnsignedEvent,
-};
+use nostr::prelude::{Coordinate, EventId, Filter, Kind, PublicKey, Tag, Timestamp};
 
 pub const DEFAULT_RELAYS: [&str; 2] = ["wss://relay.damus.io", "wss://relay.primal.net"];
 pub const FETCH_KINDS: [u16; 9] = [0, 1, 3, 5, 6, 7, 9735, 10002, 30023];
@@ -165,24 +162,8 @@ fn splitmix64(mut value: u64) -> u64 {
 fn signer(index: usize) -> Result<LocalSigner, DynError> {
     let mut bytes = [0; 32];
     bytes[24..].copy_from_slice(&((index as u64) + 1).to_be_bytes());
-    Ok(LocalSigner::new(Keys::new(SecretKey::from_slice(&bytes)?)))
-}
-
-/// Signs `unsigned` with `signer` and assembles the finalized event. fava-accounts
-/// owns this same assembly for scoped signing; this tool signs directly
-/// because it has no scoped account to sign under.
-fn finalize_signed(signer: &LocalSigner, mut unsigned: UnsignedEvent) -> Result<Event, DynError> {
-    unsigned.ensure_id();
-    let signature = Signature::from_hex(&signer.sign(unsigned.clone())?)?;
-    Ok(Event::new(
-        unsigned.id.expect("ensure_id sets the id"),
-        unsigned.pubkey,
-        unsigned.created_at,
-        unsigned.kind,
-        unsigned.tags,
-        unsigned.content,
-        signature,
-    ))
+    LocalSigner::from_secret_bytes(bytes)
+        .ok_or_else(|| io::Error::other("not a valid secp256k1 secret key").into())
 }
 
 #[derive(Clone)]
@@ -332,10 +313,11 @@ pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
     }
     create_parent(&options.out)?;
     let schedule = AuthorSchedule::new(options.count);
-    let signers = (0..schedule.authors)
-        .map(signer)
-        .collect::<Result<Vec<_>, _>>()?;
-    let authors = signers.iter().map(Signer::public_key).collect::<Vec<_>>();
+    let accounts = FavaAccounts::new();
+    let authors = (0..schedule.authors)
+        .map(|index| Ok(accounts.add_signer(Arc::new(signer(index)?))))
+        .collect::<Result<Vec<_>, DynError>>()?;
+    let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     let mut real = options
         .from
         .as_deref()
@@ -360,12 +342,11 @@ pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
             1 => THIRTY_DAYS,
             _ => splitmix64(index as u64 ^ 0xe703_7ed1_a0b4_28db) % (THIRTY_DAYS + 1),
         };
-        let signer = &signers[schedule.author(index)];
-        let unsigned = EventBuilder::new(kind, content)
+        let event = EventBuilder::new(kind, content)
             .tags(tags)
-            .custom_created_at(Timestamp::from(start + offset))
-            .finalize_unsigned(signer.public_key());
-        let event = finalize_signed(signer, unsigned)?;
+            .created_at(Timestamp::from(start + offset))
+            .finalize(authors[schedule.author(index)]);
+        let event = runtime.block_on(accounts.sign(event))?;
         serde_json::to_writer(&mut writer, &event)?;
         writer.write_all(b"\n")?;
         event_ids.push(event.id);
@@ -418,7 +399,7 @@ impl VerifiedAppender {
         self.state.lock().expect("event output poisoned").total
     }
 
-    fn append(&self, event: &ObservedEvent, relay: &RelayUrl) {
+    fn append(&self, event: &Event, relay: &RelayUrl) {
         let mut state = self.state.lock().expect("event output poisoned");
         if state.ids.contains(&event.id) {
             if state.counted.insert((event.id, relay.clone())) {
@@ -647,20 +628,18 @@ mod tests {
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
-    use nostr::prelude::{FinalizeEvent, PublicKey};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::PublicKey;
     use tokio::sync::{mpsc, oneshot};
 
     use super::*;
 
-    #[test]
-    fn relay_counts_deduplicate_independently_of_jsonl() {
+    #[tokio::test]
+    async fn relay_counts_deduplicate_independently_of_jsonl() {
         let path = temp_path("relay-counts");
         let a: RelayUrl = "wss://a.example".parse().unwrap();
         let b: RelayUrl = "wss://b.example".parse().unwrap();
-        let signed = EventBuilder::new(Kind::TextNote, "shared")
-            .finalize(&Keys::generate())
-            .unwrap();
-        let event: ObservedEvent = signed.clone().into();
+        let event = TestAccount::new("author").note("shared", 1).await;
         let appender = VerifiedAppender::create(&path, 1, &[a.clone(), b.clone()]).unwrap();
         appender.append(&event, &a);
         appender.append(&event, &a);
@@ -669,7 +648,7 @@ mod tests {
         let (total, counts) = appender.finish().unwrap();
         assert_eq!(total, 1);
         assert_eq!(counts, BTreeMap::from([(a, 1), (b, 1)]));
-        assert_eq!(read_events(&path), [signed]);
+        assert_eq!(read_events(&path), [event]);
         fs::remove_file(path).unwrap();
     }
 
@@ -852,9 +831,7 @@ mod tests {
             frame => panic!("expected REQ, got {frame:?}"),
         };
 
-        let valid = EventBuilder::new(Kind::TextNote, "verified")
-            .finalize(&Keys::generate())
-            .unwrap();
+        let valid = TestAccount::new("author").note("verified", 1).await;
         let mut invalid = valid.clone();
         invalid.content.push_str(" tampered");
         for event in [invalid, valid.clone()] {

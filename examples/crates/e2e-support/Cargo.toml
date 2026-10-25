@@ -18,7 +18,9 @@ serde_json = "=1.0.151"
 
 [dev-dependencies]
 fava-event-model.workspace = true
+fava-primitives.workspace = true
 fava-scope.workspace = true
+fava-test-support.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

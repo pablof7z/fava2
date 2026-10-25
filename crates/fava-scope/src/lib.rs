@@ -59,11 +59,12 @@ impl Scope {
     /// use std::collections::BTreeSet;
     ///
     /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
-    /// use nostr::prelude::{Keys, RelayUrl};
+    /// use fava_test_support::TestAccount;
+    /// use nostr::prelude::RelayUrl;
     ///
     /// let app_relay: RelayUrl = "wss://a.example".parse().unwrap();
     /// let operation_relay: RelayUrl = "wss://b.example".parse().unwrap();
-    /// let account = Keys::generate().public_key();
+    /// let account = TestAccount::new("alice").public_key();
     ///
     /// // An app-level scope: an account override and an additive relay.
     /// let app = Scope {
@@ -234,7 +235,8 @@ impl ResolvedScope {
 #[cfg(test)]
 mod tests {
     use super::{ResolvedScope, Scope, Sources, Update};
-    use nostr::prelude::{Keys, RelayUrl};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::RelayUrl;
     use std::collections::BTreeSet;
 
     fn relay(name: &str) -> RelayUrl {
@@ -318,7 +320,7 @@ mod tests {
 
     #[test]
     fn partial_merge_preserves_account_and_independent_relay_sets() {
-        let account = Keys::generate().public_key();
+        let account = TestAccount::new("alice").public_key();
         let outer = Scope {
             account: Update::set(Some(account)),
             sources: Sources {

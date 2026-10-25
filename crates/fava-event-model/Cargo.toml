@@ -10,3 +10,7 @@ description = "Shared event-cache values and NIP-09 applicability"
 fava-primitives.workspace = true
 nostr.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+fava-test-support.workspace = true
+tokio.workspace = true

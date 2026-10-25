@@ -16,27 +16,27 @@ Two audiences use this crate differently:
 
 ```rust
 use fava_routing::RouteRequest;
-use nostr::prelude::{EventBuilder, EventId, FinalizeEvent, Filter, Keys, Kind, Nip19Event, Tag};
+use fava_primitives::EventBuilder;
+use fava_test_support::TestAccount;
+use nostr::prelude::{Filter, Kind, Tag};
 
-// A read: its filters and the NIP-19 `nevent` references whose relay hints a router may use.
-let read = RouteRequest::read(
-    [Filter::new().kind(Kind::TextNote)],
-    [Nip19Event::new(EventId::from_slice(&[0u8; 32]).expect("32-byte id"))],
-);
+// A read: its filters.
+let read = RouteRequest::read([Filter::new().kind(Kind::TextNote)]);
 assert_eq!(read.as_read().unwrap().filters().len(), 1);
 assert!(read.as_publication().is_none());
 
 // A publication: the retained event snapshot at route-open time, including before signing.
-let keys = Keys::generate();
+let author = TestAccount::new("author").public_key();
+let recipient = TestAccount::new("recipient").public_key();
 let unsigned = EventBuilder::new(Kind::TextNote, "hi")
-    .tag(Tag::parse(["p", &keys.public_key().to_hex()]).unwrap());
-let signed = unsigned.finalize(&keys).unwrap();
-let publication = RouteRequest::publication(signed.clone());
-assert_eq!(publication.as_publication().unwrap().id, signed.id);
+    .tag(Tag::parse(["p", &recipient.to_hex()]).unwrap())
+    .finalize(author);
+let publication = RouteRequest::publication(unsigned.clone());
+assert_eq!(publication.as_publication().unwrap().id, unsigned.id);
 assert!(publication.as_read().is_none());
 
 // `recipients` extracts the `p`-tagged public keys a publication router routes against.
-assert_eq!(fava_routing::recipients(publication.as_publication().unwrap()), [keys.public_key()].into());
+assert_eq!(fava_routing::recipients(publication.as_publication().unwrap()), [recipient].into());
 ```
 
 ## Writing a router
@@ -92,7 +92,7 @@ let primary: RelayUrl = "wss://app.example".parse().expect("valid relay URL");
 let routing = FavaRouting::new();
 routing.install(Routers::new().with(FixedRelay(primary.clone())));
 
-let route = routing.route(RouteRequest::read([Filter::new()], []));
+let route = routing.route(RouteRequest::read([Filter::new()]));
 let state = route.snapshot();
 assert_eq!(state.destinations()[0].relay(), &primary);
 assert!(state.finished());
@@ -182,7 +182,7 @@ let found = Value::new(None);
 let routing = FavaRouting::new();
 routing.install(Routers::new().with(Fixed(fixed.clone())).with(Discovered(found.clone())));
 
-let route = routing.route(RouteRequest::read([Filter::new()], []));
+let route = routing.route(RouteRequest::read([Filter::new()]));
 let mut live = route.live();
 
 // First pass: `Discovered` hasn't found its relay, so only `Fixed`'s pick is in, and the route
@@ -249,7 +249,7 @@ routers being present (routes opened earlier simply stay unrouted until install 
 
 ```text
 impl RouteRequest {
-    fn read(filters: impl IntoIterator<Item = Filter>, event_references: impl IntoIterator<Item = Nip19Event>) -> Self
+    fn read(filters: impl IntoIterator<Item = Filter>) -> Self
     fn publication(event: impl Into<Event>) -> Self
     fn as_read(&self) -> Option<&ReadRouteRequest>
     fn as_publication(&self) -> Option<&Event>
@@ -258,7 +258,6 @@ enum RouteRequest { Read(ReadRouteRequest), Publication(Arc<Event>) }
 
 impl ReadRouteRequest {
     fn filters(&self) -> &[Filter]
-    fn event_references(&self) -> &[Nip19Event]
 }
 
 fn recipients(event: &Event) -> BTreeSet<PublicKey>
@@ -314,6 +313,6 @@ impl FavaRouting { // Clone; all clones share one engine
 ```
 
 `fava-routing` re-exports nothing; an external crate names `Changes`/`Live` from `fava-live`,
-`Event` from `fava-event-model`, and `Filter`/`PublicKey`/`RelayUrl`/`Nip19Event` from `nostr` on
+`Event` from `fava-primitives`, and `Filter`/`PublicKey`/`RelayUrl` from `nostr` on
 its own. See [fava-routing](../../docs/specs/routing.md) for the system-wide design this engine
 implements, including the built-in routers' exact relay-selection rules.

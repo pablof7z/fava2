@@ -302,8 +302,10 @@ mod tests {
     use crate::SqliteStoreBackend;
     use fava_event_model::EventChange;
     use fava_event_store::StoreBackend;
+    use fava_primitives::EventBuilder;
     use fava_primitives::matches_filter;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, SingleLetterTag, Tag, Timestamp};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{SingleLetterTag, Tag, Timestamp};
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::cell::{Cell, RefCell};
     use std::sync::mpsc;
@@ -336,15 +338,17 @@ mod tests {
         }
     }
 
-    fn event(keys: &Keys, kind: Kind, at: u64, tags: Vec<Tag>) -> EventWithRelays {
+    async fn event(account: &TestAccount, kind: Kind, at: u64, tags: Vec<Tag>) -> EventWithRelays {
         EventWithRelays {
             event: Arc::new(
-                EventBuilder::new(kind, "Unicode 🦀, quotes \" and \0")
-                    .custom_created_at(Timestamp::from_secs(at))
-                    .tags(tags)
-                    .finalize(keys)
-                    .unwrap()
-                    .into(),
+                account
+                    .sign(
+                        EventBuilder::new(kind, "Unicode 🦀, quotes \" and \0")
+                            .created_at(Timestamp::from_secs(at))
+                            .tags(tags)
+                            .finalize(account.public_key()),
+                    )
+                    .await,
             ),
             relays: Default::default(),
         }
@@ -365,12 +369,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn parsed_fields_tags_and_full_unsigned_times_roundtrip() {
+    #[tokio::test]
+    async fn parsed_fields_tags_and_full_unsigned_times_roundtrip() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
+        let author = TestAccount::new("author");
         let record = event(
-            &keys,
+            &author,
             Kind::Custom(65535),
             u64::MAX,
             vec![
@@ -380,7 +384,8 @@ mod tests {
                 Tag::parse(["alone"]).unwrap(),
                 Tag::parse(["T", "Upper"]).unwrap(),
             ],
-        );
+        )
+        .await;
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let record = EventWithRelays {
             event: Arc::clone(&record.event),
@@ -409,12 +414,15 @@ mod tests {
             ("blob".into(), "blob".into(), "blob".into(), "blob".into()));
     }
 
-    #[test]
-    fn indexed_sql_matches_model_filter_conjunctions_and_unions() {
+    #[tokio::test]
+    async fn indexed_sql_matches_model_filter_conjunctions_and_unions() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let authors: Vec<_> = (0..5).map(|_| Keys::generate()).collect();
-        let records: Vec<_> = (0..80)
-            .map(|index| {
+        let authors: Vec<_> = (0..5)
+            .map(|index| TestAccount::new(&format!("author{index}")))
+            .collect();
+        let mut records = Vec::new();
+        for index in 0..80 {
+            records.push(
                 event(
                     &authors[index % 5],
                     if index % 2 == 0 {
@@ -431,8 +439,9 @@ mod tests {
                         Tag::parse(["z", "quote' _ ?"]).unwrap(),
                     ],
                 )
-            })
-            .collect();
+                .await,
+            );
+        }
         put(&backend, records.clone());
         let mut empty = Filter::new();
         empty.ids = Some(BTreeSet::new());
@@ -496,17 +505,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn selective_filter_plans_use_event_and_tag_indexes() {
+    #[tokio::test]
+    async fn selective_filter_plans_use_event_and_tag_indexes() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
-        let record = event(&keys, Kind::TextNote, 1, vec![Tag::hashtag("rust")]);
+        let author = TestAccount::new("author");
+        let record = event(&author, Kind::TextNote, 1, vec![Tag::hashtag("rust")]).await;
         put(&backend, [record.clone()]);
         let connection = backend.connection.lock().unwrap();
         for (filter, index) in [
             (Filter::new().id(record.id()), "sqlite_autoindex_events_1"),
             (
-                Filter::new().author(keys.public_key()).kind(Kind::TextNote),
+                Filter::new()
+                    .author(author.public_key())
+                    .kind(Kind::TextNote),
                 "events_author_kind_time",
             ),
             (Filter::new().kind(Kind::TextNote), "events_kind_time"),
@@ -530,11 +541,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn overlapping_candidate_filters_hydrate_each_complete_record_once() {
+    #[tokio::test]
+    async fn overlapping_candidate_filters_hydrate_each_complete_record_once() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let alice = Keys::generate();
-        let bob = Keys::generate();
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
         let first = event(
             &alice,
             Kind::TextNote,
@@ -543,7 +554,8 @@ mod tests {
                 Tag::hashtag("rust"),
                 Tag::parse(["odd", "kept", "third"]).unwrap(),
             ],
-        );
+        )
+        .await;
         let first = EventWithRelays {
             event: Arc::clone(&first.event),
             relays: [
@@ -552,8 +564,8 @@ mod tests {
             ]
             .into(),
         };
-        let second = event(&bob, Kind::TextNote, 2, vec![Tag::hashtag("rust")]);
-        let excluded = event(&alice, Kind::Metadata, 3, vec![Tag::hashtag("other")]);
+        let second = event(&bob, Kind::TextNote, 2, vec![Tag::hashtag("rust")]).await;
+        let excluded = event(&alice, Kind::Metadata, 3, vec![Tag::hashtag("other")]).await;
         put(&backend, [first.clone(), second.clone(), excluded]);
         let filters = [
             Filter::new()
@@ -581,14 +593,15 @@ mod tests {
         });
     }
 
-    #[test]
-    fn broad_reads_hydrate_selected_events_in_sets_without_per_event_queries() {
+    #[tokio::test]
+    async fn broad_reads_hydrate_selected_events_in_sets_without_per_event_queries() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
-        let records: Vec<_> = (0..80)
-            .map(|at| {
+        let author = TestAccount::new("author");
+        let mut records = Vec::new();
+        for at in 0..80 {
+            records.push(
                 event(
-                    &keys,
+                    &author,
                     Kind::TextNote,
                     at,
                     vec![
@@ -596,8 +609,9 @@ mod tests {
                         Tag::parse(["unknown", "kept", "all fields"]).unwrap(),
                     ],
                 )
-            })
-            .collect();
+                .await,
+            );
+        }
         put(&backend, records.clone());
         backend
             .connection
@@ -607,7 +621,7 @@ mod tests {
         SELECTS.with(|count| count.set(0));
         assert_eq!(
             ids(&backend
-                .read(&[Filter::new().author(keys.public_key())])
+                .read(&[Filter::new().author(author.public_key())])
                 .unwrap()),
             ids(&records)
         );
@@ -623,8 +637,8 @@ mod tests {
         });
     }
 
-    #[test]
-    fn set_hydration_uses_one_snapshot_when_another_connection_commits() {
+    #[tokio::test]
+    async fn set_hydration_uses_one_snapshot_when_another_connection_commits() {
         let path = std::env::temp_dir().join(format!(
             "fava-sqlite-snapshot-{}-{}.sqlite",
             std::process::id(),
@@ -642,11 +656,12 @@ mod tests {
             .execute_batch("PRAGMA journal_mode = WAL;")
             .unwrap();
         let original = event(
-            &Keys::generate(),
+            &TestAccount::new("author"),
             Kind::TextNote,
             1,
             vec![Tag::hashtag("rust")],
-        );
+        )
+        .await;
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let original = EventWithRelays {
             event: Arc::clone(&original.event),
@@ -685,13 +700,33 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
-    #[test]
-    fn oversized_alternatives_split_without_weakening_other_conditions() {
+    #[tokio::test]
+    async fn oversized_alternatives_split_without_weakening_other_conditions() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys: Vec<_> = (0..70).map(|_| Keys::generate()).collect();
-        let included = event(&keys[30], Kind::TextNote, 20, vec![Tag::hashtag("wanted")]);
-        let wrong_kind = event(&keys[40], Kind::Metadata, 20, vec![Tag::hashtag("wanted")]);
-        let wrong_tag = event(&keys[50], Kind::TextNote, 20, vec![Tag::hashtag("other")]);
+        let authors: Vec<_> = (0..70)
+            .map(|index| TestAccount::new(&format!("author{index}")))
+            .collect();
+        let included = event(
+            &authors[30],
+            Kind::TextNote,
+            20,
+            vec![Tag::hashtag("wanted")],
+        )
+        .await;
+        let wrong_kind = event(
+            &authors[40],
+            Kind::Metadata,
+            20,
+            vec![Tag::hashtag("wanted")],
+        )
+        .await;
+        let wrong_tag = event(
+            &authors[50],
+            Kind::TextNote,
+            20,
+            vec![Tag::hashtag("other")],
+        )
+        .await;
         put(&backend, [included.clone(), wrong_kind, wrong_tag]);
         backend
             .connection
@@ -700,14 +735,14 @@ mod tests {
             .set_limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER, 16)
             .unwrap();
         let by_author = Filter::new()
-            .authors(keys.iter().map(Keys::public_key))
+            .authors(authors.iter().map(TestAccount::public_key))
             .kind(Kind::TextNote)
             .hashtag("wanted")
             .since(Timestamp::from_secs(20));
         let mut values: Vec<_> = (0..70).map(|i| format!("not-{i}")).collect();
         values.push("wanted".into());
         let by_tag = Filter::new()
-            .author(keys[30].public_key())
+            .author(authors[30].public_key())
             .hashtags(values)
             .kind(Kind::TextNote);
         assert_eq!(backend.read(&[by_author, by_tag]).unwrap(), [included]);

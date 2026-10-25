@@ -2,7 +2,8 @@
 
 use std::fmt::{self, Write as _};
 
-use nostr::prelude::{Event, EventId, PublicKey, RelayUrl, Tags, ToBech32};
+use fava_primitives::Event;
+use nostr::prelude::{EventId, PublicKey, RelayUrl, Tags, ToBech32};
 
 /// A command's whole result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +252,7 @@ impl std::error::Error for CommandError {}
 
 #[cfg(test)]
 mod tests {
-    use nostr::prelude::Keys;
+    use fava_test_support::TestAccount;
 
     use super::*;
 
@@ -297,7 +298,7 @@ mod tests {
 
     #[test]
     fn a_public_key_given_as_hex_and_npub_is_one_key() {
-        let key = Keys::generate().public_key();
+        let key = TestAccount::new("key").public_key();
         let npub = key.to_bech32().unwrap();
         assert_eq!(npub.parse::<PublicKey>().unwrap(), key);
         assert_eq!(key.to_hex().parse::<PublicKey>().unwrap(), key);

@@ -9,3 +9,6 @@ description = "Immutable operation policy composition for fava2"
 [dependencies]
 nostr.workspace = true
 serde.workspace = true
+
+[dev-dependencies]
+fava-test-support.workspace = true

@@ -12,3 +12,7 @@ fava-event-model.workspace = true
 fava-event-store.workspace = true
 lru.workspace = true
 nostr.workspace = true
+
+[dev-dependencies]
+fava-test-support.workspace = true
+tokio.workspace = true

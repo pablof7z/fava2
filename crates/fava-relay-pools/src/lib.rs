@@ -55,7 +55,7 @@ impl FavaRelayPools {
 mod tests {
     use super::*;
     use fava_relay::{BoxFuture, TransportError, TransportSession};
-    use nostr::prelude::Keys;
+    use fava_test_support::TestAccount;
 
     struct IdleTransport;
 
@@ -80,7 +80,7 @@ mod tests {
     async fn clones_reuse_exact_keys_across_idle_periods() {
         let pools = registry();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
-        let account = Some(Keys::generate().public_key());
+        let account = Some(TestAccount::new("alice").public_key());
         let relay = pools.relay(url.clone(), account);
         let state = relay.connected();
         drop(relay);
@@ -95,8 +95,8 @@ mod tests {
     async fn urls_accounts_and_registries_have_distinct_identity() {
         let pools = registry();
         let url = RelayUrl::parse("wss://relay.example").unwrap();
-        let account = Keys::generate().public_key();
-        let other_account = Keys::generate().public_key();
+        let account = TestAccount::new("alice").public_key();
+        let other_account = TestAccount::new("bob").public_key();
         let state = pools.relay(url.clone(), Some(account)).connected();
 
         assert!(!state.ptr_eq(&pools.relay(url.clone(), None).connected()));

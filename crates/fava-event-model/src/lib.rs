@@ -142,25 +142,11 @@ pub fn expired(event: &Event, now: Timestamp) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
+    use fava_test_support::TestAccount;
 
-    fn event(
-        keys: &Keys,
-        kind: Kind,
-        created_at: u64,
-        tags: impl IntoIterator<Item = Tag>,
-    ) -> Event {
-        EventBuilder::new(kind, "")
-            .tags(tags)
-            .custom_created_at(Timestamp::from_secs(created_at))
-            .finalize(keys)
-            .unwrap()
-            .into()
-    }
-
-    #[test]
-    fn merging_unions_relays_and_a_signed_copy_wins() {
-        let signed = event(&Keys::generate(), Kind::TextNote, 1, []);
+    #[tokio::test]
+    async fn merging_unions_relays_and_a_signed_copy_wins() {
+        let signed = TestAccount::new("author").note("", 1).await;
         let first = RelayUrl::parse("wss://first.example").unwrap();
         let second = RelayUrl::parse("wss://second.example").unwrap();
         let mut held = EventWithRelays {

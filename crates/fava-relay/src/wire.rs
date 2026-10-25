@@ -1,6 +1,7 @@
 use std::fmt;
 
-use nostr::prelude::{Event, EventId, Filter};
+use fava_primitives::Event;
+use nostr::prelude::{EventId, Filter};
 use serde_json::{Value as JsonValue, json, value::RawValue};
 
 /// A Nostr frame written to a relay.
@@ -96,12 +97,13 @@ impl std::error::Error for WireError {}
 /// # Examples
 ///
 /// ```
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
 /// use fava_relay::{InboundFrame, OutboundFrame, decode, encode};
-/// use nostr::prelude::{EventBuilder, EventId, FinalizeEvent, Keys, Kind};
+/// use fava_test_support::TestAccount;
+/// use nostr::prelude::EventId;
 ///
-/// let event = EventBuilder::new(Kind::TextNote, "hello")
-///     .finalize(&Keys::generate())
-///     .unwrap();
+/// let event = TestAccount::new("alice").note("hello", 1).await;
 /// let frame = encode(&OutboundFrame::Event(event.clone())).unwrap();
 /// assert!(frame.starts_with("[\"EVENT\","));
 /// assert!(frame.contains(&event.id.to_string()));
@@ -115,6 +117,7 @@ impl std::error::Error for WireError {}
 ///         message: Some("stored".into()),
 ///     })
 /// );
+/// # }
 /// ```
 pub fn encode(frame: &OutboundFrame) -> Result<String, WireError> {
     let value = match frame {
@@ -229,13 +232,11 @@ pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+    use fava_test_support::TestAccount;
 
-    #[test]
-    fn round_trips_event_send_and_decodes_relay_answers() {
-        let event = EventBuilder::new(Kind::TextNote, "hello")
-            .finalize(&Keys::generate())
-            .unwrap();
+    #[tokio::test]
+    async fn round_trips_event_send_and_decodes_relay_answers() {
+        let event = TestAccount::new("alice").note("hello", 1).await;
         let encoded = encode(&OutboundFrame::Event(event.clone())).unwrap();
         assert!(encoded.starts_with("[\"EVENT\","));
         assert!(encoded.contains(&event.id.to_string()));

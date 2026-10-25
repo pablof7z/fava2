@@ -714,7 +714,7 @@ the existing cache-visibility expectation.
   macOS answers `killpg(group, 0)` with `EPERM` for a group holding only zombies, so the launcher
   reads that as dead unless the process table shows a non-zombie member. These Python fixture scripts are part of
   the test suite, unlike the agent-side Python wrappers the user rejected on 2026-09-09.
-- A7. Tests and example apps generate their own keys (`Keys::generate`).
+- A7. Tests sign through `FavaAccounts::sign` with `fava-signer-local`, using `TestAccount` from `fava-test-support`; example apps generate their own keys with `LocalSigner::generate`. No test holds a key pair of its own ([fava-primitives](primitives.md) A14).
 - A8. Benchmarks are release-only `#[ignore]` tests, run by hand from an idle checkout, not gates.
   `crates/fava/tests/multiplexing.rs` also holds two non-ignored checks of its own harness that run
   in the gates. The benchmark data is `tmp/bench/signed-1m.jsonl`: 1,000,000 events signed by
@@ -816,8 +816,9 @@ the existing cache-visibility expectation.
 - A18. Per-crate BDD executes the scenarios with `cucumber` (cucumber-rs), 0.23.0. Each crate with
   scenarios has `tests/features/*.feature`, `tests/bdd.rs` (a `harness = false` test that runs the
   features directory) and a Bazel `bdd` target (`use_libtest_harness = False`, the `.feature` files as
-  `data`). Shared deterministic actors and events live in `crates/fava-test-support`, which depends only
-  on `fava-event-model` and `nostr`. `fava-event-store/tests/features/read_visibility.feature`
+  `data`). Shared deterministic accounts and events live in `crates/fava-test-support`, which depends on
+  `fava-accounts`, `fava-signer-local`, `fava-primitives` and `nostr`; the crates it builds on
+  (`fava-accounts`, `fava-primitives`, `fava-signer-local`, `fava-live`) test with fakes instead. `fava-event-store/tests/features/read_visibility.feature`
   binds accepted-event visibility while the physical writer is blocked.
   `fava-events/tests/features/deletion_authorship.feature` binds the two selected product scenarios:
   deletion before its targets and deletion after their emission, including logical storage of the

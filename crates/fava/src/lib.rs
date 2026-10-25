@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use fava_accounts::{FavaAccounts, SigningInput};
+use fava_accounts::FavaAccounts;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::Live;
@@ -168,17 +168,13 @@ impl Scoped {
             }),
         }
     }
-    /// Fixes this builder's author under the scope, then awaits its signer and signature.
+    /// Awaits the signer of `event.pubkey` and returns the event with its signature.
     pub fn sign(
         &self,
-        event: nostr::prelude::EventBuilder,
-    ) -> impl std::future::Future<Output = Result<nostr::prelude::Event, fava_accounts::SignError>>
-    + Send
-    + 'static {
-        self.accounts.sign(SigningInput::Builder {
-            builder: event,
-            account: self.scope.account(),
-        })
+        event: Event,
+    ) -> impl std::future::Future<Output = Result<Event, fava_accounts::SignError>> + Send + 'static
+    {
+        self.accounts.sign(event)
     }
     /// Starts publishing `event` to this scope's destinations: the exclusive set when supplied,
     /// otherwise `on_relays` plus routers' incremental picks.
@@ -223,12 +219,11 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_accounts::Signer;
-    use fava_primitives::Event;
+    use fava_primitives::EventBuilder;
     use fava_publications::PublicationRecord;
     use fava_relay::{BoxFuture, TransportError, TransportSession};
-    use fava_signer_local::LocalSigner;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{Kind, RelayUrl};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -303,7 +298,7 @@ mod tests {
         let mut unscoped = fava.relays().relay(url.clone(), None).nip11();
         let mut required = fava
             .relays()
-            .relay(url, Some(Keys::generate().public_key()))
+            .relay(url, Some(TestAccount::new("relay").public_key()))
             .nip11();
 
         unscoped.changed().await.unwrap();
@@ -319,16 +314,18 @@ mod tests {
             Arc::new(UnavailableTransport),
         )
         .unwrap();
-        let signer = Arc::new(LocalSigner::new(Keys::generate()));
-        let public_key = signer.public_key();
-        fava.accounts().add_signer(signer);
+        let account = TestAccount::new("alice");
+        let public_key = account.public_key();
+        fava.accounts().add_signer(account.signer());
         fava.accounts().select_account(public_key).unwrap();
 
         let event = fava
             .default()
-            .sign(EventBuilder::new(Kind::TextNote, "hello"))
+            .sign(EventBuilder::new(Kind::TextNote, "hello").finalize(public_key))
             .await
             .unwrap();
+
+        event.verify().unwrap();
 
         assert_eq!(event.pubkey, public_key);
     }
@@ -358,10 +355,7 @@ mod tests {
             );
         let producer = fava.publications.clone();
         drop(fava);
-        let event: Event = EventBuilder::new(Kind::TextNote, "still observed")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("still observed", 1).await;
         let id = event.id;
         producer
             .publish(Arc::new(event), Default::default())
@@ -378,11 +372,7 @@ mod tests {
         let store = MemoryStore::default();
         let fava = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let event: Event = EventBuilder::new(Kind::TextNote, "hello")
-            .custom_created_at(Timestamp::from_secs(1))
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
             .scoped(Scope {
                 sources: Sources {

@@ -188,17 +188,19 @@ message the command wrote itself, `CommandError::from_error(&e)` to name a fava2
 `Debug` form (what `/expect`-driven scripts actually match on). It implements `Display` (its
 message) and `std::error::Error`, so `?` works against it from a function returning
 `Result<_, Box<dyn std::error::Error>>`, as the examples in this README do. `event_output` renders
-a `nostr` `Event` as `{ id, author, kind, created_at, content, tags }`, and `tags_output` renders a
+an `Event` as `{ id, author, kind, created_at, content, tags }`, and `tags_output` renders a
 `Tags` as a list of rows, each a list of strings (the tag's name, then its values) — both exist so
 an app's own event-reading commands render events the same way the shared commands do.
 
 ```rust
 use e2e_repl::Output;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+use fava_primitives::EventBuilder;
+use fava_signer_local::LocalSigner;
+use fava_accounts::Signer;
+use nostr::prelude::Kind;
 
 let event = EventBuilder::new(Kind::TextNote, "hello")
-    .finalize(&Keys::generate())
-    .unwrap();
+    .finalize(LocalSigner::generate().public_key());
 let rendered = Output::record([
     ("id", event.id.into()),
     ("content", event.content.as_str().into()),
@@ -273,7 +275,7 @@ impl Output {
     fn render(&self) -> String
     // From<bool|u64|u16|&str|String|PublicKey|EventId|&RelayUrl> and From<Option<T>|Vec<T>> where T: Into<Output>
 }
-fn event_output(event: &nostr::Event) -> Output
+fn event_output(event: &fava_primitives::Event) -> Output
 fn tags_output(tags: &nostr::Tags) -> Output
 
 struct CommandError(..);

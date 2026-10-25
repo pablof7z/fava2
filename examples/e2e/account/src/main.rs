@@ -9,7 +9,8 @@ use e2e_repl::{
     live_author_filters, subscribe_on, wait_for_events,
 };
 use fava::{FilterInput, Scope, Sources, Subscription, Update};
-use nostr::prelude::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventBuilder};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl};
 
 #[derive(Subcommand)]
 enum AccountApp {
@@ -93,13 +94,13 @@ impl Commands for AccountApp {
                 kind,
                 account,
             } => {
+                let author = account
+                    .or_else(|| session.fava().accounts().current_account())
+                    .ok_or_else(|| CommandError::new("no account selected"))?;
                 let signed = session
                     .fava()
-                    .scoped(Scope {
-                        account: account.map_or(Update::Inherit, |key| Update::set(Some(key))),
-                        ..Default::default()
-                    })
-                    .sign(EventBuilder::new(Kind::from(kind), content))
+                    .default()
+                    .sign(EventBuilder::new(Kind::from(kind), content).finalize(author))
                     .await
                     .map_err(|e| CommandError::from_error(&e))?;
                 let output = event_output(&signed);
@@ -122,7 +123,7 @@ impl Commands for AccountApp {
                         },
                         ..Default::default()
                     })
-                    .publish(Arc::new(signed.into()))
+                    .publish(Arc::new(signed))
                     .map_err(|e| CommandError::from_error(&e))?;
                 Ok(Output::record([
                     ("event_id", event.into()),
@@ -141,9 +142,7 @@ impl Commands for AccountApp {
                     .iter()
                     .find(|record| record.id == event)
                     .unwrap();
-                Ok(event_output(
-                    &record.to_signed_event().expect("relay read is signed"),
-                ))
+                Ok(event_output(record))
             }
             Self::Follow { kind, relay } => {
                 let authors = session
@@ -168,11 +167,7 @@ impl Commands for AccountApp {
                     records.len() == 1 && records[0].id == event
                 })
                 .await?;
-                Ok(event_output(
-                    &level.value()[0]
-                        .to_signed_event()
-                        .expect("published event is signed"),
-                ))
+                Ok(event_output(&level.value()[0]))
             }
         }
     }

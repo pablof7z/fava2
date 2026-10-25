@@ -8,6 +8,10 @@ use nostr::prelude::{
 };
 use serde::{Deserialize, Serialize};
 
+mod builder;
+
+pub use builder::EventBuilder;
+
 /// A Nostr event. A locally created event may not have its signature yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
@@ -50,34 +54,68 @@ impl Event {
             })
     }
 
-    /// Returns the Nostr wire event once this event has a signature.
-    pub fn to_signed_event(&self) -> Option<nostr::prelude::Event> {
-        Some(nostr::prelude::Event::new(
-            self.id,
-            self.pubkey,
-            self.created_at,
-            self.kind,
-            self.tags.clone(),
-            self.content.clone(),
-            self.sig?,
-        ))
+    /// The id these fields hash to: SHA-256 over the NIP-01 serialization
+    /// `[0, pubkey, created_at, kind, tags, content]`.
+    pub fn compute_id(&self) -> EventId {
+        compute_id(
+            &self.pubkey,
+            &self.created_at,
+            &self.kind,
+            &self.tags,
+            &self.content,
+        )
+    }
+
+    /// Checks that `id` is the hash of the fields and that `sig` is the author's BIP-340
+    /// signature over it.
+    pub fn verify(&self) -> Result<(), VerifyError> {
+        if self.compute_id() != self.id {
+            return Err(VerifyError::Id);
+        }
+        let signature = self.sig.ok_or(VerifyError::Unsigned)?;
+        let public_key = self.pubkey.xonly().map_err(|_| VerifyError::Signature)?;
+        let signature = secp256k1::schnorr::Signature::from_byte_array(signature.to_bytes());
+        secp256k1::global::SECP256K1
+            .verify_schnorr(&signature, self.id.as_bytes(), &public_key)
+            .map_err(|_| VerifyError::Signature)
     }
 }
 
-impl From<nostr::prelude::Event> for Event {
-    /// Builds an `Event` from a signed wire event; `sig` is always `Some`.
-    fn from(event: nostr::prelude::Event) -> Self {
-        Self {
-            id: event.id,
-            pubkey: event.pubkey,
-            created_at: event.created_at,
-            kind: event.kind,
-            tags: event.tags,
-            content: event.content,
-            sig: Some(event.sig),
-        }
+pub(crate) fn compute_id(
+    pubkey: &PublicKey,
+    created_at: &Timestamp,
+    kind: &Kind,
+    tags: &Tags,
+    content: &str,
+) -> EventId {
+    use sha2::{Digest, Sha256};
+    let serialized = serde_json::to_vec(&(0u8, pubkey, created_at, kind, tags, content))
+        .expect("serializing valid Nostr event fields does not fail");
+    EventId::from_byte_array(Sha256::digest(serialized).into())
+}
+
+/// Why an event failed [`Event::verify`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyError {
+    /// `id` is not the hash of the other fields.
+    Id,
+    /// The event has no signature.
+    Unsigned,
+    /// The signature is not the author's over `id`.
+    Signature,
+}
+
+impl std::fmt::Display for VerifyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Id => "event id does not match its fields",
+            Self::Unsigned => "event has no signature",
+            Self::Signature => "event signature is invalid",
+        })
     }
 }
+
+impl std::error::Error for VerifyError {}
 
 /// Returns whether an event matches one NIP-01 filter, ignoring its limit.
 pub fn matches_filter(event: &Event, filter: &Filter) -> bool {
@@ -142,84 +180,4 @@ fn matches_fields(event: &Event, filter: &Filter) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag};
-
-    fn event(
-        keys: &Keys,
-        kind: Kind,
-        created_at: u64,
-        tags: impl IntoIterator<Item = Tag>,
-    ) -> Event {
-        EventBuilder::new(kind, "")
-            .tags(tags)
-            .custom_created_at(Timestamp::from_secs(created_at))
-            .finalize(keys)
-            .unwrap()
-            .into()
-    }
-
-    #[test]
-    fn signature_can_arrive_after_the_event() {
-        let signed = event(&Keys::generate(), Kind::TextNote, 1, []);
-        let unsigned = Event {
-            sig: None,
-            ..signed.clone()
-        };
-
-        assert_eq!(unsigned.id, signed.id);
-        assert!(signed.sig.is_some());
-        assert_eq!(unsigned.to_signed_event(), None);
-        assert_eq!(signed.to_signed_event().unwrap().id, signed.id);
-    }
-
-    #[test]
-    fn ordinary_replaceable_coordinates_ignore_an_incidental_d_tag() {
-        let keys = Keys::generate();
-        let old = event(&keys, Kind::Metadata, 1, [Tag::identifier("old")]);
-        let new = event(&keys, Kind::Metadata, 2, [Tag::identifier("new")]);
-
-        assert_eq!(old.coordinate(), new.coordinate());
-    }
-
-    #[test]
-    fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
-        let keys = Keys::generate();
-        let event = event(
-            &keys,
-            Kind::TextNote,
-            10,
-            [
-                Tag::hashtag("rust"),
-                Tag::hashtag("nostr"),
-                Tag::hashtag("rust"),
-            ],
-        );
-        let prepared = PreparedEvent::new(&event);
-        assert!(
-            prepared.matches(
-                &Filter::new()
-                    .author(keys.public_key())
-                    .hashtags(["other", "rust"])
-            )
-        );
-        assert!(
-            prepared.matches(
-                &Filter::new()
-                    .since(Timestamp::from_secs(10))
-                    .until(Timestamp::from_secs(10))
-                    .limit(0)
-            )
-        );
-        assert!(!prepared.matches(&Filter::new().since(Timestamp::from_secs(11))));
-        assert!(!prepared.matches(&Filter::new().hashtag("missing")));
-        assert_eq!(
-            prepared
-                .tag_values()
-                .map(|(_, value)| value)
-                .collect::<Vec<_>>(),
-            vec!["nostr", "rust"]
-        );
-    }
-}
+mod tests;

@@ -35,7 +35,9 @@ use fava_relay::{
     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
     TransportWriter,
 };
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Tag, Timestamp};
+use fava_primitives::EventBuilder;
+use fava_test_support::TestAccount;
+use nostr::prelude::{Kind, RelayUrl, Tag, Timestamp};
 use tokio::sync::{mpsc, oneshot};
 
 # #[derive(Clone, Default)]
@@ -92,8 +94,8 @@ let scope = fava.scoped(Scope {
     ..Default::default()
 });
 
-let viewer = Keys::generate();
-let followed = Keys::generate().public_key();
+let viewer = TestAccount::new("viewer");
+let followed = TestAccount::new("followed").public_key();
 let viewers = Value::new(BTreeSet::from([viewer.public_key()]));
 
 // `scope` and the `Subscription` `follows` opens internally both go out of
@@ -118,9 +120,9 @@ let subscription_id = match outbound.recv().await.unwrap() {
 // Still alive with no handle but `following` itself: the event below reaches it.
 let list = EventBuilder::new(Kind::ContactList, "")
     .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
-    .custom_created_at(Timestamp::from_secs(1))
-    .finalize(&viewer)
-    .unwrap();
+    .created_at(Timestamp::from_secs(1))
+    .finalize(viewer.public_key());
+let list = viewer.sign(list).await;
 incoming
     .send(Ok(InboundFrame::Event { subscription_id, event: list }))
     .await
@@ -142,7 +144,9 @@ refilters whenever the followed set changes:
 #     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
 #     TransportWriter,
 # };
-# use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, RelayUrl, Tag, Timestamp};
+# use fava_primitives::EventBuilder;
+# use fava_test_support::TestAccount;
+# use nostr::prelude::{RelayUrl, Tag, Timestamp};
 # use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -217,7 +221,7 @@ let scope = fava.scoped(Scope {
     ..Default::default()
 });
 
-let viewer = Keys::generate();
+let viewer = TestAccount::new("viewer");
 let notes = notes_from_followed(&scope, viewer.public_key());
 
 let connection = awaiting_connection.recv().await.unwrap();
@@ -244,13 +248,13 @@ let contact_list_subscription_id = match outbound.recv().await.unwrap() {
 assert!(notes.requests().snapshot().is_empty());
 
 // Deliver a real contact list naming one followed key.
-let followed = Keys::generate().public_key();
+let followed = TestAccount::new("followed").public_key();
 let mut notes_demand_changes = notes.requests().changes();
 let list = EventBuilder::new(Kind::ContactList, "")
     .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
-    .custom_created_at(Timestamp::from_secs(1))
-    .finalize(&viewer)
-    .unwrap();
+    .created_at(Timestamp::from_secs(1))
+    .finalize(viewer.public_key());
+let list = viewer.sign(list).await;
 incoming
     .send(Ok(InboundFrame::Event {
         subscription_id: contact_list_subscription_id,
@@ -288,24 +292,23 @@ into the union.
 ```rust
 use fava_primitives::Event;
 use fava_follows::followed_keys;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
+use fava_primitives::EventBuilder;
+use fava_test_support::TestAccount;
+use nostr::prelude::{Kind, Tag};
 
-let alice = Keys::generate().public_key();
-let bob = Keys::generate().public_key();
+let alice = TestAccount::new("alice").public_key();
+let bob = TestAccount::new("bob").public_key();
+let author = TestAccount::new("author").public_key();
 let list: Event = EventBuilder::new(Kind::ContactList, "")
     .tag(Tag::public_key(alice))
     .tag(Tag::public_key(bob))
     .tag(Tag::public_key(alice)) // duplicates are kept, not deduplicated here
-    .finalize(&Keys::generate())
-    .unwrap()
-    .into();
+    .finalize(author);
 assert_eq!(followed_keys(&list), vec![alice, bob, alice]);
 
 let note: Event = EventBuilder::new(Kind::TextNote, "hello")
     .tag(Tag::public_key(alice))
-    .finalize(&Keys::generate())
-    .unwrap()
-    .into();
+    .finalize(author);
 assert!(followed_keys(&note).is_empty()); // wrong kind: no contact-list rows to read
 ```
 
@@ -326,23 +329,24 @@ and the original order.
 ```rust
 use fava_primitives::Event;
 use fava_follows::{follow, followed_keys, unfollow};
-use nostr::prelude::{FinalizeEvent, Keys, PublicKey};
+use fava_test_support::TestAccount;
+use nostr::prelude::PublicKey;
 
-fn toggle_follow(base: Option<&Event>, target: PublicKey, signer: &Keys, now_following: bool) -> Event {
+fn toggle_follow(base: Option<&Event>, target: PublicKey, author: PublicKey, now_following: bool) -> Event {
     let builder = if now_following {
         follow(base, [target])
     } else {
         unfollow(base.expect("unfollowing requires an existing list"), [target])
     };
-    builder.finalize(signer).unwrap().into()
+    builder.finalize(author)
 }
 
-let signer = Keys::generate();
-let alice = Keys::generate().public_key();
+let author = TestAccount::new("author").public_key();
+let alice = TestAccount::new("alice").public_key();
 
-let followed = toggle_follow(None, alice, &signer, true);
+let followed = toggle_follow(None, alice, author, true);
 assert_eq!(followed_keys(&followed), vec![alice]);
 
-let unfollowed = toggle_follow(Some(&followed), alice, &signer, false);
+let unfollowed = toggle_follow(Some(&followed), alice, author, false);
 assert!(followed_keys(&unfollowed).is_empty());
 ```

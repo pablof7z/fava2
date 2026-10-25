@@ -68,10 +68,11 @@ mod tests {
     use std::sync::Arc;
 
     use fava_event_model::EventCallback;
-    use fava_primitives::Event;
+    use fava_primitives::{Event, EventBuilder};
     use fava_publications::FavaPublications;
     use fava_scope::{ResolvedScope, Scope, Sources};
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{Kind, RelayUrl};
 
     use super::JsonPublicationStore;
 
@@ -79,8 +80,13 @@ mod tests {
         Arc::new(|_| {})
     }
 
-    #[test]
-    fn reloads_the_full_record_and_resolved_scope() {
+    /// An event nobody has signed yet; these tests only store it.
+    fn unsigned(content: &str) -> Event {
+        EventBuilder::new(Kind::TextNote, content).finalize(TestAccount::new("alice").public_key())
+    }
+
+    #[tokio::test]
+    async fn reloads_the_full_record_and_resolved_scope() {
         let directory =
             std::env::temp_dir().join(format!("fava-publications-json-{}", std::process::id()));
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -91,11 +97,7 @@ mod tests {
             },
             ..Default::default()
         });
-        let event: Event = EventBuilder::new(Kind::TextNote, "offline")
-            .custom_created_at(Timestamp::from_secs(7))
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("offline", 7).await;
         let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         publications.on_event(discarded());
         let id = publications
@@ -122,12 +124,7 @@ mod tests {
         ));
         let store = JsonPublicationStore::new(&directory);
         let publications = FavaPublications::open(store.clone()).unwrap();
-        let record = |content| {
-            let event = EventBuilder::new(Kind::TextNote, content)
-                .finalize(&Keys::generate())
-                .unwrap();
-            Arc::new(Event::from(event))
-        };
+        let record = |content| Arc::new(unsigned(content));
         let unfinished = publications
             .publish(record("waiting"), Default::default())
             .unwrap();
@@ -155,8 +152,8 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
-    #[test]
-    fn every_destination_answer_ends_retention_even_when_refused() {
+    #[tokio::test]
+    async fn every_destination_answer_ends_retention_even_when_refused() {
         use fava_publications::{PublicationStore, RelayAnswer};
         use fava_scope::Update;
 
@@ -177,10 +174,8 @@ mod tests {
             },
             ..Default::default()
         });
-        let event = EventBuilder::new(Kind::TextNote, "delivery")
-            .finalize(&Keys::generate())
-            .unwrap();
-        let id = publications.publish(Arc::new(event.into()), scope).unwrap();
+        let event = TestAccount::new("alice").note("delivery", 1).await;
+        let id = publications.publish(Arc::new(event), scope).unwrap();
 
         for (index, relay) in relays.into_iter().enumerate() {
             publications

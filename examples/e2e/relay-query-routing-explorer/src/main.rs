@@ -19,16 +19,14 @@ use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_follows::follows;
 use fava_live::{Live, Value};
-use fava_primitives::Event;
+use fava_primitives::{Event, EventBuilder};
 use fava_relay::ReqState;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::{Outbox, OutboxConfig};
 use fava_routing::Routers;
+use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{
-    EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, SecretKey, Tag,
-    Timestamp,
-};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SecretKey, Tag, Timestamp};
 
 #[derive(Subcommand)]
 enum ExplorerApp {
@@ -87,7 +85,7 @@ impl EventCommand {
             }
         }
         if let Some(created_at) = publish.created_at {
-            builder = builder.custom_created_at(Timestamp::from_secs(created_at));
+            builder = builder.created_at(Timestamp::from_secs(created_at));
         }
         let scope = Scope {
             account: Update::set(Some(publish.account)),
@@ -98,10 +96,13 @@ impl EventCommand {
         };
         let fava = session.fava().clone();
         let scoped = fava.scoped(scope);
-        let event = scoped.sign(builder).await.map_err(|error| fail(&error))?;
+        let event = scoped
+            .sign(builder.finalize(publish.account))
+            .await
+            .map_err(|error| fail(&error))?;
         let event_id = event.id;
         let publication = scoped
-            .publish(Arc::new(event.into()))
+            .publish(Arc::new(event))
             .map_err(|error| fail(&error))?;
         let relay = publish.relay;
         let mut progress = scoped
@@ -368,11 +369,11 @@ impl Seed {
                 }
             }
             if let Some(seconds) = self.created_at {
-                builder = builder.custom_created_at(Timestamp::from_secs(seconds));
+                builder = builder.created_at(Timestamp::from_secs(seconds));
             }
-            let event = builder
-                .finalize(&Keys::new(self.secret_key))
-                .map_err(|error| fail(&error))?;
+            let signer = LocalSigner::from_secret_bytes(self.secret_key.to_secret_bytes())
+                .ok_or_else(|| CommandError::new("not a valid secp256k1 secret key"))?;
+            let author = seeder.accounts().add_signer(Arc::new(signer));
             let scoped = seeder.scoped(Scope {
                 sources: Sources {
                     exclusive_relays: Update::set(Some(BTreeSet::from([self.relay.clone()]))),
@@ -380,9 +381,13 @@ impl Seed {
                 },
                 ..Default::default()
             });
+            let event = scoped
+                .sign(builder.finalize(author))
+                .await
+                .map_err(|error| fail(&error))?;
             let event_id = event.id;
             let publication = scoped
-                .publish(Arc::new(event.into()))
+                .publish(Arc::new(event))
                 .map_err(|error| fail(&error))?;
             let relay = self.relay;
             let mut progress = scoped
@@ -662,7 +667,8 @@ mod tests {
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
-    use nostr::prelude::{Coordinate, EventBuilder, FinalizeEvent, Keys, PublicKey, RelayUrl};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{Coordinate, PublicKey, RelayUrl};
     use tokio::sync::{mpsc, watch};
 
     use super::*;
@@ -732,7 +738,7 @@ mod tests {
         let seed = Seed {
             content: "ephemeral".into(),
             kind: 20001,
-            secret_key: Keys::generate().secret_key().clone(),
+            secret_key: SecretKey::from_slice(&LocalSigner::generate().secret_bytes()).unwrap(),
             relay: RelayUrl::parse("wss://relay.example").unwrap(),
             created_at: None,
             tags: Vec::new(),
@@ -800,12 +806,8 @@ mod tests {
             inner: SqliteStoreBackend::open(path).unwrap(),
             writes,
         });
-        let keys = Keys::generate();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let event: Event = EventBuilder::new(Kind::TextNote, "cached")
-            .finalize(&keys)
-            .unwrap()
-            .into();
+        let event: Event = TestAccount::new("author").note("cached", 1).await;
         let id = event.id;
         let record = EventWithRelays {
             event: Arc::new(event),

@@ -1,17 +1,21 @@
 # fava-signer-local
 
-`LocalSigner` adapts an in-memory `nostr::Keys` key pair to `fava_accounts::Signer`, so an
+`LocalSigner` holds an in-memory secp256k1 key and implements `fava_accounts::Signer`, so an
 application that holds a local key can attach it to `FavaAccounts`. It always reports
-`SignerAvailability::Available`. The application supplies the keys and owns their storage.
+`SignerAvailability::Available`. The application owns the key's storage.
+
+## Creating one
+
+- `LocalSigner::generate()` makes a new random key.
+- `LocalSigner::from_secret_bytes([u8; 32])` wraps an existing secret key, or returns `None` when
+  the bytes are not a valid secp256k1 secret key.
+- `secret_bytes()` returns the secret key for an application that shows or stores it.
 
 ## Implementing `Signer`
 
-- `public_key()` returns the wrapped keys' public key — the account identity `FavaAccounts` uses for
-  this signer.
-- `sign(event)` returns the wrapped key's Schnorr signature over `event.id`, as a hex `String`; it
-  never returns `Err`, but it panics if `event.id` is `None` — it expects an already-finalized
-  event, exactly what `FavaAccounts` always supplies (see [Calling `Signer` directly](#calling-signer-directly)
-  below for what finalizing means for a direct call).
+- `public_key()` returns the key's x-only public key, the account identity `FavaAccounts` uses.
+- `sign(&Event)` returns the BIP-340 signature over `event.id`, with fresh auxiliary randomness. It
+  signs the id it is given and never returns `Err`.
 
 ## Using it
 
@@ -21,22 +25,18 @@ Await the signing operation within Tokio.
 
 ```rust
 # use std::sync::Arc;
-# use fava_accounts::{FavaAccounts, SigningInput};
+# use fava_accounts::FavaAccounts;
+# use fava_primitives::EventBuilder;
 # use fava_signer_local::LocalSigner;
-# use nostr::prelude::{EventBuilder, Keys, Kind};
+# use nostr::prelude::Kind;
 # async fn example() -> Result<(), fava_accounts::SignError> {
-
 let accounts = FavaAccounts::new();
-let account = accounts.add_signer(Arc::new(LocalSigner::new(Keys::generate())));
-accounts.select_account(account).expect("attached account is known");
+let account = accounts.add_signer(Arc::new(LocalSigner::generate()));
 
-let event = accounts
-    .sign(SigningInput::Builder {
-        builder: EventBuilder::new(Kind::TextNote, "hello"),
-        account: None,
-    })
-    .await?;
-assert_eq!(event.pubkey, account);
+let event = EventBuilder::new(Kind::TextNote, "hello").finalize(account);
+let signed = accounts.sign(event).await?;
+assert_eq!(signed.pubkey, account);
+assert!(signed.verify().is_ok());
 # Ok(())
 # }
 ```
@@ -45,15 +45,13 @@ assert_eq!(event.pubkey, account);
 
 ```rust
 # use fava_accounts::{Signer, SignerAvailability};
+# use fava_primitives::EventBuilder;
 # use fava_signer_local::LocalSigner;
-# use nostr::prelude::{EventBuilder, FinalizeUnsignedEvent, Keys, Kind};
+# use nostr::prelude::Kind;
+let signer = LocalSigner::generate();
+let event = EventBuilder::new(Kind::TextNote, "local signature").finalize(signer.public_key());
 
-let signer = LocalSigner::new(Keys::generate());
-let author = signer.public_key();
-let mut unsigned = EventBuilder::new(Kind::TextNote, "local signature").finalize_unsigned(author);
-unsigned.ensure_id();
-
-let signature = signer.sign(unsigned)?;
+let signature = signer.sign(&event)?;
 println!("{signature}");
 assert_eq!(signer.availability(), SignerAvailability::Available);
 # Ok::<(), Box<dyn std::error::Error>>(())

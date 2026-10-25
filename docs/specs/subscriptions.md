@@ -982,11 +982,10 @@ fava-subscriptions retains relay demand and progress without collecting selected
 - A9. `LiveFilter` takes live sets (`Live<BTreeSet<_>>`) for `ids`, `authors`, `kinds` and any
   single-letter tag. A live field replaces the filter's own value for that field; a union is
   built as one live value. A filter whose live set is empty matches nothing and opens no REQ.
-- A10. `Request` is filters (any one matches) plus `event_references` (NIP-19 references whose
-  relay hints routers may use). It names no relays, account or cache choice; those come from the
-  scope. `fava.subscribe` takes a `Filter`, `LiveFilter`, an array or `Vec` of either, or a
-  `Request`. Today's `FilterInput` covers only the filters half of this; the `event_references`
-  half stays unimplemented, and this requirement's target shape is unchanged by that gap.
+- A10. `Request` is filters (any one matches). It names no relays, account or cache choice; those
+  come from the scope. `fava.subscribe` takes a `Filter`, `LiveFilter`, an array or `Vec` of either,
+  or a `Request`. The NIP-19 `event_references` half was removed on 2026-10-26: no caller used it and
+  no router read it ([fava-primitives](primitives.md) A15).
 - A11. A subscription's relay work is exactly the demand it holds: one route for its current
   request, and one REQ per (relay, filter) pair that request wants, taken from the scope's
   fava-scope's explicit work set and, without exclusivity, the route's destinations with their narrowed filters. Each
@@ -999,7 +998,7 @@ fava-subscriptions retains relay demand and progress without collecting selected
   its route only grows.
 - A13. A REQ the relay closed is not asked again while the request still wants that filter; if
   the request stops wanting it and later wants it again, it is asked again.
-- A14. Read observations with equal inputs share one core: equal filters, event references, resolved
+- A14. Read observations with equal inputs share one core: equal filters, resolved
   options and owners; live inputs compare by handle identity (a closed live value by value). Each
   reader keeps its own queue.
 - A15. A reader keeps at most one unread change per event id, a later change replacing it; relay

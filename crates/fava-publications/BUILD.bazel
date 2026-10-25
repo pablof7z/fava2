@@ -6,14 +6,14 @@ rust_test(
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
         "//crates/fava-live:lib",
-        "//crates/fava-signer-local:lib",
+        "//crates/fava-test-support:lib",
     ],
 )
 
 rust_doc_test(
     name = "doc",
     crate = ":lib",
-    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-signer-local:lib"],
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-test-support:lib"],
 )
 
 rust_library(

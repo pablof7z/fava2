@@ -31,9 +31,11 @@ fava-relay.workspace = true
 fava-router-fallback.workspace = true
 fava-router-outbox.workspace = true
 fava-routing.workspace = true
+fava-signer-local.workspace = true
 fava-transport-websocket.workspace = true
 nostr.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+fava-test-support.workspace = true
 serde_json.workspace = true

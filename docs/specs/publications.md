@@ -1390,12 +1390,10 @@ approved outcome.
   hold an `Accepted`. The publication JSON format changes with no compatibility code. An app asks
   `targets` "to which relays will this publication be sent?"; the cache does not know.
 
-- A37. **Single signing operation (2026-10-23 reviewed implementation).** fava-publications
-  awaits `FavaAccounts::sign(SigningInput::Event(unsigned))` for its already-finalized unsigned
-  event (accounts A21–A22). The operation attaches a signature to that same author, fields and
-  ID. A builder's scoped/current account is resolved before construction; that choice does not
-  authorize changing the author of a finalized publication input. This replaces A2/A5's former
-  overbroad scope fallback, an agent assumption rather than a user requirement. The scope still
+- A37. **Single signing operation (2026-10-25).** fava-publications awaits
+  `FavaAccounts::sign(event)` for its unsigned event (accounts A21–A22). The operation attaches a
+  signature to that same author, fields and ID, and the result replaces the retained event. The
+  author is whoever finalized the event; the scope does not change it. The scope still
   supplies delivery destinations and the relay connection's account. No mismatch check,
   publication rejection or alternate signing path is added.
 
@@ -1443,21 +1441,20 @@ approved outcome.
   every check has passed, so no `PublishError` names an id.
 - A2. A finalized input event keeps its author, ID and fields, whether signed or unsigned.
   An unsigned event is signed by its own author (A37).
-- A3. Construction selects the author before asking the event builder to finalize the unsigned
-  event once, including its time and id. fava-publications does not independently calculate or check the id,
-  normalize tags, or reconstruct the payload. Signing attaches the signature to that payload,
-  so an event written offline keeps its authoring time and id. The exact builder/signing types
-  are implementation choices, not new consumer requirements.
+- A3. The app finalizes the event once (`EventBuilder::finalize(pubkey)`), including its time and
+  id. fava-publications does not independently calculate or check the id, normalize tags, or
+  reconstruct the payload. Signing attaches the signature to that payload, so an event written
+  offline keeps its authoring time and id.
 - A4. Until it is signed, the retained event's signature is absent:
-  `fava_event_model::Event.sig: Option<Signature>` holds `None` before signing. This is what the
+  `fava_primitives::Event.sig: Option<Signature>` holds `None` before signing. This is what the
   user's predecessor wish for a null, empty or "signature-pending" pending value (2026-08-12) and
   for "an empty sig field" (2026-09-15) describes, now realized directly in the retained type.
 - A5. An input `Event` whose signature is absent (`sig: None`) is passed as a finalized unsigned
   event to the single signing operation. Any signed input goes straight to fava-events acceptance
   and is never signed again; its signature is not
   checked at admission; the source trust boundary is open in A8.
-- A6. A builder or unsigned `Event` admits whether or not its author has any signer attached yet;
-  fava-publications awaits `FavaAccounts::sign` for the finalized event, waiting until
+- A6. An unsigned `Event` admits whether or not its author has any signer attached yet;
+  fava-publications awaits `FavaAccounts::sign` for it, waiting until
   one answers. A publication exposes no signing state of its own: waiting shows as an absent
   signature (`sig: None`), and whether the signer is available is read from [fava-accounts](accounts.md).
   An older ledger quote agrees that publishing through a read-only session fails immediately (an
@@ -1582,7 +1579,7 @@ approved outcome.
   ([fava-scope](scope.md) A6, the 2026-09-30 correction). fava-publications does not depend on the event
   cache keeping an event (see Unsourced).
 - A22. Tagging and derived builders live in `fava-publications` and return ordinary
-  `nostr::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
+  `fava_primitives::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
   as it is, a `PublicKey` as `p`, an `EventReference` as `e` and `p` plus `a` for a replaceable or
   addressable target, optionally with a NIP-10 `ThreadMarker`. `reply(&EventTarget)` builds a
   NIP-10 kind-1 reply to a kind-1 target and a NIP-22 kind-1111 comment to anything else.
@@ -1662,8 +1659,7 @@ by the scoped API as `stop_publication(id)`.
 
 ### Signing and acceptance
 
-For an unsigned event, fava-publications awaits `FavaAccounts::sign` with the already-finalized
-event and keeps waiting while its author's signer is unavailable (A6, A37). The returned signature
+For an unsigned event, fava-publications awaits `FavaAccounts::sign` with it and keeps waiting while its author's signer is unavailable (A6, A37). The returned signature
 completes that same event (A7). The
 retained full record is updated in fava-publications; relay delivery and any fava-events composition consume
 that producer independently. An event already signed at admission skips signing (A5). Each
@@ -1722,7 +1718,7 @@ failure fails admission or loses a later write without stopping in-memory progre
 
 ### Building events
 
-Apps and protocol crates build ordinary `nostr::EventBuilder` values, setting any kind, tags,
+Apps and protocol crates build ordinary `fava_primitives::EventBuilder` values, setting any kind, tags,
 content and `created_at`. `fava-publications` adds `EventBuilderExt::tag_value` with `TagValue`,
 `EventReference` and `ThreadMarker` for correct tagging, and `reply` and `repost` from an
 `EventTarget` or `RepostTarget` (A22). A replaceable-event edit is an ordinary builder from the

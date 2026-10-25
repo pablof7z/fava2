@@ -600,8 +600,9 @@ The wording correction and illustrative event shape are recorded in
 - A28. `replaceable-update` opens the author's kind-3 records through `Scoped::subscribe`, retains
   that observation, and passes the selected record's event to `follow` or `unfollow`. A built edit
   is immutable app intent: a replacement arriving before publish does not silently rebase it.
-  Publishing signs the builder through the current scoped signing operation, wraps the result
-  in an ordinary record and publishes it through the same scope.
+  Publishing finalizes the builder for the REPL's author (the scope's account, else the current
+  account), signs it through the scoped signing operation and publishes the signed event
+  through the same scope.
 - A29. **Live publication demo (2026-10-25).** `publication-progress` admits unsigned events
   and retains the owner's `Live<PublicationState>` per numeric alias. `show` reads current
   progress; `wait` awaits a change, returning immediately for a durably terminal record or

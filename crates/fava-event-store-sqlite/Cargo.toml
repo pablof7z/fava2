@@ -17,3 +17,5 @@ serde_json.workspace = true
 
 [dev-dependencies]
 rusqlite = { workspace = true, features = ["trace"] }
+fava-test-support.workspace = true
+tokio.workspace = true

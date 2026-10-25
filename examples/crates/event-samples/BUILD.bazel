@@ -13,6 +13,10 @@ LOCAL_DEPS = [
     "//crates/fava-transport-websocket:lib",
 ]
 
+DEV_DEPS = [
+    "//crates/fava-test-support:lib",
+]
+
 rust_library(
     name = "lib",
     crate_name = "event_samples",
@@ -28,7 +32,7 @@ rust_library(
 rust_doc_test(
     name = "doc",
     crate = ":lib",
-    deps = all_crate_deps(normal = True, normal_dev = True) + LOCAL_DEPS,
+    deps = all_crate_deps(normal = True, normal_dev = True) + LOCAL_DEPS + DEV_DEPS,
 )
 
 rust_binary(
@@ -60,7 +64,7 @@ rust_test(
     srcs = ["src/lib.rs"],
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + LOCAL_DEPS,
+    deps = all_crate_deps(normal = True, normal_dev = True) + LOCAL_DEPS + DEV_DEPS,
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml", "README.md"],
 )

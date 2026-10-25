@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use fava::{Fava, FilterInput, Scope, Sources, Subscription, Update};
+use fava_accounts::Signer;
 use fava_live::{Capture, Live};
 use fava_primitives::Event;
 use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use nostr::prelude::{Filter, Keys, Kind, PublicKey, RelayUrl, ToBech32};
+use nostr::prelude::{Filter, Kind, PublicKey, RelayUrl, SecretKey, ToBech32};
 
 use crate::{CommandError, Output, Session, collect_events};
 
@@ -25,17 +26,19 @@ impl KeyCommand {
     pub async fn run(self, _: &mut Session) -> Result<Output, CommandError> {
         match self {
             Self::Generate => {
-                let keys = Keys::generate();
+                let signer = LocalSigner::generate();
+                let public_key = signer.public_key();
                 Ok(Output::record([
                     (
                         "secret_key",
-                        keys.secret_key()
+                        SecretKey::from_slice(&signer.secret_bytes())
+                            .expect("a generated secret key is valid")
                             .to_bech32()
                             .expect("a generated secret key encodes as nsec")
                             .into(),
                     ),
-                    ("public_key", keys.public_key().into()),
-                    ("public_key_hex", keys.public_key().to_hex().into()),
+                    ("public_key", public_key.into()),
+                    ("public_key_hex", public_key.to_hex().into()),
                 ]))
             }
         }
@@ -56,12 +59,11 @@ impl AccountCommand {
     pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
         match self {
             Self::AddSigner { secret_key } => {
-                let keys =
-                    Keys::parse(&secret_key).map_err(|error| CommandError::from_error(&error))?;
-                let public_key = session
-                    .fava()
-                    .accounts()
-                    .add_signer(Arc::new(LocalSigner::new(keys)));
+                let secret = SecretKey::parse(&secret_key)
+                    .map_err(|error| CommandError::from_error(&error))?;
+                let signer = LocalSigner::from_secret_bytes(secret.to_secret_bytes())
+                    .ok_or_else(|| CommandError::new("not a valid secp256k1 secret key"))?;
+                let public_key = session.fava().accounts().add_signer(Arc::new(signer));
                 Ok(Output::record([("public_key", public_key.into())]))
             }
             Self::Select { public_key } => {
@@ -231,7 +233,7 @@ mod tests {
         TransportWriter,
     };
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys};
+    use fava_test_support::TestAccount;
     use tokio::sync::{mpsc, oneshot};
 
     use super::*;
@@ -303,8 +305,8 @@ mod tests {
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let direct = Keys::generate();
-        let replacement = Keys::generate();
+        let direct = TestAccount::new("direct");
+        let replacement = TestAccount::new("replacement");
         let authors = fava_live::Value::new(BTreeSet::from([direct.public_key()]));
         let (subscription, mut records) = subscribe_on(
             &fava,
@@ -339,9 +341,7 @@ mod tests {
             frame => panic!("expected a query request, got {frame:?}"),
         };
 
-        let event = EventBuilder::new(Kind::TextNote, "direct")
-            .finalize(&direct)
-            .unwrap();
+        let event = direct.note("direct", 1).await;
         incoming
             .send(Ok(InboundFrame::Event {
                 subscription_id: subscription_id.clone(),
@@ -419,7 +419,7 @@ mod tests {
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let keys = Keys::generate();
+        let keys = TestAccount::new("author");
         let (subscription, mut records) = subscribe_on(
             &fava,
             relay.clone(),
@@ -459,9 +459,7 @@ mod tests {
             .unwrap();
         wait_for_eose(&subscription).await.unwrap();
 
-        let event = EventBuilder::new(Kind::TextNote, "after eose")
-            .finalize(&keys)
-            .unwrap();
+        let event = keys.note("after eose", 1).await;
         let mut waited = Box::pin(wait_for_events(
             &subscription,
             &mut records,
@@ -488,25 +486,17 @@ mod tests {
     #[tokio::test]
     async fn seed_limit_does_not_cap_older_live_events_after_eose() {
         use fava_event_model::{EventChange, EventWithRelays};
-        use nostr::prelude::Timestamp;
-
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let keys = Keys::generate();
-        let stored = EventBuilder::new(Kind::TextNote, "newest stored")
-            .custom_created_at(Timestamp::from_secs(20))
-            .finalize(&keys)
-            .unwrap();
-        let omitted = EventBuilder::new(Kind::TextNote, "outside the seed limit")
-            .custom_created_at(Timestamp::from_secs(10))
-            .finalize(&keys)
-            .unwrap();
+        let keys = TestAccount::new("author");
+        let stored = keys.note("newest stored", 20).await;
+        let omitted = keys.note("outside the seed limit", 10).await;
         let cache = crate::run::memory_cache();
         for event in [stored.clone(), omitted] {
             // A relay showed both events, which admits them to the relay-scoped subscription.
             cache.write(&EventChange {
                 event: Some(EventWithRelays {
-                    event: Arc::new(event.into()),
+                    event: Arc::new(event),
                     relays: [relay.clone()].into(),
                 }),
                 ..Default::default()
@@ -578,10 +568,7 @@ mod tests {
         assert!(demand.snapshot().eose);
         assert_eq!(demand.snapshot().state, ReqState::Active);
 
-        let event = EventBuilder::new(Kind::TextNote, "older live event after EOSE")
-            .custom_created_at(Timestamp::from_secs(1))
-            .finalize(&keys)
-            .unwrap();
+        let event = keys.note("older live event after EOSE", 1).await;
         incoming
             .send(Ok(InboundFrame::Event {
                 subscription_id,

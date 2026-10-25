@@ -27,5 +27,5 @@ tokio.workspace = true
 fava-event-store-memory.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-publications-store-json.workspace = true
-fava-signer-local.workspace = true
+fava-test-support.workspace = true
 serde_json.workspace = true

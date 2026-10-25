@@ -358,10 +358,9 @@ mod tests {
     use fava_event_model::CoordinateState;
     use fava_event_store::{EventStore, StoreBackend};
     use fava_event_store_sqlite::SqliteStoreBackend;
-    use fava_primitives::Event;
-    use nostr::prelude::{
-        Coordinate, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
-    };
+    use fava_primitives::{Event, EventBuilder};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{Coordinate, Kind, PublicKey, RelayUrl, Tag};
     use std::sync::Mutex;
 
     fn wrap(event: Event) -> EventWithRelays {
@@ -370,15 +369,28 @@ mod tests {
             relays: Default::default(),
         }
     }
-    fn record(keys: &Keys, at: u64, tags: Vec<Tag>) -> EventWithRelays {
+    async fn built(account: &TestAccount, builder: EventBuilder) -> Event {
+        account.sign(builder.finalize(account.public_key())).await
+    }
+    async fn record(account: &TestAccount, at: u64, tags: Vec<Tag>) -> EventWithRelays {
         wrap(
-            EventBuilder::new(Kind::Metadata, "profile")
-                .tags(tags)
-                .custom_created_at(Timestamp::from_secs(at))
-                .finalize(keys)
-                .unwrap()
-                .into(),
+            built(
+                account,
+                EventBuilder::new(Kind::Metadata, "profile")
+                    .tags(tags)
+                    .created_at(Timestamp::from_secs(at)),
+            )
+            .await,
         )
+    }
+    async fn deletion_at(account: &TestAccount, at: u64, tags: Vec<Tag>) -> Event {
+        built(
+            account,
+            EventBuilder::new(Kind::EventDeletion, "")
+                .tags(tags)
+                .created_at(Timestamp::from_secs(at)),
+        )
+        .await
     }
     fn change_of(record: &EventWithRelays) -> EventChange {
         EventChange {
@@ -430,8 +442,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn producers_return_while_cache_work_is_blocked_and_arrivals_stay_ordered() {
+    #[tokio::test]
+    async fn producers_return_while_cache_work_is_blocked_and_arrivals_stay_ordered() {
         let (entered, reading) = mpsc::channel();
         let (release, gate) = mpsc::channel();
         let (output, changes) = mpsc::channel();
@@ -443,9 +455,9 @@ mod tests {
             release: Mutex::new(gate),
         }));
         events.on_change(Arc::new(move |change| output.send(change).unwrap()));
-        let keys = Keys::generate();
-        let first = record(&keys, 1, vec![]);
-        let second = record(&keys, 2, vec![]);
+        let author = TestAccount::new("author");
+        let first = record(&author, 1, vec![]).await;
+        let second = record(&author, 2, vec![]).await;
         let (returned, finished) = mpsc::channel();
         let producer = std::thread::spawn({
             let events = events.clone();
@@ -471,8 +483,8 @@ mod tests {
         producer.join().unwrap();
     }
 
-    #[test]
-    fn blocked_output_does_not_block_producers_or_synchronous_queries() {
+    #[tokio::test]
+    async fn blocked_output_does_not_block_producers_or_synchronous_queries() {
         let (output, changes) = mpsc::channel();
         let (release, gate) = mpsc::channel();
         let gate = Mutex::new(gate);
@@ -483,9 +495,9 @@ mod tests {
             output.send(change).unwrap();
             gate.lock().unwrap().recv().unwrap();
         }));
-        let keys = Keys::generate();
-        let first = record(&keys, 1, vec![]);
-        let second = record(&keys, 2, vec![]);
+        let author = TestAccount::new("author");
+        let first = record(&author, 1, vec![]).await;
+        let second = record(&author, 2, vec![]).await;
         events.accept(first.clone());
         assert_eq!(
             changes.recv_timeout(Duration::from_secs(3)).unwrap().event,
@@ -516,15 +528,15 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn due_expiry_runs_before_next_queued_arrival_and_disconnect_drains_input() {
+    #[tokio::test]
+    async fn due_expiry_runs_before_next_queued_arrival_and_disconnect_drains_input() {
         let cache = Arc::new(EventStore::new(
             SqliteStoreBackend::open(":memory:").unwrap(),
         ));
         let (output, changes) = mpsc::channel();
         let (input, receiver) = mpsc::channel();
-        let first = record(&Keys::generate(), 1, vec![]);
-        let second = record(&Keys::generate(), 2, vec![]);
+        let first = record(&TestAccount::new("first"), 1, vec![]).await;
+        let second = record(&TestAccount::new("second"), 2, vec![]).await;
         input.send(Input::Record(first.clone())).unwrap();
         input
             .send(Input::Expirations(vec![(
@@ -552,13 +564,13 @@ mod tests {
         assert_eq!(cache.query(&[Filter::new().id(second.id())]), vec![second]);
     }
 
-    #[test]
-    fn query_combines_matching_records_and_applies_replacement_and_limits() {
+    #[tokio::test]
+    async fn query_combines_matching_records_and_applies_replacement_and_limits() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let old = record(&keys, 1, vec![Tag::hashtag("rust")]);
-        let new = record(&keys, 2, vec![Tag::hashtag("other")]);
-        let newest = record(&Keys::generate(), 3, vec![]);
+        let author = TestAccount::new("author");
+        let old = record(&author, 1, vec![Tag::hashtag("rust")]).await;
+        let new = record(&author, 2, vec![Tag::hashtag("other")]).await;
+        let newest = record(&TestAccount::new("other"), 3, vec![]).await;
         events.accept(old.clone());
         events.accept(new.clone());
         events.accept(newest.clone());
@@ -573,23 +585,18 @@ mod tests {
             ]),
             vec![newest, old.clone()]
         );
-        let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags([Tag::event(old.id())])
-            .custom_created_at(Timestamp::from_secs(4))
-            .finalize(&keys)
-            .unwrap()
-            .into();
+        let deletion = deletion_at(&author, 4, vec![Tag::event(old.id())]).await;
         events.accept(wrap(deletion));
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(events.query(&[Filter::new().id(old.id())]).is_empty());
     }
 
-    #[test]
-    fn cold_cache_winner_survives_stale_input_and_the_stale_version_is_readable_by_id() {
+    #[tokio::test]
+    async fn cold_cache_winner_survives_stale_input_and_the_stale_version_is_readable_by_id() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
-        let old = record(&keys, 1, vec![]);
-        let new = record(&keys, 2, vec![]);
+        let author = TestAccount::new("author");
+        let old = record(&author, 1, vec![]).await;
+        let new = record(&author, 2, vec![]).await;
         backend.write(&change_of(&new)).unwrap();
         let (events, changes) = owner(backend);
         events.accept(old.clone());
@@ -604,10 +611,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn same_id_arrivals_contribute_signature_and_relay() {
+    #[tokio::test]
+    async fn same_id_arrivals_contribute_signature_and_relay() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let signed = record(&Keys::generate(), 1, vec![]);
+        let signed = record(&TestAccount::new("author"), 1, vec![]).await;
         let mut event = (*signed.event).clone();
         event.sig = None;
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -631,14 +638,15 @@ mod tests {
         assert_eq!(events.query(&[Filter::new()]), vec![shown]);
     }
 
-    #[test]
-    fn expiry_announces_removal_without_later_input() {
+    #[tokio::test]
+    async fn expiry_announces_removal_without_later_input() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let record = record(
-            &Keys::generate(),
+            &TestAccount::new("author"),
             1,
             vec![Tag::expiration(Timestamp::now())],
-        );
+        )
+        .await;
         events.accept(record.clone());
         assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
         let expired = changes.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -646,13 +654,13 @@ mod tests {
         assert!(events.query(&[Filter::new().id(record.id())]).is_empty());
     }
 
-    #[test]
-    fn producer_input_retains_processing_after_the_handle_is_dropped() {
+    #[tokio::test]
+    async fn producer_input_retains_processing_after_the_handle_is_dropped() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let input = events.event_callback();
         let processing = Arc::downgrade(&events.inner);
         drop(events);
-        let record = record(&Keys::generate(), 1, vec![]);
+        let record = record(&TestAccount::new("author"), 1, vec![]).await;
         input(record.clone());
         assert_eq!(changes.recv().unwrap().event, Some(record));
         assert!(processing.upgrade().is_some());
@@ -660,31 +668,27 @@ mod tests {
         assert!(processing.upgrade().is_none());
     }
 
-    #[test]
-    fn ordinary_coordinate_deletion_removes_an_event_without_a_d_tag() {
+    #[tokio::test]
+    async fn ordinary_coordinate_deletion_removes_an_event_without_a_d_tag() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let target = record(&keys, 1, vec![]);
+        let author = TestAccount::new("author");
+        let target = record(&author, 1, vec![]).await;
         events.accept(target.clone());
         changes.recv().unwrap();
         let coordinate = target.event.coordinate().unwrap();
-        let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags([Tag::coordinate(coordinate, None)])
-            .custom_created_at(Timestamp::from_secs(2))
-            .finalize(&keys)
-            .unwrap()
-            .into();
+        let deletion = deletion_at(&author, 2, vec![Tag::coordinate(coordinate, None)]).await;
         events.accept(wrap(deletion));
         assert_eq!(changes.recv().unwrap().deletes, vec![target.id()]);
     }
 
-    #[test]
-    fn ephemeral_event_is_reported_but_never_reaches_the_cache() {
+    #[tokio::test]
+    async fn ephemeral_event_is_reported_but_never_reaches_the_cache() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let ephemeral: Event = EventBuilder::new(Kind::Custom(20001), "ephemeral")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let ephemeral = built(
+            &TestAccount::new("author"),
+            EventBuilder::new(Kind::Custom(20001), "ephemeral"),
+        )
+        .await;
         let record = wrap(ephemeral);
         events.accept(record.clone());
         assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
@@ -693,24 +697,25 @@ mod tests {
         assert!(events.query(&[Filter::new().id(record.id())]).is_empty());
     }
 
-    #[test]
-    fn queried_record_keeps_its_expiry_deadline_after_backend_eviction() {
+    #[tokio::test]
+    async fn queried_record_keeps_its_expiry_deadline_after_backend_eviction() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
+        let author = TestAccount::new("author");
         let old = record(
-            &keys,
+            &author,
             1,
             vec![Tag::expiration(Timestamp::from_secs(
                 Timestamp::now().as_secs() + 1,
             ))],
-        );
+        )
+        .await;
         backend.write(&change_of(&old)).unwrap();
         let (events, changes) = owner(backend.clone());
         assert_eq!(
             events.query(&[Filter::new().id(old.id())]),
             vec![old.clone()]
         );
-        events.accept(record(&keys, 2, vec![]));
+        events.accept(record(&author, 2, vec![]).await);
         assert!(changes.recv().unwrap().replaces.contains(&old.id()));
         backend
             .write(&EventChange {
@@ -728,8 +733,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ordinary_arrivals_only_check_the_exact_marker_and_submit_the_contribution() {
+    #[tokio::test]
+    async fn ordinary_arrivals_only_check_the_exact_marker_and_submit_the_contribution() {
         struct NoHistory;
         impl EventCache for NoHistory {
             fn query(&self, _: &[Filter]) -> Vec<EventWithRelays> {
@@ -757,10 +762,11 @@ mod tests {
         let (output, changes) = mpsc::channel();
         let events = FavaEvents::new(Arc::new(NoHistory));
         events.on_change(Arc::new(move |change| output.send(change).unwrap()));
-        let event: Event = EventBuilder::new(Kind::TextNote, "ordinary")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = built(
+            &TestAccount::new("author"),
+            EventBuilder::new(Kind::TextNote, "ordinary"),
+        )
+        .await;
         let record = wrap(event);
         for _ in 0..100 {
             events.accept(record.clone());
@@ -773,24 +779,24 @@ mod tests {
         }
     }
 
-    #[test]
-    fn deletion_before_targets_is_author_qualified_and_coordinate_cutoff_spares_newer() {
+    #[tokio::test]
+    async fn deletion_before_targets_is_author_qualified_and_coordinate_cutoff_spares_newer() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let alice = Keys::generate();
-        let bob = Keys::generate();
-        let alice_event = record(&alice, 1, vec![]);
-        let bob_event = record(&bob, 1, vec![]);
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let alice_event = record(&alice, 1, vec![]).await;
+        let bob_event = record(&bob, 1, vec![]).await;
         let coordinate = alice_event.event.coordinate().unwrap();
-        let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags([
+        let deletion = deletion_at(
+            &alice,
+            2,
+            vec![
                 Tag::event(alice_event.id()),
                 Tag::event(bob_event.id()),
                 Tag::coordinate(coordinate.clone(), None),
-            ])
-            .custom_created_at(Timestamp::from_secs(2))
-            .finalize(&alice)
-            .unwrap()
-            .into();
+            ],
+        )
+        .await;
         events.accept(wrap(deletion.clone()));
         // Nothing is cached yet, so the deletion resolves to no IDs.
         let effect = changes.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -802,7 +808,7 @@ mod tests {
         let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(change.event, Some(bob_event.clone()));
         assert!(change.deletes.is_empty());
-        let newer = record(&alice, 3, vec![]);
+        let newer = record(&alice, 3, vec![]).await;
         events.accept(newer.clone());
         let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(change.event, Some(newer.clone()));
@@ -819,49 +825,50 @@ mod tests {
         );
     }
 
-    #[test]
-    fn deletion_after_arrivals_deletes_only_the_authors_events() {
+    #[tokio::test]
+    async fn deletion_after_arrivals_deletes_only_the_authors_events() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let alice = Keys::generate();
-        let bob = Keys::generate();
-        let alice_event = record(&alice, 1, vec![]);
-        let bob_event = record(&bob, 1, vec![]);
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let alice_event = record(&alice, 1, vec![]).await;
+        let bob_event = record(&bob, 1, vec![]).await;
         events.accept(alice_event.clone());
         events.accept(bob_event.clone());
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
-        let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags([Tag::event(alice_event.id()), Tag::event(bob_event.id())])
-            .custom_created_at(Timestamp::from_secs(2))
-            .finalize(&alice)
-            .unwrap()
-            .into();
+        let deletion = deletion_at(
+            &alice,
+            2,
+            vec![Tag::event(alice_event.id()), Tag::event(bob_event.id())],
+        )
+        .await;
         events.accept(wrap(deletion));
         let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(change.deletes, vec![alice_event.id()]);
     }
 
-    #[test]
-    fn coordinate_deletion_resolves_to_the_current_version_only() {
+    #[tokio::test]
+    async fn coordinate_deletion_resolves_to_the_current_version_only() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let v1 = record(&keys, 1, vec![]);
-        let v2 = record(&keys, 3, vec![]);
+        let author = TestAccount::new("author");
+        let v1 = record(&author, 1, vec![]).await;
+        let v2 = record(&author, 3, vec![]).await;
         events.accept(v1.clone());
         events.accept(v2.clone());
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
-        let deletion = |at| -> EventWithRelays {
-            let event: Event = EventBuilder::new(Kind::EventDeletion, "")
-                .tags([Tag::coordinate(v1.event.coordinate().unwrap(), None)])
-                .custom_created_at(Timestamp::from_secs(at))
-                .finalize(&keys)
-                .unwrap()
-                .into();
-            wrap(event)
+        let deletion = async |at| -> EventWithRelays {
+            wrap(
+                deletion_at(
+                    &author,
+                    at,
+                    vec![Tag::coordinate(v1.event.coordinate().unwrap(), None)],
+                )
+                .await,
+            )
         };
         // Older than the current version: no ID is deleted.
-        events.accept(deletion(2));
+        events.accept(deletion(2).await);
         assert!(
             changes
                 .recv_timeout(Duration::from_secs(3))
@@ -869,7 +876,7 @@ mod tests {
                 .deletes
                 .is_empty()
         );
-        events.accept(deletion(4));
+        events.accept(deletion(4).await);
         assert_eq!(
             changes
                 .recv_timeout(Duration::from_secs(3))
@@ -888,14 +895,14 @@ mod tests {
         assert_eq!(events.query(&[Filter::new().id(v1.id())]), vec![v1]);
     }
 
-    #[test]
-    fn expired_arrival_is_dropped_like_a_deleted_one() {
+    #[tokio::test]
+    async fn expired_arrival_is_dropped_like_a_deleted_one() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let old = record(&keys, 1, vec![]);
+        let author = TestAccount::new("author");
+        let old = record(&author, 1, vec![]).await;
         events.accept(old.clone());
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
-        let expired = record(&keys, 2, vec![Tag::expiration(Timestamp::from_secs(1))]);
+        let expired = record(&author, 2, vec![Tag::expiration(Timestamp::from_secs(1))]).await;
         events.accept(expired);
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
         assert_eq!(
@@ -903,21 +910,23 @@ mod tests {
             vec![old]
         );
         let plain = record(
-            &Keys::generate(),
+            &TestAccount::new("other"),
             1,
             vec![Tag::expiration(Timestamp::from_secs(1))],
-        );
+        )
+        .await;
         events.accept(plain);
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
     }
 
-    #[test]
-    fn querying_excluded_expired_event_does_not_reschedule_removal() {
+    #[tokio::test]
+    async fn querying_excluded_expired_event_does_not_reschedule_removal() {
         let expired = record(
-            &Keys::generate(),
+            &TestAccount::new("author"),
             1,
             vec![Tag::expiration(Timestamp::from_secs(1))],
-        );
+        )
+        .await;
         let cache = Arc::new(EventStore::new(
             SqliteStoreBackend::open(":memory:").unwrap(),
         ));
@@ -942,11 +951,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn stopping_an_unconfirmed_event_removes_it_and_a_confirmed_one_stays() {
+    #[tokio::test]
+    async fn stopping_an_unconfirmed_event_removes_it_and_a_confirmed_one_stays() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let stop = events.stop_callback();
-        let unconfirmed = record(&Keys::generate(), 1, vec![]);
+        let unconfirmed = record(&TestAccount::new("author"), 1, vec![]).await;
         events.accept(unconfirmed.clone());
         changes.recv().unwrap();
         stop(unconfirmed.id());
@@ -954,7 +963,7 @@ mod tests {
         assert!(removal.event.is_none());
         assert_eq!(removal.deletes, vec![unconfirmed.id()]);
         assert!(events.query(&[Filter::new()]).is_empty());
-        let kept = confirmed(&record(&Keys::generate(), 1, vec![]));
+        let kept = confirmed(&record(&TestAccount::new("other"), 1, vec![]).await);
         events.accept(kept.clone());
         changes.recv().unwrap();
         stop(kept.id());
@@ -962,12 +971,12 @@ mod tests {
         assert_eq!(events.query(&[Filter::new()]), vec![kept]);
     }
 
-    #[test]
-    fn stopped_replacement_gives_the_previous_version_back() {
+    #[tokio::test]
+    async fn stopped_replacement_gives_the_previous_version_back() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let previous = confirmed(&record(&keys, 1, vec![]));
-        let replacement = record(&keys, 2, vec![]);
+        let author = TestAccount::new("author");
+        let previous = confirmed(&record(&author, 1, vec![]).await);
+        let replacement = record(&author, 2, vec![]).await;
         events.accept(previous.clone());
         events.accept(replacement.clone());
         changes.recv().unwrap();
@@ -984,17 +993,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stopped_first_version_leaves_no_current_version_behind() {
+    #[tokio::test]
+    async fn stopped_first_version_leaves_no_current_version_behind() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let stopped = record(&keys, 2, vec![]);
+        let author = TestAccount::new("author");
+        let stopped = record(&author, 2, vec![]).await;
         events.accept(stopped.clone());
         changes.recv().unwrap();
         events.stop_callback()(stopped.id());
         changes.recv_timeout(Duration::from_secs(3)).unwrap();
         // An older version a relay sends afterwards is the current one, not superseded.
-        let older = record(&keys, 1, vec![]);
+        let older = record(&author, 1, vec![]).await;
         events.accept(older.clone());
         let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(change.event, Some(older.clone()));
@@ -1005,25 +1014,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn stopped_deletion_lets_its_targets_back_in() {
+    #[tokio::test]
+    async fn stopped_deletion_lets_its_targets_back_in() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let target = record(&keys, 1, vec![]);
+        let author = TestAccount::new("author");
+        let target = record(&author, 1, vec![]).await;
         let coordinate = target.event.coordinate().unwrap();
         events.accept(target.clone());
         changes.recv().unwrap();
-        let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags([Tag::event(target.id()), Tag::coordinate(coordinate, None)])
-            .custom_created_at(Timestamp::from_secs(3))
-            .finalize(&keys)
-            .unwrap()
-            .into();
-        let deletion = wrap(deletion);
+        let deletion = wrap(
+            deletion_at(
+                &author,
+                3,
+                vec![Tag::event(target.id()), Tag::coordinate(coordinate, None)],
+            )
+            .await,
+        );
         events.accept(deletion.clone());
         assert_eq!(changes.recv().unwrap().deletes, vec![target.id()]);
         // While the deletion stands, the target and a version before its cutoff are rejected.
-        let between = record(&keys, 2, vec![]);
+        let between = record(&author, 2, vec![]).await;
         events.accept(target.clone());
         events.accept(between.clone());
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
@@ -1036,10 +1046,10 @@ mod tests {
         assert_eq!(changes.recv().unwrap().event, Some(between));
     }
 
-    #[test]
-    fn delivery_and_query_share_one_copy_of_a_live_event() {
+    #[tokio::test]
+    async fn delivery_and_query_share_one_copy_of_a_live_event() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let record = record(&Keys::generate(), 1, vec![]);
+        let record = record(&TestAccount::new("author"), 1, vec![]).await;
         events.accept(record.clone());
         let delivered = changes.recv().unwrap().event.unwrap().event;
         let queried = events.query(&[Filter::new().id(record.id())]);
@@ -1058,14 +1068,14 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn an_event_nobody_holds_is_not_kept_alive_by_the_map() {
+    #[tokio::test]
+    async fn an_event_nobody_holds_is_not_kept_alive_by_the_map() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let ephemeral: Event = EventBuilder::new(Kind::Custom(20_000), "")
-            .finalize(&keys)
-            .unwrap()
-            .into();
+        let ephemeral = built(
+            &TestAccount::new("author"),
+            EventBuilder::new(Kind::Custom(20_000), ""),
+        )
+        .await;
         let id = ephemeral.id;
         events.accept(wrap(ephemeral));
         let delivered = changes.recv().unwrap().event.unwrap().event;
@@ -1074,10 +1084,10 @@ mod tests {
         assert!(events.event(&id).is_none());
     }
 
-    #[test]
-    fn a_signed_arrival_replaces_a_live_unsigned_copy() {
+    #[tokio::test]
+    async fn a_signed_arrival_replaces_a_live_unsigned_copy() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let signed = record(&Keys::generate(), 1, vec![]);
+        let signed = record(&TestAccount::new("author"), 1, vec![]).await;
         let mut unsigned = (*signed.event).clone();
         unsigned.sig = None;
         events.accept(wrap(unsigned));
@@ -1095,22 +1105,19 @@ mod tests {
         assert!(Arc::ptr_eq(&second, &third));
     }
 
-    #[test]
-    fn a_deletion_reaches_a_live_event_the_cache_does_not_hold() {
+    #[tokio::test]
+    async fn a_deletion_reaches_a_live_event_the_cache_does_not_hold() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let keys = Keys::generate();
-        let ephemeral: Event = EventBuilder::new(Kind::Custom(20_000), "")
-            .finalize(&keys)
-            .unwrap()
-            .into();
+        let author = TestAccount::new("author");
+        let ephemeral = built(&author, EventBuilder::new(Kind::Custom(20_000), "")).await;
         let id = ephemeral.id;
         events.accept(wrap(ephemeral));
         let _held = changes.recv().unwrap().event.unwrap().event;
-        let deletion: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags([Tag::event(id)])
-            .finalize(&keys)
-            .unwrap()
-            .into();
+        let deletion = built(
+            &author,
+            EventBuilder::new(Kind::EventDeletion, "").tags([Tag::event(id)]),
+        )
+        .await;
         events.accept(wrap(deletion));
         assert_eq!(changes.recv().unwrap().deletes, vec![id]);
     }

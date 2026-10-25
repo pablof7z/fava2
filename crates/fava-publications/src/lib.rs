@@ -271,12 +271,13 @@ impl FavaPublications {
     /// use std::collections::BTreeSet;
     /// use std::sync::{Arc, Mutex};
     ///
-    /// use fava_primitives::Event;
+    /// use fava_primitives::EventBuilder;
     /// use fava_publications::{
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
     /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
-    /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
+    /// use fava_test_support::TestAccount;
+    /// use nostr::prelude::{Kind, RelayUrl};
     ///
     /// #[derive(Clone, Default)]
     /// struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -297,11 +298,8 @@ impl FavaPublications {
     /// publications.on_event(Arc::new(|_record| {}));
     ///
     /// let relay = RelayUrl::parse("wss://relay.example").unwrap();
-    /// let event: Event = EventBuilder::new(Kind::Metadata, "profile")
-    ///     .finalize(&Keys::generate())
-    ///     .unwrap()
-    ///     .into();
-    /// let event = Arc::new(event);
+    /// let author = TestAccount::new("alice").public_key();
+    /// let event = Arc::new(EventBuilder::new(Kind::Metadata, "profile").finalize(author));
     /// let scope = ResolvedScope::from(Scope {
     ///     sources: Sources {
     ///         exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
@@ -779,24 +777,11 @@ impl FavaPublications {
         id: PublicationId,
         delivery: &Delivery,
         record: &PublicationRecord,
-    ) -> Option<nostr::prelude::Event> {
-        if let Some(event) = record.event.to_signed_event() {
-            return Some(event);
+    ) -> Option<Event> {
+        if record.event.sig.is_some() {
+            return Some(record.event.as_ref().clone());
         }
-        let event = &record.event;
-        let unsigned = nostr::prelude::UnsignedEvent {
-            id: Some(event.id),
-            pubkey: event.pubkey,
-            created_at: event.created_at,
-            kind: event.kind,
-            tags: event.tags.clone(),
-            content: event.content.clone(),
-        };
-        let signed = match delivery
-            .accounts
-            .sign(fava_accounts::SigningInput::Event(unsigned))
-            .await
-        {
+        let signed = match delivery.accounts.sign(record.event.as_ref().clone()).await {
             Ok(signed) => signed,
             Err(error) => {
                 self.update(id, |state| {
@@ -806,7 +791,7 @@ impl FavaPublications {
                 return None;
             }
         };
-        let event: Event = signed.clone().into();
+        let event = signed.clone();
         self.change(id, |publication| {
             publication.event = Arc::new(event);
             true
@@ -852,7 +837,7 @@ impl FavaPublications {
         &self,
         id: PublicationId,
         delivery: &Delivery,
-        event: &nostr::prelude::Event,
+        event: &Event,
         started: &mut BTreeSet<RelayUrl>,
         sends: &mut tokio::task::JoinSet<Option<(RelayUrl, SendResult)>>,
         accepted: &tokio::sync::watch::Sender<bool>,
@@ -940,15 +925,15 @@ mod tests {
     }
 
     use fava_live::{Changes, Value};
-    use fava_primitives::Event;
+    use fava_primitives::{Event, EventBuilder};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
     use fava_scope::{Scope, Sources, Update};
-    use fava_signer_local::LocalSigner;
-    use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Timestamp};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{Filter, Kind, Signature};
     use std::collections::BTreeSet;
     use std::sync::Condvar;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -956,8 +941,8 @@ mod tests {
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
 
-    #[test]
-    fn progress_wakes_after_commit_and_allows_reentrant_read_and_stop() {
+    #[tokio::test]
+    async fn progress_wakes_after_commit_and_allows_reentrant_read_and_stop() {
         use std::future::Future;
         use std::task::{Context, Wake, Waker};
 
@@ -991,13 +976,13 @@ mod tests {
 
         let store = MemoryStore::default();
         let publications = open(store.clone(), discarded()).unwrap();
-        let event = EventBuilder::new(Kind::TextNote, "reentrant progress")
-            .finalize(&Keys::generate())
-            .unwrap();
+        let event = TestAccount::new("alice")
+            .note("reentrant progress", 1)
+            .await;
         let relay = RelayUrl::parse("wss://progress.example").unwrap();
         let id = publications
             .publish(
-                Arc::new(event.into()),
+                Arc::new(event),
                 ResolvedScope::from(Scope {
                     sources: Sources {
                         exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
@@ -1063,25 +1048,15 @@ mod tests {
         fn availability(&self) -> fava_accounts::SignerAvailability {
             fava_accounts::SignerAvailability::Available
         }
-        fn sign(
-            &self,
-            _: nostr::prelude::UnsignedEvent,
-        ) -> Result<String, fava_accounts::SignerError> {
+        fn sign(&self, _: &Event) -> Result<Signature, fava_accounts::SignerError> {
             Err(fava_accounts::SignerError::new("signing declined by Alice"))
         }
     }
 
     #[tokio::test]
     async fn signing_failure_is_live_runtime_state_and_leaves_durable_record_resumable() {
-        let keys = Keys::generate();
-        let author = keys.public_key();
-        let unsigned = Arc::new(Event {
-            sig: None,
-            ..EventBuilder::new(Kind::TextNote, "failure")
-                .finalize(&keys)
-                .unwrap()
-                .into()
-        });
+        let author = TestAccount::new("alice").public_key();
+        let unsigned = Arc::new(EventBuilder::new(Kind::TextNote, "failure").finalize(author));
         let accounts = FavaAccounts::new();
         let store = MemoryStore::default();
         let relay_url = RelayUrl::parse("wss://failure.example").unwrap();
@@ -1160,21 +1135,14 @@ mod tests {
 
     #[tokio::test]
     async fn existing_delivery_reassembly_clears_the_previous_attempt_error() {
-        let keys = Keys::generate();
-        let author = keys.public_key();
+        let author = TestAccount::new("alice").public_key();
         let publications = FavaPublications::open(MemoryStore::default()).unwrap();
         let accounts = FavaAccounts::new();
         accounts.add_signer(Arc::new(RefusingSigner(author)));
         publications.start_delivery(accounts.clone(), FavaRouting::new(), |_, _| {
             panic!("unsigned event")
         });
-        let event = Arc::new(Event {
-            sig: None,
-            ..EventBuilder::new(Kind::TextNote, "reassemble")
-                .finalize(&keys)
-                .unwrap()
-                .into()
-        });
+        let event = Arc::new(EventBuilder::new(Kind::TextNote, "reassemble").finalize(author));
         let id = publications
             .publish(
                 event,
@@ -1456,13 +1424,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn emits_the_event_after_creation_and_each_new_acceptance_only() {
+    #[tokio::test]
+    async fn emits_the_event_after_creation_and_each_new_acceptance_only() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let event: Event = EventBuilder::new(Kind::TextNote, "emit")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("emit", 1).await;
         let (emitted, mut records) = mpsc::unbounded_channel();
         let publications = open(MemoryStore::default(), sink(emitted)).unwrap();
         let id = publications
@@ -1497,16 +1462,13 @@ mod tests {
         assert!(records.try_recv().is_err());
     }
 
-    #[test]
-    fn refusals_target_additions_and_routing_progress_emit_nothing() {
+    #[tokio::test]
+    async fn refusals_target_additions_and_routing_progress_emit_nothing() {
         let (refusing, added) = (
             RelayUrl::parse("wss://refusing.example").unwrap(),
             RelayUrl::parse("wss://added.example").unwrap(),
         );
-        let event: Event = EventBuilder::new(Kind::TextNote, "quiet")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("quiet", 1).await;
         let (emitted, mut records) = mpsc::unbounded_channel();
         let publications = open(MemoryStore::default(), sink(emitted)).unwrap();
         let id = publications
@@ -1544,16 +1506,13 @@ mod tests {
         assert!(records.try_recv().is_err());
     }
 
-    #[test]
-    fn stop_emits_the_event_id_and_afterwards_only_a_confirmation() {
+    #[tokio::test]
+    async fn stop_emits_the_event_id_and_afterwards_only_a_confirmation() {
         let (refusing, confirming) = (
             RelayUrl::parse("wss://refusing.example").unwrap(),
             RelayUrl::parse("wss://confirming.example").unwrap(),
         );
-        let event: Event = EventBuilder::new(Kind::TextNote, "stop")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("stop", 1).await;
         let event_id = event.id;
         let (emitted, mut records) = mpsc::unbounded_channel();
         let publications = open(MemoryStore::default(), sink(emitted)).unwrap();
@@ -1602,14 +1561,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn retains_a_full_record_scope_and_intended_relay() {
+    #[tokio::test]
+    async fn retains_a_full_record_scope_and_intended_relay() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let event: Event = EventBuilder::new(Kind::TextNote, "hello")
-            .custom_created_at(Timestamp::from_secs(1))
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("hello", 1).await;
         let publications = open(MemoryStore::default(), discarded()).unwrap();
         let scope = ResolvedScope::from(Scope {
             sources: Sources {
@@ -1634,13 +1589,10 @@ mod tests {
         assert!(publication.answers.is_empty());
     }
 
-    #[test]
-    fn later_persistence_failure_does_not_stop_publication_progress() {
+    #[tokio::test]
+    async fn later_persistence_failure_does_not_stop_publication_progress() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let event: Event = EventBuilder::new(Kind::TextNote, "progress")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("progress", 1).await;
         let publications = open(FailingUpdatesStore::default(), discarded()).unwrap();
         let id = publications
             .publish(
@@ -1671,14 +1623,11 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn serializes_updates_before_saving_the_durable_record() {
+    #[tokio::test]
+    async fn serializes_updates_before_saving_the_durable_record() {
         let first_relay = RelayUrl::parse("wss://first.example").unwrap();
         let second_relay = RelayUrl::parse("wss://second.example").unwrap();
-        let event: Event = EventBuilder::new(Kind::TextNote, "save order")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("save order", 1).await;
         let (second_update_started, second_update_seen) = std_mpsc::channel();
         let store = BlockingUpdateStore::new(second_update_started);
         let publications = open(store.clone(), discarded()).unwrap();
@@ -1745,15 +1694,10 @@ mod tests {
 
     #[tokio::test]
     async fn reopens_and_signs_fixed_event_without_using_scope_or_current_author() {
-        let keys = Keys::generate();
-        let other = Keys::generate().public_key();
-        let signed = EventBuilder::new(Kind::TextNote, "saved")
-            .finalize(&keys)
-            .unwrap();
-        let unsigned = Event {
-            sig: None,
-            ..signed.clone().into()
-        };
+        let alice = TestAccount::new("alice");
+        let other = TestAccount::new("bob").public_key();
+        let unsigned = EventBuilder::new(Kind::TextNote, "saved").finalize(alice.public_key());
+        let signed = alice.sign(unsigned.clone()).await;
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
         let scope = ResolvedScope::from(Scope {
             account: Update::set(Some(other)),
@@ -1768,7 +1712,7 @@ mod tests {
         drop(saved);
 
         let accounts = FavaAccounts::new();
-        accounts.add_signer(Arc::new(LocalSigner::new(keys)));
+        accounts.add_signer(alice.signer());
         accounts.add_account(other);
         accounts.select_account(other).unwrap();
         let (connects, mut requested) = mpsc::unbounded_channel();
@@ -1847,14 +1791,8 @@ mod tests {
 
     #[tokio::test]
     async fn routing_finishes_and_persists_before_an_unsigned_event_can_sign() {
-        let keys = Keys::generate();
-        let signed = EventBuilder::new(Kind::TextNote, "route first")
-            .finalize(&keys)
-            .unwrap();
-        let unsigned = Event {
-            sig: None,
-            ..signed.into()
-        };
+        let unsigned = EventBuilder::new(Kind::TextNote, "route first")
+            .finalize(TestAccount::new("alice").public_key());
         let relay = RelayUrl::parse("wss://route.example").unwrap();
         let routing = FavaRouting::new();
         let (connects, _) = mpsc::unbounded_channel();
@@ -1908,14 +1846,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn route_update_during_initial_application_survives_signing_and_answering() {
-        let keys = Keys::generate();
-        let signed = EventBuilder::new(Kind::TextNote, "route race")
-            .finalize(&keys)
-            .unwrap();
-        let unsigned = Event {
-            sig: None,
-            ..signed.into()
-        };
+        let alice = TestAccount::new("alice");
+        let unsigned = EventBuilder::new(Kind::TextNote, "route race").finalize(alice.public_key());
         let direct = RelayUrl::parse("wss://direct.example").unwrap();
         let first = RelayUrl::parse("wss://first.example").unwrap();
         let final_relay = RelayUrl::parse("wss://final.example").unwrap();
@@ -1947,9 +1879,9 @@ mod tests {
             final_state,
             passes,
         };
-        let author = keys.public_key();
+        let author = alice.public_key();
         let accounts = FavaAccounts::new();
-        accounts.add_signer(Arc::new(LocalSigner::new(keys)));
+        accounts.add_signer(alice.signer());
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
@@ -2030,11 +1962,7 @@ mod tests {
 
     #[tokio::test]
     async fn offline_send_does_not_block_a_route_added_later() {
-        let keys = Keys::generate();
-        let event: Event = EventBuilder::new(Kind::TextNote, "two relays")
-            .finalize(&keys)
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("two relays", 1).await;
         let offline = RelayUrl::parse("wss://offline.example").unwrap();
         let later = RelayUrl::parse("wss://later.example").unwrap();
         let routing = FavaRouting::new();
@@ -2097,10 +2025,7 @@ mod tests {
 
     #[tokio::test]
     async fn gives_up_locally_after_twenty_attempts_and_keeps_late_relay_facts() {
-        let event: Event = EventBuilder::new(Kind::TextNote, "give up")
-            .finalize(&Keys::generate())
-            .unwrap()
-            .into();
+        let event = TestAccount::new("alice").note("give up", 1).await;
         let accepted_relay = RelayUrl::parse("wss://accepted.example").unwrap();
         let unreachable_relay = RelayUrl::parse("wss://unreachable.example").unwrap();
         let (accepted_connects, mut accepted_requested) = mpsc::unbounded_channel();
@@ -2307,14 +2232,8 @@ mod tests {
 
     #[tokio::test]
     async fn stop_cancels_waiting_signing_without_freezing_late_answers() {
-        let keys = Keys::generate();
-        let signed = EventBuilder::new(Kind::TextNote, "stop")
-            .finalize(&keys)
-            .unwrap();
-        let unsigned = Event {
-            sig: None,
-            ..signed.into()
-        };
+        let alice = TestAccount::new("alice");
+        let unsigned = EventBuilder::new(Kind::TextNote, "stop").finalize(alice.public_key());
         let relay_url = RelayUrl::parse("wss://stop.example").unwrap();
         let accounts = FavaAccounts::new();
         let (connects, mut requested) = mpsc::unbounded_channel();
@@ -2333,7 +2252,7 @@ mod tests {
             .publish(
                 Arc::new(unsigned),
                 ResolvedScope::from(Scope {
-                    account: Update::set(Some(keys.public_key())),
+                    account: Update::set(Some(alice.public_key())),
                     sources: Sources {
                         exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
                         ..Default::default()
@@ -2342,7 +2261,7 @@ mod tests {
             )
             .unwrap();
         publications.stop(id).unwrap();
-        accounts.add_signer(Arc::new(LocalSigner::new(keys)));
+        accounts.add_signer(alice.signer());
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(50), requested.recv())
                 .await

@@ -1,5 +1,7 @@
 use super::*;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tags, ToBech32};
+use fava_primitives::EventBuilder;
+use fava_test_support::TestAccount;
+use nostr::prelude::{Kind, Tags, ToBech32};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
@@ -11,7 +13,7 @@ fn filter(authors: impl IntoIterator<Item = PublicKey>) -> Filter {
     Filter::new().kind(Kind::Metadata).authors(authors)
 }
 fn read(authors: impl IntoIterator<Item = PublicKey>) -> RouteRequest {
-    RouteRequest::read([filter(authors)], [])
+    RouteRequest::read([filter(authors)])
 }
 fn pick(name: &str, authors: impl IntoIterator<Item = PublicKey> + Clone) -> Destination {
     Destination {
@@ -160,14 +162,14 @@ impl Router for Include {
 fn routers_without_changes_need_no_runtime() {
     let engine = FavaRouting::new();
     engine.install(Routers::new().with(Include(relay("app"))));
-    let route = engine.route(read([Keys::generate().public_key()]));
+    let route = engine.route(read([TestAccount::new("alice").public_key()]));
     assert_eq!(relays(&route), vec![relay("app")]);
 }
 
 #[tokio::test]
 async fn each_router_sees_what_earlier_routers_picked_in_this_pass() {
-    let alice = Keys::generate().public_key();
-    let bob = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
     let first = Controlled::default();
     let second = Controlled::default();
     let engine = FavaRouting::new();
@@ -186,8 +188,8 @@ async fn each_router_sees_what_earlier_routers_picked_in_this_pass() {
 
 #[tokio::test]
 async fn the_last_router_covers_only_what_nothing_earlier_covers_and_its_picks_stay() {
-    let alice = Keys::generate().public_key();
-    let bob = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
     let outbox = Controlled::default();
     let engine = FavaRouting::new();
     engine.install(
@@ -228,7 +230,7 @@ async fn the_last_router_covers_only_what_nothing_earlier_covers_and_its_picks_s
 
 #[tokio::test]
 async fn an_included_relay_that_covers_no_one_does_not_stop_the_last_router() {
-    let alice = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
     let engine = FavaRouting::new();
     engine.install(
         Routers::new()
@@ -241,16 +243,14 @@ async fn an_included_relay_that_covers_no_one_does_not_stop_the_last_router() {
 
 #[tokio::test]
 async fn reads_and_publications_follow_the_same_rules() {
-    let alice_keys = Keys::generate();
-    let alice = alice_keys.public_key();
-    let bob = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
     let tags = Tags::from_list(vec![
         nostr::prelude::Tag::parse(["p", bob.to_hex().as_str()]).unwrap(),
     ]);
     let event = EventBuilder::new(Kind::TextNote, "hi")
         .tags(tags)
-        .finalize(&alice_keys)
-        .unwrap();
+        .finalize(alice);
     let request = RouteRequest::publication(event);
     assert_eq!(
         recipients(request.as_publication().unwrap()),
@@ -277,7 +277,7 @@ async fn reads_and_publications_follow_the_same_rules() {
 #[tokio::test]
 async fn routes_opened_before_installation_stay_empty_until_routers_arrive() {
     let engine = FavaRouting::new();
-    let route = engine.route(read([Keys::generate().public_key()]));
+    let route = engine.route(read([TestAccount::new("alice").public_key()]));
     assert!(route.snapshot().destinations().is_empty());
     engine.install(Routers::new().with(CoverRest(relay("fallback"))));
     assert_eq!(relays(&route), vec![relay("fallback")]);
@@ -285,10 +285,10 @@ async fn routes_opened_before_installation_stay_empty_until_routers_arrive() {
 
 #[test]
 fn publication_recipients_keep_tolerant_public_key_parsing() {
-    let keys = Keys::generate();
-    let recipient = Keys::generate().public_key();
-    let hex_recipient = Keys::generate().public_key();
-    let ignored = Keys::generate().public_key();
+    let author = TestAccount::new("author").public_key();
+    let recipient = TestAccount::new("recipient").public_key();
+    let hex_recipient = TestAccount::new("hex-recipient").public_key();
+    let ignored = TestAccount::new("ignored").public_key();
     let event = EventBuilder::new(Kind::TextNote, "recipients")
         .tags([
             nostr::prelude::Tag::parse([
@@ -304,10 +304,9 @@ fn publication_recipients_keep_tolerant_public_key_parsing() {
             nostr::prelude::Tag::parse(["p", "invalid"]).unwrap(),
             nostr::prelude::Tag::parse(["p"]).unwrap(),
         ])
-        .finalize(&keys)
-        .unwrap();
+        .finalize(author);
     assert_eq!(
-        recipients(&event.into()),
+        recipients(&event),
         BTreeSet::from([recipient, hex_recipient])
     );
 }
@@ -350,7 +349,7 @@ impl Router for Finishing {
 
 #[tokio::test]
 async fn a_route_is_finished_only_after_routers_are_installed_and_all_say_so() {
-    let alice = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
     let engine = FavaRouting::new();
     let route = engine.route(read([alice]));
     assert!(!route.snapshot().finished(), "no routers installed yet");
@@ -386,7 +385,7 @@ async fn a_route_is_finished_only_after_routers_are_installed_and_all_say_so() {
 async fn an_installed_empty_router_list_is_finished_at_once() {
     let engine = FavaRouting::new();
     engine.install(Routers::new());
-    let route = engine.route(read([Keys::generate().public_key()]));
+    let route = engine.route(read([TestAccount::new("alice").public_key()]));
     assert!(route.snapshot().finished());
     assert!(route.snapshot().destinations().is_empty());
 }
@@ -433,7 +432,7 @@ async fn final_route_release_drops_only_its_work_and_obsolete_updates_cannot_res
         inner: router.clone(),
         dropped: dropped.clone(),
     }));
-    let alice = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
     let first = engine.route(read([alice]));
     let weak = first.downgrade();
     let view = first.live();
@@ -469,8 +468,8 @@ impl Wake for Reenter {
 }
 #[tokio::test]
 async fn coalesced_router_updates_are_reread_and_route_notifications_allow_reentry() {
-    let alice = Keys::generate().public_key();
-    let bob = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
+    let bob = TestAccount::new("bob").public_key();
     let router = Controlled::default();
     let engine = FavaRouting::new();
     engine.install(Routers::new().with(router.clone()));
@@ -500,7 +499,7 @@ async fn coalesced_router_updates_are_reread_and_route_notifications_allow_reent
 
 #[tokio::test]
 async fn router_signals_trigger_a_new_pass_without_manual_refresh() {
-    let alice = Keys::generate().public_key();
+    let alice = TestAccount::new("alice").public_key();
     let router = Controlled::default();
     let engine = FavaRouting::new();
     engine.install(Routers::new().with(router.clone()));

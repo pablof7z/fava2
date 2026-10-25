@@ -3,19 +3,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, ObservationChange, Scope, Scoped, Sources, Subscription, Update};
-use fava_accounts::Signer;
 use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
-use fava_primitives::{Event, matches_filter};
+use fava_primitives::{Event, EventBuilder, matches_filter};
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
     TransportWriter,
 };
-use fava_signer_local::LocalSigner;
-use nostr::prelude::{
-    Coordinate, EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl,
-};
+use fava_test_support::TestAccount;
+use nostr::prelude::{Coordinate, EventId, Filter, Kind, PublicKey, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 
 struct CollectedEvents {
@@ -168,11 +165,11 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         Arc::new(TestTransport { connects }),
     )
     .unwrap();
-    let signer = Arc::new(LocalSigner::new(Keys::generate()));
+    let signer = TestAccount::new("alice");
     let account = signer.public_key();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
-    fava.accounts().add_signer(signer);
+    fava.accounts().add_signer(signer.signer());
     fava.apply(Scope {
         account: Update::set(Some(account)),
         sources: Sources {
@@ -183,11 +180,11 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
 
     let filter = Filter::new().kind(Kind::TextNote).author(account);
     let cache_filter = Filter::new().kind(Kind::Metadata);
-    let cached: Event = EventBuilder::new(Kind::Metadata, "cached")
-        .finalize(&Keys::generate())
-        .unwrap()
-        .into();
-    let cached = Arc::new(cached);
+    let bob = TestAccount::new("bob");
+    let cached = Arc::new(
+        bob.sign(EventBuilder::new(Kind::Metadata, "cached").finalize(bob.public_key()))
+            .await,
+    );
     cache_backend
         .write(&EventChange {
             event: Some(EventWithRelays {
@@ -202,10 +199,10 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let mut changes = records.changes();
     let signed = fava
         .default()
-        .sign(EventBuilder::new(Kind::TextNote, "assembled"))
+        .sign(EventBuilder::new(Kind::TextNote, "assembled").finalize(account))
         .await
         .unwrap();
-    let event: Event = signed.clone().into();
+    let event = signed.clone();
     let id = fava
         .scoped(Scope {
             sources: Sources {
@@ -367,7 +364,7 @@ type AwaitingSession = mpsc::UnboundedReceiver<oneshot::Sender<TransportSession>
 
 fn persisted_app(
     root: &std::path::Path,
-    keys: &Keys,
+    account: &TestAccount,
     relay: &RelayUrl,
 ) -> (
     Fava,
@@ -383,11 +380,12 @@ fn persisted_app(
         Arc::new(TestTransport { connects }),
     )
     .unwrap();
+    fava.accounts().add_signer(account.signer());
     fava.accounts()
-        .add_signer(Arc::new(LocalSigner::new(keys.clone())));
-    fava.accounts().select_account(keys.public_key()).unwrap();
+        .select_account(account.public_key())
+        .unwrap();
     fava.apply(Scope {
-        account: Update::set(Some(keys.public_key())),
+        account: Update::set(Some(account.public_key())),
         sources: Sources {
             exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
             ..Default::default()
@@ -440,21 +438,26 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let alice = Keys::generate();
+    let alice = TestAccount::new("alice");
     let relay = RelayUrl::parse("wss://relay1.example").unwrap();
     let filter = Filter::new()
         .kind(Kind::Metadata)
         .author(alice.public_key());
     let profile = |at, name| {
-        EventBuilder::new(Kind::Metadata, name)
-            .custom_created_at(Timestamp::from_secs(at))
-            .finalize(&alice)
-            .unwrap()
+        alice.sign(
+            EventBuilder::new(Kind::Metadata, name)
+                .created_at(Timestamp::from_secs(at))
+                .finalize(alice.public_key()),
+        )
     };
-    let a = profile(100, "A");
-    // The other device produces B while this app is shut down; this app only sees it on reconnect.
-    let b = profile(200, "B");
-    let c = profile(300, "C");
+    // Signing needs a runtime; the app's own runtimes below are separate, one per process life.
+    let (a, b, c) = runtime().block_on(async {
+        let a = profile(100, "A").await;
+        // The other device produces B while this app is shut down; this app only sees it on reconnect.
+        let b = profile(200, "B").await;
+        let c = profile(300, "C").await;
+        (a, b, c)
+    });
 
     // Separate runtimes model process shutdown: transient sends/tasks do not survive each restart.
     runtime().block_on(async {
@@ -463,7 +466,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         let broad = collect_events(&fava.default(), Filter::new().kind(Kind::Metadata));
         let mut narrow_records = narrow.events.clone();
         let mut broad_records = broad.events.clone();
-        let publication = fava.default().publish(Arc::new(a.clone().into())).unwrap();
+        let publication = fava.default().publish(Arc::new(a.clone())).unwrap();
         let (incoming, mut outbound) = connect(&mut sessions).await;
         loop {
             if let OutboundFrame::Event(event) = outbound.recv().await.unwrap() {
@@ -520,7 +523,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
         let broad_records = broad.events.clone();
         // Keep signing unavailable until the worker has reported the unsigned arrival.
         fava.accounts().remove_account(alice.public_key()).unwrap();
-        let mut unsigned: Event = c.clone().into();
+        let mut unsigned = c.clone();
         unsigned.sig = None;
         let publication = fava.default().publish(Arc::new(unsigned)).unwrap();
         // No relay has accepted or shown C, so the exclusive-scoped observations do not show it.
@@ -556,8 +559,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
                 .iter()
                 .any(|p| { p.id == publication && p.event.id == c.id && p.answers.is_empty() })
         );
-        fava.accounts()
-            .add_signer(Arc::new(LocalSigner::new(alice.clone())));
+        fava.accounts().add_signer(alice.signer());
         fava.accounts().select_account(alice.public_key()).unwrap();
         // Signing succeeds offline; wait for its actual durable updates before the second restart.
         wait_for(|| {
@@ -624,7 +626,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
                 OutboundFrame::Req {
                     subscription_id,
                     filters,
-                } if filters.iter().any(|f| matches_filter(&b.clone().into(), f)) => {
+                } if filters.iter().any(|f| matches_filter(&b, f)) => {
                     request = Some(subscription_id)
                 }
                 _ => {}

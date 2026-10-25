@@ -809,8 +809,9 @@ the cache-read choice. Relay work remains independently requestable even when st
   never changes afterwards; later `apply` calls change neither existing handles nor admitted work.
   Each ordinary `Fava` operation copies the defaults when called. Keeping `Fava` cloneable is the
   agent's recommendation, which the user accepted ("ok", 2026-09-24 17:44).
-- A12. The scoped account signs and publishes without changing the current account, and is the
-  required AUTH account of the relay connections a scoped read uses. It never filters results:
+- A12. The scoped account publishes without changing the current account, and is the
+  required AUTH account of the relay connections a scoped read uses. Signing takes the event's own
+  `pubkey` ([fava-accounts](accounts.md) A13). It never filters results:
   events read over one account's connection are visible to every scope. An already signed event
   keeps its author. Visibility across accounts is the user's (2026-09-11 15:42, item 9); the user's
   earlier-repository agreement that "NIP-42 visibility is connection-scoped" (2026-08-17) does not
@@ -861,7 +862,7 @@ pub struct Sources {
 }
 ```
 
-- `account`: who signs, publishes, and answers relay AUTH for this operation (A12).
+- `account`: who publishes and answers relay AUTH for this operation (A12).
 - `use_relays`: whether the operation does relay work at all (A9).
 - `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
 - `exclusive_relays`: the complete network work set, with no router discovery. Read admission also
@@ -891,8 +892,9 @@ let bob_on_relay1 = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },
 });
-let signed = bob_on_relay1.sign(EventBuilder::text_note("gm"))?;
-bob_on_relay1.publish(Arc::new(signed.into()))?;
+let note = EventBuilder::new(Kind::TEXT_NOTE, "gm").finalize(bob);
+let signed = bob_on_relay1.sign(note).await?; // the signer of note.pubkey, bob
+bob_on_relay1.publish(Arc::new(signed))?;
 ```
 
 ### Reads

@@ -192,6 +192,15 @@ dependencies = [
 
 [[package]]
 name = "block-buffer"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71"
+dependencies = [
+ "generic-array",
+]
+
+[[package]]
+name = "block-buffer"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
@@ -593,11 +602,21 @@ dependencies = [
 
 [[package]]
 name = "digest"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
+dependencies = [
+ "block-buffer 0.10.4",
+ "crypto-common 0.1.7",
+]
+
+[[package]]
+name = "digest"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
- "block-buffer",
+ "block-buffer 0.12.1",
  "const-oid",
  "crypto-common 0.2.2",
 ]
@@ -629,6 +648,7 @@ dependencies = [
  "clap",
  "e2e-support",
  "fava",
+ "fava-accounts",
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-memory",
@@ -637,6 +657,7 @@ dependencies = [
  "fava-relay",
  "fava-routing",
  "fava-signer-local",
+ "fava-test-support",
  "fava-transport-websocket",
  "futures-util",
  "nostr",
@@ -650,8 +671,10 @@ name = "e2e-support"
 version = "0.1.0"
 dependencies = [
  "fava-event-model",
+ "fava-primitives",
  "fava-publications",
  "fava-scope",
+ "fava-test-support",
  "nostr",
  "serde",
  "serde_json",
@@ -691,6 +714,7 @@ dependencies = [
  "fava-publications",
  "fava-relay",
  "fava-signer-local",
+ "fava-test-support",
  "fava-transport-websocket",
  "futures-util",
  "nostr",
@@ -745,8 +769,8 @@ dependencies = [
  "fava-relay-pools",
  "fava-routing",
  "fava-scope",
- "fava-signer-local",
  "fava-subscriptions",
+ "fava-test-support",
  "nostr",
  "serde_json",
  "tokio",
@@ -757,6 +781,7 @@ name = "fava-accounts"
 version = "0.1.0"
 dependencies = [
  "fava-live",
+ "fava-primitives",
  "nostr",
  "tokio",
 ]
@@ -766,8 +791,10 @@ name = "fava-event-model"
 version = "0.1.0"
 dependencies = [
  "fava-primitives",
+ "fava-test-support",
  "nostr",
  "serde",
+ "tokio",
 ]
 
 [[package]]
@@ -790,8 +817,10 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-primitives",
+ "fava-test-support",
  "lru",
  "nostr",
+ "tokio",
 ]
 
 [[package]]
@@ -801,9 +830,11 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-primitives",
+ "fava-test-support",
  "nostr",
  "rusqlite",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -831,6 +862,7 @@ dependencies = [
  "fava-primitives",
  "fava-publications",
  "fava-relay",
+ "fava-test-support",
  "nostr",
  "serde_json",
  "tokio",
@@ -853,6 +885,7 @@ dependencies = [
  "fava-events",
  "fava-live",
  "fava-primitives",
+ "fava-test-support",
  "lru",
  "nostr",
  "rusqlite",
@@ -864,7 +897,10 @@ name = "fava-primitives"
 version = "0.1.0"
 dependencies = [
  "nostr",
+ "secp256k1",
  "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -878,7 +914,7 @@ dependencies = [
  "fava-relay",
  "fava-routing",
  "fava-scope",
- "fava-signer-local",
+ "fava-test-support",
  "nostr",
  "serde",
  "serde_json",
@@ -894,6 +930,7 @@ dependencies = [
  "fava-primitives",
  "fava-publications",
  "fava-scope",
+ "fava-test-support",
  "nostr",
  "serde_json",
  "tokio",
@@ -906,6 +943,7 @@ dependencies = [
  "fava-event-model",
  "fava-live",
  "fava-primitives",
+ "fava-test-support",
  "nostr",
  "serde_json",
  "tokio",
@@ -917,6 +955,7 @@ version = "0.1.0"
 dependencies = [
  "fava-event-model",
  "fava-relay",
+ "fava-test-support",
  "nostr",
  "serde_json",
  "tokio",
@@ -928,9 +967,11 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-live",
+ "fava-primitives",
  "fava-publications-store-json",
  "fava-relay",
  "fava-routing",
+ "fava-test-support",
  "nostr",
  "serde_json",
  "tokio",
@@ -949,6 +990,7 @@ dependencies = [
  "fava-publications-store-json",
  "fava-relay",
  "fava-routing",
+ "fava-test-support",
  "futures-util",
  "lru",
  "nostr",
@@ -962,6 +1004,7 @@ version = "0.1.0"
 dependencies = [
  "fava-live",
  "fava-primitives",
+ "fava-test-support",
  "nostr",
  "tokio",
 ]
@@ -970,6 +1013,7 @@ dependencies = [
 name = "fava-scope"
 version = "0.1.0"
 dependencies = [
+ "fava-test-support",
  "nostr",
  "serde",
 ]
@@ -979,7 +1023,9 @@ name = "fava-signer-local"
 version = "0.1.0"
 dependencies = [
  "fava-accounts",
+ "fava-primitives",
  "nostr",
+ "secp256k1",
 ]
 
 [[package]]
@@ -999,7 +1045,9 @@ dependencies = [
 name = "fava-test-support"
 version = "0.1.0"
 dependencies = [
+ "fava-accounts",
  "fava-primitives",
+ "fava-signer-local",
  "nostr",
 ]
 
@@ -1042,6 +1090,7 @@ dependencies = [
  "fava-publications",
  "fava-router-fallback",
  "fava-routing",
+ "fava-test-support",
  "nostr",
  "tokio",
 ]
@@ -1065,6 +1114,8 @@ dependencies = [
  "fava-router-fallback",
  "fava-router-outbox",
  "fava-routing",
+ "fava-signer-local",
+ "fava-test-support",
  "fava-transport-websocket",
  "nostr",
  "serde_json",
@@ -2466,7 +2517,18 @@ checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
- "digest",
+ "digest 0.11.3",
+]
+
+[[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
 ]
 
 [[package]]

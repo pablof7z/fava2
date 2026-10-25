@@ -6,33 +6,23 @@ use std::sync::{Arc, Mutex, Weak};
 
 use fava_live::{Changes, Live, Value};
 use fava_primitives::Event;
-use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::RelayUrl;
 use nostr::prelude::{Filter, PublicKey};
 
 /// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteRequest {
-    /// A read's filters and the NIP-19 event references whose relay hints a router may use.
+    /// A read's filters.
     Read(ReadRouteRequest),
     /// The retained event snapshot a publication's route was opened with.
     Publication(Arc<Event>),
 }
 
 impl RouteRequest {
-    /// A read: its filters and the NIP-19 event references whose relay hints a
-    /// router may use.
-    pub fn read(
-        filters: impl IntoIterator<Item = Filter>,
-        event_references: impl IntoIterator<Item = Nip19Event>,
-    ) -> Self {
+    /// A read: its filters.
+    pub fn read(filters: impl IntoIterator<Item = Filter>) -> Self {
         Self::Read(ReadRouteRequest {
             filters: filters.into_iter().collect(),
-            event_references: event_references
-                .into_iter()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
         })
     }
 
@@ -58,20 +48,15 @@ impl RouteRequest {
     }
 }
 
-/// The complete filters and event references of one routed read.
+/// The complete filters of one routed read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRouteRequest {
     filters: Arc<[Filter]>,
-    event_references: Arc<[Nip19Event]>,
 }
 impl ReadRouteRequest {
     /// The filters this read was opened with.
     pub fn filters(&self) -> &[Filter] {
         &self.filters
-    }
-    /// The NIP-19 `nevent` references whose relay hints a router may use.
-    pub fn event_references(&self) -> &[Nip19Event] {
-        &self.event_references
     }
 }
 
@@ -454,7 +439,7 @@ struct Owner {
 /// let routing = FavaRouting::new();
 ///
 /// // Opened before `install`, this route retains its registration but starts empty.
-/// let route = routing.route(RouteRequest::read([Filter::new()], []));
+/// let route = routing.route(RouteRequest::read([Filter::new()]));
 /// assert!(route.snapshot().destinations().is_empty());
 ///
 /// // `install` starts every still-retained route against the newly installed routers.

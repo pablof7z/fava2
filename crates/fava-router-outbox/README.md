@@ -126,7 +126,9 @@ route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 #     TransportWriter,
 # };
 # use fava_routing::{RouteRequest, Routers};
-# use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Kind, Keys, RelayUrl, Tag, Timestamp};
+# use fava_primitives::EventBuilder;
+# use fava_test_support::TestAccount;
+# use nostr::prelude::{Filter, Kind, RelayUrl, Tag, Timestamp};
 # use std::sync::Arc;
 # use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone)]
@@ -165,11 +167,8 @@ routing.install(Routers::new().with(fava_router_outbox::Outbox::new(
     fava_router_outbox::OutboxConfig::default(),
 )));
 
-let author = Keys::generate();
-let route = routing.route(RouteRequest::read(
-    [Filter::new().author(author.public_key())],
-    [],
-));
+let author = TestAccount::new("author");
+let route = routing.route(RouteRequest::read([Filter::new().author(author.public_key())]));
 assert!(!route.snapshot().finished()); // unresolved: still looking the author up
 
 // Stand in for the indexer connection Outbox opened to resolve the unknown author.
@@ -187,9 +186,9 @@ let OutboundFrame::Req { subscription_id, .. } = written.recv().await.unwrap() e
 };
 let list = EventBuilder::new(Kind::RelayList, "")
     .tag(Tag::parse(["r", "wss://alice-writes.example", "write"]).unwrap())
-    .custom_created_at(Timestamp::from_secs(1))
-    .finalize(&author)
-    .unwrap();
+    .created_at(Timestamp::from_secs(1))
+    .finalize(author.public_key());
+let list = author.sign(list).await;
 incoming.send(Ok(InboundFrame::Event { subscription_id, event: list })).await.unwrap();
 
 let mut live = route.live();

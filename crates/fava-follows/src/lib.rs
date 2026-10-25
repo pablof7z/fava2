@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use fava::{FilterInput, ObservationChange, Scoped};
 use fava_live::{Live, Value};
-use fava_primitives::Event;
-use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, Tag};
+use fava_primitives::{Event, EventBuilder};
+use nostr::prelude::{EventId, Filter, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
@@ -74,14 +74,14 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
-/// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
+/// use fava_primitives::EventBuilder;
+/// use fava_test_support::TestAccount;
+/// use nostr::prelude::{Kind, Tag};
 ///
-/// let alice = Keys::generate().public_key();
+/// let alice = TestAccount::new("alice").public_key();
 /// let list: Event = EventBuilder::new(Kind::ContactList, "")
 ///     .tag(Tag::public_key(alice))
-///     .finalize(&Keys::generate())
-///     .unwrap()
-///     .into();
+///     .finalize(TestAccount::new("author").public_key());
 ///
 /// assert_eq!(followed_keys(&list), vec![alice]);
 /// ```
@@ -91,13 +91,13 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
-/// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
+/// use fava_primitives::EventBuilder;
+/// use fava_test_support::TestAccount;
+/// use nostr::prelude::{Kind, Tag};
 ///
 /// let note: Event = EventBuilder::new(Kind::TextNote, "hello")
-///     .tag(Tag::public_key(Keys::generate().public_key()))
-///     .finalize(&Keys::generate())
-///     .unwrap()
-///     .into();
+///     .tag(Tag::public_key(TestAccount::new("alice").public_key()))
+///     .finalize(TestAccount::new("author").public_key());
 ///
 /// assert!(followed_keys(&note).is_empty());
 /// ```
@@ -114,18 +114,19 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
 /// With no base, this starts a fresh list with no content. With one, it preserves the base
 /// event's content and every one of its tags in order — including unreadable `p` rows, hint
 /// fields and duplicate unrelated rows — and appends each of `keys` absent from the base's
-/// readable keys, once each, at the end. The returned builder leaves `created_at` unset; the
-/// caller or the creating/signing edge that finalizes the event sets it.
+/// readable keys, once each, at the end. The caller finalizes the returned builder, setting
+/// `created_at` first if it wants a time other than now.
 ///
 /// # Examples
 ///
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::{followed_keys, follow};
-/// use nostr::prelude::{FinalizeEvent, Keys};
+/// use fava_test_support::TestAccount;
 ///
-/// let alice = Keys::generate().public_key();
-/// let built: Event = follow(None, [alice]).finalize(&Keys::generate()).unwrap().into();
+/// let alice = TestAccount::new("alice").public_key();
+/// let author = TestAccount::new("author").public_key();
+/// let built: Event = follow(None, [alice]).finalize(author);
 ///
 /// assert_eq!(followed_keys(&built), vec![alice]);
 /// ```
@@ -149,19 +150,19 @@ pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -
 /// Builds the kind-3 contact list removing `keys` from `base`'s readable `p` rows.
 ///
 /// Every other row — unreadable `p` rows, hints and unrelated rows — and the base's content are
-/// preserved in order, including when removing the last key empties the list. The returned
-/// builder leaves `created_at` unset.
+/// preserved in order, including when removing the last key empties the list.
 ///
 /// # Examples
 ///
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::{followed_keys, follow, unfollow};
-/// use nostr::prelude::{FinalizeEvent, Keys};
+/// use fava_test_support::TestAccount;
 ///
-/// let alice = Keys::generate().public_key();
-/// let base: Event = follow(None, [alice]).finalize(&Keys::generate()).unwrap().into();
-/// let built: Event = unfollow(&base, [alice]).finalize(&Keys::generate()).unwrap().into();
+/// let alice = TestAccount::new("alice").public_key();
+/// let author = TestAccount::new("author").public_key();
+/// let base: Event = follow(None, [alice]).finalize(author);
+/// let built: Event = unfollow(&base, [alice]).finalize(author);
 ///
 /// assert!(followed_keys(&built).is_empty());
 /// ```
@@ -198,7 +199,8 @@ mod tests {
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
-    use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, RelayUrl, Timestamp};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{RelayUrl, Timestamp};
     use serde_json::Value as JsonValue;
     use tokio::sync::{mpsc, oneshot};
 
@@ -253,14 +255,14 @@ mod tests {
         }
     }
 
-    fn list(author: &Keys, created_at: u64, keys: &[PublicKey]) -> Event {
-        EventBuilder::new(Kind::ContactList, "")
+    async fn list(author: &TestAccount, created_at: u64, keys: &[PublicKey]) -> Event {
+        let event = EventBuilder::new(Kind::ContactList, "")
             .tags(keys.iter().map(|key| {
                 Tag::parse(["p".to_owned(), key.to_hex()]).expect("a public key is a p tag")
             }))
-            .custom_created_at(Timestamp::from_secs(created_at))
-            .finalize(author)
-            .unwrap()
+            .created_at(Timestamp::from_secs(created_at))
+            .finalize(author.public_key());
+        author.sign(event).await
     }
 
     #[tokio::test]
@@ -284,10 +286,10 @@ mod tests {
             },
             ..Default::default()
         });
-        let first_viewer = Keys::generate();
-        let second_viewer = Keys::generate();
-        let first_follow = Keys::generate().public_key();
-        let second_follow = Keys::generate().public_key();
+        let first_viewer = TestAccount::new("first-viewer");
+        let second_viewer = TestAccount::new("second-viewer");
+        let first_follow = TestAccount::new("first-follow").public_key();
+        let second_follow = TestAccount::new("second-follow").public_key();
         let viewers = Value::new(BTreeSet::from([first_viewer.public_key()]));
         let following = follows(&scope, viewers.live());
         let mut changed = following.changes();
@@ -330,7 +332,7 @@ mod tests {
         incoming
             .send(Ok(InboundFrame::Event {
                 subscription_id: first_subscription_id.clone(),
-                event: list(&first_viewer, 1, &[first_follow]),
+                event: list(&first_viewer, 1, &[first_follow]).await,
             }))
             .await
             .unwrap();
@@ -385,7 +387,7 @@ mod tests {
         incoming
             .send(Ok(InboundFrame::Event {
                 subscription_id: second_subscription_id.clone(),
-                event: list(&second_viewer, 2, &[second_follow]),
+                event: list(&second_viewer, 2, &[second_follow]).await,
             }))
             .await
             .unwrap();
@@ -419,13 +421,14 @@ mod tests {
     }
 
     mod editing {
-        use fava_primitives::Event;
-        use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
+        use fava_primitives::{Event, EventBuilder};
+        use fava_test_support::TestAccount;
+        use nostr::prelude::{Kind, Tag};
 
         use super::super::{follow, followed_keys, unfollow};
 
         fn finalize(builder: EventBuilder) -> Event {
-            builder.finalize(&Keys::generate()).unwrap().into()
+            builder.finalize(TestAccount::new("author").public_key())
         }
 
         fn list(tags: impl IntoIterator<Item = Tag>, content: &str) -> Event {
@@ -451,8 +454,8 @@ mod tests {
 
         #[test]
         fn followed_keys_reads_readable_p_rows_in_order_with_duplicates() {
-            let alice = Keys::generate().public_key();
-            let bob = Keys::generate().public_key();
+            let alice = TestAccount::new("alice").public_key();
+            let bob = TestAccount::new("bob").public_key();
             let event = list(
                 [
                     Tag::public_key(alice),
@@ -469,7 +472,7 @@ mod tests {
 
         #[test]
         fn followed_keys_ignores_a_non_contact_list_kind() {
-            let alice = Keys::generate().public_key();
+            let alice = TestAccount::new("alice").public_key();
             let note =
                 finalize(EventBuilder::new(Kind::TextNote, "hi").tag(Tag::public_key(alice)));
 
@@ -478,14 +481,13 @@ mod tests {
 
         #[test]
         fn follow_with_no_base_starts_a_fresh_kind3_list() {
-            let alice = Keys::generate().public_key();
-            let bob = Keys::generate().public_key();
+            let alice = TestAccount::new("alice").public_key();
+            let bob = TestAccount::new("bob").public_key();
 
-            let built = follow(None, [alice, bob]);
+            let built = finalize(follow(None, [alice, bob]));
 
             assert_eq!(built.kind, Kind::ContactList);
             assert_eq!(built.content, "");
-            assert!(built.created_at.is_none());
             assert_eq!(
                 built.tags.iter().cloned().collect::<Vec<_>>(),
                 vec![Tag::public_key(alice), Tag::public_key(bob)]
@@ -494,26 +496,25 @@ mod tests {
 
         #[test]
         fn follow_leaves_an_already_present_key_untouched() {
-            let alice = Keys::generate().public_key();
+            let alice = TestAccount::new("alice").public_key();
             let base = list([Tag::public_key(alice)], "hello");
 
-            let built = follow(Some(&base), [alice]);
+            let built = finalize(follow(Some(&base), [alice]));
 
             assert_eq!(
                 built.tags.iter().cloned().collect::<Vec<_>>(),
                 vec![Tag::public_key(alice)]
             );
             assert_eq!(built.content, "hello");
-            assert!(built.created_at.is_none());
         }
 
         #[test]
         fn follow_appends_only_the_absent_keys_once_each_at_the_end() {
-            let alice = Keys::generate().public_key();
-            let bob = Keys::generate().public_key();
+            let alice = TestAccount::new("alice").public_key();
+            let bob = TestAccount::new("bob").public_key();
             let base = list([Tag::public_key(alice)], "hello");
 
-            let built = follow(Some(&base), [alice, bob, bob]);
+            let built = finalize(follow(Some(&base), [alice, bob, bob]));
 
             assert_eq!(
                 built.tags.iter().cloned().collect::<Vec<_>>(),
@@ -523,8 +524,8 @@ mod tests {
 
         #[test]
         fn follow_preserves_malformed_hinted_and_duplicate_unknown_rows_and_content() {
-            let alice = Keys::generate().public_key();
-            let bob = Keys::generate().public_key();
+            let alice = TestAccount::new("alice").public_key();
+            let bob = TestAccount::new("bob").public_key();
             let base_tags = vec![
                 malformed("not-hex"),
                 hinted(&alice),
@@ -533,7 +534,7 @@ mod tests {
             ];
             let base = list(base_tags.clone(), "I like fruit");
 
-            let built = follow(Some(&base), [bob]);
+            let built = finalize(follow(Some(&base), [bob]));
 
             let mut expected = base_tags;
             expected.push(Tag::public_key(bob));
@@ -543,8 +544,8 @@ mod tests {
 
         #[test]
         fn unfollow_removes_only_readable_matching_rows() {
-            let alice = Keys::generate().public_key();
-            let bob = Keys::generate().public_key();
+            let alice = TestAccount::new("alice").public_key();
+            let bob = TestAccount::new("bob").public_key();
             let base = list(
                 [
                     malformed("not-hex"),
@@ -555,7 +556,7 @@ mod tests {
                 "I like fruit",
             );
 
-            let built = unfollow(&base, [alice]);
+            let built = finalize(unfollow(&base, [alice]));
 
             assert_eq!(
                 built.tags.iter().cloned().collect::<Vec<_>>(),
@@ -566,20 +567,19 @@ mod tests {
                 ]
             );
             assert_eq!(built.content, "I like fruit");
-            assert!(built.created_at.is_none());
         }
 
         #[test]
         fn unfollow_removing_the_last_key_keeps_unrelated_rows_and_order() {
-            let alice = Keys::generate().public_key();
+            let alice = TestAccount::new("alice").public_key();
             let base = list(
                 [unknown("chocolate is nice!"), Tag::public_key(alice)],
                 "I like fruit",
             );
 
-            let built = unfollow(&base, [alice]);
+            let built = finalize(unfollow(&base, [alice]));
 
-            assert!(followed_keys(&finalize(built.clone())).is_empty());
+            assert!(followed_keys(&built).is_empty());
             assert_eq!(
                 built.tags.iter().cloned().collect::<Vec<_>>(),
                 vec![unknown("chocolate is nice!")]

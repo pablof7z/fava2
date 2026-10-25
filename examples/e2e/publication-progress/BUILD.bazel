@@ -24,7 +24,10 @@ rust_binary(
 rust_test(
     name = "tests",
     crate = ":publication-progress",
-    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-accounts:lib"],
+    deps = all_crate_deps(normal_dev = True) + [
+        "//crates/fava-accounts:lib",
+        "//crates/fava-test-support:lib",
+    ],
 )
 
 rust_test(

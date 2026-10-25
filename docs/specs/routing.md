@@ -741,14 +741,12 @@ is unchanged.
 - A5. A pick is `Destination { relay, filters, covers }`: for reads, the filters to send on that
   relay; `covers`, the pubkeys it serves (authors for reads, the author or `p`-tagged recipients for
   publications). A destination with empty `covers` is still included.
-- A6. A read request, `RouteRequest::read(filters, event_references)`, carries every filter unsplit
-  and the read's NIP-19 event references (`nevent`, from `Request::event_references`). A
-  publication request carries the retained `Event` as a shared, fixed route-opening snapshot,
+- A6. A read request, `RouteRequest::read(filters)`, carries every filter unsplit. Event
+  references were removed on 2026-10-26: every caller passed none and no router read them
+  ([fava-primitives](primitives.md) A15). A publication request carries the retained `Event` as a shared, fixed route-opening snapshot,
   including before signing; its recipients are its `p` tags. Later signing does not replace
   that snapshot or reopen routing. There is no second publication-specific description; the
   `Arc<Event>` representation is a design choice, not a new user requirement (2026-10-01).
-  Carrying only `nevent` references is the agent's
-  choice; see Requested, not met by master.
 - A7. The engine runs one pass when a route opens and one each time a router's `changes()` fires.
   Router calls run outside the engine's locks; a pass overtaken by a newer one is discarded. Picks
   are added per relay (relay → filters); nothing is removed while the route is held; a pass that
@@ -972,6 +970,6 @@ The user decided these; master does not do them.
   bech32, outbox" for `nevent1`, `naddr1`, `npub1` and `nprofile1` (2026-07-12 18:06, NMP) and
   describes an `naddr1` with no hints being fetched from its author's relays (2026-07-12 19:28,
   NMP). Hedged: both were said while designing NMP content rendering, the first as a question
-  ("…, right?"). Master passes only `nevent` references (`Request::event_references`) to routers;
+  ("…, right?"). Master passes no references to routers;
   `naddr` and `nprofile` hints never reach routing. An `naddr` filter names its author, so
   `Outbox` already finds it through the author's relay list.

@@ -14,3 +14,6 @@ fava-primitives.workspace = true
 fava-live.workspace = true
 nostr.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+fava-test-support.workspace = true

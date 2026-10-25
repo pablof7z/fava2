@@ -4,8 +4,9 @@ use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
 use fava_primitives::Event;
-use fava_test_support::{actor, note};
-use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Kind, Tag, Timestamp};
+use fava_primitives::EventBuilder;
+use fava_test_support::TestAccount;
+use nostr::prelude::{EventId, Filter, Kind, Tag, Timestamp};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -73,16 +74,18 @@ fn with_relays(event: Event) -> EventWithRelays {
 }
 
 #[given("event 1 belongs to Alice and event 2 belongs to Bob")]
-fn authorship(w: &mut W) {
-    let alice = actor("alice");
-    let first = with_relays(note(&alice, "event 1", 1));
-    let second = with_relays(note(&actor("bob"), "event 2", 1));
-    let deletion = EventBuilder::new(Kind::EventDeletion, "")
-        .tags([Tag::event(first.id()), Tag::event(second.id())])
-        .custom_created_at(Timestamp::from_secs(2))
-        .finalize(&alice)
-        .unwrap()
-        .into();
+async fn authorship(w: &mut W) {
+    let alice = TestAccount::new("alice");
+    let first = with_relays(alice.note("event 1", 1).await);
+    let second = with_relays(TestAccount::new("bob").note("event 2", 1).await);
+    let deletion = alice
+        .sign(
+            EventBuilder::new(Kind::EventDeletion, "")
+                .tags([Tag::event(first.id()), Tag::event(second.id())])
+                .created_at(Timestamp::from_secs(2))
+                .finalize(alice.public_key()),
+        )
+        .await;
     let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(
         SqliteStoreBackend::open(":memory:").unwrap(),
     ));

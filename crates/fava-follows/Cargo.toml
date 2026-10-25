@@ -19,3 +19,4 @@ fava-publications.workspace = true
 fava-relay.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+fava-test-support.workspace = true

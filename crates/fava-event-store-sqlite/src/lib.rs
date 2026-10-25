@@ -329,26 +329,33 @@ impl StoreBackend for SqliteStoreBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Tag, Timestamp};
-    fn record(keys: &Keys, at: u64) -> EventWithRelays {
-        let event: Event = EventBuilder::new(Kind::Metadata, "profile")
-            .custom_created_at(Timestamp::from_secs(at))
-            .finalize(keys)
-            .unwrap()
-            .into();
+    use fava_primitives::EventBuilder;
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{Kind, RelayUrl, Tag, Timestamp};
+
+    async fn record(account: &TestAccount, at: u64) -> EventWithRelays {
+        let event = account
+            .sign(
+                EventBuilder::new(Kind::Metadata, "profile")
+                    .created_at(Timestamp::from_secs(at))
+                    .finalize(account.public_key()),
+            )
+            .await;
         EventWithRelays {
             event: Arc::new(event),
             relays: Default::default(),
         }
     }
 
-    fn deletion(keys: &Keys, at: u64, tags: Vec<Tag>) -> EventWithRelays {
-        let event: Event = EventBuilder::new(Kind::EventDeletion, "")
-            .tags(tags)
-            .custom_created_at(Timestamp::from_secs(at))
-            .finalize(keys)
-            .unwrap()
-            .into();
+    async fn deletion(account: &TestAccount, at: u64, tags: Vec<Tag>) -> EventWithRelays {
+        let event = account
+            .sign(
+                EventBuilder::new(Kind::EventDeletion, "")
+                    .tags(tags)
+                    .created_at(Timestamp::from_secs(at))
+                    .finalize(account.public_key()),
+            )
+            .await;
         EventWithRelays {
             event: Arc::new(event),
             relays: Default::default(),
@@ -362,16 +369,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn event_removal_preserves_targeted_rank_and_author_qualified_deletion() {
+    #[tokio::test]
+    async fn event_removal_preserves_targeted_rank_and_author_qualified_deletion() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let keys = Keys::generate();
-        let new = record(&keys, 2);
+        let author = TestAccount::new("author");
+        let new = record(&author, 2).await;
         let coordinate = new.event.coordinate().unwrap();
         backend.write(&change(&new)).unwrap();
         backend
             .write(&EventChange {
-                event: Some(deletion(&keys, 3, vec![Tag::event(new.id())])),
+                event: Some(deletion(&author, 3, vec![Tag::event(new.id())]).await),
                 deletes: vec![new.id()],
                 ..Default::default()
             })
@@ -380,19 +387,19 @@ mod tests {
             backend.latest(&coordinate).unwrap().latest,
             Some(EventRank::of(&new.event))
         );
-        assert!(backend.is_deleted(&new.id(), &keys.public_key()).unwrap());
+        assert!(backend.is_deleted(&new.id(), &author.public_key()).unwrap());
         assert!(
             !backend
-                .is_deleted(&new.id(), &Keys::generate().public_key())
+                .is_deleted(&new.id(), &TestAccount::new("other").public_key())
                 .unwrap()
         );
         assert!(!backend.contains(&new.id()).unwrap());
     }
 
-    #[test]
-    fn signature_and_relay_updates_are_additive() {
+    #[tokio::test]
+    async fn signature_and_relay_updates_are_additive() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let signed = record(&Keys::generate(), 1);
+        let signed = record(&TestAccount::new("author"), 1).await;
         let mut event = (*signed.event).clone();
         event.sig = None;
         let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
@@ -410,16 +417,16 @@ mod tests {
         assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![signed]);
     }
 
-    #[test]
-    fn duplicate_arrivals_only_write_new_signature_and_association_information() {
+    #[tokio::test]
+    async fn duplicate_arrivals_only_write_new_signature_and_association_information() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         // An ordinary kind: a replaceable one also writes its coordinate pointer every time.
+        let author = TestAccount::new("author");
         let signed = EventWithRelays {
             event: Arc::new(
-                EventBuilder::new(Kind::TextNote, "gm")
-                    .finalize(&Keys::generate())
-                    .unwrap()
-                    .into(),
+                author
+                    .sign(EventBuilder::new(Kind::TextNote, "gm").finalize(author.public_key()))
+                    .await,
             ),
             relays: Default::default(),
         };
@@ -456,8 +463,8 @@ mod tests {
         assert_eq!(selected[0].relays, [relay].into());
     }
 
-    #[test]
-    fn transaction_rollback_commit_removal_and_reopen_preserve_separate_state() {
+    #[tokio::test]
+    async fn transaction_rollback_commit_removal_and_reopen_preserve_separate_state() {
         let path = std::env::temp_dir().join(format!(
             "fava-sqlite-transaction-{}-{}.sqlite",
             std::process::id(),
@@ -466,18 +473,19 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let keys = Keys::generate();
-        let target = record(&keys, 1);
+        let author = TestAccount::new("author");
+        let target = record(&author, 1).await;
         let coordinate = target.event.coordinate().unwrap();
         let mut deleter = deletion(
-            &keys,
+            &author,
             10,
             vec![
                 Tag::event(target.id()),
                 Tag::coordinate(coordinate.clone(), None),
                 Tag::identifier("retained tag"),
             ],
-        );
+        )
+        .await;
         deleter.relays = [RelayUrl::parse("wss://relay.example").unwrap()].into();
         let event = deleter;
         let update = change(&event);
@@ -499,7 +507,7 @@ mod tests {
         );
         assert!(
             !backend
-                .is_deleted(&target.id(), &keys.public_key())
+                .is_deleted(&target.id(), &author.public_key())
                 .unwrap()
         );
         for table in ["event_tags", "event_relays"] {
@@ -531,7 +539,7 @@ mod tests {
         );
         assert!(
             reopened
-                .is_deleted(&target.id(), &keys.public_key())
+                .is_deleted(&target.id(), &author.public_key())
                 .unwrap()
         );
         drop(reopened);
@@ -565,17 +573,17 @@ mod tests {
         );
         assert!(
             reopened
-                .is_deleted(&target.id(), &keys.public_key())
+                .is_deleted(&target.id(), &author.public_key())
                 .unwrap()
         );
         drop(reopened);
         std::fs::remove_file(path).unwrap();
     }
 
-    #[test]
-    fn ordinary_deletion_check_does_not_acquire_the_database_connection() {
+    #[tokio::test]
+    async fn ordinary_deletion_check_does_not_acquire_the_database_connection() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        let event = record(&Keys::generate(), 1);
+        let event = record(&TestAccount::new("author"), 1).await;
         let _connection = backend.connection.lock().unwrap();
         assert!(
             !backend
@@ -584,8 +592,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reopening_restores_rank_cutoff_and_exact_deletion_index_without_events() {
+    #[tokio::test]
+    async fn reopening_restores_rank_cutoff_and_exact_deletion_index_without_events() {
         let path = std::env::temp_dir().join(format!(
             "fava-targeted-metadata-{}-{}.sqlite",
             std::process::id(),
@@ -594,8 +602,8 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let keys = Keys::generate();
-        let record = record(&keys, 1);
+        let author = TestAccount::new("author");
+        let record = record(&author, 1).await;
         let coordinate = record.event.coordinate().unwrap();
         let cutoff = Timestamp::from_secs(2);
         {
@@ -603,14 +611,17 @@ mod tests {
             backend.write(&change(&record)).unwrap();
             backend
                 .write(&EventChange {
-                    event: Some(deletion(
-                        &keys,
-                        2,
-                        vec![
-                            Tag::event(record.id()),
-                            Tag::coordinate(coordinate.clone(), None),
-                        ],
-                    )),
+                    event: Some(
+                        deletion(
+                            &author,
+                            2,
+                            vec![
+                                Tag::event(record.id()),
+                                Tag::coordinate(coordinate.clone(), None),
+                            ],
+                        )
+                        .await,
+                    ),
                     deletes: vec![record.id()],
                     ..Default::default()
                 })
@@ -628,7 +639,7 @@ mod tests {
         let connection = reopened.connection.lock().unwrap();
         assert!(
             reopened
-                .is_deleted(&record.id(), &keys.public_key())
+                .is_deleted(&record.id(), &author.public_key())
                 .unwrap()
         );
         drop(connection);

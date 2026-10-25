@@ -16,8 +16,10 @@ rust_doc_test(
     deps = [
         "@crates//:nostr",
         "//crates/fava-event-model:lib",
+        "//crates/fava-primitives:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-scope:lib",
+        "//crates/fava-test-support:lib",
     ],
 )
 

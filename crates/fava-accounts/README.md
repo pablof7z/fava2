@@ -1,18 +1,16 @@
 # fava-accounts
 
 `fava-accounts` owns known Nostr accounts, the current account, attached signers and one asynchronous
-signing operation. Callers supply a builder or an already-finalized unsigned event and await the
-signed event.
+signing operation. Callers pass a finalized event and await the same event with its signature.
 
 ## How it works
 
-`sign` fixes the event and its author, then waits for that author's signer to be attached and
-available. Account changes wake pending operations. The signer's blocking call runs in Tokio's
-blocking pool, so a slow signer leaves other operations free to proceed.
+`sign(event)` finds the signer by `event.pubkey` and waits for it to be attached and available.
+Account changes wake pending operations. The signer's blocking call runs in Tokio's blocking pool,
+so a slow signer leaves other operations free to proceed.
 
-The signer returns only a signature string. `fava-accounts` parses it into the event's typed
-signature field and attaches it to the same event. The signer's result is trusted; event fields,
-IDs and signatures are not reverified.
+The signer returns a `Signature` over `event.id`. `fava-accounts` sets it as `event.sig` on the
+same event. The signer's result is trusted; event fields, IDs and signatures are not reverified.
 
 ## Create accounts and attach a signer
 
@@ -36,48 +34,31 @@ assert_eq!(accounts.current_account(), Some(account));
 
 ## Sign an event
 
-`sign(SigningInput)` returns an owned, sendable future yielding `Result<nostr::prelude::Event,
-SignError>`. Poll or await it within a Tokio runtime. Its two inputs cover event construction and
-an event whose identity is already fixed:
+`sign(event)` takes a `fava_primitives::Event` (built with `EventBuilder::finalize(pubkey)`, so
+`sig` is `None`) and returns an owned, sendable future yielding `Result<Event, SignError>`. Poll or
+await it within a Tokio runtime. The signer is the one attached for `event.pubkey`; the current
+account plays no part. An application that wants the current account as author reads it with
+`current_account()` when it builds the event.
 
-- `SigningInput::Builder { builder, account }` resolves `Some(key)` or, for `None`, the current
-  account, then finalizes the builder once.
-- `SigningInput::Event(unsigned)` takes an already-finalized `nostr::prelude::UnsignedEvent`
-  whose ID is set. It keeps the supplied fields and author, passing the existing ID through
-  without rebuilding the event or calculating that ID again.
-
-The author and event are fixed before the future is returned. Later account selection cannot
-retarget the operation. An unknown account, an unattached signer or an unavailable signer leaves
+The event is fixed before the future is returned: it keeps its id and every field, and the result
+differs only in `sig`. An unknown account, an unattached signer or an unavailable signer leaves
 the operation waiting, with no timeout, until attachment and availability permit signing.
 
 ```rust
-# use fava_accounts::{FavaAccounts, SigningInput};
-# use nostr::prelude::{EventBuilder, Kind};
-# async fn example(accounts: &FavaAccounts) -> Result<(), fava_accounts::SignError> {
-let event = accounts.sign(SigningInput::Builder {
-    builder: EventBuilder::new(Kind::TextNote, "hello"),
-    account: None,
-}).await?;
-println!("{} signed {}", event.pubkey, event.id);
+# use fava_accounts::{FavaAccounts, SignError};
+# use fava_primitives::EventBuilder;
+# use nostr::prelude::{Kind, PublicKey};
+# async fn example(accounts: &FavaAccounts, author: PublicKey) -> Result<(), SignError> {
+let event = EventBuilder::new(Kind::TextNote, "hello").finalize(author);
+let signed = accounts.sign(event).await?;
+assert!(signed.sig.is_some());
+println!("{} signed {}", signed.pubkey, signed.id);
 # Ok(())
 # }
 ```
 
 Keeping the future retains its wait; dropping it releases unfinished work. A blocking signer
 call already in progress may finish, but its abandoned result is discarded.
-
-## Sign an already-finalized event
-
-```rust
-# use fava_accounts::{FavaAccounts, SignError, SigningInput};
-# use nostr::prelude::{Event, UnsignedEvent};
-# async fn example(accounts: &FavaAccounts, unsigned: UnsignedEvent) -> Result<Event, SignError> {
-let id = unsigned.id.expect("the supplied event is already finalized");
-let signed = accounts.sign(SigningInput::Event(unsigned)).await?;
-assert_eq!(signed.id, id);
-# Ok(signed)
-# }
-```
 
 ## Supply a signer and update availability
 
@@ -86,15 +67,16 @@ An application implements `Signer: Send + Sync + 'static`:
 ```rust
 # use std::sync::Mutex;
 # use fava_accounts::{Signer, SignerAvailability, SignerError};
-# use nostr::prelude::{Keys, PublicKey, UnsignedEvent};
+# use fava_primitives::Event;
+# use nostr::prelude::{PublicKey, Signature};
 
 struct ApplicationSigner {
-    keys: Keys,
+    public_key: PublicKey,
     available: Mutex<bool>,
 }
 
 impl Signer for ApplicationSigner {
-    fn public_key(&self) -> PublicKey { self.keys.public_key() }
+    fn public_key(&self) -> PublicKey { self.public_key }
 
     fn availability(&self) -> SignerAvailability {
         if *self.available.lock().unwrap() {
@@ -104,8 +86,9 @@ impl Signer for ApplicationSigner {
         }
     }
 
-    fn sign(&self, event: UnsignedEvent) -> Result<String, SignerError> {
-        Ok(self.keys.sign_schnorr(event.id.unwrap().as_bytes()).to_string())
+    fn sign(&self, event: &Event) -> Result<Signature, SignerError> {
+        // Produce the BIP-340 signature over `event.id` with the application's own key custody.
+        Err(SignerError::new(format!("cannot sign {}", event.id)))
     }
 }
 ```
@@ -168,6 +151,5 @@ accounts.add_signer(signer);
 ## Errors
 
 `AccountError::UnknownAccount(key)` comes from removing, selecting or refreshing an unknown key.
-`SignError::NoCurrentAccount` means a builder requested the current account while none was
-selected. `SignError::Signer(SignerError)` carries a signer failure or a returned signature string
-that cannot fill the typed signature field. These errors implement `Display` and `std::error::Error`.
+`SignError::Signer(SignerError)` carries a signer failure. These errors implement `Display` and
+`std::error::Error`.

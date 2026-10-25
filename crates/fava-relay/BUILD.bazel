@@ -1,10 +1,16 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
-load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+
+rust_test(
+    name = "tests",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-test-support:lib"],
+)
 
 rust_doc_test(
     name = "doc",
     crate = ":lib",
-    deps = all_crate_deps(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-test-support:lib"],
 )
 
 rust_library(

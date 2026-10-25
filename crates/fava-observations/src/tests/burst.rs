@@ -5,8 +5,9 @@ use super::support::{self, plain_selection};
 use crate::*;
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
-use fava_primitives::Event;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
+use fava_primitives::{Event, EventBuilder};
+use fava_test_support::TestAccount;
+use nostr::prelude::{Kind, Tag, Timestamp};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
@@ -156,9 +157,9 @@ impl Measurement {
     }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "release delivery measurement; run alone with --nocapture --test-threads=1"]
-fn observation_burst() {
+async fn observation_burst() {
     assert!(!cfg!(debug_assertions), "run with cargo test --release");
     // Isolate finite computation-state storage from event payloads and held membership.
     let before = LIVE_BYTES.load(Ordering::Relaxed);
@@ -179,23 +180,20 @@ fn observation_burst() {
     );
     drop(memo);
     let keys: Vec<_> = (1..=32)
-        .map(|value| Keys::parse(&format!("{value:064x}")).unwrap())
+        .map(|value| TestAccount::new(&format!("k{value}")))
         .collect();
-    let corpus: Vec<Arc<Event>> = (0..1664)
-        .map(|index| {
-            Arc::new(
-                EventBuilder::new(Kind::TextNote, index.to_string())
-                    .custom_created_at(Timestamp::from_secs(index + 1))
-                    .tags([
-                        Tag::hashtag(format!("topic-{}", index % 64)),
-                        Tag::hashtag("shared"),
-                    ])
-                    .finalize(&keys[index as usize % keys.len()])
-                    .unwrap()
-                    .into(),
-            )
-        })
-        .collect();
+    let mut corpus: Vec<Arc<Event>> = Vec::new();
+    for index in 0..1664u64 {
+        let author = &keys[index as usize % keys.len()];
+        let event = EventBuilder::new(Kind::TextNote, index.to_string())
+            .created_at(Timestamp::from_secs(index + 1))
+            .tags([
+                Tag::hashtag(format!("topic-{}", index % 64)),
+                Tag::hashtag("shared"),
+            ])
+            .finalize(author.public_key());
+        corpus.push(Arc::new(author.sign(event).await));
+    }
     let stored: Vec<_> = corpus[..640]
         .iter()
         .enumerate()

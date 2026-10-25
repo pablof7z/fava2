@@ -27,14 +27,17 @@ use std::sync::Arc;
 use e2e_support::MemoryPublicationStore;
 use fava_publications::{FavaPublications, PublicationStore};
 use fava_scope::ResolvedScope;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+use fava_primitives::EventBuilder;
+use fava_test_support::TestAccount;
+use nostr::prelude::Kind;
 
 let store = MemoryPublicationStore::new();
-let signed = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate())?;
+let event = EventBuilder::new(Kind::TextNote, "hello")
+    .finalize(TestAccount::new("author").public_key());
 let publications = FavaPublications::open(store.clone())?;
 publications.on_event(Arc::new(|_| {}));
 let id = publications.publish(
-    Arc::new(signed.into()),
+    Arc::new(event),
     ResolvedScope::default(),
 )?;
 let clone = store.clone(); // shares the same backing map

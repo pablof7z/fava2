@@ -25,7 +25,8 @@ use std::collections::BTreeSet;
 use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
-use nostr::prelude::{Filter, Keys, Kind, RelayUrl};
+use fava_test_support::TestAccount;
+use nostr::prelude::{Filter, Kind, RelayUrl};
 
 struct Stub(RouterObservation);
 impl Router for Stub {
@@ -40,14 +41,14 @@ impl RouterWork for StubWork {
     }
 }
 
-let alice = Keys::generate();
-let bob = Keys::generate();
+let alice = TestAccount::new("alice").public_key();
+let bob = TestAccount::new("bob").public_key();
 let already: RelayUrl = "wss://already.example".parse().unwrap();
 let fallback_relay: RelayUrl = "wss://fallback.example".parse().unwrap();
 
 // Covers subtraction: an earlier destination already covers alice. Fallback narrows the filter
 // it sends to bob alone -- not the whole {alice, bob} author set the request named.
-let filter = Filter::new().kind(Kind::TextNote).authors([alice.public_key(), bob.public_key()]);
+let filter = Filter::new().kind(Kind::TextNote).authors([alice, bob]);
 let routing = FavaRouting::new();
 routing.install(
     Routers::new()
@@ -55,16 +56,16 @@ routing.install(
             destinations: vec![Destination {
                 relay: already.clone(),
                 filters: vec![filter.clone()],
-                covers: BTreeSet::from([alice.public_key()]),
+                covers: BTreeSet::from([alice]),
             }],
             finished: true,
         }))
         .with(fava_router_fallback::Fallback::new([fallback_relay.clone()])),
 );
-let route = routing.route(RouteRequest::read([filter], []));
+let route = routing.route(RouteRequest::read([filter]));
 let state = route.snapshot();
 let picked = state.destinations().iter().find(|d| d.relay() == &fallback_relay).unwrap();
-assert_eq!(picked.filters()[0].authors, Some(BTreeSet::from([bob.public_key()])));
+assert_eq!(picked.filters()[0].authors, Some(BTreeSet::from([bob])));
 
 // Authorless suppression, case 1: an earlier destination already carries this exact filter --
 // Fallback adds nothing for it.
@@ -78,7 +79,7 @@ routing.install(
         }))
         .with(fava_router_fallback::Fallback::new([fallback_relay.clone()])),
 );
-let route = routing.route(RouteRequest::read([authorless.clone()], []));
+let route = routing.route(RouteRequest::read([authorless.clone()]));
 assert!(route.snapshot().destinations().iter().all(|d| d.relay() != &fallback_relay));
 
 // Case 2: an earlier destination carries a different (narrowed) filter for the same relay -- not
@@ -93,7 +94,7 @@ routing.install(
         }))
         .with(fava_router_fallback::Fallback::new([fallback_relay.clone()])),
 );
-let route = routing.route(RouteRequest::read([authorless.clone()], []));
+let route = routing.route(RouteRequest::read([authorless.clone()]));
 let state = route.snapshot();
 let picked = state.destinations().iter().find(|d| d.relay() == &fallback_relay).unwrap();
 assert_eq!(picked.filters(), &[authorless]);

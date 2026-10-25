@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use fava_event_model::{EventCallback, EventWithRelays};
 use fava_live::{Live, Value};
 use fava_primitives::Event;
-use nostr::prelude::{Event as NostrEvent, EventId, Filter, PublicKey, RelayUrl};
+use nostr::prelude::{EventId, Filter, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
@@ -169,7 +169,8 @@ impl SendHandle {
     /// # async fn main() {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, Relay, SendOutcome, Transport, TransportError, TransportSession, TransportWriter};
-    /// use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, RelayUrl};
+    /// use fava_test_support::TestAccount;
+    /// use nostr::prelude::{Filter, Kind, RelayUrl};
     /// use tokio::sync::{mpsc, oneshot};
     ///
     /// # #[derive(Clone)]
@@ -197,6 +198,7 @@ impl SendHandle {
     ///     }
     /// }
     ///
+    /// let event = TestAccount::new("alice").note("progress across a reconnect", 1).await;
     /// let (connects, mut connection_requests) = mpsc::unbounded_channel();
     /// let relay = Relay::new(
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
@@ -208,9 +210,6 @@ impl SendHandle {
     /// // long enough, after release below, for the in-flight answer to arrive.
     /// let _kept_open = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
     ///
-    /// let event = EventBuilder::new(Kind::TextNote, "progress across a reconnect")
-    ///     .finalize(&Keys::generate())
-    ///     .unwrap();
     /// let send = relay.send(event.clone());
     ///
     /// let first = connection_requests.recv().await.unwrap();
@@ -335,7 +334,7 @@ fn release_send(inner: &Inner, event_id: EventId, demand: u64) {
 }
 
 struct Pending {
-    event: NostrEvent,
+    event: Event,
     answers: Vec<PendingAnswer>,
     sent_on: u64,
     cancelled: bool,
@@ -412,7 +411,8 @@ impl Relay {
     /// # async fn main() {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, Relay, SendOutcome, Transport, TransportError, TransportSession, TransportWriter};
-    /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
+    /// use fava_test_support::TestAccount;
+    /// use nostr::prelude::RelayUrl;
     /// use tokio::sync::{mpsc, oneshot};
     ///
     /// // A minimal in-process stand-in for a real network connection.
@@ -457,7 +457,7 @@ impl Relay {
     /// let mut connected = relay.connected();
     /// assert!(!*connected.snapshot());
     ///
-    /// let event = EventBuilder::new(Kind::TextNote, "hello").finalize(&Keys::generate()).unwrap();
+    /// let event = TestAccount::new("alice").note("hello", 1).await;
     /// let send = relay.send(event);
     ///
     /// // Answer the connection the relay opened because `send` gave it demand.
@@ -520,7 +520,7 @@ impl Relay {
     /// sends an event through a real sink and awaits the answer, and
     /// [`SendHandle::release`]'s example, which releases one while another demand
     /// keeps the connection reachable.
-    pub fn send(&self, event: NostrEvent) -> SendHandle {
+    pub fn send(&self, event: Event) -> SendHandle {
         let (answer, receiver) = oneshot::channel();
         let event_id = event.id;
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
@@ -699,7 +699,8 @@ impl Relay {
     /// # async fn main() {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
-    /// use nostr::prelude::{Keys, RelayUrl};
+    /// use fava_test_support::TestAccount;
+    /// use nostr::prelude::RelayUrl;
     /// use serde_json::Value as JsonValue;
     /// use tokio::io::{AsyncReadExt, AsyncWriteExt};
     /// use tokio::net::{TcpListener, TcpStream};
@@ -729,7 +730,7 @@ impl Relay {
     ///     }
     /// }
     ///
-    /// let self_key = Keys::generate().public_key();
+    /// let self_key = TestAccount::new("relay").public_key();
     /// let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     /// let address = listener.local_addr().unwrap();
     /// let body = serde_json::json!({ "name": "fixture relay", "self": self_key.to_hex() }).to_string();
@@ -1154,8 +1155,7 @@ fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
     has_session_work(inner, connection)
 }
 
-fn emit(inner: &Inner, event: NostrEvent) {
-    let event: Event = event.into();
+fn emit(inner: &Inner, event: Event) {
     (inner.records)(EventWithRelays {
         event: Arc::new(event),
         relays: [inner.relay.clone()].into(),
@@ -1166,7 +1166,8 @@ fn emit(inner: &Inner, event: NostrEvent) {
 mod tests {
     use super::*;
     use crate::{BoxFuture, TransportError, TransportSession, TransportWriter};
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::Kind;
     use tokio::sync::mpsc;
 
     #[derive(Clone)]
@@ -1269,10 +1270,8 @@ mod tests {
         }
     }
 
-    fn event(content: &str) -> NostrEvent {
-        EventBuilder::new(Kind::TextNote, content)
-            .finalize(&Keys::generate())
-            .unwrap()
+    async fn event(content: &str) -> Event {
+        TestAccount::new("relay-tests").note(content, 1).await
     }
 
     #[tokio::test]
@@ -1373,12 +1372,14 @@ mod tests {
         )
     }
 
-    fn gated_session() -> (
+    type GatedSession = (
         mpsc::UnboundedReceiver<OutboundFrame>,
         mpsc::UnboundedSender<()>,
         mpsc::Sender<Result<InboundFrame, TransportError>>,
         TransportSession,
-    ) {
+    );
+
+    fn gated_session() -> GatedSession {
         let (writes, written) = mpsc::unbounded_channel();
         let (permits, permitted) = mpsc::unbounded_channel();
         let (incoming, received) = mpsc::channel(8);
@@ -1405,7 +1406,7 @@ mod tests {
             discarded_records(),
         );
 
-        let send = relay.send(event("count connections"));
+        let send = relay.send(event("count connections").await);
         let _connection = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
             .await
             .unwrap()
@@ -1423,7 +1424,7 @@ mod tests {
             discarded_records(),
         );
 
-        let event = event("shared event");
+        let event = event("shared event").await;
         let first = relay.send(event.clone());
         let _connection = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
             .await
@@ -1452,7 +1453,7 @@ mod tests {
                 .is_err()
         );
 
-        let first = event("first");
+        let first = event("first").await;
         let first_send = relay.send(first.clone());
         let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
             .await
@@ -1475,7 +1476,7 @@ mod tests {
         assert_eq!(observed.id(), first.id);
         assert_eq!(observed.relays.len(), 1);
 
-        let second = event("second");
+        let second = event("second").await;
         let second_send = relay.send(second.clone());
         assert!(
             matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == second.id)
@@ -1557,7 +1558,7 @@ mod tests {
             record_sink(records),
         );
         let demand = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-        let event = event("late answer");
+        let event = event("late answer").await;
         let send = relay.send(event.clone());
         let request = requested.recv().await.unwrap();
         let (mut writes, incoming, session) = session();
@@ -1593,7 +1594,7 @@ mod tests {
             Arc::new(TestTransport { connects }),
             discarded_records(),
         );
-        let event = event("shared late answer");
+        let event = event("shared late answer").await;
         let old = relay.send(event.clone());
         let connect = requested.recv().await.unwrap();
         let (mut writes, incoming, first_session) = session();
@@ -1751,7 +1752,7 @@ mod tests {
             ReqState::Closed(_)
         ));
 
-        let sent = relay.send(event("other work"));
+        let sent = relay.send(event("other work").await);
         assert!(matches!(writes.recv().await, Some(OutboundFrame::Event(_))));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv())
@@ -1781,7 +1782,7 @@ mod tests {
             } => subscription_id,
             frame => panic!("expected REQ, got {frame:?}"),
         };
-        let send = relay.send(event("keeps socket open"));
+        let send = relay.send(event("keeps socket open").await);
         assert!(matches!(writes.recv().await, Some(OutboundFrame::Event(_))));
         drop(request);
         assert!(

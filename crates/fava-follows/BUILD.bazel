@@ -9,6 +9,8 @@ rust_doc_test(
         "//crates/fava-event-store-memory:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-relay:lib",
+        "//crates/fava-test-support:lib",
+        "//crates/fava-primitives:lib",
     ],
 )
 
@@ -42,6 +44,7 @@ rust_test(
         "//crates/fava-event-store:lib",
         "//crates/fava-event-store-memory:lib",
         "//crates/fava-relay:lib",
+        "//crates/fava-test-support:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     compile_data = ["Cargo.toml", "README.md"],

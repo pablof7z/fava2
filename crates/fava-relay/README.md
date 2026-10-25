@@ -44,7 +44,7 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
 
 ## Connection and sends
 
-`relay.send(event)` (`event: nostr::Event`, already signed) returns a `SendHandle` at once. `SendHandle`
+`relay.send(event)` (`event: fava_primitives::Event`, already signed) returns a `SendHandle` at once. `SendHandle`
 implements `Future<Output = Option<SendOutcome>>`: it resolves to `Some(SendOutcome::Accepted { message })` or
 `Some(SendOutcome::Refused { message })` only on the relay's own `OK` for that event id. While retained
 (not released) a `SendHandle` has no other way to settle — it is written again on every new connection
@@ -97,7 +97,7 @@ everything the relay accepts, and calls it **synchronously**, inline on its own 
 once per accepted event, with no relay-internal lock held across the call. There are
 two distinct sources handed to it:
 
-- An inbound `EVENT` whose id *and* signature both verify (`nostr::Event::verify()`) is wrapped in
+- An inbound `EVENT` whose id *and* signature both verify (`fava_primitives::Event::verify()`) is wrapped in
   one `fava_event_model::EventWithRelays` (relays: just this relay's URL, which showed the event) and passed to the sink. One
   that fails either check is dropped silently; `fava-relay` makes no other judgment about it.
 - An `OK { accepted: true, .. }` re-emits the *caller's own* `Event` — the exact value given to
@@ -160,7 +160,7 @@ failure.
 ```text
 impl Relay {
     fn new(relay: RelayUrl, transport: Arc<dyn Transport>, on_record: EventCallback) -> Relay
-    fn send(&self, event: nostr::Event) -> SendHandle
+    fn send(&self, event: fava_primitives::Event) -> SendHandle
     fn request(&self, filters: Vec<Filter>) -> Req
     fn connected(&self) -> Live<bool>
     fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>
@@ -201,12 +201,12 @@ struct TransportError(String);            // new(impl Into<String>), Display, Er
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + std::marker::Send + 'static>>;
 
 enum OutboundFrame {
-    Event(nostr::Event),
+    Event(fava_primitives::Event),
     Req { subscription_id: String, filters: Vec<Filter> },
     Close { subscription_id: String },
 }
 enum InboundFrame {
-    Event { subscription_id: String, event: nostr::Event },
+    Event { subscription_id: String, event: fava_primitives::Event },
     Eose { subscription_id: String },
     Closed { subscription_id: String, message: String },
     Ok { event_id: EventId, accepted: bool, message: Option<String> },
@@ -217,8 +217,8 @@ fn encode(frame: &OutboundFrame) -> Result<String, WireError>
 fn decode(text: &str) -> Result<Option<InboundFrame>, WireError>
 ```
 
-`fava-relay` re-exports nothing from its dependencies; the examples below name `nostr::prelude`
-types (`Event`, `EventId`, `Filter`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventWithRelays`
+`fava-relay` re-exports nothing from its dependencies; the examples below name `fava_primitives::Event`,
+`nostr::prelude` types (`EventId`, `Filter`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventWithRelays`
 from each crate's own dependency. `Live` is `fava-live`'s type; `snapshot()`, `changed()` and
 closure are that crate's contract, used here as shown below.
 
@@ -236,7 +236,8 @@ use fava_relay::{
     BoxFuture, InboundFrame, OutboundFrame, Relay, SendOutcome, Transport, TransportError,
     TransportSession, TransportWriter,
 };
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
+use fava_test_support::TestAccount;
+use nostr::prelude::RelayUrl;
 use serde_json::Value as JsonValue;
 use tokio::sync::{mpsc, oneshot};
 
@@ -291,9 +292,7 @@ async fn main() {
     let mut connected = relay.connected();
     assert!(!*connected.snapshot());
 
-    let event = EventBuilder::new(Kind::TextNote, "hello")
-        .finalize(&Keys::generate())
-        .unwrap();
+    let event = TestAccount::new("alice").note("hello", 1).await;
     let send = relay.send(event);
 
     // Answer the connection the relay opened because `send` gave it demand.
@@ -492,7 +491,8 @@ async fn main() {
 ```rust
 use std::sync::Arc;
 use fava_relay::{Relay, SendOutcome};
-use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind, RelayUrl};
+use fava_test_support::TestAccount;
+use nostr::prelude::{Filter, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 # use fava_relay::{BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession, TransportWriter};
 # use serde_json::Value as JsonValue;
@@ -521,6 +521,7 @@ use tokio::sync::{mpsc, oneshot};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
+    let event = TestAccount::new("alice").note("progress across a reconnect", 1).await;
     let (connects, mut connection_requests) = mpsc::unbounded_channel();
     let transport = Arc::new(TestTransport { connects });
     let records: fava_event_model::EventCallback = Arc::new(|_record: fava_event_model::EventWithRelays| {});
@@ -534,9 +535,6 @@ async fn main() {
     // long enough, after release below, for the in-flight answer to arrive.
     let _kept_open = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
 
-    let event = EventBuilder::new(Kind::TextNote, "progress across a reconnect")
-        .finalize(&Keys::generate())
-        .unwrap();
     let send = relay.send(event.clone());
 
     let first = connection_requests.recv().await.unwrap();
@@ -595,7 +593,8 @@ async fn main() {
 ```rust
 use std::sync::Arc;
 use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
-use nostr::prelude::{Keys, RelayUrl};
+use fava_test_support::TestAccount;
+use nostr::prelude::RelayUrl;
 use serde_json::Value as JsonValue;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -635,7 +634,7 @@ impl Transport for FixtureTransport {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
-    let self_key = Keys::generate().public_key();
+    let self_key = TestAccount::new("relay").public_key();
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -677,12 +676,13 @@ async fn main() {
 ### Encode and decode NIP-01 frames
 
 ```rust
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
 use fava_relay::{InboundFrame, OutboundFrame, decode, encode};
-use nostr::prelude::{EventBuilder, FinalizeEvent, EventId, Keys, Kind};
+use fava_test_support::TestAccount;
+use nostr::prelude::EventId;
 
-let event = EventBuilder::new(Kind::TextNote, "hello")
-    .finalize(&Keys::generate())
-    .unwrap();
+let event = TestAccount::new("alice").note("hello", 1).await;
 let frame = encode(&OutboundFrame::Event(event.clone())).unwrap();
 assert!(frame.starts_with("[\"EVENT\","));
 assert!(frame.contains(&event.id.to_string()));
@@ -704,4 +704,5 @@ assert_eq!(decode(r#"["AUTH","challenge-string"]"#).unwrap(), None);
 
 // Text that isn't even a JSON array is a decoding failure, not a missing frame.
 assert!(decode("not json").is_err());
+# }
 ```

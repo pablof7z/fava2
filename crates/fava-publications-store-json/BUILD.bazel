@@ -8,6 +8,7 @@ rust_test(
         "//crates/fava-event-model:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-scope:lib",
+        "//crates/fava-test-support:lib",
     ],
 )
 

@@ -574,13 +574,15 @@ impl RelayList {
 mod tests {
     use super::*;
     use fava_primitives::Event;
+    use fava_primitives::EventBuilder;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use fava_routing::Routers;
-    use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Tag, Timestamp};
+    use fava_test_support::TestAccount;
+    use nostr::prelude::{Tag, Timestamp};
     use tokio::sync::{mpsc, oneshot};
 
     #[derive(Default)]
@@ -632,13 +634,12 @@ mod tests {
         RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
     }
 
-    fn relay_list(author: &Keys, writes: &[&str]) -> nostr::prelude::Event {
-        let mut event =
-            EventBuilder::new(Kind::RelayList, "").custom_created_at(Timestamp::from_secs(1));
+    async fn relay_list(author: &TestAccount, writes: &[&str]) -> Event {
+        let mut event = EventBuilder::new(Kind::RelayList, "").created_at(Timestamp::from_secs(1));
         for write in writes {
             event = event.tag(Tag::parse(["r", relay(write).as_str(), "write"]).unwrap());
         }
-        event.finalize(author).unwrap()
+        author.sign(event.finalize(author.public_key())).await
     }
 
     #[derive(Clone, Copy)]
@@ -662,22 +663,17 @@ mod tests {
         let routing = fava.routing();
         routing.install(Routers::new().with(Outbox::new(&fava, [relay("indexer")], config)));
 
-        let author = Keys::generate();
+        let author = TestAccount::new("author");
         let route = routing.route(match kind {
             RouteKind::Publication => {
-                let publication: Event = EventBuilder::new(Kind::TextNote, "outbox")
-                    .custom_created_at(Timestamp::from_secs(2))
-                    .finalize(&author)
-                    .unwrap()
-                    .into();
+                let publication = EventBuilder::new(Kind::TextNote, "outbox")
+                    .created_at(Timestamp::from_secs(2))
+                    .finalize(author.public_key());
                 RouteRequest::publication(publication)
             }
-            RouteKind::Read => RouteRequest::read(
-                [Filter::new()
-                    .kind(Kind::TextNote)
-                    .author(author.public_key())],
-                [],
-            ),
+            RouteKind::Read => RouteRequest::read([Filter::new()
+                .kind(Kind::TextNote)
+                .author(author.public_key())]),
         });
         let (connected, session) = pending.recv().await.expect("indexer connection");
         assert_eq!(connected, relay("indexer"));
@@ -712,7 +708,7 @@ mod tests {
         incoming
             .send(Ok(InboundFrame::Event {
                 subscription_id,
-                event: relay_list(&author, &["one", "two", "three"]),
+                event: relay_list(&author, &["one", "two", "three"]).await,
             }))
             .await
             .unwrap();
@@ -746,9 +742,9 @@ mod tests {
 
     #[tokio::test]
     async fn removing_selected_list_retains_interest_for_later_replacement() {
-        let author = Keys::generate();
-        let previous: Event = relay_list(&author, &["old"]).into();
-        let replacement: Event = relay_list(&author, &["new"]).into();
+        let author = TestAccount::new("author");
+        let previous = relay_list(&author, &["old"]).await;
+        let replacement = relay_list(&author, &["new"]).await;
         let held = tokio::spawn(std::future::pending::<()>());
         let mut entry = Entry {
             state: State::Pending,

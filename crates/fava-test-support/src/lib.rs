@@ -1,19 +1,54 @@
-use fava_primitives::Event;
-use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, SecretKey, Timestamp};
+use std::sync::Arc;
 
-/// Deterministic actor: the same name always yields the same keys (name up to 31 bytes).
-pub fn actor(name: &str) -> Keys {
-    let mut secret = [0u8; 32];
-    secret[0] = 1;
-    secret[1..=name.len()].copy_from_slice(name.as_bytes());
-    Keys::new(SecretKey::from_slice(&secret).unwrap())
+use fava_accounts::FavaAccounts;
+use fava_primitives::{Event, EventBuilder};
+use fava_signer_local::LocalSigner;
+use nostr::prelude::{Kind, PublicKey, Timestamp};
+
+/// Deterministic account with a local signer: the same name always yields the same key (name up
+/// to 31 bytes). It signs through `FavaAccounts::sign`, the one way events are signed.
+pub struct TestAccount {
+    accounts: FavaAccounts,
+    signer: Arc<LocalSigner>,
+    public_key: PublicKey,
 }
 
-/// Signed kind-1 event at a fixed time.
-pub fn note(by: &Keys, content: &str, created_at: u64) -> Event {
-    EventBuilder::new(Kind::TextNote, content)
-        .custom_created_at(Timestamp::from_secs(created_at))
-        .finalize(by)
-        .unwrap()
-        .into()
+impl TestAccount {
+    pub fn new(name: &str) -> Self {
+        let mut secret = [0u8; 32];
+        secret[0] = 1;
+        secret[1..=name.len()].copy_from_slice(name.as_bytes());
+        let signer = Arc::new(LocalSigner::from_secret_bytes(secret).unwrap());
+        let accounts = FavaAccounts::new();
+        let public_key = accounts.add_signer(signer.clone());
+        Self {
+            accounts,
+            signer,
+            public_key,
+        }
+    }
+
+    pub fn public_key(&self) -> PublicKey {
+        self.public_key
+    }
+
+    /// The signer, for a test that attaches this account to a `Fava`.
+    pub fn signer(&self) -> Arc<LocalSigner> {
+        Arc::clone(&self.signer)
+    }
+
+    /// Signs `event`, which this account must have authored.
+    pub async fn sign(&self, event: Event) -> Event {
+        self.accounts.sign(event).await.unwrap()
+    }
+
+    /// Signed kind-1 event at a fixed time.
+    pub async fn note(&self, content: &str, created_at: u64) -> Event {
+        self.sign(
+            EventBuilder::new(Kind::TextNote, content)
+                .created_at(Timestamp::from_secs(created_at))
+                .finalize(self.public_key),
+        )
+        .await
+    }
 }

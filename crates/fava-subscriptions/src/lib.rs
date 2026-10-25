@@ -129,7 +129,7 @@ impl FavaSubscriptions {
         let mut filter_changes = filters.changes();
         let current = (*filters.snapshot()).clone();
         let mut route = (scope.uses_routers() && !current.is_empty())
-            .then(|| self.routing.route(RouteRequest::read(current.clone(), [])));
+            .then(|| self.routing.route(RouteRequest::read(current.clone())));
         let demands = Arc::new(Requests {
             held: Mutex::new(BTreeMap::new()),
             live: Value::new(Arc::from([])),
@@ -147,7 +147,7 @@ impl FavaSubscriptions {
                 };
                 let current = (*filters.snapshot()).clone();
                 if inputs_changed && scope.uses_routers() {
-                    route = (!current.is_empty()).then(|| routing.route(RouteRequest::read(current.clone(), [])));
+                    route = (!current.is_empty()).then(|| routing.route(RouteRequest::read(current.clone())));
                     route_changes = route.as_ref().map(|route| route.live().changes());
                 }
                 refresh(&current, &scope, route.as_ref(), &relay_for, &retained);

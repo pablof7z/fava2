@@ -19,3 +19,4 @@ tokio.workspace = true
 [dev-dependencies]
 fava-event-store-sqlite.workspace = true
 rusqlite.workspace = true
+fava-test-support.workspace = true

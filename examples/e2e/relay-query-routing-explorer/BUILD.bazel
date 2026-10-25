@@ -20,6 +20,7 @@ rust_binary(
         "//crates/fava-router-fallback:lib",
         "//crates/fava-router-outbox:lib",
         "//crates/fava-routing:lib",
+        "//crates/fava-signer-local:lib",
         "//crates/fava-transport-websocket:lib",
         "//crates/fava:lib",
         "//examples/crates/e2e-repl:lib",
@@ -32,7 +33,7 @@ rust_binary(
 rust_test(
     name = "tests",
     crate = ":relay-query-routing-explorer",
-    deps = all_crate_deps(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-test-support:lib"],
 )
 
 rust_test(

@@ -73,26 +73,26 @@ let scoped = fava.scoped(Scope {
 
 ## Sign an event
 
-`Scoped::sign(builder)` returns a future yielding a signed Nostr event; await it within Tokio.
-It delegates to the single
-`FavaAccounts::sign` operation with the scope's account, falling back to the current account when
-the scope leaves it unset. The author and event are fixed when the operation is requested.
+`Scoped::sign(event)` takes a `fava_primitives::Event` and returns a future yielding the same event
+with its signature; await it within Tokio. It delegates to the single `FavaAccounts::sign`
+operation, which finds the signer by `event.pubkey`. The app chooses the author when it builds the
+event, for example with `fava.accounts().current_account()`.
 
 ```rust
 # use fava::Fava;
-# use nostr::prelude::{EventBuilder, Kind};
-# async fn example(fava: &Fava) -> Result<(), fava_accounts::SignError> {
-let event = fava.default().sign(EventBuilder::new(Kind::TextNote, "hello")).await?;
+# use fava_primitives::EventBuilder;
+# use nostr::prelude::Kind;
+# async fn example(fava: &Fava, author: nostr::prelude::PublicKey) -> Result<(), fava_accounts::SignError> {
+let event = EventBuilder::new(Kind::TextNote, "hello").finalize(author);
+let event = fava.default().sign(event).await?;
 println!("{} signed {}", event.pubkey, event.id);
 # Ok(())
 # }
 ```
 
-Signing waits for that author's signer to be attached and available. Waiting yields, and
+Signing waits for the author's signer to be attached and available. Waiting yields, and
 `fava-accounts` runs the blocking signer call in background work. Later account changes cannot
 retarget the event. The future returns one result; dropping it releases its unfinished wait.
-A builder with neither a scoped nor current
-account returns `SignError::NoCurrentAccount`.
 
 ## Publish an event
 

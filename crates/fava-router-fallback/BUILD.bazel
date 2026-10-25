@@ -5,6 +5,7 @@ rust_doc_test(
     name = "doc",
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
+        "//crates/fava-test-support:lib",
         "//crates/fava-routing:lib",
     ],
 )
