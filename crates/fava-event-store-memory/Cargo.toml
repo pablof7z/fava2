@@ -7,6 +7,7 @@ license.workspace = true
 description = "One configurable LRU event-cache backend"
 
 [dependencies]
+fava-primitives.workspace = true
 fava-event-model.workspace = true
 fava-event-store.workspace = true
 lru.workspace = true

@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fava_accounts::{FavaAccounts, SignError};
-use fava_event_model::{Event, EventCallback, EventStopCallback, EventWithRelays};
+use fava_event_model::{EventCallback, EventStopCallback, EventWithRelays};
 use fava_live::{Live, Value};
+use fava_primitives::Event;
 use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
 use fava_scope::ResolvedScope;
@@ -270,7 +271,7 @@ impl FavaPublications {
     /// use std::collections::BTreeSet;
     /// use std::sync::{Arc, Mutex};
     ///
-    /// use fava_event_model::Event;
+    /// use fava_primitives::Event;
     /// use fava_publications::{
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
@@ -938,8 +939,8 @@ mod tests {
         Arc::new(|_| {})
     }
 
-    use fava_event_model::Event;
     use fava_live::{Changes, Value};
+    use fava_primitives::Event;
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,

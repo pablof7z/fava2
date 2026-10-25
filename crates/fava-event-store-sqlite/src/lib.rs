@@ -5,10 +5,11 @@ mod records;
 mod values;
 
 use fava_event_model::{
-    CoordinateState, DeletionTarget, Event, EventChange, EventRank, EventWithRelays,
-    deletion_targets, pointer,
+    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, deletion_targets,
+    pointer,
 };
 use fava_event_store::StoreBackend;
+use fava_primitives::Event;
 use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;

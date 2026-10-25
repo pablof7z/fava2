@@ -2,10 +2,11 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    CoordinateState, DeletionTarget, Event, EventChange, EventRank, EventWithRelays,
-    deletion_targets, matches_filter, merge, pointer,
+    CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, deletion_targets,
+    merge, pointer,
 };
 use fava_event_store::StoreBackend;
+use fava_primitives::{Event, matches_filter};
 use lru::LruCache;
 use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
 use std::convert::Infallible;

@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use fava::{Fava, ObservationChange, Scope, Scoped, Sources, Subscription, Update};
 use fava_accounts::Signer;
-use fava_event_model::{CoordinateState, Event, EventChange, EventWithRelays, matches_filter};
+use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
+use fava_primitives::{Event, matches_filter};
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,

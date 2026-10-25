@@ -3,9 +3,9 @@
 
 use super::support::{self, plain_selection};
 use crate::*;
-use fava_event_model::Event;
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
+use fava_primitives::Event;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::AtomicUsize;
@@ -349,7 +349,7 @@ fn observation_burst() {
                         .filter(|event| {
                             filters
                                 .iter()
-                                .any(|filter| fava_event_model::matches_filter(event, filter))
+                                .any(|filter| fava_primitives::matches_filter(event, filter))
                         })
                         .map(|event| event.id),
                 );

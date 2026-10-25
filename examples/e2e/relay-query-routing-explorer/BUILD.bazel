@@ -10,6 +10,7 @@ rust_binary(
     deps = all_crate_deps(normal = True) + [
         "//examples/crates/e2e-support:lib",
         "//crates/fava-event-model:lib",
+        "//crates/fava-primitives:lib",
         "//crates/fava-event-store:lib",
         "//crates/fava-event-store-memory:lib",
         "//crates/fava-event-store-sqlite:lib",

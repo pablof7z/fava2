@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use fava_event_model::{Event, EventWithRelays, PreparedEvent};
+use fava_event_model::EventWithRelays;
+use fava_primitives::{Event, PreparedEvent};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Signature};
 use rusqlite::{
     Connection, OptionalExtension, limits::Limit, params, params_from_iter, types::Value,
@@ -300,8 +301,8 @@ mod tests {
     use super::*;
     use crate::SqliteStoreBackend;
     use fava_event_model::EventChange;
-    use fava_event_model::matches_filter;
     use fava_event_store::StoreBackend;
+    use fava_primitives::matches_filter;
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, SingleLetterTag, Tag, Timestamp};
     use rusqlite::trace::{TraceEvent, TraceEventCodes};
     use std::cell::{Cell, RefCell};

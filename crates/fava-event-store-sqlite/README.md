@@ -40,7 +40,8 @@ unchanged.
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::{Event, EventChange, EventWithRelays};
+# use fava_event_model::{EventChange, EventWithRelays};
+# use fava_primitives::Event;
 # use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;
 # use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl};
@@ -72,7 +73,8 @@ kinds leave that field unconstrained; an empty tag-value set matches nothing.
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::{Event, EventChange, EventWithRelays};
+# use fava_event_model::{EventChange, EventWithRelays};
+# use fava_primitives::Event;
 # use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;
 # use nostr::prelude::{EventBuilder, FinalizeEvent, Filter, Keys, Kind};

@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_event_model::Event;
 use fava_live::{Changes, Live, Value};
+use fava_primitives::Event;
 use nostr::nips::nip19::Nip19Event;
 use nostr::prelude::RelayUrl;
 use nostr::prelude::{Filter, PublicKey};

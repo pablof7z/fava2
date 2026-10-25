@@ -67,8 +67,8 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use fava_event_model::Event;
     use fava_event_model::EventCallback;
+    use fava_primitives::Event;
     use fava_publications::FavaPublications;
     use fava_scope::{ResolvedScope, Scope, Sources};
     use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, RelayUrl, Timestamp};

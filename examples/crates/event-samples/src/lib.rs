@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::{Fava, ObservationChange, Scope, Sources, Update};
 use fava_accounts::Signer;
-use fava_event_model::Event as ObservedEvent;
+use fava_primitives::Event as ObservedEvent;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{ReqState, Transport};
 use fava_signer_local::LocalSigner;

@@ -103,7 +103,7 @@ before relay delivery.
 ```rust
 # use std::sync::Arc;
 # use fava::Fava;
-# use fava_event_model::Event;
+# use fava_primitives::Event;
 # fn example(fava: &Fava, event: Arc<Event>) -> Result<(), fava_publications::PublishError> {
 let publication = fava.default().publish(event)?;
 let progress = fava.default().publication(publication).expect("admitted publication");

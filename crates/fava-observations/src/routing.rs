@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use fava_event_model::{Event, PreparedEvent};
+use fava_primitives::{Event, PreparedEvent};
 use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 
 type FilterKey = (usize, usize);

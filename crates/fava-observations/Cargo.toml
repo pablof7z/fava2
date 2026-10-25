@@ -7,6 +7,7 @@ license.workspace = true
 description = "Live filtered event observations backfilled from fava-events"
 
 [dependencies]
+fava-primitives.workspace = true
 fava-event-model.workspace = true
 fava-event-store.workspace = true
 fava-events.workspace = true

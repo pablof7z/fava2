@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava::{FilterInput, ObservationChange, Scoped, Subscription};
-use fava_event_model::Event;
 use fava_live::{Live, Value};
+use fava_primitives::Event;
 use nostr::prelude::EventId;
 
 /// Collects this command's incremental subscription into an ordered view.

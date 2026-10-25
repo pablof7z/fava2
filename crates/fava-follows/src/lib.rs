@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fava::{FilterInput, ObservationChange, Scoped};
-use fava_event_model::Event;
 use fava_live::{Live, Value};
+use fava_primitives::Event;
 use nostr::prelude::{EventBuilder, EventId, Filter, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
@@ -72,7 +72,7 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// # Examples
 ///
 /// ```
-/// use fava_event_model::Event;
+/// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
 /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
 ///
@@ -89,7 +89,7 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// Any other kind names no contact-list rows, so it has no keys to read:
 ///
 /// ```
-/// use fava_event_model::Event;
+/// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
 /// use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
 ///
@@ -120,7 +120,7 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
 /// # Examples
 ///
 /// ```
-/// use fava_event_model::Event;
+/// use fava_primitives::Event;
 /// use fava_follows::{followed_keys, follow};
 /// use nostr::prelude::{FinalizeEvent, Keys};
 ///
@@ -155,7 +155,7 @@ pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -
 /// # Examples
 ///
 /// ```
-/// use fava_event_model::Event;
+/// use fava_primitives::Event;
 /// use fava_follows::{followed_keys, follow, unfollow};
 /// use nostr::prelude::{FinalizeEvent, Keys};
 ///
@@ -419,7 +419,7 @@ mod tests {
     }
 
     mod editing {
-        use fava_event_model::Event;
+        use fava_primitives::Event;
         use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
 
         use super::super::{follow, followed_keys, unfollow};

@@ -8,6 +8,7 @@ license.workspace = true
 description = "SQLite physical event-record storage for fava2"
 
 [dependencies]
+fava-primitives.workspace = true
 fava-event-model.workspace = true
 fava-event-store.workspace = true
 nostr.workspace = true

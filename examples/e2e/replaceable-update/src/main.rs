@@ -156,7 +156,7 @@ enum FollowCommand {
 
 type CollectedRead = (
     Subscription,
-    fava_live::Live<Arc<[Arc<fava_event_model::Event>]>>,
+    fava_live::Live<Arc<[Arc<fava_primitives::Event>]>>,
 );
 
 /// The follow-list subscriptions opened, by author, and the edits built.
@@ -172,7 +172,7 @@ impl Follows {
     fn selected(
         &self,
         author: PublicKey,
-    ) -> Result<Option<Arc<fava_event_model::Event>>, CommandError> {
+    ) -> Result<Option<Arc<fava_primitives::Event>>, CommandError> {
         let lists = self.lists.get(&author).ok_or_else(|| {
             CommandError::new("that author's list is not followed: run /follow winner first")
         })?;

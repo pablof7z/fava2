@@ -1,4 +1,4 @@
-use fava_event_model::Event;
+use fava_primitives::Event;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, SecretKey, Timestamp};
 
 /// Deterministic actor: the same name always yields the same keys (name up to 31 bytes).

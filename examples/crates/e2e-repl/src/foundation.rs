@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use fava::{Fava, FilterInput, Scope, Sources, Subscription, Update};
-use fava_event_model::Event;
 use fava_live::{Capture, Live};
+use fava_primitives::Event;
 use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};

@@ -8,6 +8,7 @@ license.workspace = true
 description = "Shared event interpretation with background input processing"
 
 [dependencies]
+fava-primitives.workspace = true
 fava-event-model.workspace = true
 fava-event-store.workspace = true
 nostr.workspace = true

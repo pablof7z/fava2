@@ -2,9 +2,10 @@
 //! `FavaObservations`.
 
 use crate::*;
-use fava_event_model::{CoordinateState, EventWithRelays, matches_filter, merge};
+use fava_event_model::{CoordinateState, EventWithRelays, merge};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
+use fava_primitives::matches_filter;
 use nostr::prelude::Coordinate;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;

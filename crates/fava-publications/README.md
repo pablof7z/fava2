@@ -65,7 +65,7 @@ Read the snapshot first, then await `changed()` and reread it:
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::Event;
+# use fava_primitives::Event;
 # use fava_publications::FavaPublications;
 # use fava_scope::ResolvedScope;
 # async fn example(publications: &FavaPublications, event: Arc<Event>, scope: ResolvedScope)

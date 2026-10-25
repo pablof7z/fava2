@@ -1468,6 +1468,8 @@ querying an expired unfinished publication does not re-enqueue its past deadline
 
 ### Shared values (`fava-event-model`)
 
+- `Event` and the filter matching (`matches_filter`, `PreparedEvent`) are `fava-primitives`'
+  ([fava-primitives](primitives.md)); `fava-event-model` builds on them.
 - `EventWithRelays` is one event with the relays that accepted it (`OK` true) or showed it
   (returned it on a REQ). Intended relays are not in it (fava-publications keeps them), and no
   times are kept (A51). Relay updates use the full event and the relay. There is no separate

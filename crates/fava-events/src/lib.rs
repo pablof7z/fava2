@@ -2,10 +2,11 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    DeletionTarget, Event, EventCallback, EventChange, EventChangeCallback, EventRank,
-    EventStopCallback, EventWithRelays, deletion_targets, expired,
+    DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventRank, EventStopCallback,
+    EventWithRelays, deletion_targets, expired,
 };
 use fava_event_store::EventCache;
+use fava_primitives::Event;
 use nostr::prelude::{EventId, Filter, Timestamp};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
@@ -355,9 +356,9 @@ fn expirations(records: &[EventWithRelays]) -> Vec<(EventId, Timestamp)> {
 mod tests {
     use super::*;
     use fava_event_model::CoordinateState;
-    use fava_event_model::Event;
     use fava_event_store::{EventStore, StoreBackend};
     use fava_event_store_sqlite::SqliteStoreBackend;
+    use fava_primitives::Event;
     use nostr::prelude::{
         Coordinate, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, RelayUrl, Tag,
     };

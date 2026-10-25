@@ -1,7 +1,8 @@
 use super::support::{CollectedObservation, Source, TestCache, observations};
 use crate::*;
-use fava_event_model::{CoordinateState, Event};
+use fava_event_model::CoordinateState;
 use fava_event_store::EventCache;
+use fava_primitives::Event;
 use nostr::prelude::{
     Coordinate, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp,
 };

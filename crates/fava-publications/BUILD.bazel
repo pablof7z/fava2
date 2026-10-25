@@ -25,6 +25,7 @@ rust_library(
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-accounts:lib",
         "//crates/fava-event-model:lib",
+        "//crates/fava-primitives:lib",
         "//crates/fava-live:lib",
         "//crates/fava-relay:lib",
         "//crates/fava-routing:lib",

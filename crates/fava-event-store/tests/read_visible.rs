@@ -1,8 +1,9 @@
 mod support;
 
-use fava_event_model::{Event, EventChange, EventRank, EventWithRelays};
+use fava_event_model::{EventChange, EventRank, EventWithRelays};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
+use fava_primitives::Event;
 use nostr::prelude::{EventBuilder, Filter, FinalizeEvent, Keys, Kind, Tag, Timestamp};
 use std::sync::Arc;
 use support::gated;

@@ -7,7 +7,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(),
-    deps = all_crate_deps(normal = True) + ["//crates/fava-event-model:lib", "//crates/fava-event-store:lib"],
+    deps = all_crate_deps(normal = True) + ["//crates/fava-event-model:lib", "//crates/fava-primitives:lib", "//crates/fava-event-store:lib"],
     compile_data = ["Cargo.toml", "README.md"],
     visibility = ["//visibility:public"],
 )

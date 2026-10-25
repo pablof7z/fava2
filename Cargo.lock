@@ -633,6 +633,7 @@ dependencies = [
  "fava-event-store",
  "fava-event-store-memory",
  "fava-live",
+ "fava-primitives",
  "fava-relay",
  "fava-routing",
  "fava-signer-local",
@@ -684,9 +685,9 @@ version = "0.1.0"
 dependencies = [
  "fava",
  "fava-accounts",
- "fava-event-model",
  "fava-event-store",
  "fava-event-store-memory",
+ "fava-primitives",
  "fava-publications",
  "fava-relay",
  "fava-signer-local",
@@ -737,6 +738,7 @@ dependencies = [
  "fava-events",
  "fava-live",
  "fava-observations",
+ "fava-primitives",
  "fava-publications",
  "fava-publications-store-json",
  "fava-relay",
@@ -763,6 +765,7 @@ dependencies = [
 name = "fava-event-model"
 version = "0.1.0"
 dependencies = [
+ "fava-primitives",
  "nostr",
  "serde",
 ]
@@ -774,6 +777,7 @@ dependencies = [
  "cucumber",
  "fava-event-model",
  "fava-event-store-sqlite",
+ "fava-primitives",
  "fava-test-support",
  "nostr",
  "tokio",
@@ -785,6 +789,7 @@ version = "0.1.0"
 dependencies = [
  "fava-event-model",
  "fava-event-store",
+ "fava-primitives",
  "lru",
  "nostr",
 ]
@@ -795,6 +800,7 @@ version = "0.1.0"
 dependencies = [
  "fava-event-model",
  "fava-event-store",
+ "fava-primitives",
  "nostr",
  "rusqlite",
  "serde_json",
@@ -808,6 +814,7 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-sqlite",
+ "fava-primitives",
  "fava-test-support",
  "nostr",
  "tokio",
@@ -818,10 +825,10 @@ name = "fava-follows"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-event-model",
  "fava-event-store",
  "fava-event-store-memory",
  "fava-live",
+ "fava-primitives",
  "fava-publications",
  "fava-relay",
  "nostr",
@@ -845,10 +852,19 @@ dependencies = [
  "fava-event-store-sqlite",
  "fava-events",
  "fava-live",
+ "fava-primitives",
  "lru",
  "nostr",
  "rusqlite",
  "tokio",
+]
+
+[[package]]
+name = "fava-primitives"
+version = "0.1.0"
+dependencies = [
+ "nostr",
+ "serde",
 ]
 
 [[package]]
@@ -858,6 +874,7 @@ dependencies = [
  "fava-accounts",
  "fava-event-model",
  "fava-live",
+ "fava-primitives",
  "fava-relay",
  "fava-routing",
  "fava-scope",
@@ -874,6 +891,7 @@ name = "fava-publications-store-json"
 version = "0.1.0"
 dependencies = [
  "fava-event-model",
+ "fava-primitives",
  "fava-publications",
  "fava-scope",
  "nostr",
@@ -887,6 +905,7 @@ version = "0.1.0"
 dependencies = [
  "fava-event-model",
  "fava-live",
+ "fava-primitives",
  "nostr",
  "serde_json",
  "tokio",
@@ -922,10 +941,10 @@ name = "fava-router-outbox"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-event-model",
  "fava-event-store",
  "fava-event-store-memory",
  "fava-live",
+ "fava-primitives",
  "fava-publications",
  "fava-publications-store-json",
  "fava-relay",
@@ -941,8 +960,8 @@ dependencies = [
 name = "fava-routing"
 version = "0.1.0"
 dependencies = [
- "fava-event-model",
  "fava-live",
+ "fava-primitives",
  "nostr",
  "tokio",
 ]
@@ -980,7 +999,7 @@ dependencies = [
 name = "fava-test-support"
 version = "0.1.0"
 dependencies = [
- "fava-event-model",
+ "fava-primitives",
  "nostr",
 ]
 
@@ -1005,8 +1024,8 @@ dependencies = [
  "clap",
  "e2e-repl",
  "fava",
- "fava-event-model",
  "fava-live",
+ "fava-primitives",
  "nostr",
 ]
 
@@ -1018,8 +1037,8 @@ dependencies = [
  "e2e-repl",
  "fava",
  "fava-accounts",
- "fava-event-model",
  "fava-live",
+ "fava-primitives",
  "fava-publications",
  "fava-router-fallback",
  "fava-routing",
@@ -1041,6 +1060,7 @@ dependencies = [
  "fava-event-store-sqlite",
  "fava-follows",
  "fava-live",
+ "fava-primitives",
  "fava-relay",
  "fava-router-fallback",
  "fava-router-outbox",
@@ -1058,9 +1078,9 @@ dependencies = [
  "clap",
  "e2e-repl",
  "fava",
- "fava-event-model",
  "fava-follows",
  "fava-live",
+ "fava-primitives",
  "nostr",
 ]
 

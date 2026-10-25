@@ -20,6 +20,7 @@ e2e-support.workspace = true
 clap.workspace = true
 e2e-repl.workspace = true
 fava.workspace = true
+fava-primitives.workspace = true
 fava-event-model.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true

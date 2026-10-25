@@ -15,11 +15,11 @@ use e2e_repl::{
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
-use fava_event_model::Event;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_follows::follows;
 use fava_live::{Live, Value};
+use fava_primitives::Event;
 use fava_relay::ReqState;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::{Outbox, OutboxConfig};
@@ -654,9 +654,10 @@ mod tests {
 
     use e2e_support::MemoryPublicationStore;
     use fava::Fava;
-    use fava_event_model::{CoordinateState, Event, EventChange, EventWithRelays};
+    use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
     use fava_event_store::{EventCache, EventStore, StoreBackend};
     use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
+    use fava_primitives::Event;
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,

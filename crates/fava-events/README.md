@@ -60,7 +60,7 @@ validation before submitting it.
 ```rust
 use std::sync::Arc;
 use fava_event_model::EventWithRelays;
-# fn example(events: &fava_events::FavaEvents, event: fava_event_model::Event, relay: nostr::prelude::RelayUrl) {
+# fn example(events: &fava_events::FavaEvents, event: fava_primitives::Event, relay: nostr::prelude::RelayUrl) {
 events.accept(EventWithRelays {
     event: Arc::new(event),
     relays: [relay].into(),

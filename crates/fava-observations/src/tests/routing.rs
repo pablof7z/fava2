@@ -1,5 +1,5 @@
 use crate::routing::Routing;
-use fava_event_model::{Event, PreparedEvent};
+use fava_primitives::{Event, PreparedEvent};
 use nostr::prelude::{
     EventBuilder, EventId, Filter, FinalizeEvent, Keys, Kind, SingleLetterTag, Tag, Timestamp,
 };
@@ -47,7 +47,7 @@ fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields() {
         .iter()
         .enumerate()
         .filter_map(|(slot, filter)| {
-            fava_event_model::matches_filter(&event, filter).then_some(slot)
+            fava_primitives::matches_filter(&event, filter).then_some(slot)
         })
         .collect();
     let mut routing = Routing::default();

@@ -52,7 +52,7 @@ enum AccountApp {
 
 type CollectedRead = (
     Subscription,
-    fava_live::Live<Arc<[Arc<fava_event_model::Event>]>>,
+    fava_live::Live<Arc<[Arc<fava_primitives::Event>]>>,
 );
 
 #[derive(Default)]

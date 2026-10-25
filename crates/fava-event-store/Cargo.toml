@@ -8,6 +8,7 @@ license.workspace = true
 description = "Event-cache runtime over physical fava2 event-record storage"
 
 [dependencies]
+fava-primitives.workspace = true
 fava-event-model.workspace = true
 nostr.workspace = true
 

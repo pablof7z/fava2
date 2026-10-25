@@ -11,6 +11,7 @@ rust_test(
     deps = all_crate_deps(normal = True, normal_dev = True) + [
         ":lib",
         "//crates/fava-event-model:lib",
+        "//crates/fava-primitives:lib",
         "//crates/fava-event-store:lib",
         "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-test-support:lib",
@@ -33,6 +34,7 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-event-model:lib",
+        "//crates/fava-primitives:lib",
         "//crates/fava-event-store:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
@@ -49,6 +51,7 @@ rust_test(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-event-model:lib",
+        "//crates/fava-primitives:lib",
         "//crates/fava-event-store:lib",
         "//crates/fava-event-store-sqlite:lib",
     ],

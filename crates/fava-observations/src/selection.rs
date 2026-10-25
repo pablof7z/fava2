@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::ObservationChange;
-use fava_event_model::{Event, EventChange, EventWithRelays, PreparedEvent};
+use fava_event_model::{EventChange, EventWithRelays};
+use fava_primitives::{Event, PreparedEvent};
 use nostr::prelude::{EventId, Filter, RelayUrl};
 
 struct Candidate {

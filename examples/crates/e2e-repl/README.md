@@ -285,6 +285,6 @@ impl CommandError {
 ```
 
 `Subscription`, `Fava`, `FilterInput`, `fava::RelayRequest` are `fava`'s own types; `Live<T>`, `Capture<T>` are
-`fava_live`'s; `Event` is `fava_event_model`'s; `EventCache` is `fava_event_store`'s —
+`fava_live`'s; `Event` is `fava_primitives`'s; `EventCache` is `fava_event_store`'s —
 each crate's own README documents its own contract. This crate only adds the REPL-facing
 plumbing around them.

@@ -6,8 +6,8 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
 use fava::{Fava, ObservationChange, Scope, Sources, Subscription, Update};
-use fava_event_model::Event;
 use fava_live::{Changes, Value};
+use fava_primitives::Event;
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use futures_util::future::join_all;
 use lru::LruCache;
@@ -573,7 +573,7 @@ impl RelayList {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_model::Event;
+    use fava_primitives::Event;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,

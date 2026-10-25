@@ -7,9 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_event_model::{Event, EventChange, EventWithRelays, PreparedEvent};
+use fava_event_model::{EventChange, EventWithRelays};
 use fava_events::FavaEvents;
 use fava_live::{Changes, Live, Value};
+use fava_primitives::{Event, PreparedEvent};
 use nostr::prelude::{EventId, Filter, RelayUrl};
 
 mod routing;

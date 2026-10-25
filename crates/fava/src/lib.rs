@@ -4,12 +4,12 @@
 use std::sync::{Arc, Mutex};
 
 use fava_accounts::{FavaAccounts, SigningInput};
-use fava_event_model::Event;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::Live;
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{FilterInput, ObservationChange, ObservationChangeCallback};
+use fava_primitives::Event;
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
@@ -224,7 +224,7 @@ impl Subscription {
 mod tests {
     use super::*;
     use fava_accounts::Signer;
-    use fava_event_model::Event;
+    use fava_primitives::Event;
     use fava_publications::PublicationRecord;
     use fava_relay::{BoxFuture, TransportError, TransportSession};
     use fava_signer_local::LocalSigner;

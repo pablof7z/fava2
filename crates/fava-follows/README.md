@@ -286,7 +286,7 @@ is what `follows` itself calls internally to turn one selected event into keys b
 into the union.
 
 ```rust
-use fava_event_model::Event;
+use fava_primitives::Event;
 use fava_follows::followed_keys;
 use nostr::prelude::{EventBuilder, FinalizeEvent, Keys, Kind, Tag};
 
@@ -324,7 +324,7 @@ only the readable `p` rows matching `keys`, preserving every other row (malforme
 and the original order.
 
 ```rust
-use fava_event_model::Event;
+use fava_primitives::Event;
 use fava_follows::{follow, followed_keys, unfollow};
 use nostr::prelude::{FinalizeEvent, Keys, PublicKey};
 

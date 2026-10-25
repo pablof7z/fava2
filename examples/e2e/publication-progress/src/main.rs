@@ -2,8 +2,8 @@
 use clap::Subcommand;
 use e2e_repl::{AccountCommand, CommandError, Commands, KeyCommand, Output, Session};
 use fava::{Fava, Scope, Sources, Update};
-use fava_event_model::Event;
 use fava_live::Live;
+use fava_primitives::Event;
 use fava_publications::{PublicationId, PublicationState, RelayAnswer};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;

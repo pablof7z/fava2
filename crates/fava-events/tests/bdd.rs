@@ -1,8 +1,9 @@
 use cucumber::{World, given, then, when};
-use fava_event_model::{Event, EventChange, EventWithRelays};
+use fava_event_model::{EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
+use fava_primitives::Event;
 use fava_test_support::{actor, note};
 use nostr::prelude::{EventBuilder, EventId, Filter, FinalizeEvent, Kind, Tag, Timestamp};
 use std::sync::{Arc, mpsc};

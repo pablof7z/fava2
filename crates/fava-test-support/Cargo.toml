@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Deterministic actors and events shared by fava2 scenarios and tests; depends only on fava-event-model and nostr"
+description = "Deterministic actors and events shared by fava2 scenarios and tests; depends only on fava-primitives and nostr"
 publish = false
 
 [dependencies]
-fava-event-model.workspace = true
+fava-primitives.workspace = true
 nostr.workspace = true

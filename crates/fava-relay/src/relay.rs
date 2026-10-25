@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
-use fava_event_model::{Event, EventCallback, EventWithRelays};
+use fava_event_model::{EventCallback, EventWithRelays};
 use fava_live::{Live, Value};
+use fava_primitives::Event;
 use nostr::prelude::{Event as NostrEvent, EventId, Filter, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};

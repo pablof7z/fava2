@@ -7,7 +7,7 @@ rust_test(
     crate_root = "tests/read_visible.rs",
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-model:lib", "//crates/fava-event-store-sqlite:lib"],
+    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-model:lib", "//crates/fava-primitives:lib", "//crates/fava-event-store-sqlite:lib"],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
 )
 
@@ -19,7 +19,7 @@ rust_test(
     edition = crate_edition(),
     use_libtest_harness = False,
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-model:lib", "//crates/fava-event-store-sqlite:lib", "//crates/fava-test-support:lib"],
+    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-model:lib", "//crates/fava-primitives:lib", "//crates/fava-event-store-sqlite:lib", "//crates/fava-test-support:lib"],
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
     data = glob(["tests/features/**/*.feature"]),
 )
@@ -36,7 +36,7 @@ rust_library(
     srcs = glob(["src/**/*.rs"]),
     edition = crate_edition(),
     aliases = aliases(),
-    deps = all_crate_deps(normal = True) + ["//crates/fava-event-model:lib"],
+    deps = all_crate_deps(normal = True) + ["//crates/fava-event-model:lib", "//crates/fava-primitives:lib"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml", "README.md"],
     visibility = ["//visibility:public"],

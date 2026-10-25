@@ -24,5 +24,5 @@ clap.workspace = true
 nostr.workspace = true
 e2e-repl.workspace = true
 fava.workspace = true
-fava-event-model.workspace = true
+fava-primitives.workspace = true
 fava-live.workspace = true
