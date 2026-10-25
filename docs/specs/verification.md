@@ -629,6 +629,15 @@ two arrival-order stories and asked for feedback. The later request authorizes e
 2026-10-24, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`; exact UTC message time
 unavailable.
 
+An agent recommended replacing the infrastructure-only `fava-event-store` BDD demonstration with
+the real expectation that accepted events remain readable before physical writing finishes. The
+user agreed:
+
+> ok, yeah, obviously that should be real and not bullshit
+
+2026-10-24 14:33, Codex session `01a16291-2c9c-7472-8aa1-21a2be471463`. This authorizes binding
+the existing cache-visibility expectation.
+
 ## Assumptions
 
 - A28. **Indexed observation burst evidence (2026-10-21).** The release-only
@@ -808,8 +817,8 @@ unavailable.
   scenarios has `tests/features/*.feature`, `tests/bdd.rs` (a `harness = false` test that runs the
   features directory) and a Bazel `bdd` target (`use_libtest_harness = False`, the `.feature` files as
   `data`). Shared deterministic actors and events live in `crates/fava-test-support`, which depends only
-  on `fava-event-model` and `nostr`. `fava-event-store` has one infrastructure scenario,
-  `harness_smoke.feature`, that proves the runner executes and states no product behavior.
+  on `fava-event-model` and `nostr`. `fava-event-store/tests/features/read_visibility.feature`
+  binds accepted-event visibility while the physical writer is blocked.
   `fava-events/tests/features/deletion_authorship.feature` binds the two selected product scenarios:
   deletion before its targets and deletion after their emission, including logical storage of the
   deletion event. Recipe:

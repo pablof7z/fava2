@@ -81,8 +81,9 @@ Run the selected deletion-authorship scenarios with
 3. Add `tests/bdd.rs` and `tests/features/`. Select product scenarios case by case from the user's
    expectations; ask the user when inclusion is unclear ([verification](specs/verification.md)).
 
-`crates/fava-event-store/tests/features/harness_smoke.feature` only proves the runner executes; it
-specifies no product behavior.
+The accepted-event visibility scenario in `fava-event-store` runs with
+`tools/bazelw test //crates/fava-event-store:bdd` or `cargo test -p fava-event-store --test bdd`.
+Its controlled backend keeps the physical writer blocked while the real cache is queried.
 
 ## performance
 
