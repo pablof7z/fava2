@@ -1357,7 +1357,7 @@ approved outcome.
 
 ## Assumptions
 
-- A39. **Live progress proposal (2026-10-24 agent API decision).** `publish` continues to
+- A39. **Live progress (2026-10-24 agent API decision; implemented 2026-10-25).** `publish` continues to
   return `PublicationId`. The sole `publication(id)` read returns
   `Option<Live<PublicationState>>`, with public `record: PublicationRecord` and
   `signing_error: Option<fava_accounts::SignError>` fields. The live state contains the owner's
@@ -1375,6 +1375,8 @@ approved outcome.
   retry or a delivery-success threshold. The separate configurable `published()` outcome
   requested in A13a remains unimplemented by this slice; durable terminality does not stand
   in for that success policy.
+  Reassembling delivery through the existing `start_delivery` clears a previous runtime error
+  only when a new unstopped attempt starts.
 
 - A38. **Intended relays stay here; the cache gets accepted relays (2026-10-23; see
   [fava-events](events.md) A51), implemented.** `PublicationRecord.event` is the `Arc<Event>`

@@ -602,13 +602,15 @@ The wording correction and illustrative event shape are recorded in
   is immutable app intent: a replacement arriving before publish does not silently rebase it.
   Publishing signs the builder through the current scoped signing operation, wraps the result
   in an ordinary record and publishes it through the same scope.
-- A29. `publication-progress` demonstrates publication input and explicit inspection of the
-  owner's current `PublicationRecord`: event id/signature presence, targets, answers, `routing_finished` and
-  `stopped`. It supports fixed and routed input and shows exact relay answer messages when
-  present. There is no per-publication progress signal in the current API, so the example adds no
-  wait loop, event-count proxy, terminal flag or aggregate published judgment. A person may read
-  another snapshot; its automated scenario checks synchronous intent facts and does not claim
-  to await asynchronous relay answers.
+- A29. **Live publication demo (2026-10-25).** `publication-progress` admits unsigned events
+  and retains the owner's `Live<PublicationState>` per numeric alias. `show` reads current
+  progress; `wait` awaits a change, returning immediately for a durably terminal record or
+  signing error; `stop` forwards scoped cancellation. Output includes signature presence,
+  targets, pending destinations, exact relay answers, routing completion, stopping and runtime
+  signing errors. The real relay fixture exercises acceptance, refusal, routing and cancellation;
+  a controlled failing signer exercises the same wait/output path. A pending unsigned event is
+  awaiting a signature only while unstopped and without an error. The separate configurable
+  published-success policy is not represented as durable terminality.
 - A30. NIP-29 group creation, state, management, saved-group and multi-host behavior remain required
   as specified in [Protocols](protocols.md); raw generic event commands do not stand in for group
   semantics.
@@ -647,7 +649,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
 | `account` | Key generation, signer attachment, current/named-account signing, signing without publishing, publication of the retained signed event, explicit-relay readback, and one retained subscription that follows current-account switches. |
-| `publication-progress` | Fixed or routed publication input and explicit inspection of the event id, signature presence, targets, exact relay answers, routing state and stopped fact (A29). |
+| `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
 | `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, and incremental fava-router-outbox/fava-router-fallback routing. |
 
@@ -679,7 +681,7 @@ assembled owners. Reads and publishing go through `Fava::default()` or `Fava::sc
 `examples/crates/e2e-support/live/run-supervised.py` starts a fixture profile, supplies its
 bound relay URLs through `FAVA_E2E_*`, runs the app and tears down the fixture processes.
 The ordinary profile serves account, replacement and query/routing readback; the publication
-profile supplies accepting/refusing destinations for manual publication inspection.
+profile supplies accepting/refusing destinations for live publication progress.
 The support package retains its own fixture checks separately.
 
 Each checked script runs the same binary a person uses. A present `run.sh` opens the REPL on a

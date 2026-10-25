@@ -388,7 +388,7 @@ unavailable. Full approval context is in [fava-publications](publications.md#liv
 
 ## Assumptions
 
-- A21. **Publication progress forwarding (2026-10-24 agent API choice).**
+- A21. **Publication progress forwarding (2026-10-24 agent API choice; implemented 2026-10-25).**
   `Scoped::publication(id)` forwards `Option<Live<PublicationState>>` from fava-publications
   unchanged, replacing the copied record getter. `Scoped::stop_publication(id)` directly
   forwards `FavaPublications::stop(id)`. Progress fields, runtime signing errors and durable
