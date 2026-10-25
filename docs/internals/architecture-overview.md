@@ -21,7 +21,7 @@ The design rests on four mechanisms:
   interpretation or output delivery.
 - **Incremental events and live values.** A subscription delivers event changes through its
   callback. Connection state, route destinations and relay demand are live values read with
-  `snapshot()` and `changed()`. Publication state is a copied one-shot value (§5).
+  `snapshot()` and `changed()`. Publication progress uses the same live-value interface (§5).
 
 This is the crate-level map: which owner holds what, how one operation crosses from crate to crate,
 how a change propagates, and what starting and stopping do. A single crate's own internals — a
@@ -416,25 +416,23 @@ the builder. An already-finalized unsigned event instead keeps its author, field
 Missing signer attachment or availability leaves the operation waiting; later account selection
 cannot retarget it. Dropping the future releases its wait.
 
-fava-publications awaits that same operation with its finalized unsigned event. It does not keep
-an `Err`: its signing step discards it and that delivery run ends, leaving the
-publication waiting exactly as if no attempt had happened. There is no retry policy, and, today, no
-signing-failure fact at all. The required outcome is a runtime fact — visible apart from the
-durable intent and from any relay answer, not itself durable — and that is a settled requirement,
-not a built one (§9).
+fava-publications awaits that same operation with its finalized unsigned event. A signing error
+ends the attempt and appears in `PublicationState::signing_error`, separately from the durable
+intent and relay answers. The stored record remains resumable; its existing terminal-retention
+policy is unchanged.
 
 | State | Meaning | What an app sees |
 |---|---|---|
-| not yet asked | the publication has not needed a signature yet (unusual — acceptance asks immediately) | an unsigned event, visible |
-| asked, waiting | the attached signer is not available right now | an unsigned event, visible, no error |
-| asked, answered with an error | the signer declined, or a remote signer could not be reached | discarded today; the publication is left waiting as if nothing had happened (§9) |
-| stopped, cancelling delivery | the app called `FavaPublications::stop` — no `Scoped`/`Fava` facade exposes this yet (§9) | waiting signing ends and destinations stop growing, but a relay answer already in flight can still land and update its destination: stop does not freeze every answer |
+| awaiting signature | the unstopped event has no signature or signing error; the signer may be unavailable or signing | the unsigned event and current progress |
+| signing failed | the signer returned an error | the same event and runtime `signing_error` |
+| stopped | the app called `Scoped::stop_publication(id)` or `FavaPublications::stop(id)` | cancelled unfinished work and a retained receipt; late relay answers remain visible |
 | signed, then refused | the event has a signature and one relay said no | that one destination's answer is `Refused{message}` |
 
-An app reads a publication's current facts with `Scoped::publication(id)`, a copied one-shot
-snapshot of its targets, each destination's `RelayAnswer`, `routing_finished` and `stopped`. There
-is no live, wake-driven view over a publication the way §4 describes for reads; seeing a later
-state means calling `publication(id)` again.
+`Scoped::publication(id)` forwards the owner's `Live<PublicationState>`. Its `record` contains
+the event, targets, relay answers, `routing_finished` and `stopped`; `signing_error` reports a
+failed signing attempt. Read `snapshot()`, then await `changed()` and reread. Progress is
+committed before readers wake, outside the owner's records lock. The live state is the one
+mutable publication record, rather than a second progress copy.
 
 ### What counts as delivery
 
@@ -691,13 +689,6 @@ publication intent is the one thing restart is built around.
   requests already share one wire request and its progress; combining different-but-overlapping
   requests before sending, and letting an already-sent broader request cover a narrower one, are not
   built.
-- **A signing-failure fact, a live view over publication facts, and a stop facade (§5).**
-  `signed_event` discards a signing `Err` outright today, so there is no internal fact to expose,
-  let alone a surface for one. The required fact is a runtime one — distinct from the durable
-  intent and from any relay answer, not itself a persistence guarantee. `Scoped::publication(id)`
-  already gives a one-shot snapshot of targets, answers, `routing_finished` and `stopped`; a live,
-  wake-driven view over the same facts has not landed, and neither has an app-facing door for
-  `FavaPublications::stop`.
 
 **Undecided:**
 
