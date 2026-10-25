@@ -9,6 +9,7 @@ description = "Durable publication intents and their retained event records"
 [dependencies]
 fava-accounts.workspace = true
 fava-event-model.workspace = true
+fava-live.workspace = true
 fava-relay.workspace = true
 fava-routing.workspace = true
 fava-scope.workspace = true
@@ -18,6 +19,5 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [dev-dependencies]
-fava-live.workspace = true
 fava-signer-local.workspace = true
 serde_json.workspace = true

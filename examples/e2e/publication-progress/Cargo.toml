@@ -20,7 +20,12 @@ clap.workspace = true
 e2e-repl.workspace = true
 fava.workspace = true
 fava-event-model.workspace = true
+fava-live.workspace = true
 fava-publications.workspace = true
 fava-routing.workspace = true
 fava-router-fallback.workspace = true
 nostr.workspace = true
+
+[dev-dependencies]
+fava-accounts.workspace = true
+tokio.workspace = true

@@ -255,7 +255,13 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
 
     let accepted = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            let publication = fava.default().publication(id).unwrap();
+            let publication = fava
+                .default()
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .clone();
             if matches!(
                 publication.answers.get(&relay),
                 Some(RelayAnswer::Accepted { .. })
@@ -303,7 +309,13 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         }),
     )
     .unwrap();
-    let reopened_publication = reopened.default().publication(id).unwrap();
+    let reopened_publication = reopened
+        .default()
+        .publication(id)
+        .unwrap()
+        .snapshot()
+        .record
+        .clone();
     assert_eq!(reopened_publication, accepted);
     let reopened_records = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
@@ -467,9 +479,12 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             .await
             .unwrap();
         wait_for(|| {
-            fava.default()
-                .publication(publication)
-                .filter(|p| matches!(p.answers.get(&relay), Some(RelayAnswer::Accepted { .. })))
+            fava.default().publication(publication).filter(|p| {
+                matches!(
+                    p.snapshot().record.answers.get(&relay),
+                    Some(RelayAnswer::Accepted { .. })
+                )
+            })
         })
         .await;
         wait_for(|| {
@@ -524,7 +539,12 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
                 .all(|event| event.id != c.id)
         );
         assert_eq!(
-            fava.default().publication(publication).unwrap().targets,
+            fava.default()
+                .publication(publication)
+                .unwrap()
+                .snapshot()
+                .record
+                .targets,
             BTreeSet::from([relay.clone()])
         );
         let saved = JsonPublicationStore::new(root.join("publications"))
@@ -558,6 +578,8 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             fava.default()
                 .publication(publication)
                 .unwrap()
+                .snapshot()
+                .record
                 .answers
                 .is_empty()
         );
@@ -577,6 +599,8 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             fava.default()
                 .publication(c_publication)
                 .unwrap()
+                .snapshot()
+                .record
                 .answers
                 .is_empty()
         );
@@ -629,6 +653,8 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             fava.default()
                 .publication(c_publication)
                 .unwrap()
+                .snapshot()
+                .record
                 .answers
                 .is_empty()
         );
@@ -643,9 +669,12 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             .await
             .unwrap();
         wait_for(|| {
-            fava.default()
-                .publication(c_publication)
-                .filter(|p| matches!(p.answers.get(&relay), Some(RelayAnswer::Accepted { .. })))
+            fava.default().publication(c_publication).filter(|p| {
+                matches!(
+                    p.snapshot().record.answers.get(&relay),
+                    Some(RelayAnswer::Accepted { .. })
+                )
+            })
         })
         .await;
         wait_for(|| {

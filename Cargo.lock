@@ -1017,11 +1017,14 @@ dependencies = [
  "clap",
  "e2e-repl",
  "fava",
+ "fava-accounts",
  "fava-event-model",
+ "fava-live",
  "fava-publications",
  "fava-router-fallback",
  "fava-routing",
  "nostr",
+ "tokio",
 ]
 
 [[package]]

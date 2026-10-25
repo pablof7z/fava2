@@ -11,8 +11,7 @@ use fava_live::Live;
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{FilterInput, ObservationChange, ObservationChangeCallback};
 use fava_publications::{
-    FavaPublications, PublicationId, PublicationRecord, PublicationStore, PublishError,
-    StoreFailure,
+    FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
 use fava_relay::Transport;
 use fava_relay_pools::FavaRelayPools;
@@ -187,8 +186,16 @@ impl Scoped {
         self.publications.publish(event, self.scope.clone())
     }
     /// The current state of a publication started from any scope, by its id.
-    pub fn publication(&self, id: PublicationId) -> Option<PublicationRecord> {
+    pub fn publication(&self, id: PublicationId) -> Option<Live<PublicationState>> {
         self.publications.publication(id)
+    }
+
+    /// Stops this publication's remaining delivery work, retaining its readable progress.
+    pub fn stop_publication(
+        &self,
+        id: PublicationId,
+    ) -> Result<(), fava_publications::StoreFailure> {
+        self.publications.stop(id)
     }
 }
 

@@ -105,7 +105,7 @@ mod tests {
 
         let reopened = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         reopened.on_event(discarded());
-        let publication = reopened.publication(id).unwrap();
+        let publication = reopened.publication(id).unwrap().snapshot().record.clone();
         assert_eq!(publication.scope, scope);
         assert_eq!(publication.targets, BTreeSet::from([relay]));
 
@@ -137,7 +137,12 @@ mod tests {
         assert!(store.path(stopped).exists());
 
         publications.stop(stopped).unwrap();
-        let receipt = publications.publication(stopped).unwrap();
+        let receipt = publications
+            .publication(stopped)
+            .unwrap()
+            .snapshot()
+            .record
+            .clone();
         assert!(receipt.is_terminal());
         assert!(!store.path(stopped).exists());
         store.save(&receipt).unwrap();
@@ -187,12 +192,26 @@ mod tests {
                     },
                 )
                 .unwrap();
-            let receipt = publications.publication(id).unwrap();
+            let receipt = publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .clone();
             assert_eq!(receipt.is_terminal(), index == 1);
             assert_eq!(store.path(id).exists(), index == 0);
         }
         assert!(store.load().unwrap().is_empty());
-        assert_eq!(publications.publication(id).unwrap().answers.len(), 2);
+        assert_eq!(
+            publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .answers
+                .len(),
+            2
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

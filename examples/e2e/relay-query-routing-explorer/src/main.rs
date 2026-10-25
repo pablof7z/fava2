@@ -104,11 +104,16 @@ impl EventCommand {
             .publish(Arc::new(event.into()))
             .map_err(|error| fail(&error))?;
         let relay = publish.relay;
-        while !scoped
+        let mut progress = scoped
             .publication(publication)
-            .is_some_and(|publication| publication.accepted_relays().contains(&relay))
+            .expect("admitted publication");
+        while !progress
+            .snapshot()
+            .record
+            .accepted_relays()
+            .contains(&relay)
         {
-            tokio::task::yield_now().await;
+            progress.changed().await.map_err(|error| fail(&error))?;
         }
         let published = true;
         Ok(Output::record([
@@ -380,11 +385,16 @@ impl Seed {
                 .publish(Arc::new(event.into()))
                 .map_err(|error| fail(&error))?;
             let relay = self.relay;
-            while !scoped
+            let mut progress = scoped
                 .publication(publication)
-                .is_some_and(|publication| publication.accepted_relays().contains(&relay))
+                .expect("admitted publication");
+            while !progress
+                .snapshot()
+                .record
+                .accepted_relays()
+                .contains(&relay)
             {
-                tokio::task::yield_now().await;
+                progress.changed().await.map_err(|error| fail(&error))?;
             }
             Ok(Output::record([("event_id", event_id.into())]))
         }
