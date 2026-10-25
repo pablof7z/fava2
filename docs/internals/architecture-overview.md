@@ -424,7 +424,7 @@ policy is unchanged.
 | State | Meaning | What an app sees |
 |---|---|---|
 | awaiting signature | the unstopped event has no signature or signing error; the signer may be unavailable or signing | the unsigned event and current progress |
-| signing failed | the signer returned an error | the same event and runtime `signing_error` |
+| signing failed | signing returned an error | the same event and runtime `signing_error` |
 | stopped | the app called `Scoped::stop_publication(id)` or `FavaPublications::stop(id)` | cancelled unfinished work and a retained receipt; late relay answers remain visible |
 | signed, then refused | the event has a signature and one relay said no | that one destination's answer is `Refused{message}` |
 
