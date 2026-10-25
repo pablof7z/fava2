@@ -1,0 +1,100 @@
+# fava-primitives
+
+The values Nostr is made of: events, ids, keys, signatures, kinds, tags, timestamps, filters and
+relay URLs, and the pure rules over them. fava2 owns these itself; no crate depends on the external
+`nostr` crate. Who signs is in [fava-accounts](accounts.md); how events are stored and interpreted
+is in [fava-event-store](event-store.md) and [fava-events](events.md); who owns what is in
+[Boundaries](boundaries.md).
+
+## Requested
+
+> I think we should not use any of it and gain the flexibility of owning all of this without conversions -- plan it out
+
+2026-10-25, current conversation; exact session and UTC time unavailable. About the external
+`nostr` crate pinned at `=0.45.3`. This changes the earlier state in which every crate used its
+types.
+
+> signing should be an explicit .sign() action imo and event builder shouldn't be involved imo; it should be fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer
+
+2026-10-25, current conversation; exact session and UTC time unavailable. Answers the plan for the
+owned `EventBuilder`. *Adjacent* (fava-accounts): signing is one operation that takes an event.
+
+> don't call it .custom_created_at -- just .created_at(<val>)
+
+2026-10-25, current conversation; exact session and UTC time unavailable.
+
+> tests should use fava-signer-local to sign their shit, yes. And introducing a different signing pathway via `Keys` is not good; things should always sign in the intended way via fava.sign(....)
+
+2026-10-25, current conversation; exact session and UTC time unavailable. *Adjacent* (fava-accounts,
+Verification): tests sign through `fava.sign` with `fava-signer-local`; there is no `Keys` type.
+
+An agent noted that tests which sign through `fava.sign` are asynchronous; the user answered "ok, I
+think that's fine".
+
+## Assumptions
+
+- A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
+  policy and no secret key, and contains no signing code. It depends on no fava crate.
+- A2. **Types.** `Event`, `EventId`, `PublicKey`, `Signature`, `Kind` (a `u16` with named
+  constants; `Kind::from(n)` makes any kind), `Tag`, `Tags`, `SingleLetterTag`, `Timestamp`,
+  `Coordinate`, `Filter` with its matching, `RelayUrl` (wraps `url::Url`) and `EventBuilder`.
+  `Event` is `{ id, pubkey, created_at, kind, tags, content, sig: Option<Signature> }`; `sig` is
+  `None` until a signer answers.
+- A3. **Building.** `EventBuilder::new(kind, content)` takes `.created_at(timestamp)` and tags, and
+  `.finalize(pubkey)` sets `pubkey` and computes `id`. The result is an `Event` with `sig == None`.
+  `finalize` takes a `PublicKey`, never keys. There is no `UnsignedEvent` and no second event type;
+  the builder is not involved in signing.
+- A4. **Id and verification.** The id is SHA-256 over the NIP-01 serialization
+  `[0, pubkey, created_at, kind, tags, content]` written with `serde_json`. `Event::verify` checks
+  the id and the BIP-340 signature with `secp256k1`. Verification happens once, at the input edge
+  ([Boundaries](boundaries.md)); `fava-primitives` only provides it.
+- A5. **Signing.** `fava-signer-local` owns the secret key, key generation and BIP-340 signing.
+  `Signer::sign` takes `&Event` and returns a `Signature`. `FavaAccounts::sign` takes an `Event`,
+  uses `event.pubkey` to find the signer and returns the signed `Event`. `Fava::sign(event)` is the
+  same operation.
+- A6. **Dependencies.** `secp256k1`, `sha2`, `serde_json`, `url`, and `bech32` for `npub` and `nsec`
+  that an app shows or accepts. Hex encoding is hand-written.
+- A7. **Difference from `nostr`: coordinates.** An `a` tag splits into at most three parts
+  (`kind:pubkey:d`), so a `d` tag may contain colons.
+- A8. **Difference from `nostr`: kind 41.** Kind 41 is not replaceable.
+- A9. **Difference from `nostr`: hex only.** `p` tags and the NIP-11 `self` field take hex public
+  keys only. An app that accepts `npub` as input converts it before it reaches fava2.
+- A10. **Relay URLs.** `RelayUrl` accepts `ws` and `wss` only. `wss://a` equals `wss://a/` and
+  keeps the spelling it was parsed from.
+- A11. **Tags.** `Tag::hashtag` lowercases its value. An empty tag array does not parse. A NIP-65
+  `r` tag with an unknown marker is rejected, not read as unmarked.
+- A12. **Filters.** `Filter` has no `search` field and no `Deserialize`. Matching is the existing
+  rule, moved from `fava-event-model`.
+- A13. **Correctness oracle.** A small committed corpus of real events, each carrying its own `id`
+  and `sig`, which the tests recompute and verify; the BIP-340 test vectors; unit tests for the
+  tag and URL cases above and for each difference from `nostr`. There is no differential harness
+  against `nostr`.
+- A14. **Tests sign through `fava.sign`.** `fava-test-support` has `TestAccount::new(name)`: a
+  `FavaAccounts` with a `fava-signer-local` signer, and `.note(content, timestamp).await`. Tests
+  that sign are `#[tokio::test] async`.
+- A15. **Deletions that come with this.** `event_references` in `fava-routing` (every caller
+  passes `[]` and nothing reads it) and `experiments/communication-broadcast`.
+- A16. **Order of work.** Step 1 creates `fava-primitives` and moves `Event` and the filter
+  matching into it, still on `nostr` field types. Step 2 makes one event type everywhere and
+  changes signing as in A3 and A5. Step 3 swaps the field types and imports workspace-wide, and
+  step 4 removes the `nostr` dependency. The differences from `nostr` (A7 to A11) take effect at
+  step 3.
+
+## Design
+
+`fava-primitives` is the single definition of Nostr's values. Every other crate imports them from
+here, so an event read from a relay, held in a store, built by an app and signed by a signer is one
+type, and no crate converts between representations (A1, A2).
+
+An app builds an event, finalizes it for an author and asks `Fava` to sign it:
+
+```rust
+let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
+    .created_at(Timestamp::from_secs(1_700_000_000))
+    .finalize(author);              // sig == None
+let signed = fava.sign(event).await?; // signer found by event.pubkey
+fava.publish(Arc::new(signed))?;
+```
+
+Signing is the only way a signature is made. The secret key lives in one `fava-signer-local`
+signer, which `FavaAccounts` holds (A5). Tests take the same path (A14).

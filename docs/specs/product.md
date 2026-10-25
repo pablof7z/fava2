@@ -1194,6 +1194,7 @@ no domain state of its own ([fava](fava.md)).
 | Crate | What it is |
 |---|---|
 | `fava` | Assembly and the app's entry point |
+| `fava-primitives` | Nostr's values: events, ids, keys, signatures, kinds, tags, filters, relay URLs |
 | `fava-live` | Shared live values, change signals and derived values |
 | `fava-accounts` | Known accounts, the current account and signers |
 | `fava-signer-local` | A signer for a local key |

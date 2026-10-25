@@ -6,6 +6,30 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
 ## Product
 
+- On 2026-10-25, about the external `nostr` crate (pinned `=0.45.3`), the user decided that fava2
+  owns Nostr's values itself and does not depend on that crate:
+
+  > I think we should not use any of it and gain the flexibility of owning all of this without conversions -- plan it out
+
+  Current conversation; exact session and UTC time unavailable. This changes the earlier state in
+  which every crate used `nostr` types.
+
+- Plan reactions on the same day, answering the agent's plan for the owned values. On signing,
+  the user said:
+
+  > signing should be an explicit .sign() action imo and event builder shouldn't be involved imo; it should be fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer
+
+  On naming, the user said:
+
+  > don't call it .custom_created_at -- just .created_at(<val>)
+
+  On tests, the user said:
+
+  > tests should use fava-signer-local to sign their shit, yes. And introducing a different signing pathway via `Keys` is not good; things should always sign in the intended way via fava.sign(....)
+
+  An agent noted that tests which sign through `fava.sign` become asynchronous; the user answered
+  "ok, I think that's fine". Current conversation; exact session and UTC time unavailable.
+
 - On 2026-10-23, the user requested cleanup and README proposals for the remaining architecture
   work. Points 2 and 3 request reviewed proposals before implementation:
 

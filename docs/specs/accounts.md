@@ -520,6 +520,19 @@ The shared vocabulary is specified in [Product](product.md#event-terminology).
 The user confirms one asynchronous signing operation, replacing A6's remaining interface question.
 The request authorizes target README proposals and independent review before implementation.
 
+### Signing takes an event
+
+> signing should be an explicit .sign() action imo and event builder shouldn't be involved imo; it should be fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer
+
+2026-10-25, current conversation; exact session and UTC time unavailable. This changes A21's
+`SigningInput::Builder` input: signing takes the event and finds the signer by its `pubkey`. The
+design is in [fava-primitives](primitives.md) A3 and A5.
+
+> tests should use fava-signer-local to sign their shit, yes. And introducing a different signing pathway via `Keys` is not good; things should always sign in the intended way via fava.sign(....)
+
+2026-10-25, current conversation; exact session and UTC time unavailable. Tests use
+`fava-signer-local` through `FavaAccounts::sign` ([fava-primitives](primitives.md) A14).
+
 ## Assumptions
 
 - A1. An account is a public key. Attaching a signer makes the signer's own public key an account;

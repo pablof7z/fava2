@@ -1311,14 +1311,15 @@ entries used only in tests.
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([fava-live](live-values.md)) | none | any Nostr type |
-| `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | none | storage, relays |
+| `fava-primitives` | Nostr's values: `Event`, ids, keys, signatures, kinds, tags, filters and their matching, relay URLs, `EventBuilder` ([fava-primitives](primitives.md)) | none | I/O, policy, secret keys, signing |
+| `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
 | `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-events` | Nostr replacement/deletion/expiry interpretation on its processing worker ([fava-events](events.md)) | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
 | `fava-observations` | membership, affected-reader matching and event-change delivery ([fava-observations](observations.md)) | `fava-event-model`, `fava-events`, `fava-live` | physical storage, signing, wire frames |
 | `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live` | storage of secrets, login policy |
-| `fava-signer-local` | one local `Keys` as a `Signer` | `fava-accounts` | account selection |
+| `fava-signer-local` | one local secret key as a `Signer`: key generation and BIP-340 signing | `fava-accounts`, `fava-primitives` | account selection |
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
 | `fava-relay-pools` | one `Relay` per `(URL, required account)` | `fava-relay` | a relay's transport or protocol |
@@ -1348,7 +1349,7 @@ Observation limits bound stored backfills; matching live arrivals grow the view 
 fava connects them. The owner map's dependency inventory describes
 current Rust; the parsed SQLite representation stays within the adapter (A20).
 
-- `fava-live`, `fava-event-model` and `fava-scope` depend on no other fava crate; `fava-accounts`
+- `fava-live`, `fava-primitives` and `fava-scope` depend on no other fava crate; `fava-event-model` depends only on `fava-primitives`; `fava-accounts`
   depends only on `fava-live`.
 - Owners do not import each other except where the table says so. `fava` is the only crate that
   connects them.
