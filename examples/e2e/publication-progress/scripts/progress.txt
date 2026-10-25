@@ -16,7 +16,7 @@ $accepted = /publication wait $accepted_target.publication
 /expect $accepted.signed true
 /expect $accepted.answers.0.answer Accepted
 /expect $accepted.answers.0.relay $env.FAVA_E2E_ACCEPT_URL
-/expect-failure /expect $accepted.pending.0 pending
+/expect-failure /expect $accepted.pending.0 $accepted.pending.0
 
 # A relay refusal is a factual answer, with the relay's own text.
 $refused_target = /publication publish "inspect refusal here" --kind 1 --relay $env.FAVA_E2E_REFUSE_URL
@@ -25,7 +25,7 @@ $refused_target = /publication publish "inspect refusal here" --kind 1 --relay $
 $refused = /publication wait $refused_target.publication
 /expect $refused.signed true
 /expect $refused.answers.0.answer Refused
-/expect-failure /expect $refused.pending.0 pending
+/expect-failure /expect $refused.pending.0 $refused.pending.0
 
 # Routing closes the target set; wait observes its changes and both answers.
 $routed = /publication publish "router chooses destinations" --kind 1
@@ -36,7 +36,7 @@ $routed = /publication publish "router chooses destinations" --kind 1
 $finished = /publication wait $routed.publication
 /expect $finished.routing_finished true
 /expect $finished.signed true
-/expect-failure /expect $finished.pending.0 pending
+/expect-failure /expect $finished.pending.0 $finished.pending.0
 $current = /publication show $routed.publication
 /expect $current.event_id $routed.event_id
 
