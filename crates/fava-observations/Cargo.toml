@@ -9,12 +9,12 @@ description = "Live filtered event observations backfilled from fava-events"
 [dependencies]
 fava-primitives.workspace = true
 fava-event-model.workspace = true
-fava-event-store.workspace = true
 fava-events.workspace = true
 fava-live.workspace = true
 lru.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+fava-event-store.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-test-support.workspace = true

@@ -1,4 +1,5 @@
 use crate::routing::Routing;
+use crate::selection::Generation;
 use fava_primitives::{
     EventBuilder, EventId, Filter, Kind, PreparedEvent, SingleLetterTag, Tag, Timestamp,
 };
@@ -52,7 +53,7 @@ async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields(
     let mut routing = Routing::default();
     routing.insert(
         7,
-        1,
+        Generation::default(),
         &filters.into_iter().map(Arc::new).collect::<Vec<_>>(),
         None,
     );
