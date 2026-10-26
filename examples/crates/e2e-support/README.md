@@ -40,8 +40,11 @@ let id = publications.publish(
 let clone = store.clone(); // shares the same backing map
 assert_eq!(clone.load()?.len(), 1);
 assert_eq!(clone.load()?[0].id, id);
-publications.stop(id)?;
-assert!(clone.load()?[0].stopped); // later owner writes reach every clone
+// `save` overwrites the record under its id, and every clone sees it.
+let mut changed = clone.load()?[0].clone();
+changed.stopped = true;
+store.save(&changed)?;
+assert_eq!(clone.load()?, vec![changed]);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

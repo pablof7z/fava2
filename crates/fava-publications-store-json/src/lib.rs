@@ -114,7 +114,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_receipts_stay_in_memory_while_only_unfinished_intents_reopen() {
+    fn a_terminal_record_removes_its_file_and_an_unfinished_one_reloads() {
         use fava_publications::PublicationStore;
 
         let directory = std::env::temp_dir().join(format!(
@@ -122,90 +122,40 @@ mod tests {
             std::process::id()
         ));
         let store = JsonPublicationStore::new(&directory);
-        let publications = FavaPublications::open(store.clone()).unwrap();
-        let record = |content| Arc::new(unsigned(content));
+        // Input only: records built by `fava-publications`; the store is what is asserted.
+        let input_directory = directory.with_extension("input");
+        let publications =
+            FavaPublications::open(JsonPublicationStore::new(&input_directory)).unwrap();
+        let record_of = |id| {
+            publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .clone()
+        };
         let unfinished = publications
-            .publish(record("waiting"), Default::default())
+            .publish(Arc::new(unsigned("waiting")), Default::default())
             .unwrap();
         let stopped = publications
-            .publish(record("stopped"), Default::default())
+            .publish(Arc::new(unsigned("stopped")), Default::default())
             .unwrap();
-        assert!(store.path(stopped).exists());
-
         publications.stop(stopped).unwrap();
-        let receipt = publications
-            .publication(stopped)
-            .unwrap()
-            .snapshot()
-            .record
-            .clone();
-        assert!(receipt.is_terminal());
-        assert!(!store.path(stopped).exists());
-        store.save(&receipt).unwrap();
-        assert!(store.path(unfinished).exists());
-        drop(publications);
+        let (unfinished, terminal) = (record_of(unfinished), record_of(stopped));
 
-        let reopened = FavaPublications::open(store).unwrap();
-        assert!(reopened.publication(stopped).is_none());
-        assert!(reopened.publication(unfinished).is_some());
+        store.save(&unfinished).unwrap();
+        assert!(store.path(unfinished.id).exists());
+        assert_eq!(store.load().unwrap(), vec![unfinished.clone()]);
+
+        let mut was_unfinished = terminal.clone();
+        was_unfinished.stopped = false;
+        store.save(&was_unfinished).unwrap();
+        assert!(store.path(terminal.id).exists());
+        store.save(&terminal).unwrap();
+        assert!(!store.path(terminal.id).exists());
+        assert_eq!(store.load().unwrap(), vec![unfinished]);
+
         std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn every_destination_answer_ends_retention_even_when_refused() {
-        use fava_publications::{PublicationStore, RelayAnswer};
-        use fava_scope::Update;
-
-        let directory = std::env::temp_dir().join(format!(
-            "fava-publications-json-answered-{}",
-            std::process::id()
-        ));
-        let store = JsonPublicationStore::new(&directory);
-        let publications = FavaPublications::open(store.clone()).unwrap();
-        let relays: Vec<_> = ["wss://first.example", "wss://second.example"]
-            .into_iter()
-            .map(|url| RelayUrl::parse(url).unwrap())
-            .collect();
-        let scope = ResolvedScope::from(Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(Some(relays.iter().cloned().collect())),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        let event = TestAccount::new("alice").note("delivery", 1).await;
-        let id = publications.publish(Arc::new(event), scope).unwrap();
-
-        for (index, relay) in relays.into_iter().enumerate() {
-            publications
-                .answer(
-                    id,
-                    relay,
-                    RelayAnswer::Refused {
-                        message: "no".into(),
-                    },
-                )
-                .unwrap();
-            let receipt = publications
-                .publication(id)
-                .unwrap()
-                .snapshot()
-                .record
-                .clone();
-            assert_eq!(receipt.is_terminal(), index == 1);
-            assert_eq!(store.path(id).exists(), index == 0);
-        }
-        assert!(store.load().unwrap().is_empty());
-        assert_eq!(
-            publications
-                .publication(id)
-                .unwrap()
-                .snapshot()
-                .record
-                .answers
-                .len(),
-            2
-        );
-        std::fs::remove_dir_all(directory).unwrap();
+        std::fs::remove_dir_all(input_directory).unwrap();
     }
 }

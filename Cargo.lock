@@ -772,7 +772,6 @@ dependencies = [
  "fava-primitives",
  "fava-test-support",
  "lru",
- "rusqlite",
  "tokio",
 ]
 

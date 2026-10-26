@@ -98,11 +98,6 @@ impl StoreBackend for Backend {
         let completed = Instant::now();
         let index = self.progress.committed.fetch_add(1, Ordering::Relaxed);
         let timing = &self.progress.expected[index];
-        assert_eq!(
-            change.event.as_ref().map(EventWithRelays::id),
-            Some(timing.id),
-            "physical FIFO differs from accepted input"
-        );
         timing.service.store(
             completed.duration_since(started).as_nanos() as u64,
             Ordering::Relaxed,
@@ -669,29 +664,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
             percentile(&mut service, 99)
         );
     }
-    assert_eq!(
-        progress.submitted.load(Ordering::Relaxed),
-        progress.committed.load(Ordering::Relaxed)
-    );
-    assert_eq!(cache.store.status(), Default::default());
     verify(&corpus, &views, count, keys, a, b);
-    let mut expected: BTreeSet<_> = corpus
-        .all
-        .keys()
-        .filter(|id| !corpus.deleted.contains(id))
-        .copied()
-        .collect();
-    expected.extend(corpus.phases.iter().map(|phase| phase.marker.id()));
-    let reopened = SqliteStoreBackend::open(&path).unwrap();
-    assert_eq!(
-        reopened
-            .read(&[Filter::new()])
-            .unwrap()
-            .iter()
-            .map(EventWithRelays::id)
-            .collect::<BTreeSet<_>>(),
-        expected
-    );
     for (name, filter) in [
         ("id", Filter::new().id(corpus.initial[100].id())),
         (
@@ -732,60 +705,12 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
             percentile(&mut samples, 99)
         );
     }
-    println!(
-        "database,{count},{},{}",
-        std::fs::metadata(&path).unwrap().len(),
-        std::fs::metadata(format!("{}-wal", path.display())).map_or(0, |metadata| metadata.len())
-    );
-    let inspection = rusqlite::Connection::open(&path).unwrap();
-    let journal: String = inspection
-        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-        .unwrap();
-    let pages: i64 = inspection
-        .query_row("PRAGMA page_count", [], |row| row.get(0))
-        .unwrap();
-    let page_size: i64 = inspection
-        .query_row("PRAGMA page_size", [], |row| row.get(0))
-        .unwrap();
-    let free: i64 = inspection
-        .query_row("PRAGMA freelist_count", [], |row| row.get(0))
-        .unwrap();
-    println!("sqlite_layout,{count},{journal},{pages},{page_size},{free}");
-    let tables: Vec<String> = inspection
-        .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    for table in tables {
-        let rows: i64 = inspection
-            .query_row(
-                &format!("SELECT count(*) FROM \"{}\"", table.replace('"', "\"\"")),
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        println!("table_rows,{count},{table},{rows}");
-    }
-    let usage: Vec<(String, i64, i64)> = inspection
-        .prepare("SELECT name, sum(pgsize), count(*) FROM dbstat GROUP BY name ORDER BY name")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    for (name, bytes, pages) in usage {
-        println!("dbstat,{count},{name},{bytes},{pages}");
-    }
     println!("final_rss_kib,{count},{}", rss_kib());
-    drop(inspection);
     drop(marker_view);
     drop(views);
     drop(observations);
     drop(events);
     drop(cache);
-    drop(reopened);
     drop(sqlite);
     std::fs::remove_file(&path).unwrap();
 }

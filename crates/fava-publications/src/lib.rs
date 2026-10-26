@@ -1561,6 +1561,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_publication_ends_when_every_target_answered_even_by_refusal() {
+        let relays: Vec<_> = ["wss://first.example", "wss://second.example"]
+            .into_iter()
+            .map(|url| RelayUrl::parse(url).unwrap())
+            .collect();
+        let event = TestAccount::new("alice").note("delivery", 1).await;
+        let publications = open(MemoryStore::default(), discarded()).unwrap();
+        let id = publications
+            .publish(
+                Arc::new(event),
+                ResolvedScope::from(Scope {
+                    sources: Sources {
+                        exclusive_relays: Update::set(Some(relays.iter().cloned().collect())),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+
+        for (index, relay) in relays.into_iter().enumerate() {
+            publications
+                .answer(
+                    id,
+                    relay,
+                    RelayAnswer::Refused {
+                        message: "no".into(),
+                    },
+                )
+                .unwrap();
+            let record = publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .clone();
+            assert_eq!(record.is_terminal(), index == 1);
+            assert_eq!(record.answers.len(), index + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_publication_is_terminal() {
+        let event = TestAccount::new("alice").note("stop", 1).await;
+        let publications = open(MemoryStore::default(), discarded()).unwrap();
+        let id = publications
+            .publish(Arc::new(event), Default::default())
+            .unwrap();
+        assert!(
+            !publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .is_terminal()
+        );
+
+        publications.stop(id).unwrap();
+
+        assert!(
+            publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .is_terminal()
+        );
+    }
+
+    #[tokio::test]
     async fn retains_a_full_record_scope_and_intended_relay() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
@@ -1786,6 +1856,51 @@ mod tests {
             Some(RelayAnswer::Accepted { message }) if message == "stored"
         ));
         assert_eq!(*acquired_as.lock().unwrap(), vec![Some(other)]);
+    }
+
+    #[tokio::test]
+    async fn a_publication_every_target_answered_is_not_delivered_again_after_reopen() {
+        let alice = TestAccount::new("alice");
+        let signed = alice.note("done", 1).await;
+        let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
+        let scope = ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let store = MemoryStore::default();
+        let saved = open(store.clone(), discarded()).unwrap();
+        let id = saved.publish(Arc::new(signed), scope).unwrap();
+        saved
+            .answer(
+                id,
+                relay_url.clone(),
+                RelayAnswer::Accepted {
+                    message: "stored".into(),
+                },
+            )
+            .unwrap();
+        drop(saved);
+
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let (records, _) = mpsc::unbounded_channel();
+        let relay = Relay::new(relay_url, Arc::new(TestTransport(connects)), sink(records));
+        let publications = open_with_delivery(
+            store,
+            FavaAccounts::new(),
+            FavaRouting::new(),
+            move |_, _| relay.clone(),
+            discarded(),
+        )
+        .unwrap();
+
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(requested.try_recv().is_err());
+        assert!(publications.publication(id).unwrap().snapshot().record.is_terminal());
     }
 
     #[tokio::test]
@@ -2198,33 +2313,6 @@ mod tests {
             ));
 
             drop(late_incoming);
-            let connection = tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                unreachable_requested.recv(),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-            let (writes, mut written) = mpsc::unbounded_channel();
-            let (incoming, received) = mpsc::channel(1);
-            assert!(
-                connection
-                    .send(TransportSession {
-                        writer: Arc::new(TestWriter(writes)),
-                        incoming: received,
-                    })
-                    .is_ok()
-            );
-            assert!(matches!(
-                written.recv().await,
-                Some(OutboundFrame::Req { .. })
-            ));
-            assert!(
-                tokio::time::timeout(std::time::Duration::from_millis(50), written.recv())
-                    .await
-                    .is_err()
-            );
-            drop(incoming);
             drop(keep_connection);
             return;
         }

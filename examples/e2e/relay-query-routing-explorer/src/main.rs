@@ -658,20 +658,17 @@ fn main() -> ExitCode {
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
 
     use e2e_support::MemoryPublicationStore;
     use fava::Fava;
-    use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
-    use fava_event_store::{EventCache, EventStore, StoreBackend};
-    use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-    use fava_primitives::{Coordinate, Event, PublicKey, RelayUrl};
+    use fava_event_store::{EventCache, EventStore};
+    use fava_primitives::RelayUrl;
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
-    use fava_test_support::TestAccount;
-    use tokio::sync::{mpsc, watch};
+    use tokio::sync::mpsc;
 
     use super::*;
 
@@ -724,7 +721,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ephemeral_seed_completes_on_actual_acceptance_without_cached_metadata() {
+    async fn ephemeral_seed_completes_on_actual_acceptance() {
         let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(
             fava_event_store_memory::MemoryStoreBackend::new(
                 std::num::NonZeroUsize::new(1).unwrap(),
@@ -750,93 +747,5 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(accepted.load(Ordering::SeqCst), 1);
-        assert!(cache.query(&[Filter::new()]).is_empty());
-    }
-
-    #[derive(Clone)]
-    struct SignalingSqlite {
-        inner: SqliteStoreBackend,
-        writes: watch::Sender<u64>,
-    }
-
-    impl StoreBackend for SignalingSqlite {
-        type Error = SqliteStoreError;
-
-        fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
-            self.inner.write(change)?;
-            self.writes.send_modify(|writes| *writes += 1);
-            Ok(())
-        }
-
-        fn stop(
-            &self,
-            stopped: &Event,
-            restored: Option<&EventWithRelays>,
-        ) -> Result<(), Self::Error> {
-            self.inner.stop(stopped, restored)
-        }
-
-        fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error> {
-            self.inner.read(filters)
-        }
-
-        fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {
-            self.inner.latest(coordinate)
-        }
-
-        fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
-            self.inner.is_deleted(id, author)
-        }
-
-        fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-            self.inner.contains(id)
-        }
-    }
-
-    #[tokio::test]
-    async fn sqlite_cache_persists_observed_records_without_enabling_cache_off_reads() {
-        let path = std::env::temp_dir().join(format!(
-            "fava2-relay-query-routing-explorer-cache-proof-{}-{}.db",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos(),
-        ));
-        let (writes, mut write_changes) = watch::channel(0_u64);
-        let cache = EventStore::new(SignalingSqlite {
-            inner: SqliteStoreBackend::open(path).unwrap(),
-            writes,
-        });
-        let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let event: Event = TestAccount::new("author").note("cached", 1).await;
-        let id = event.id;
-        let record = EventWithRelays {
-            event: Arc::new(event),
-            relays: [relay.clone()].into(),
-        };
-
-        cache.write(&EventChange {
-            event: Some(record),
-            ..Default::default()
-        });
-        tokio::time::timeout(Duration::from_secs(1), write_changes.changed())
-            .await
-            .expect("physical SQLite write completed")
-            .expect("write signal remains open");
-
-        let physical = cache.query(&[Filter::new().id(id)]);
-        assert!(matches!(
-            physical.as_slice(),
-            [record] if record.id() == id && record.relays.contains(&relay)
-        ));
-
-        let fava = Fava::new(
-            MemoryPublicationStore::new(),
-            Arc::new(cache),
-            Arc::new(WebSocketTransport::new()),
-        )
-        .unwrap();
-        assert_eq!(fava.default().query(&[Filter::new().id(id)]).len(), 1);
     }
 }

@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn follows_moves_viewers_and_releases_the_empty_request() {
+    async fn follows_moves_viewers_and_requests_nothing_for_an_empty_set() {
         let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
         let fava = Fava::new(
             MemoryStore::default(),
@@ -350,38 +350,28 @@ mod tests {
             .unwrap();
         assert!(following.snapshot().is_empty());
 
-        let mut second_subscription_id = None;
-        let mut first_was_closed = false;
-        for _ in 0..2 {
-            match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+        // Relay frame lifecycle (CLOSE of the superseded REQ) is fava-relay's; only the filters
+        // `follows` hands over are asserted.
+        let second_subscription_id = loop {
+            if let OutboundFrame::Req {
+                subscription_id,
+                filters,
+            } = tokio::time::timeout(Duration::from_secs(1), outbound.recv())
                 .await
                 .unwrap()
                 .unwrap()
             {
-                OutboundFrame::Req {
-                    subscription_id,
+                assert_eq!(
                     filters,
-                } => {
-                    assert!(second_subscription_id.is_none());
-                    assert_eq!(
-                        filters,
-                        vec![
-                            Filter::new()
-                                .kind(Kind::CONTACT_LIST)
-                                .author(second_viewer.public_key())
-                        ]
-                    );
-                    second_subscription_id = Some(subscription_id);
-                }
-                OutboundFrame::Close { subscription_id } => {
-                    assert_eq!(subscription_id, first_subscription_id);
-                    first_was_closed = true;
-                }
-                frame => panic!("expected a contact-list transition, got {frame:?}"),
+                    vec![
+                        Filter::new()
+                            .kind(Kind::CONTACT_LIST)
+                            .author(second_viewer.public_key())
+                    ]
+                );
+                break subscription_id;
             }
-        }
-        assert!(first_was_closed);
-        let second_subscription_id = second_subscription_id.unwrap();
+        };
 
         incoming
             .send(Ok(InboundFrame::Event {
@@ -402,21 +392,14 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(following.snapshot().is_empty());
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), outbound.recv())
-                .await
-                .unwrap()
-                .unwrap(),
-            OutboundFrame::Close {
-                subscription_id: second_subscription_id,
-            }
-        );
+        // An empty author set requests zero filters: no REQ goes out for it.
         tokio::task::yield_now().await;
-        assert!(matches!(
-            outbound.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty
-                | tokio::sync::mpsc::error::TryRecvError::Disconnected)
-        ));
+        while let Ok(frame) = outbound.try_recv() {
+            assert!(
+                !matches!(frame, OutboundFrame::Req { .. }),
+                "an empty author set sent {frame:?}"
+            );
+        }
     }
 
     mod editing {

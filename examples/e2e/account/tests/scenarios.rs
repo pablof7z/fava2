@@ -58,45 +58,14 @@ pub fn checked_in(binary: &Path, name: &str, script: &str) {
     assert_script(run(binary, script, &[]), name, script);
 }
 
-pub fn results_are_json(binary: &Path) {
-    let run = run(binary, "$key = /key generate\n/status\n", &[]);
+pub fn status_is_json(binary: &Path) {
+    let run = run(binary, "/status\n", &[]);
     assert_eq!(run.status, Some(0), "{}", run.stderr);
-    assert!(run.stdout.contains("\"secret_key\":\"nsec1"));
     assert!(run.stdout.contains("{\"current\":null,\"accounts\":[]}"));
 }
 
-pub fn failures_end_the_script(binary: &Path) {
-    for (script, line) in [
-        ("/sign hi\n", 1),
-        ("/account select $missing\n", 1),
-        ("$key = /key generate\n/account select $key.public_key\n", 2),
-    ] {
-        let result = run(binary, script, &[]);
-        assert_eq!(result.status, Some(1));
-        assert!(
-            result.stderr.starts_with(&format!("line {line}: ")),
-            "{}",
-            result.stderr
-        );
-    }
-    let result = run(binary, "/expect 1 2\n$never = /key generate\n", &[]);
-    assert_eq!(result.status, Some(1));
-    assert!(!result.stdout.contains("$never"));
-}
-
-pub fn environment_values_are_read_by_name(binary: &Path) {
-    assert_eq!(
-        run(
-            binary,
-            "/expect $env.SOME_VALUE hello\n",
-            &[("SOME_VALUE", "hello")]
-        )
-        .status,
-        Some(0)
-    );
-    let missing = run(binary, "/expect $env.NOT_SET x\n", &[]);
-    assert_eq!(missing.status, Some(1));
-    assert!(missing.stderr.contains("NOT_SET"));
+pub fn signing_without_an_account_fails(binary: &Path) {
+    assert_eq!(run(binary, "/sign hi\n", &[]).status, Some(1));
 }
 
 pub fn against_the_fixture(

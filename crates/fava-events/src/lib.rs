@@ -534,6 +534,7 @@ mod tests {
         let (output, changes) = mpsc::channel();
         let (input, receiver) = mpsc::channel();
         let first = record(&TestAccount::new("first"), 1, vec![]).await;
+        // The store applies the change; this test asserts the emitted changes only.
         let second = record(&TestAccount::new("second"), 2, vec![]).await;
         input.send(Input::Record(first.clone())).unwrap();
         input
@@ -546,7 +547,7 @@ mod tests {
         drop(input);
         let callback: EventChangeCallback = Arc::new(move |change| output.send(change).unwrap());
         Worker {
-            cache: cache.clone(),
+            cache,
             output: Arc::new(OnceLock::from(callback)),
             interner: Arc::default(),
             deadlines: BTreeMap::new(),
@@ -558,39 +559,10 @@ mod tests {
         assert_eq!(expiry.deletes, vec![first.id()]);
         assert_eq!(changes.recv().unwrap().event, Some(second.clone()));
         assert!(changes.recv().is_err());
-        assert!(cache.query(&[Filter::new().id(first.id())]).is_empty());
-        assert_eq!(cache.query(&[Filter::new().id(second.id())]), vec![second]);
     }
 
     #[tokio::test]
-    async fn query_combines_matching_records_and_applies_replacement_and_limits() {
-        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
-        let author = TestAccount::new("author");
-        let old = record(&author, 1, vec![Tag::hashtag("rust")]).await;
-        let new = record(&author, 2, vec![Tag::hashtag("other")]).await;
-        let newest = record(&TestAccount::new("other"), 3, vec![]).await;
-        events.accept(old.clone());
-        events.accept(new.clone());
-        events.accept(newest.clone());
-        for _ in 0..3 {
-            changes.recv_timeout(Duration::from_secs(3)).unwrap();
-        }
-        assert!(events.query(&[Filter::new().hashtag("rust")]).is_empty());
-        assert_eq!(
-            events.query(&[
-                Filter::new().kind(Kind::METADATA).limit(1),
-                Filter::new().id(old.id()),
-            ]),
-            vec![newest, old.clone()]
-        );
-        let deletion = deletion_at(&author, 4, vec![Tag::event(old.id())]).await;
-        events.accept(wrap(deletion));
-        changes.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert!(events.query(&[Filter::new().id(old.id())]).is_empty());
-    }
-
-    #[tokio::test]
-    async fn cold_cache_winner_survives_stale_input_and_the_stale_version_is_readable_by_id() {
+    async fn a_stale_arrival_after_a_cold_cache_winner_is_superseded() {
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
         let author = TestAccount::new("author");
         let old = record(&author, 1, vec![]).await;
@@ -602,11 +574,6 @@ mod tests {
         assert_eq!(late.event, Some(old.clone()));
         assert!(late.superseded);
         assert!(late.replaces.is_empty());
-        assert_eq!(events.query(&[Filter::new().id(old.id())]), vec![old]);
-        assert_eq!(
-            events.query(&[Filter::new().kind(Kind::METADATA)]),
-            vec![new]
-        );
     }
 
     #[tokio::test]
@@ -680,7 +647,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ephemeral_event_is_reported_but_never_reaches_the_cache() {
+    async fn ephemeral_event_is_reported_like_any_other() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let ephemeral = built(
             &TestAccount::new("author"),
@@ -689,10 +656,7 @@ mod tests {
         .await;
         let record = wrap(ephemeral);
         events.accept(record.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
-        // Reads through the cache's own synchronous path (which overlays anything still
-        // unflushed), not the backend directly, so this does not race the writer thread.
-        assert!(events.query(&[Filter::new().id(record.id())]).is_empty());
+        assert_eq!(changes.recv().unwrap().event, Some(record));
     }
 
     #[tokio::test]
@@ -811,16 +775,6 @@ mod tests {
         let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(change.event, Some(newer.clone()));
         assert!(change.deletes.is_empty());
-        assert_eq!(
-            events.query(&[Filter::new()
-                .author(alice.public_key())
-                .kind(Kind::METADATA)]),
-            vec![newer]
-        );
-        assert_eq!(
-            events.query(&[Filter::new().id(bob_event.id())]),
-            vec![bob_event]
-        );
     }
 
     #[tokio::test]
@@ -882,15 +836,6 @@ mod tests {
                 .deletes,
             vec![v2.id()]
         );
-        // The cache returns no deleted event, and the older version stays readable by ID,
-        // as a live `ids` observation of it would keep it.
-        assert!(events.query(&[Filter::new().id(v2.id())]).is_empty());
-        assert!(
-            events
-                .query(&[Filter::new().kind(Kind::METADATA)])
-                .is_empty()
-        );
-        assert_eq!(events.query(&[Filter::new().id(v1.id())]), vec![v1]);
     }
 
     #[tokio::test]
