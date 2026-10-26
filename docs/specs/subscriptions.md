@@ -1011,11 +1011,11 @@ fava-subscriptions retains relay demand and progress without collecting selected
   event and does the one combined selection every read shares ([fava-publications](publications.md)
   A8, A38). A relay accepting the event is what admits it to an exclusive read
   ([fava-scope](scope.md) A6); a destination found later changes nothing for reads.
-  An unsigned event carries an absent signature: `fava_event_model::Event.sig: Option<Signature>`
-  holds `None` before signing ([fava-accounts](accounts.md) A20, [fava-publications](publications.md) A4).
-  The user asked for an event with an empty signature (2026-09-15) and earlier preferred null, ""
-  or "signature-pending" to an all-zero value (2026-08-12); neither quote specifies this exact
-  representation. Signing changes that record's signature, not its id. When an accepted copy of the
+  An unsigned event carries an absent signature: `fava_primitives::Event.sig: Option<Signature>`
+  holds `None` before signing ([fava-primitives](primitives.md) A2, [fava-accounts](accounts.md) A20,
+  [fava-publications](publications.md) A4); there is no all-zero marker. The user asked for an
+  event with an empty signature (2026-09-15) and earlier preferred null, "" or "signature-pending"
+  to an all-zero value (2026-08-12); neither quote specifies this exact representation. Signing changes that record's signature, not its id. When an accepted copy of the
   same id exists, the accepted event wins and their relays combine. fava-publications' records reach the
   level through that same drain, not a direct read of fava-publications; the user's 2026-09-15 11:27
   words had fava-publications send each new publication to `Events::accept` before its signature

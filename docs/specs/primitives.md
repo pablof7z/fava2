@@ -93,11 +93,11 @@ unavailable. *Adjacent* (fava-signer-local, Verification): the NIP-42 relay fixt
   that sign are `#[tokio::test] async`.
 - A15. **Deletions that come with this.** `event_references` in `fava-routing` (every caller
   passes `[]` and nothing reads it) and `experiments/communication-broadcast`.
-- A16. **Order of work.** Step 1 creates `fava-primitives` and moves `Event` and the filter
-  matching into it, still on `nostr` field types. Step 2 makes one event type everywhere and
-  changes signing as in A3 and A5. Step 3 swaps the field types and imports workspace-wide, and
-  step 4 removes the `nostr` dependency. The differences from `nostr` (A7 to A11) take effect at
-  step 3.
+- A16. **Order of work (done).** Step 1 created `fava-primitives` and moved `Event` and the filter
+  matching into it, still on `nostr` field types. Step 2 made one event type everywhere and
+  changed signing as in A3 and A5. Step 3 swapped the field types and imports workspace-wide, and
+  step 4 removed the `nostr` dependency. The differences from `nostr` (A7 to A11) took effect at
+  step 3. No workspace crate depends on `nostr`.
 
 ## Design
 
