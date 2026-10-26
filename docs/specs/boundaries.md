@@ -1207,6 +1207,13 @@ within the existing cache boundary; it does not move Nostr interpretation or obs
 2026-10-26, current Codex conversation; exact session and UTC time unavailable. NIP-19 codec
 ownership is [fava-nip19](nip19.md); shared value definitions remain in `fava-primitives`.
 
+> it should go to its own crate. fava-primitives owns making the id, fava-event-builder owns the DSL that finalizes into an event, something like
+
+2026-10-26, current Codex conversation; exact session and UTC message time unavailable. The
+complete request is in [fava-event-builder](event-builder.md). It assigns the construction DSL
+and finalization to `fava-event-builder`, while `fava-primitives` owns canonical id calculation.
+The contract is being defined before implementation.
+
 ## Assumptions
 
 - A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite
@@ -1295,8 +1302,9 @@ ownership is [fava-nip19](nip19.md); shared value definitions remain in `fava-pr
 - A10. Fixed caps in crates (for example 4,096 recent ids) are not counted
   as violations. The user called invented limits "made up" and prefers none, and accepted those
   needed by the language or the design (2026-08-26); each cap is undecided.
-- A11. Publication intent owns its lifecycle, destinations and answers. The event builder owns
-  payload finalization and id calculation; fava-accounts owns signer selection and waiting. fava-publications
+- A11. Publication intent owns its lifecycle, destinations and answers. `fava-event-builder` owns
+  event finalization and calls the canonical id calculation owned by `fava-primitives`;
+  fava-accounts owns signer selection and waiting. fava-publications
   does not re-finalize payloads or re-check those owners' outputs. Verification of external input
   remains with its ingest owner; the exact local/signer source trust boundary is open in
   [fava-accounts](accounts.md) A8 and [fava-publications](publications.md) A8.
@@ -1315,10 +1323,15 @@ Each crate owns one thing and knows no more than its dependencies say. This is w
 builds; behavior is in the linked specs. The column lists non-test uses; item 3 lists manifest
 entries used only in tests.
 
+The `fava-event-builder` split is defined before implementation. Its row and the revised
+`fava-primitives` row describe the requested ownership; current code still exports
+`EventBuilder` from `fava-primitives`.
+
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([fava-live](live-values.md)) | none | any Nostr type |
-| `fava-primitives` | Nostr's values: `Event`, ids, keys, signatures, kinds, tags, filters and their matching, relay URLs, `EventBuilder` ([fava-primitives](primitives.md)) | none | I/O, policy, secret keys, signing |
+| `fava-primitives` | Nostr's values: `Event`, ids and their calculation, keys, signatures, kinds, tags, filters and their matching, relay URLs ([fava-primitives](primitives.md)) | none | I/O, policy, secret keys, signing |
+| `fava-event-builder` (implementation pending) | `EventBuilder`, its DSL, JSON drafts and finalization ([fava-event-builder](event-builder.md)) | `fava-primitives` | signing, routing, publishing |
 | `fava-nip19` | every NIP-19 human-facing encoding ([fava-nip19](nip19.md)) | `fava-primitives` | fetching, routing, signing |
 | `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
 | `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |

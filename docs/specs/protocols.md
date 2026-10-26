@@ -831,11 +831,18 @@ exclusive work consults no routers. fava-scope owns selection and read admission
 2026-10-26, current Codex conversation; exact session and UTC time unavailable. The NIP-19
 codec boundary and complete format support are specified in [fava-nip19](nip19.md).
 
+> it should go to its own crate. fava-primitives owns making the id, fava-event-builder owns the DSL that finalizes into an event, something like
+
+2026-10-26, current Codex conversation; exact session and UTC message time unavailable.
+*Adjacent*: protocol construction returns the builder owned by
+[fava-event-builder](event-builder.md). The move is defined in documentation before
+implementation.
+
 ## Assumptions
 
 - A1. A protocol crate keeps no state of its own and is not a dependency of `fava` or of any
   owner crate. It depends on the owners whose capabilities it uses, opening subscriptions through
-  `fava` as an app does. Its event builders return a plain `fava_primitives::EventBuilder` that the app publishes itself, so a protocol crate
+  `fava` as an app does. Its event builders return a plain `fava_event_builder::EventBuilder` that the app publishes itself, so a protocol crate
   never opens a connection or signs. Neither crate has a publishing wrapper, and none will: the
   builder is the primitive, `fava.publish` and `FavaHandle::publish` are the one publishing door, and
   a crate-level `publish` would be a second one ("one way of publishing", 2026-08-19; simple groups
@@ -849,7 +856,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
 - A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys. A `p` row whose second value is not a hex key is skipped.
 - A5. `follow` and `unfollow` take the list the app passes, as an ordinary `fava-primitives`
   `Event` (`follow` takes `Option<&Event>`, with `None` starting a fresh list), and return a plain
-  `fava_primitives::EventBuilder` with `created_at` left unset in every case; the caller or the
+  `fava_event_builder::EventBuilder` with `created_at` left unset in every case; the caller or the
   creating/signing edge that finalizes the event sets it (fava-publications A3). The earlier
   `max(now, base.created_at + 1)` stamp was an agent mechanism carried from an earlier question,
   not a settled human requirement, and is withdrawn (2026-10 review): leaving `created_at` unset
@@ -959,7 +966,7 @@ the caller's scope, ignores malformed and non-`p` rows, and can feed a live `Req
 
 `followed_keys`, `follow`, and `unfollow` are pure editing and decoding helpers on the ordinary
 `fava_primitives::Event`, specified by A4-A5: `followed_keys` shares its `p`-row decoder with
-`follows`, and `follow`/`unfollow` return a plain `fava_primitives::EventBuilder` that preserves the base
+`follows`, and `follow`/`unfollow` return a plain `fava_event_builder::EventBuilder` that preserves the base
 event's content and tag order and never signs, selects or rebases. `follow_lists`
 remains unspecified.
 

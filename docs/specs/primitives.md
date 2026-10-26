@@ -42,19 +42,25 @@ unavailable. *Adjacent* (fava-signer-local, Verification): the NIP-42 relay fixt
 2026-10-26, current Codex conversation; exact session and UTC time unavailable. NIP-19 codecs
 move to [fava-nip19](nip19.md), replacing the earlier `npub`/`nsec` helpers here.
 
+> it should go to its own crate. fava-primitives owns making the id, fava-event-builder owns the DSL that finalizes into an event, something like
+
+2026-10-26, current Codex conversation; exact session and UTC message time unavailable. This
+changes A2/A3's placement of `EventBuilder` here. The complete request and the new DSL/JSON
+contract are in [fava-event-builder](event-builder.md); implementation of the move is pending.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
   policy and no secret key, and contains no signing code. It depends on no fava crate.
 - A2. **Types.** `Event`, `EventId`, `PublicKey`, `Signature`, `Kind` (a `u16` with named
   constants; `Kind::from(n)` makes any kind), `Tag`, `Tags`, `SingleLetterTag`, `Timestamp`,
-  `Coordinate`, `Filter` with its matching, `RelayUrl` (wraps `url::Url`) and `EventBuilder`.
+  `Coordinate`, `Filter` with its matching and `RelayUrl` (wraps `url::Url`).
   `Event` is `{ id, pubkey, created_at, kind, tags, content, sig: Option<Signature> }`; `sig` is
   `None` until a signer answers.
-- A3. **Building.** `EventBuilder::new(kind, content)` takes `.created_at(timestamp)` and tags, and
-  `.finalize(pubkey)` sets `pubkey` and computes `id`. The result is an `Event` with `sig == None`.
-  `finalize` takes a `PublicKey`, never keys. There is no `UnsignedEvent` and no second event type;
-  the builder is not involved in signing.
+- A3. **Building.** [fava-event-builder](event-builder.md) owns `EventBuilder`, its DSL, JSON
+  drafts and finalization. `fava-primitives` owns the event type and the canonical id operation
+  called by finalization. The result is an `Event` with `sig == None`; there is no
+  `UnsignedEvent` or second event type. Signing is a separate operation.
 - A4. **Id and verification.** The id is SHA-256 over the NIP-01 serialization
   `[0, pubkey, created_at, kind, tags, content]` written with `serde_json`. `Event::verify` checks
   the id and the BIP-340 signature with `secp256k1`. Verification happens once, at the input edge
@@ -111,9 +117,14 @@ type, and no crate converts between representations (A1, A2).
 An app builds an event, finalizes it for an author and asks `Fava` to sign it:
 
 ```rust
-let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
+use fava_event_builder::EventBuilder;
+
+let event = EventBuilder::new()
+    .kind(1)
+    .content("hello")
+    .tags([])
     .created_at(Timestamp::from_secs(1_700_000_000))
-    .finalize(author);              // sig == None
+    .finalize(author)?;              // sig == None
 let signed = fava.sign(event).await?; // signer found by event.pubkey
 fava.publish(Arc::new(signed))?;
 ```

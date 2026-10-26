@@ -1355,6 +1355,13 @@ user answered:
 unavailable. The API spelling and runtime-state mechanism below are agent choices within this
 approved outcome.
 
+> it should go to its own crate. fava-primitives owns making the id, fava-event-builder owns the DSL that finalizes into an event, something like
+
+2026-10-26, current Codex conversation; exact session and UTC message time unavailable.
+*Adjacent*: [fava-event-builder](event-builder.md) owns the DSL and finalization into the event
+that `fava-publications` receives. Its extraction is defined in documentation before
+implementation; id calculation remains in `fava-primitives`.
+
 ## Assumptions
 
 - A39. **Live progress (2026-10-24 agent API decision; implemented 2026-10-25).** `publish` continues to
@@ -1579,7 +1586,7 @@ approved outcome.
   ([fava-scope](scope.md) A6, the 2026-09-30 correction). fava-publications does not depend on the event
   cache keeping an event (see Unsourced).
 - A22. Tagging and derived builders live in `fava-publications` and return ordinary
-  `fava_primitives::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
+  `fava_event_builder::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
   as it is, a `PublicKey` as `p`, an `EventReference` as `e` and `p` plus `a` for a replaceable or
   addressable target, optionally with a NIP-10 `ThreadMarker`. `reply(&EventTarget)` builds a
   NIP-10 kind-1 reply to a kind-1 target and a NIP-22 kind-1111 comment to anything else.
@@ -1718,7 +1725,7 @@ failure fails admission or loses a later write without stopping in-memory progre
 
 ### Building events
 
-Apps and protocol crates build ordinary `fava_primitives::EventBuilder` values, setting any kind, tags,
+Apps and protocol crates build ordinary `fava_event_builder::EventBuilder` values, setting any kind, tags,
 content and `created_at`. `fava-publications` adds `EventBuilderExt::tag_value` with `TagValue`,
 `EventReference` and `ThreadMarker` for correct tagging, and `reply` and `repost` from an
 `EventTarget` or `RepostTarget` (A22). A replaceable-event edit is an ordinary builder from the

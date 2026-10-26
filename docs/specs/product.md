@@ -1077,6 +1077,13 @@ The shape is illustrative. The current event-valued field already is `event`; th
 unavailable. [fava-observations](observations.md#incremental-event-delivery) records the approved
 delivery plan. This changes observation output, not readable live state elsewhere.
 
+### Event construction ownership
+
+> it should go to its own crate. fava-primitives owns making the id, fava-event-builder owns the DSL that finalizes into an event, something like
+
+2026-10-26, current Codex conversation; exact session and UTC message time unavailable. The
+complete request and the README-first contract are in [fava-event-builder](event-builder.md).
+
 ## Assumptions
 
 - A16. **Relay wording (2026-10-22), type replaced 2026-10-23.** Describe which relays accepted or
@@ -1195,6 +1202,7 @@ no domain state of its own ([fava](fava.md)).
 |---|---|
 | `fava` | Assembly and the app's entry point |
 | `fava-primitives` | Nostr's values: events, ids, keys, signatures, kinds, tags, filters, relay URLs |
+| `fava-event-builder` | The event-construction DSL, JSON drafts and finalization (implementation pending) |
 | `fava-live` | Shared live values, change signals and derived values |
 | `fava-accounts` | Known accounts, the current account and signers |
 | `fava-signer-local` | A signer for a local key |

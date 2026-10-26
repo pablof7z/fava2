@@ -246,6 +246,31 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   authorize precisely those five mappings. They rename the Rust types only; behavior is unchanged
   and no alias keeps an old name.
 
+## fava-event-builder
+
+- On 2026-10-26, the user decided event construction belongs in its own crate and asked to start
+  defining it with a README:
+
+  > it should go to its own crate. fava-primitives owns making the id, fava-event-builder owns the DSL that finalizes into an event, something like
+  >
+  > let event_builder = EventBuilder::new()
+  >   .kind(1000)
+  >   .a_bunch_of_dsl_things()
+  >
+  > let event = event_builder.finalize(pubkey) => sets created_at (unless it was already provided via .created_at() DSL), pubkey and calls something to calculate the id of the event.
+  >
+  > also should be possible to do let event_builder = EventBuilder::from(<some-random-json>) which will be useful if for example the app wants to provide something for the user to like ltierally write any text in json format and parse that into an event builder, for example maybe
+  >
+  > let event_builder = EventBuilder::from({ content: 'hello world', created_at: 10000, tags: [ [ "hello" ] ] })
+  > event_builder.finalize(<my-pubkey>) // this would fail saying that the event_builder doesn't have a required `kind`
+  > event_builder.kind(1)
+  > event_builder.finalize(pubkey) // this would set the pubkey and id
+  >
+  > start defining by writing its $write-readme
+
+  Current Codex conversation; exact session and UTC message time unavailable. The API examples
+  are illustrative.
+
 ## fava-nip19
 
 - On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all
