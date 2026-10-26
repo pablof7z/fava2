@@ -28,6 +28,12 @@ decides the crate boundary after an agent recommended keeping `EventBuilder` in
 `fava-primitives`. The code is illustrative syntax. This replaces `primitives.md` A3's builder
 ownership and constructor shape. The authorized work starts with documentation.
 
+> EventBuilder::from shouldn't parse the json; it should just receive a json object -- is that possible in rust?
+
+2026-10-26, current Codex conversation; exact session and UTC message time unavailable. This
+corrects the agent's JSON-text interpretation in A3: the caller supplies a JSON object, and
+`EventBuilder::from` does not own text parsing.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -38,11 +44,13 @@ ownership and constructor shape. The authorized work starts with documentation.
   `tag(Tag)` and `tags(impl IntoIterator<Item = Tag>)` append tags in order. Setters consume and
   return `Self`. `finalize(&self, pubkey: PublicKey) -> Result<Event, _>` borrows the draft so
   failure leaves it editable. Error type names remain undefined at this documentation step.
-- A3. **JSON text.** `EventBuilder::from(json: &str) -> Result<Self, _>` is an inherent, fallible
-  constructor, not the infallible `std::convert::From` trait. JSON text is the single input
-  interface defined here; an in-memory JSON-value conversion is not yet defined. Parsing accepts
-  a draft missing `kind`; finalization reports the missing required field. No extra JSON
-  conversion API is introduced.
+- A3. **JSON object.** `EventBuilder::from(object: serde_json::Value) -> Result<Self, _>` is an
+  inherent, fallible constructor, not the infallible `std::convert::From` trait. The caller
+  supplies an already constructed object, for example with `serde_json::json!`, and owns any
+  preceding text parsing. A missing `kind` is accepted in the draft; finalization reports the
+  missing required field. No extra JSON conversion API is introduced. The conversion's
+  fallibility remains an agent API assumption; validation timing for other invalid input is
+  not decided here.
 - A4. **Event result.** Finalization returns the ordinary `fava_primitives::Event` with
   `sig == None`. Signing stays a separate operation, as previously requested.
 - A5. **Open JSON and omission details.** Defaults or requirements for omitted `content` and
@@ -57,7 +65,7 @@ ownership and constructor shape. The authorized work starts with documentation.
 construction composes the DSL; signing receives the resulting event through its separate owner.
 
 A draft can be incomplete. Callers either start empty and set fields through chained methods or
-parse JSON text and continue editing through those same methods. Finalization requires `kind`,
+supply a JSON object and continue editing through those same methods. Finalization requires `kind`,
 sets the author's public key, chooses the explicit creation time or the current time, and calls
 the id operation from `fava-primitives`. Failure identifies the missing `kind` and leaves the
 draft available to complete and finalize again.

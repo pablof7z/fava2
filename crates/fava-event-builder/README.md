@@ -1,6 +1,6 @@
 # fava-event-builder
 
-A Rust DSL and JSON input for assembling Nostr events. Start with event fields, edit them through
+A Rust DSL for assembling Nostr events from fields or JSON objects. Edit the draft through
 `EventBuilder`, then finalize for an author's public key to receive a `fava_primitives::Event`.
 `fava-event-builder` owns the DSL and finalization; `fava-primitives` owns the event type and its
 canonical id calculation.
@@ -28,17 +28,17 @@ time. These methods return the builder for chaining.
 `fava-primitives` to calculate the id from the completed fields. It returns an event with
 `sig == None`, ready for the caller's separate signing step.
 
-## Start from JSON text
+## Start from a JSON object
 
-`EventBuilder::from` parses JSON text into an editable draft. An app can pass the text a user
-wrote directly:
+`EventBuilder::from` receives an already constructed `serde_json::Value` object and converts its
+fields into an editable draft. `serde_json::json!` builds such an object directly:
 
 ```rust
-let builder = EventBuilder::from(r#"{
+let builder = EventBuilder::from(serde_json::json!({
     "content": "hello world",
     "created_at": 10000,
     "tags": [["hello"]]
-}"#)?;
+}))?;
 
 let error = builder.finalize(pubkey).unwrap_err();
 println!("{error}"); // identifies the missing required `kind`
@@ -50,9 +50,10 @@ assert_eq!(event.created_at.as_secs(), 10000);
 assert_eq!(event.pubkey, pubkey);
 ```
 
-`from(json: &str)` is a fallible constructor, returning a `Result`; malformed JSON is a parse
-error. A missing `kind` is allowed in the draft and reported when it is finalized. The JSON
-fields populate the same draft, which accepts the same DSL edits as a new draft.
+When input arrives as text, the caller parses it into a JSON value before passing the object to
+`from`. This constructor returns a `Result`. A missing `kind` is allowed in the draft and
+reported when it is finalized. The JSON fields populate the same draft, which accepts the same
+DSL edits as a new draft.
 
 `finalize` borrows the builder and returns a `Result<Event, _>`. A failed attempt leaves the
 draft available for correction, as above.

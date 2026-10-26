@@ -271,6 +271,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   Current Codex conversation; exact session and UTC message time unavailable. The API examples
   are illustrative.
 
+- On 2026-10-26, the user corrected the agent's interpretation of JSON input:
+
+  > EventBuilder::from shouldn't parse the json; it should just receive a json object -- is that possible in rust?
+
+  Current Codex conversation; exact session and UTC message time unavailable.
+
 ## fava-nip19
 
 - On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all
