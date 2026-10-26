@@ -7,36 +7,12 @@ bazel_dep(name = "rules_rust", version = "0.73.0")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", version = "33.4")
 
-http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-http_archive(
-    name = "verse_groups_relay",
-    urls = ["https://github.com/verse-pbc/groups_relay/archive/9483c04e43016943bbb12c61c380a9b8b323b736.tar.gz"],
-    sha256 = "990a80a3af96c2fdd5b7a15cb5239f5ae1f8439f48d1430e29427c8e989dd215",
-    strip_prefix = "groups_relay-9483c04e43016943bbb12c61c380a9b8b323b736",
-    patches = ["//:verse-groups-relay-fixture.patch"],
-    # Bazel's native patcher rejects the upstream's valid adjacent unified
-    # hunks. The system patch tool applies the checked-in transform with no fuzz.
-    patch_tool = "/usr/bin/patch",
-    patch_args = ["--batch", "--fuzz=0"],
-    patch_strip = 1,
-    build_file = "//:verse-groups-relay.BUILD.bazel",
-)
-
 # Pinned to the same stable release as rust-toolchain.toml, so `bazel build`
 # and any editor tooling agree on the compiler.
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
-rust.repository_set(
-    name = "verse_groups_relay_191",
-    exec_triple = "aarch64-apple-darwin",
-    target_triple = "aarch64-apple-darwin",
-    versions = ["1.91.0"],
-    rustfmt_version = "1.91.0",
-    target_settings = ["//:verse_groups_relay_rust_191"],
-)
 rust.toolchain(
     rustfmt_version = "1.90.0",
     versions = ["1.90.0"],
-    target_settings = ["//:fava_rust_190"],
 )
 use_repo(rust, "rust_toolchains")
 
@@ -64,12 +40,4 @@ crate.from_cargo(
     manifests = ["//fixtures/nostr-rs-relay:Cargo.toml"],
     supported_platform_triples = ["aarch64-apple-darwin"],
 )
-crate.from_cargo(
-    name = "verse_groups_relay_crates",
-    cargo_lockfile = "@verse_groups_relay//:Cargo.lock",
-    lockfile = "//:verse-groups-relay.Cargo.Bazel.lock",
-    manifests = ["@verse_groups_relay//:Cargo.toml"],
-    skip_cargo_lockfile_overwrite = True,
-    supported_platform_triples = ["aarch64-apple-darwin"],
-)
-use_repo(crate, "crates", "nostr_rs_relay_crates", "verse_groups_relay_crates")
+use_repo(crate, "crates", "nostr_rs_relay_crates")

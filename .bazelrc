@@ -10,11 +10,6 @@ build:macos --repo_env=BAZEL_CONLYOPTS
 build:macos --repo_env=BAZEL_CXXOPTS
 build:macos --repo_env=BAZEL_LINKOPTS
 
-# The SDK/default configuration remains on Rust 1.90. The Verse fixture opts
-# into its isolated 1.91 toolchain with `--config=verse-groups-relay`.
-build --//:fava_rust_toolchain=1.90
-build:verse-groups-relay --//:fava_rust_toolchain=1.91
-
 build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
 build:clippy --output_groups=+clippy_checks
 build:clippy --@rules_rust//rust/settings:clippy_flags=-Dwarnings

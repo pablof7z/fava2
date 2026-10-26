@@ -1,38 +1,9 @@
 exports_files([
     "nostr-rs-relay-post-bind.patch",
-    "verse-groups-relay-fixture.patch",
-    "verse-groups-relay.BUILD.bazel",
-    "verse-groups-relay.Cargo.Bazel.lock",
 ])
-
-load(":verse_groups_relay_transition.bzl", "rust_toolchain_flag", "verse_groups_relay_binary")
-
-rust_toolchain_flag(
-    name = "fava_rust_toolchain",
-    build_setting_default = "1.90",
-    visibility = ["//visibility:public"],
-)
-
-config_setting(
-    name = "fava_rust_190",
-    flag_values = {":fava_rust_toolchain": "1.90"},
-    visibility = ["//visibility:public"],
-)
-
-config_setting(
-    name = "verse_groups_relay_rust_191",
-    flag_values = {":fava_rust_toolchain": "1.91"},
-    visibility = ["//visibility:public"],
-)
 
 alias(
     name = "nostr-rs-relay",
     actual = "@nostr_rs_relay_crates//:nostr-rs-relay__nostr-rs-relay",
-    visibility = ["//visibility:public"],
-)
-
-verse_groups_relay_binary(
-    name = "verse-groups-relay",
-    relay = "@verse_groups_relay//:groups-relay",
     visibility = ["//visibility:public"],
 )
