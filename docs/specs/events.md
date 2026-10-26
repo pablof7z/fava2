@@ -1254,8 +1254,7 @@ flag." Replaces the 2026-10-12
 
 - A28. `begin` authorizes the first event-core implementation slice, not every sketch method or a
   cache integration. It replaces A1 and A4-A27, which describe the removed one-store `accept` and
-  `Watch` design. A2 and A3 remain the input-edge boundary: fava-events receives an ordinary admitted
-  event and performs no validation. The current inputs are direct event records and the optional
+  `Watch` design. A52 replaces A2 and A3: fava-events verifies relay-shown events. The current inputs are direct event records and the optional
   constructor cache (A37);
   they make one combined selection for `query` and `observe`.
 
@@ -1308,11 +1307,26 @@ flag." Replaces the 2026-10-12
   reread SQLite, or wait for a cache write.
 
 - A1. `FavaEvents::new(store)` takes exactly one `EventStore`; there is no fava-events without a store.
-- A2. fava-events receives events that their input already admitted. Its entrypoint neither checks an id
-  or signature nor exposes a validation/trust result. The batch shape and non-validation errors are
-  interface choices still to be reconciled without adding an admission type.
+- A2. Replaced on 2026-10-26 (A52): fava-events checks the id and signature of events relays
+  show; `fava-relay` does not. No admission type is added.
+- A52. `FavaEvents::accept` calls the crate's private `verify_event(event, source)`, which calls
+  `fava_primitives::Event::verify`. `verify_event` owns the policy of how to check; the policy
+  grows there and `accept` does not change. Today's policy: an event shown by a relay (`source`
+  is its relays) whose id the cache has not seen is checked once; an event with no relay source
+  (the app's own, including unsigned pending ones) and an event already known by id are not. An
+  event that fails (`VerifyError::Id`, `Unsigned`, `Signature`) is dropped before anything is
+  interned, written or emitted. `accept` queues and returns nothing, so the failure is not yet
+  reported: the per-relay `invalid_events` total ([fava-relay](relays.md) A36) has no mechanism
+  yet and is a pending decision. Quote, 2026-10-26: "fava-events checks signatures; let's make
+  sure the validation is done in a very modular way as I will want to be able to make the 'how to
+  check' algorithm more sophisticated. For now the algorithm is just 'check each unseen event
+  once'. From the point of view of fava-events' accept() it should just call some internal module
+  with verify_event(event, relay) or something like that, so > fava-events' accept() ->
+  fava-events' verify_event(event, source) -> fava-primitives' Event::verify". This supersedes the
+  2026-10-10 ruling's placement of checks at a relay-facing edge.
 - A3. At the initial input edge, an external signed candidate may be recognized as a duplicate by
-  consulting prior validation, even when its scope has `cache: false`. That edge may compare the
+  consulting prior validation, even when its scope has `cache: false`. (Replaced by A52 for the
+  Schnorr check; the signature-byte comparison below is not built.) That edge may compare the
   candidate's signature bytes with the actual held event instead of running Schnorr again: equal
   signatures establish that relay's good copy; different signatures mean skip that copy. It need
   not look an id up, and an id result alone neither establishes validity nor proves signatures equal. This narrow check is the input edge's decision; fava-events receives only the ordinary admitted
@@ -1396,7 +1410,8 @@ flag." Replaces the 2026-10-12
   entry's second half, "`fava-events` itself reads no clock", was already replaced (A29): its
   own expiry worker reads wall time directly via `Timestamp::now()`.
 - A24. Stored events are handed to watches without any trust or validation judgment. A consumer may
-  enforce the semantics it owns, but no downstream path repeats an input-edge check.
+  enforce the semantics it owns, but no downstream path repeats the check fava-events made at
+  `accept` (A52).
 - A25. `Watch::refilter(filters)` changes a watch's filters in place: records the new filters no
   longer match are removed, and the store is read only for what the new filters add (nothing when
   `include_history` is false). If that read fails, the watch keeps its old filters.

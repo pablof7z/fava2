@@ -156,7 +156,8 @@ async fn relay_facts_and_unsigned_updates_use_normal_results() {
     let signed = record(&keys, Kind::TEXT_NOTE, 1, None).await;
     let mut unsigned = (*signed.event).clone();
     unsigned.sig = None;
-    source.put(shown_by(&Arc::new(unsigned), &relay));
+    // Stored directly: `FavaEvents` verifies an unsigned event a relay shows and drops it.
+    source.store(shown_by(&Arc::new(unsigned), &relay));
     let view = views.observe(
         Filter::new().kind(Kind::TEXT_NOTE),
         Some(BTreeSet::from([relay.clone()])),
@@ -342,11 +343,12 @@ async fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
     unsigned.sig = None;
     let a = RelayUrl::parse("wss://a.example").unwrap();
     let b = RelayUrl::parse("wss://b.example").unwrap();
+    // Stored directly: `FavaEvents` verifies an unsigned event a relay shows and drops it.
+    source.store(shown_by(&Arc::new(unsigned), &a));
     let view = views.observe(
         Filter::new().kind(Kind::TEXT_NOTE),
         Some([a.clone()].into()),
     );
-    source.put(shown_by(&Arc::new(unsigned), &a));
     let confirmed = shown_by(&signed.event, &b);
     let unsigned_revision = view.events().revision();
     source.put(confirmed.clone());

@@ -857,6 +857,8 @@ not authorized for implementation by this message.
 The user approved moving the relay-wide observation from `Req` to `Relay`, and named it
 `invalid_events()`. Changed on 2026-10-10: the receiver that accepts relay input decides any
 checks before it enters fava-events; fava-events neither verifies it nor returns rejection results to count.
+Changed on 2026-10-26: `fava-events` verifies relay-shown events and `fava-relay` does not
+([fava-events](events.md) A52); how a failure reaches the relay's count is not yet built.
 
 > whether a relay eose's before the cache serves the event it had it doesn't matter, an event comes in from some source, most likely the cache since it would be way faster, if the relay sends a different event with a higher created_at on the same coordinate then a replaced event is issued to the observer. This is pretty obvious; there is no "composed read finish" -- events are just streamed into the observer as they arrive.
 
@@ -1072,8 +1074,11 @@ logic and consumer-value review before completion.
   placed", 2026-09-09 21:09); the 2026-09-15 11:27 agreement was to a plan about each relay's REQ
   demands and sharing, and says nothing of the registry. A1 and A2 put connection demand on each
   `Relay`; fava-relay-pools only returns the matching identity.
-- A36. A relay that sends an event whose id or signature fails verification is counted, not
-  dropped: `FavaEvents::accept` returns `BadId` or `BadSignature` for it, the relay adds each to one
+- A36. A relay that sends an event whose id or signature fails verification is to be counted.
+  `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
+  failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`
+  does not exist; how a failure reaches the relay (an `accept` result or another path) is a pending
+  decision. Intended: the relay adds each failure to one
   per-`Relay` total, and `Relay::invalid_events()` is that total as a `Live<u64>`. The subscription
   observes it once for that `Relay` and reports it as `RelayReply::invalid_events`
   ([fava-subscriptions](subscriptions.md) A7). The total stays with that `Relay` identity across its

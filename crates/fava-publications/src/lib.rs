@@ -1900,7 +1900,14 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert!(requested.try_recv().is_err());
-        assert!(publications.publication(id).unwrap().snapshot().record.is_terminal());
+        assert!(
+            publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .is_terminal()
+        );
     }
 
     #[tokio::test]
