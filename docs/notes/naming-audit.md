@@ -168,8 +168,7 @@ is not supported by this review.
   clear. Do not substitute `&ResolvedScope` without reconciling derived fields and dependencies.
 - Do not make `advance_signing`/`advance_event_acceptance` private merely because automated
   progression exists. The public manual hooks are used and designed as library surface.
-- Keep `Scope::merge`: composing two partial scopes differs from applying scope to a resolved
-  handle. Keep signing APIs pending the already-open question in fava-accounts.
+- Keep signing APIs pending the already-open question in fava-accounts.
 - Keep `follows`, `join_request`, `leave_request`, `/event follow`, `REQ_DEBOUNCE`,
   `Conn`, `Auth`, `Id`, `parse_sub`, `Decline` and `PublishError` where their present contexts are
   clear. A prior name ruling is evidence; the reason to retain them is their meaning and lack of

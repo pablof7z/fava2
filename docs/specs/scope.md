@@ -868,7 +868,7 @@ pub struct Sources {
 - `exclusive_relays`: the complete network work set, with no router discovery. Read admission also
   includes `on_relays` attribution; publication ignores that on-relay set (A6).
 
-`Scope::merge` composes one `Scope` over another. A `ResolvedScope` starts at the root defaults (A3)
+A `ResolvedScope` starts at the root defaults (A3)
 and is read through `account()`, `uses_relays()`,
 `on_relays()` and `exclusive_relays()`, and changed only by
 `ResolvedScope::apply(&Scope)`.

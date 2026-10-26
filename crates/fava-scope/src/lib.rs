@@ -52,68 +52,6 @@ pub struct Scope {
     pub sources: Sources,
 }
 
-impl Scope {
-    /// Composes inner over this scope without changing omitted fields:
-    ///
-    /// ```rust
-    /// use std::collections::BTreeSet;
-    ///
-    /// use fava_primitives::RelayUrl;
-    /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
-    /// use fava_test_support::TestAccount;
-    ///
-    /// let app_relay: RelayUrl = "wss://a.example".parse().unwrap();
-    /// let operation_relay: RelayUrl = "wss://b.example".parse().unwrap();
-    /// let account = TestAccount::new("alice").public_key();
-    ///
-    /// // An app-level scope: an account override and an additive relay.
-    /// let app = Scope {
-    ///     account: Update::set(Some(account)),
-    ///     sources: Sources {
-    ///         on_relays: Some(BTreeSet::from([app_relay.clone()])),
-    ///         ..Default::default()
-    ///     },
-    /// };
-    /// // One operation's override: an exclusive relay set, nothing else.
-    /// let operation = Scope {
-    ///     sources: Sources {
-    ///         exclusive_relays: Update::set(Some(BTreeSet::from([operation_relay.clone()]))),
-    ///         ..Default::default()
-    ///     },
-    ///     ..Default::default()
-    /// };
-    ///
-    /// let merged = ResolvedScope::from(app.merge(&operation));
-    /// assert_eq!(merged.account(), Some(account)); // kept: `operation` didn't set it
-    /// assert_eq!(merged.on_relays(), &BTreeSet::from([app_relay])); // kept, same reason
-    /// assert_eq!(merged.work_relays(), &BTreeSet::from([operation_relay])); // overridden
-    /// ```
-    pub fn merge(&self, inner: &Self) -> Self {
-        Self {
-            account: choose(&self.account, &inner.account),
-            sources: Sources {
-                use_relays: inner.sources.use_relays.or(self.sources.use_relays),
-                on_relays: inner
-                    .sources
-                    .on_relays
-                    .clone()
-                    .or_else(|| self.sources.on_relays.clone()),
-                exclusive_relays: choose(
-                    &self.sources.exclusive_relays,
-                    &inner.sources.exclusive_relays,
-                ),
-            },
-        }
-    }
-}
-
-fn choose<T: Clone>(outer: &Update<T>, inner: &Update<T>) -> Update<T> {
-    match inner {
-        Update::Inherit => outer.clone(),
-        Update::Set(value) => Update::Set(value.clone()),
-    }
-}
-
 /// One fully resolved operation context.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ResolvedScope {
@@ -319,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn partial_merge_preserves_account_and_independent_relay_sets() {
+    fn applying_a_partial_scope_preserves_account_and_independent_relay_sets() {
         let account = TestAccount::new("alice").public_key();
         let outer = Scope {
             account: Update::set(Some(account)),
@@ -335,12 +273,11 @@ mod tests {
             },
             ..Default::default()
         };
-        let merged = ResolvedScope::from(outer.merge(&inner));
-        let mut ordered = ResolvedScope::from(outer);
-        ordered.apply(&inner);
-        assert_eq!(merged, ordered);
-        assert_eq!(merged.account(), Some(account));
-        assert_eq!(merged.on_relays(), &BTreeSet::from([relay("a")]));
+        let mut layered = ResolvedScope::from(outer);
+        layered.apply(&inner);
+        assert_eq!(layered.account(), Some(account));
+        assert_eq!(layered.on_relays(), &BTreeSet::from([relay("a")]));
+        assert_eq!(layered.work_relays(), &BTreeSet::from([relay("b")]));
     }
 
     #[test]
