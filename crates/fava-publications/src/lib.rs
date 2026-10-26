@@ -419,7 +419,7 @@ impl FavaPublications {
         event: Arc<Event>,
         scope: ResolvedScope,
     ) -> Result<PublicationId, PublishError> {
-        if !scope.uses_relays() || (scope.work_relays().is_empty() && !scope.uses_routers()) {
+        if !scope.has_delivery_path() {
             return Err(PublishError::NoDeliveryPath);
         }
         let targets = scope.work_relays().clone();
