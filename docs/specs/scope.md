@@ -797,7 +797,8 @@ the cache-read choice. Relay work remains independently requestable even when st
   the relay sets say. Otherwise an exclusive set is the entire network demand; without one,
   network demand is `on_relays` plus destinations routers discover incrementally.
 - A10. A publish needs relay work enabled and either a non-empty exclusive set or no exclusive
-  set (so routers may discover destinations, whether or not `on_relays` is non-empty).
+  set (so routers may discover destinations, whether or not `on_relays` is non-empty);
+  fava-scope derives this as `has_delivery_path()`.
   Otherwise it is refused with
   `PublishError::NoDeliveryPath` before anything else
   happens. The scope itself stays valid; the refusal belongs to publishing
@@ -837,7 +838,9 @@ the cache-read choice. Relay work remains independently requestable even when st
 - A19. The resolved `Scope` is the canonical fixed input to fava-publications and fava-subscriptions;
   separate copies of its account/relay fields are removed. fava-scope derives one work set
   (exclusive when supplied, otherwise on), router participation (relay work enabled and no
-  exclusive set), and read admission (unrestricted without exclusive, otherwise the union).
+  exclusive set), delivery path (relay work enabled and either a non-empty work set or router
+  participation; the input to A10's refusal), and read admission (unrestricted without
+  exclusive, otherwise the union).
   The facade passes the admission projection to fava-observations, which matches the relays that
   accepted or showed an event against it.
   Applying a `Scope` and creating a scoped fava handle are infallible. Converting a partial `Scope`
@@ -873,6 +876,7 @@ and is read through `account()`, `uses_relays()`,
 `on_relays()` and `exclusive_relays()`, and changed only by
 `ResolvedScope::apply(&Scope)`.
 `work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
+`has_delivery_path()` derives whether a publish has anywhere to go (A10);
 `admitted_relays()` derives the optional read admission union. fava-scope applies supplied values directly,
 without normalization or rejection (A4, A19). `fava-scope` depends only on
 `fava-primitives` and owns no runtime.

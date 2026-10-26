@@ -419,7 +419,7 @@ impl FavaPublications {
         event: Arc<Event>,
         scope: ResolvedScope,
     ) -> Result<PublicationId, PublishError> {
-        if !scope.uses_relays() || (scope.work_relays().is_empty() && !scope.uses_routers()) {
+        if !scope.has_delivery_path() {
             return Err(PublishError::NoDeliveryPath);
         }
         let targets = scope.work_relays().clone();
@@ -1900,7 +1900,14 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert!(requested.try_recv().is_err());
-        assert!(publications.publication(id).unwrap().snapshot().record.is_terminal());
+        assert!(
+            publications
+                .publication(id)
+                .unwrap()
+                .snapshot()
+                .record
+                .is_terminal()
+        );
     }
 
     #[tokio::test]

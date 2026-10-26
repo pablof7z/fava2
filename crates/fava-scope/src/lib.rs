@@ -161,6 +161,13 @@ impl ResolvedScope {
         self.relays && self.exclusive_relays.is_none()
     }
 
+    /// Whether a publication has somewhere to go: relay work is enabled and either the work set
+    /// is non-empty or routers may discover destinations. Publishing refuses a scope without one
+    /// with `NoDeliveryPath`; the scope itself stays valid.
+    pub fn has_delivery_path(&self) -> bool {
+        self.relays && (!self.work_relays().is_empty() || self.uses_routers())
+    }
+
     /// Read admission is unrestricted without exclusivity; otherwise both relay sets qualify.
     /// This is distinct from the network work set.
     pub fn admitted_relays(&self) -> Option<BTreeSet<RelayUrl>> {
@@ -278,6 +285,25 @@ mod tests {
         assert_eq!(layered.account(), Some(account));
         assert_eq!(layered.on_relays(), &BTreeSet::from([relay("a")]));
         assert_eq!(layered.work_relays(), &BTreeSet::from([relay("b")]));
+    }
+
+    #[test]
+    fn delivery_path_needs_relay_work_and_a_target_or_routers() {
+        let with = |use_relays, exclusive: Option<BTreeSet<RelayUrl>>| {
+            ResolvedScope::from(Scope {
+                sources: Sources {
+                    use_relays,
+                    exclusive_relays: Update::set(exclusive),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        assert!(with(None, None).has_delivery_path());
+        assert!(with(None, Some(BTreeSet::from([relay("a")]))).has_delivery_path());
+        assert!(!with(None, Some(BTreeSet::new())).has_delivery_path());
+        assert!(!with(Some(false), None).has_delivery_path());
+        assert!(!with(Some(false), Some(BTreeSet::from([relay("a")]))).has_delivery_path());
     }
 
     #[test]
