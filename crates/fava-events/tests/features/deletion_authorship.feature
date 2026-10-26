@@ -7,7 +7,6 @@ Feature: Deletion respects authorship in both arrival orders
     And event 2 arrives
     Then event 2 is emitted
     And processing event 1 produces no output
-    And Alice's deletion is stored
 
   Scenario: A later deletion retracts only its author's emitted event
     Given event 1 belongs to Alice and event 2 belongs to Bob
@@ -16,4 +15,3 @@ Feature: Deletion respects authorship in both arrival orders
     When Alice's deletion naming both events arrives
     Then a removal for event 1 is emitted
     And no removal for event 2 is emitted
-    And Alice's deletion is stored

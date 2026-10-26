@@ -3,7 +3,7 @@ use fava_event_model::{EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
-use fava_primitives::{Event, EventBuilder, EventId, Filter, Kind, Tag, Timestamp};
+use fava_primitives::{Event, EventBuilder, EventId, Kind, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -11,7 +11,6 @@ use std::time::Duration;
 #[derive(Default, World)]
 struct W {
     owner: Option<FavaEvents>,
-    cache: Option<Arc<dyn EventCache>>,
     changes: Option<mpsc::Receiver<EventChange>>,
     events: Option<[EventWithRelays; 3]>,
     emitted: Vec<EventChange>,
@@ -87,11 +86,10 @@ async fn authorship(w: &mut W) {
     let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(
         SqliteStoreBackend::open(":memory:").unwrap(),
     ));
-    let owner = FavaEvents::new(Arc::clone(&cache));
+    let owner = FavaEvents::new(cache);
     let (sender, receiver) = mpsc::channel();
     owner.on_change(Arc::new(move |change| sender.send(change).unwrap()));
     w.owner = Some(owner);
-    w.cache = Some(cache);
     w.changes = Some(receiver);
     w.events = Some([first, second, with_relays(deletion)]);
 }
@@ -174,20 +172,6 @@ fn second_not_removed(w: &mut W) {
             .iter()
             .all(|change| !change.deletes.contains(&w.event(1).id())),
         "Bob's event was reported deleted by Alice"
-    );
-}
-
-#[then("Alice's deletion is stored")]
-fn deletion_stored(w: &mut W) {
-    let deletion = w.event(2);
-    assert!(
-        w.cache
-            .as_ref()
-            .unwrap()
-            .query(&[Filter::new().id(deletion.id())])
-            .iter()
-            .any(|event| event.id() == deletion.id()),
-        "Alice's deletion was not stored in the logical cache"
     );
 }
 

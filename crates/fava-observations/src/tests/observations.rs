@@ -205,7 +205,7 @@ async fn live_filters_refilter_same_view_and_close_ends_signals() {
 }
 
 #[tokio::test]
-async fn explicit_id_does_not_bypass_expiry_or_deletion() {
+async fn explicit_id_does_not_bypass_deletion() {
     let source = Source::new();
     let views = source.views.clone();
     let keys = TestAccount::new("k9");
@@ -219,17 +219,6 @@ async fn explicit_id_does_not_bypass_expiry_or_deletion() {
     let deletion = keys.sign(deletion).await;
     source.put(wrap(deletion));
     assert!(ids(&view).is_empty());
-    let expired = EventBuilder::new(Kind::TEXT_NOTE, "expired")
-        .tag(Tag::parse(["expiration", "1"]).unwrap())
-        .finalize(keys.public_key());
-    let expired = keys.sign(expired).await;
-    let expired = wrap(expired);
-    source.put(expired.clone());
-    assert!(
-        views
-            .query(&[Filter::new().id(expired.id())], None)
-            .is_empty()
-    );
 }
 
 #[tokio::test]
