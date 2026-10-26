@@ -2,14 +2,29 @@
 
 use std::fmt::{self, Write as _};
 
-use fava_primitives::{Event, EventId, ParseError, PublicKey, RelayUrl, Tags};
+use fava_nip19::{Nip19, decode, encode};
+use fava_primitives::{Event, EventId, PublicKey, RelayUrl, Tags};
 
 /// A public key as a person types it: `npub1...` or 64-character hex.
-pub fn parse_public_key(text: &str) -> Result<PublicKey, ParseError> {
-    if text.starts_with("npub1") {
-        PublicKey::from_npub(text)
+pub fn parse_public_key(text: &str) -> Result<PublicKey, CommandError> {
+    if text
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("npub1"))
+    {
+        match decode(text).map_err(|error| CommandError::from_error(&error))? {
+            Nip19::Npub(key) => Ok(key),
+            _ => Err(CommandError::new("expected an npub public key")),
+        }
     } else {
-        PublicKey::from_hex(text)
+        PublicKey::from_hex(text).map_err(|error| CommandError::from_error(&error))
+    }
+}
+
+/// A secret key as a person types it: `nsec1...`.
+pub fn parse_secret_key(text: &str) -> Result<[u8; 32], CommandError> {
+    match decode(text).map_err(|error| CommandError::from_error(&error))? {
+        Nip19::Nsec(secret) => Ok(secret),
+        _ => Err(CommandError::new("expected an nsec secret key")),
     }
 }
 
@@ -173,7 +188,7 @@ impl From<String> for Output {
 
 impl From<PublicKey> for Output {
     fn from(key: PublicKey) -> Self {
-        Self::Text(key.to_npub())
+        Self::Text(encode(&Nip19::Npub(key)).expect("a 32-byte public key always encodes"))
     }
 }
 
@@ -307,7 +322,7 @@ mod tests {
     #[test]
     fn a_public_key_given_as_hex_and_npub_is_one_key() {
         let key = TestAccount::new("key").public_key();
-        let npub = key.to_npub();
+        let npub = encode(&Nip19::Npub(key)).unwrap();
         assert_eq!(parse_public_key(&npub).unwrap(), key);
         assert_eq!(parse_public_key(&key.to_hex()).unwrap(), key);
         assert_eq!(Output::from(key), Output::Text(npub));

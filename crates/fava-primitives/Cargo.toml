@@ -7,7 +7,6 @@ license.workspace = true
 description = "Nostr's values and the pure rules over them, shared by every fava2 crate"
 
 [dependencies]
-bech32.workspace = true
 serde.workspace = true
 secp256k1.workspace = true
 serde_json.workspace = true

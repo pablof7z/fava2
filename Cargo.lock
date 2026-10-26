@@ -561,6 +561,7 @@ dependencies = [
  "fava-event-store",
  "fava-event-store-memory",
  "fava-live",
+ "fava-nip19",
  "fava-primitives",
  "fava-relay",
  "fava-routing",
@@ -761,6 +762,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-nip19"
+version = "0.1.0"
+dependencies = [
+ "bech32",
+ "fava-primitives",
+]
+
+[[package]]
 name = "fava-observations"
 version = "0.1.0"
 dependencies = [
@@ -779,7 +788,6 @@ dependencies = [
 name = "fava-primitives"
 version = "0.1.0"
 dependencies = [
- "bech32",
  "secp256k1",
  "serde",
  "serde_json",

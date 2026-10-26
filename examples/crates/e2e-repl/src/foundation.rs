@@ -7,12 +7,13 @@ use clap::Subcommand;
 use fava::{Fava, FilterInput, Scope, Sources, Subscription, Update};
 use fava_accounts::Signer;
 use fava_live::{Capture, Live};
-use fava_primitives::{Event, Filter, Kind, PublicKey, RelayUrl, decode_nsec, encode_nsec};
+use fava_nip19::{Nip19, encode};
+use fava_primitives::{Event, Filter, Kind, PublicKey, RelayUrl};
 use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use crate::{CommandError, Output, Session, collect_events, parse_public_key};
+use crate::{CommandError, Output, Session, collect_events, parse_public_key, parse_secret_key};
 
 /// `/key`, shared by each REPL that needs disposable test identities.
 #[derive(Subcommand)]
@@ -28,7 +29,12 @@ impl KeyCommand {
                 let signer = LocalSigner::generate();
                 let public_key = signer.public_key();
                 Ok(Output::record([
-                    ("secret_key", encode_nsec(&signer.secret_bytes()).into()),
+                    (
+                        "secret_key",
+                        encode(&Nip19::Nsec(signer.secret_bytes()))
+                            .expect("a 32-byte secret key always encodes")
+                            .into(),
+                    ),
                     ("public_key", public_key.into()),
                     ("public_key_hex", public_key.to_hex().into()),
                 ]))
@@ -54,8 +60,7 @@ impl AccountCommand {
     pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
         match self {
             Self::AddSigner { secret_key } => {
-                let secret =
-                    decode_nsec(&secret_key).map_err(|error| CommandError::from_error(&error))?;
+                let secret = parse_secret_key(&secret_key)?;
                 let signer = LocalSigner::from_secret_bytes(secret)
                     .ok_or_else(|| CommandError::new("not a valid secp256k1 secret key"))?;
                 let public_key = session.fava().accounts().add_signer(Arc::new(signer));

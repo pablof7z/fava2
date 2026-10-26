@@ -1,0 +1,43 @@
+# fava-nip19
+
+NIP-19 encoding and decoding of human-facing Nostr keys, ids and shareable references.
+
+## Requested
+
+> this should be implemented in fava-nip19, not on fava-primitives; and it should support ALL fucking encodings... not just a couple.... ffs
+
+2026-10-26, current Codex conversation; exact session and UTC time unavailable. The user corrected
+the placement and incomplete `npub`/`nsec` support after asking about `nevent`, `nprofile` and
+`naddr`.
+
+## Assumptions
+
+- A1. **Owner.** `fava-nip19` owns every NIP-19 codec. It depends only on `fava-primitives` for
+  shared values and `bech32` for the encoding algorithm. `fava-primitives` has no NIP-19 API or
+  dependency; applications call `fava-nip19` at their display and input edges.
+- A2. **API.** `encode(&Nip19) -> Result<String, Error>` and `decode(&str) -> Result<Nip19, Error>`
+  are the codec operations. `Nip19` represents `npub`, `nsec`, `note`, `nprofile`, `nevent`,
+  `naddr` and deprecated `nrelay`. Keys and ids use `PublicKey` and `EventId`; secret keys are
+  32 bytes, without curve validation. Reference kinds are `u32`, preserving NIP-19's four-byte
+  field independently of the narrower `Kind` used for events.
+- A3. **Metadata.** Relay hints are strings, preserving spelling, order and duplicates without
+  URL normalization. Text fields use UTF-8. Unknown or inapplicable TLVs are ignored. The first
+  occurrence of a singular field is used. An empty `naddr` identifier is valid. `nrelay` uses
+  its type-0 field for the relay address.
+- A4. **Format.** Use original Bech32, never Bech32m. Reject invalid checksum or padding,
+  malformed TLV lengths, missing required fields and incorrectly sized keys, ids or kinds.
+  Each TLV value is at most 255 bytes. Reuse the dependency's checksum constants with its
+  1023-character code-length restriction removed; NIP-19 recommends an application limit of
+  5000 characters rather than requiring a codec limit.
+
+## Design
+
+`decode` returns one `Nip19` enum. `Npub(PublicKey)`, `Nsec([u8; 32])` and `Note(EventId)`
+represent bare values. `Nprofile` carries a public key and relay hints. `Nevent` carries an event
+id, relay hints and optional author and kind. `Naddr` carries an identifier, public key, kind and
+relay hints. `Nrelay(String)` represents a relay address.
+
+`encode` writes lowercase text, with the required type-0 TLV first, relay hints in their supplied
+order, then author and kind where present. `decode` accepts either Bech32 letter case. All
+references return structured values and hints; fetching and routing remain with their existing
+owners.

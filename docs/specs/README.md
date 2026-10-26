@@ -8,6 +8,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 
 - [Product](product.md): what fava2 is for and the rules that span every area.
 - [fava-primitives](primitives.md): Nostr's values (events, ids, keys, signatures, kinds, tags, filters, relay URLs) that every crate shares.
+- [fava-nip19](nip19.md): encoding and decoding every NIP-19 key, id and shareable reference.
 - [fava-live](live-values.md): `Live<T>`, the changed-then-reread signal, and derived values.
 - [fava-accounts](accounts.md): known accounts, the current account, signers, and signing.
 - [Authentication](authentication.md): NIP-42 AUTH, the app's policy, and connection identity per account.

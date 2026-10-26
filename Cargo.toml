@@ -12,6 +12,7 @@ members = [
     "crates/fava-accounts",
     "crates/fava-event-model",
     "crates/fava-primitives",
+    "crates/fava-nip19",
     "crates/fava-event-store",
     "crates/fava-test-support",
     "crates/fava-event-store-sqlite",
@@ -60,6 +61,7 @@ fava-accounts = { path = "crates/fava-accounts" }
 fava = { path = "crates/fava" }
 fava-event-model = { path = "crates/fava-event-model" }
 fava-primitives = { path = "crates/fava-primitives" }
+fava-nip19 = { path = "crates/fava-nip19" }
 fava-event-store = { path = "crates/fava-event-store" }
 fava-test-support = { path = "crates/fava-test-support" }
 cucumber = "=0.23.0"

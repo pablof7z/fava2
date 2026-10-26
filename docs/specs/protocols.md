@@ -1,8 +1,8 @@
 # Protocols
 
 The protocol boundaries for Nostr values, decoders and event builders an app uses.
-`fava-follows` (NIP-02) is implemented; the NIP-29 design below remains unimplemented.
-Protocol crates use `fava` the way an app does.
+`fava-follows` (NIP-02) and `fava-nip19` are implemented; the NIP-29 design below remains
+unimplemented. Protocol crates that need subscriptions use `fava` the way an app does.
 fava-live are in [fava-live](live-values.md), subscriptions in
 [fava-subscriptions](subscriptions.md), publishing in [fava-publications](publications.md), operation
 contexts in [fava-scope](scope.md), and the rules every crate follows in [Product](product.md).
@@ -826,11 +826,16 @@ The user decided these; master does not do them.
 Adjacent ([fava-scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
 exclusive work consults no routers. fava-scope owns selection and read admission projections.
 
+> this should be implemented in fava-nip19, not on fava-primitives; and it should support ALL fucking encodings... not just a couple.... ffs
+
+2026-10-26, current Codex conversation; exact session and UTC time unavailable. The NIP-19
+codec boundary and complete format support are specified in [fava-nip19](nip19.md).
+
 ## Assumptions
 
 - A1. A protocol crate keeps no state of its own and is not a dependency of `fava` or of any
-  owner crate. It depends on `fava` and opens subscriptions through it as an app does; its
-  builders return a plain `fava_primitives::EventBuilder` that the app publishes itself, so a protocol crate
+  owner crate. It depends on the owners whose capabilities it uses, opening subscriptions through
+  `fava` as an app does. Its event builders return a plain `fava_primitives::EventBuilder` that the app publishes itself, so a protocol crate
   never opens a connection or signs. Neither crate has a publishing wrapper, and none will: the
   builder is the primitive, `fava.publish` and `FavaHandle::publish` are the one publishing door, and
   a crate-level `publish` would be a second one ("one way of publishing", 2026-08-19; simple groups
@@ -905,7 +910,7 @@ exclusive work consults no routers. fava-scope owns selection and read admission
   None refuses empty input.
 - A20. `SimpleGroup` implements `TagValue` as its `h` tag, so it goes through the builder's one
   tagging door ([fava-publications](publications.md)).
-- A21. Open: which further protocol crates to build. fava-follows is implemented and fava-simple-groups is pending; the user has
+- A21. Open: which further protocol crates to build. fava-follows and fava-nip19 are implemented and fava-simple-groups is pending; the user has
   named bookmarks, follow sets, mutes, profiles, reactions, articles and long-form, relay lists,
   media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items also waits on signer encryption, which is parked.
 - A22. A protocol crate needs no registration or startup configuration: using it is calling its
@@ -922,13 +927,15 @@ exclusive work consults no routers. fava-scope owns selection and read admission
   selected records to readable `p` keys. An empty author set becomes the existing zero-filter
   request, so it selects no records and holds no route or relay demand; it never builds an
   `authors: []` filter. Its returned `Live` retains that subscription.
+- A26. `fava-nip19` is the pure codec owner specified in [fava-nip19](nip19.md). It depends on
+  `fava-primitives` and `bech32` and uses no subscription, publication or runtime owner.
 
 ## Design
 
 ### What a protocol crate is
 
-A protocol crate knows one protocol: its kinds, how its data is encoded in tags or content, and
-what its events mean. It turns that into live values, decoders, and event builders. Everything
+A protocol crate knows one protocol: its data formats and what its values mean. It turns that
+into codecs, live values, decoders or event builders as the protocol requires. Everything
 else belongs to the owners it uses: verification, storage, relays, routing, signing, publishing
 and their lifecycles. It checks nothing those owners check, and adds no limit of its own; a query
 error or publish error reaches the app unchanged, as the user said of query errors on 2026-08-26.
@@ -939,7 +946,7 @@ itself.
 A crate is drawn around one concept, not around the NIP document that defines its kinds: kind
 10009 belongs to simple groups, not to a lists crate, and there is no NIP-51 crate.
 
-`fava-follows` exists. The specified NIP-29 implementation is absent; removing its obsolete example
+`fava-follows` and `fava-nip19` exist. The specified NIP-29 implementation is absent; removing its obsolete example
 does not withdraw that capability. Other protocols are open
 (A21). Whether fava2 will have a UI or content-rendering layer above these crates is unspecified;
 it is a product question ([Product](product.md)).

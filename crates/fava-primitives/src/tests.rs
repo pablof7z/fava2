@@ -123,60 +123,24 @@ fn hex_values_serialize_as_json_strings() {
 
 #[test]
 fn a_public_key_from_text_is_hex_only() {
-    let npub = author().to_npub();
-
-    assert!(npub.starts_with("npub1"));
     assert!(
         "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg"
             .parse::<PublicKey>()
             .is_err()
     );
-    assert!(npub.parse::<PublicKey>().is_err());
     assert_eq!(AUTHOR_HEX.parse::<PublicKey>().unwrap(), author());
-    assert_eq!(PublicKey::from_npub(&npub).unwrap(), author());
 }
 
 #[test]
 fn p_tags_with_an_npub_value_name_no_public_key() {
     let hex = tag(&["p", AUTHOR_HEX]);
-    let npub = tag(&["p", &author().to_npub()]);
+    let npub = tag(&[
+        "p",
+        "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg",
+    ]);
     let tags = Tags::from_list(vec![npub, hex, tag(&["p"])]);
 
     assert_eq!(tags.public_keys().collect::<Vec<_>>(), vec![author()]);
-}
-
-#[test]
-fn npub_and_nsec_match_the_nip19_examples() {
-    let key =
-        PublicKey::from_hex("7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e")
-            .unwrap();
-    assert_eq!(
-        key.to_npub(),
-        "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg"
-    );
-    assert_eq!(PublicKey::from_npub(&key.to_npub()).unwrap(), key);
-
-    let secret =
-        PublicKey::from_hex("67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa")
-            .unwrap()
-            .to_bytes();
-    let nsec = encode_nsec(&secret);
-    assert_eq!(
-        nsec,
-        "nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5"
-    );
-    assert_eq!(decode_nsec(&nsec).unwrap(), secret);
-}
-
-#[test]
-fn npub_and_nsec_refuse_each_other_and_damaged_text() {
-    let npub = author().to_npub();
-    let nsec = encode_nsec(&[7; 32]);
-
-    assert!(PublicKey::from_npub(&nsec).is_err());
-    assert!(decode_nsec(&npub).is_err());
-    assert!(PublicKey::from_npub(&npub[..npub.len() - 1]).is_err());
-    assert!(PublicKey::from_npub("").is_err());
 }
 
 // Kinds.
@@ -443,7 +407,7 @@ fn a_coordinate_may_have_an_empty_identifier_and_needs_all_three_parts() {
     assert!(format!("x:{AUTHOR_HEX}:d").parse::<Coordinate>().is_err());
     assert!("1:short:d".parse::<Coordinate>().is_err());
     assert!(
-        format!("1:{}:d", author().to_npub())
+        "1:npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg:d"
             .parse::<Coordinate>()
             .is_err()
     );

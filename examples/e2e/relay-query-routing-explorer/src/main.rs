@@ -11,7 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, Session, collect_events,
-    live_author_filters, parse_public_key, subscribe_on, wait_for_events, wait_until,
+    live_author_filters, parse_public_key, parse_secret_key, subscribe_on, wait_for_events,
+    wait_until,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
@@ -20,7 +21,7 @@ use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_follows::follows;
 use fava_live::{Live, Value};
 use fava_primitives::{
-    Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp, decode_nsec,
+    Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
 use fava_relay::ReqState;
 use fava_router_fallback::Fallback;
@@ -331,7 +332,7 @@ struct Seed {
     #[arg(long)]
     kind: u16,
     /// The author's secret key, as `nsec1...`.
-    #[arg(long, value_parser = decode_nsec)]
+    #[arg(long, value_parser = parse_secret_key)]
     secret_key: [u8; 32],
     /// The relay to publish to.
     #[arg(long)]

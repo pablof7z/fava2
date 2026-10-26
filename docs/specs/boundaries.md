@@ -1202,6 +1202,11 @@ cache contract and measuring ingestion before and after the change. The user app
 2026-10-23, current Codex conversation; exact UTC message time unavailable. This is adapter work
 within the existing cache boundary; it does not move Nostr interpretation or observation state.
 
+> this should be implemented in fava-nip19, not on fava-primitives; and it should support ALL fucking encodings... not just a couple.... ffs
+
+2026-10-26, current Codex conversation; exact session and UTC time unavailable. NIP-19 codec
+ownership is [fava-nip19](nip19.md); shared value definitions remain in `fava-primitives`.
+
 ## Assumptions
 
 - A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite
@@ -1314,6 +1319,7 @@ entries used only in tests.
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([fava-live](live-values.md)) | none | any Nostr type |
 | `fava-primitives` | Nostr's values: `Event`, ids, keys, signatures, kinds, tags, filters and their matching, relay URLs, `EventBuilder` ([fava-primitives](primitives.md)) | none | I/O, policy, secret keys, signing |
+| `fava-nip19` | every NIP-19 human-facing encoding ([fava-nip19](nip19.md)) | `fava-primitives` | fetching, routing, signing |
 | `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
 | `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
@@ -1408,9 +1414,7 @@ hardcoded in `crates/*/src` outside tests (`wss?://` matches only the scheme rew
 `fava-transport-websocket/src/lib.rs:202-203`); nothing polls (`sleep` and `interval` match only
 the reconnect backoff at `fava-relay/src/relay/connection.rs:341`, and the reply and flush
 deadlines at `:415` and `:418`; the other
-`sleep` hits are inside test modules); the only bech32
-use is the encode and decode of the shareable group address
-(`fava-simple-groups/src/lib.rs:140,168`); no crate names another protocol's kind except items 1
+`sleep` hits are inside test modules); NIP-19 Bech32 codecs belong to `fava-nip19`; no crate names another protocol's kind except items 1
 and 2, the AUTH kind 22242 in `fava-relay` (`context.rs:47`, its own protocol) and NIP-09 deletions,
 which the event model (`fava-event-model/src/lib.rs:108`), accept in
 `fava-events` (`fava-events/src/lib.rs:550`), the SQLite store (`fava-event-store-sqlite/src/lib.rs:355`)

@@ -98,9 +98,8 @@ A coordinate splits into at most three parts, so its identifier may contain colo
 | `Coordinate` | `kind:pubkey:identifier`. |
 | `RelayUrl` | A `ws` or `wss` URL. Parsing normalizes it (scheme and host lowercased, default port dropped), so equal relays compare, order and hash equal. `wss://a` equals `wss://a/`; display keeps a trailing slash only if the input had one. |
 
-Public keys in tags, `Tags::public_keys` and `FromStr` are hex only. `PublicKey::to_npub`,
-`PublicKey::from_npub`, `encode_nsec` and `decode_nsec` convert to and from bech32 text for an
-app's display and input.
+Public keys in tags, `Tags::public_keys` and `FromStr` are hex only. Human-facing Nostr encodings
+belong to [`fava-nip19`](../fava-nip19/README.md).
 
 Parsing fails with `ParseError`, which carries a fixed message.
 

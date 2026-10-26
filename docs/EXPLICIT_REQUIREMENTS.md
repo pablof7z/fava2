@@ -246,6 +246,15 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   authorize precisely those five mappings. They rename the Rust types only; behavior is unchanged
   and no alias keeps an old name.
 
+## fava-nip19
+
+- On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all
+  encodings:
+
+  > this should be implemented in fava-nip19, not on fava-primitives; and it should support ALL fucking encodings... not just a couple.... ffs
+
+  Current Codex conversation; exact session and UTC time unavailable.
+
 ## fava-live
 
 - Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds

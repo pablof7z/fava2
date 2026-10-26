@@ -37,6 +37,11 @@ think that's fine".
 unavailable. *Adjacent* (fava-signer-local, Verification): the NIP-42 relay fixtures and the
 `nip01-wire` helper are deleted; tests do not re-verify signatures.
 
+> this should be implemented in fava-nip19, not on fava-primitives; and it should support ALL fucking encodings... not just a couple.... ffs
+
+2026-10-26, current Codex conversation; exact session and UTC time unavailable. NIP-19 codecs
+move to [fava-nip19](nip19.md), replacing the earlier `npub`/`nsec` helpers here.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
@@ -58,16 +63,14 @@ unavailable. *Adjacent* (fava-signer-local, Verification): the NIP-42 relay fixt
   `Signer::sign` takes `&Event` and returns a `Signature`. `FavaAccounts::sign` takes an `Event`,
   uses `event.pubkey` to find the signer and returns the signed `Event`. `Fava::sign(event)` is the
   same operation.
-- A6. **Dependencies.** `secp256k1`, `sha2`, `serde_json`, `url`, and `bech32` for `npub` and `nsec`
-  that an app shows or accepts. Hex encoding is hand-written.
+- A6. **Dependencies.** `secp256k1`, `sha2`, `serde_json`, `serde` and `url`. Hex encoding is
+  hand-written. NIP-19 encoding belongs to [fava-nip19](nip19.md).
 - A7. **Difference from `nostr`: coordinates.** An `a` tag splits into at most three parts
   (`kind:pubkey:d`), so a `d` tag may contain colons.
 - A8. **Difference from `nostr`: kind 41.** Kind 41 is not replaceable.
 - A9. **Difference from `nostr`: hex only.** `p` tags, `Tags::public_keys`, `PublicKey`'s
   `FromStr` and the NIP-11 `self` field take hex public keys only. An app that accepts `npub` as
-  input converts it with `PublicKey::from_npub` before it reaches fava2; `PublicKey::to_npub`,
-  `from_npub`, `encode_nsec` and `decode_nsec` exist for that display and input and appear on no
-  wire.
+  input converts it through `fava-nip19` before it reaches core operations.
 - A10. **Relay URLs.** `RelayUrl` accepts `ws` and `wss` only. `wss://a` equals `wss://a/` and
   keeps the spelling it was parsed from.
 - A11. **Tags.** `Tag::hashtag` lowercases its value. An empty tag array does not parse. NIP-65
