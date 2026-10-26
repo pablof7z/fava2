@@ -13,11 +13,16 @@ struct Candidate {
     backfill_admitted: bool,
 }
 
+/// Which filter set a selection holds. Only `Selection::next_generation` mints one, so routing
+/// that carries a generation never computes it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Generation(usize);
+
 /// What an observation holds: event IDs, never the events. `replaced` and `unsigned` are
 /// subsets of `held`.
 #[derive(Default)]
 pub(super) struct Selection {
-    generation: usize,
+    generation: Generation,
     filters: Vec<Arc<Filter>>,
     held: BTreeSet<EventId>,
     /// Held versions that a newer version replaced; only `ids` filters keep them.
@@ -57,6 +62,7 @@ impl Delta {
 impl Selection {
     pub fn backfilled(
         &self,
+        generation: Generation,
         filters: Vec<Arc<Filter>>,
         backfill: Vec<EventWithRelays>,
         admitted: Option<&BTreeSet<RelayUrl>>,
@@ -93,7 +99,7 @@ impl Selection {
             }
         }
         let mut selected = Self {
-            generation: self.generation + 1,
+            generation,
             filters,
             ..Default::default()
         };
@@ -154,8 +160,12 @@ impl Selection {
         }
         delta
     }
-    pub fn generation(&self) -> usize {
+    pub fn generation(&self) -> Generation {
         self.generation
+    }
+    /// The generation of the selection that replaces this one.
+    pub fn next_generation(&self) -> Generation {
+        Generation(self.generation.0 + 1)
     }
     pub fn matching(&self, prepared: &PreparedEvent<'_>) -> Vec<usize> {
         self.filters

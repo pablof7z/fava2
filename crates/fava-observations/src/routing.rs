@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use super::selection::Generation;
 use fava_primitives::{
     Event, EventId, Filter, Kind, PreparedEvent, PublicKey, RelayUrl, SingleLetterTag,
 };
@@ -88,7 +89,7 @@ struct Index {
 }
 
 struct Registration {
-    generation: usize,
+    generation: Generation,
     context: usize,
     filters: Vec<(Arc<Filter>, Anchor)>,
 }
@@ -97,7 +98,7 @@ impl Routing {
     pub fn insert(
         &mut self,
         view: usize,
-        generation: usize,
+        generation: Generation,
         filters: &[Arc<Filter>],
         scope: Option<&BTreeSet<RelayUrl>>,
     ) {
@@ -148,7 +149,7 @@ impl Routing {
         );
     }
 
-    pub fn generation(&self, view: usize) -> usize {
+    pub fn generation(&self, view: usize) -> Generation {
         self.filters[&view].generation
     }
 

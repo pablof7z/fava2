@@ -166,7 +166,7 @@ async fn observation_burst() {
     let empty = LIVE_BYTES.load(Ordering::Relaxed) - before;
     let a = RelayUrl::parse("wss://a.example").unwrap();
     let b = RelayUrl::parse("wss://b.example").unwrap();
-    memo.insert(0, 1, &[], Some(&[a, b].into()));
+    memo.insert(0, Generation::default(), &[], Some(&[a, b].into()));
     let context = LIVE_BYTES.load(Ordering::Relaxed) - before - empty;
     for index in 0..16_384u64 {
         let mut id = [0; 32];

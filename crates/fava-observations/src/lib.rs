@@ -15,7 +15,7 @@ use fava_primitives::{Event, EventId, Filter, PreparedEvent, RelayUrl};
 mod routing;
 mod selection;
 use routing::Routing;
-use selection::{Delta, Selection};
+use selection::{Delta, Generation, Selection};
 
 /// One change to an observation's selected events.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -150,7 +150,9 @@ impl FavaObservations {
         filters: &[Filter],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<Arc<Event>> {
-        let (_, events) = Selection::default().backfilled(
+        let selection = Selection::default();
+        let (_, events) = selection.backfilled(
+            selection.next_generation(),
             filters.iter().cloned().map(Arc::new).collect(),
             read(&self.events, filters),
             admitted_relays,
@@ -260,6 +262,7 @@ impl View {
                 return;
             }
             let prepared_filters: Vec<_> = filters.iter().cloned().map(Arc::new).collect();
+            let generation = selection.next_generation();
             // Arrivals can route while the source read is in flight, then wait for this commit.
             self.registry
                 .lock()
@@ -267,11 +270,12 @@ impl View {
                 .routing
                 .insert(
                     self.id,
-                    selection.generation() + 1,
+                    generation,
                     &prepared_filters,
                     self.admitted_relays.as_ref(),
                 );
             let (next, events) = selection.backfilled(
+                generation,
                 prepared_filters,
                 read(&self.source, filters),
                 self.admitted_relays.as_ref(),
@@ -298,7 +302,7 @@ impl View {
         &self,
         change: &'a EventChange,
         slots: &[usize],
-        generation: usize,
+        generation: Generation,
         prepared: &OnceCell<PreparedEvent<'a>>,
     ) {
         let _delivery = self
