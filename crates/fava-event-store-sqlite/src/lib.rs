@@ -317,18 +317,6 @@ impl StoreBackend for SqliteStoreBackend {
             .expect("SQLite deletion index lock poisoned")
             .contains(&(*id, *author)))
     }
-
-    fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-        let connection = self
-            .connection
-            .lock()
-            .expect("SQLite event store lock poisoned");
-        Ok(connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM events WHERE id = ?1)",
-            [id.as_bytes().as_slice()],
-            |row| row.get(0),
-        )?)
-    }
 }
 
 #[cfg(test)]
@@ -398,7 +386,12 @@ mod tests {
                 .is_deleted(&new.id(), &TestAccount::new("other").public_key())
                 .unwrap()
         );
-        assert!(!backend.contains(&new.id()).unwrap());
+        assert!(
+            backend
+                .read(&[Filter::new().id(new.id())])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -505,7 +498,12 @@ mod tests {
             )
             .unwrap();
         assert!(backend.write(&update).is_err());
-        assert!(!backend.contains(&event.id()).unwrap());
+        assert!(
+            backend
+                .read(&[Filter::new().id(event.id())])
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             backend.latest(&coordinate).unwrap(),
             CoordinateState::default()
@@ -568,7 +566,12 @@ mod tests {
         }
         drop(backend);
         let reopened = SqliteStoreBackend::open(&path).unwrap();
-        assert!(!reopened.contains(&event.id()).unwrap());
+        assert!(
+            reopened
+                .read(&[Filter::new().id(event.id())])
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             reopened.latest(&coordinate).unwrap(),
             CoordinateState {
@@ -630,7 +633,12 @@ mod tests {
                 .unwrap();
         }
         let reopened = SqliteStoreBackend::open(&path).unwrap();
-        assert!(!reopened.contains(&record.id()).unwrap());
+        assert!(
+            reopened
+                .read(&[Filter::new().id(record.id())])
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(
             reopened.latest(&coordinate).unwrap(),
             CoordinateState {

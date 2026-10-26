@@ -192,14 +192,6 @@ impl StoreBackend for MemoryStoreBackend {
             .get(&Key::Deleted(*id, *author))
             .is_some())
     }
-
-    fn contains(&self, id: &EventId) -> Result<bool, Infallible> {
-        Ok(self
-            .entries
-            .lock()
-            .expect("memory cache lock poisoned")
-            .contains(&Key::Record(*id)))
-    }
 }
 
 #[cfg(test)]
@@ -265,7 +257,12 @@ mod tests {
             backend.latest(&coordinate).unwrap().latest,
             Some(EventRank::of(&new.event))
         );
-        assert!(!backend.contains(&new.id()).unwrap());
+        assert!(
+            backend
+                .read(&[Filter::new().id(new.id())])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -296,7 +293,12 @@ mod tests {
         assert!(!backend.is_deleted(&new.id(), &author.public_key()).unwrap());
         backend.stop(&new.event, None).unwrap();
         assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
-        assert!(!backend.contains(&new.id()).unwrap());
+        assert!(
+            backend
+                .read(&[Filter::new().id(new.id())])
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

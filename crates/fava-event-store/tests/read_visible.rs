@@ -46,7 +46,12 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
     store.write(&change(&record));
     store.write(&change(&deleter));
     started.recv().unwrap();
-    assert!(!backend.contains(&record.id()).unwrap());
+    assert!(
+        backend
+            .read(&[Filter::new().id(record.id())])
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         store.query(&[Filter::new().id(record.id())]),
         vec![record.clone()]
@@ -61,7 +66,12 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
     );
     permit.send(()).unwrap();
     done.recv().unwrap();
-    assert!(backend.contains(&record.id()).unwrap());
+    assert!(
+        !backend
+            .read(&[Filter::new().id(record.id())])
+            .unwrap()
+            .is_empty()
+    );
     permit.send(()).unwrap();
     done.recv().unwrap();
 }
@@ -85,8 +95,18 @@ async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied
     permit.send(()).unwrap();
     done.recv().unwrap();
 
-    assert!(!backend.contains(&ephemeral.id()).unwrap());
-    assert!(backend.contains(&ordinary.id()).unwrap());
+    assert!(
+        backend
+            .read(&[Filter::new().id(ephemeral.id())])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !backend
+            .read(&[Filter::new().id(ordinary.id())])
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

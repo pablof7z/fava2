@@ -40,9 +40,6 @@ impl StoreBackend for Gated {
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
         self.backend.is_deleted(id, author)
     }
-    fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-        self.backend.contains(id)
-    }
 }
 
 pub(super) fn gated(

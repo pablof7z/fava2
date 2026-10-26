@@ -86,7 +86,6 @@ kinds leave that field unconstrained; an empty tag-value set matches nothing.
 for record in backend.read(&[Filter::new().id(id)])? {
     println!("{}: {}", record.id(), record.event.content);
 }
-assert!(backend.contains(&id)?);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 

@@ -685,7 +685,12 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert!(!backend.contains(&old.id()).unwrap());
+        assert!(
+            backend
+                .read(&[Filter::new().id(old.id())])
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             changes
                 .recv_timeout(Duration::from_secs(4))

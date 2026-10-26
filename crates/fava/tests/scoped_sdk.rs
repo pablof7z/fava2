@@ -112,10 +112,6 @@ impl StoreBackend for MemoryCache {
     fn is_deleted(&self, _: &EventId, _: &PublicKey) -> Result<bool, Self::Error> {
         Ok(false)
     }
-
-    fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-        Ok(self.0.lock().unwrap().contains_key(id))
-    }
 }
 
 #[derive(Clone)]
@@ -273,7 +269,11 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     .await
     .unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
-        while !cache_backend.contains(&signed.id).unwrap() {
+        while cache_backend
+            .read(&[Filter::new().id(signed.id)])
+            .unwrap()
+            .is_empty()
+        {
             tokio::task::yield_now().await;
         }
     })

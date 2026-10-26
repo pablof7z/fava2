@@ -35,7 +35,7 @@ only relays that accepted the event or returned it on a REQ.
 
 Pending events, removals, coordinate state and author-qualified deletion markers are readable
 by key. The writer applies changes in submission order; completing an older write preserves newer
-pending changes. `EventStore::status()` reports counted read and write failures.
+pending changes.
 
 The logical write boundary skips ephemeral events before enqueueing them. The rest of the change
 still applies.
@@ -71,7 +71,7 @@ The caller decides whether an event qualifies for stopping and supplies the vers
 
 ## Supply a backend
 
-`StoreBackend` provides `write`, `stop`, `read`, `latest`, `is_deleted` and `contains`. Physical
+`StoreBackend` provides `write`, `stop`, `read`, `latest` and `is_deleted`. Physical
 methods return the backend's error type. `write` and `stop` each receive one complete change;
 their transaction and encoding are the backend's responsibility. `read` returns every stored
 match without limits; the logical cache selects versions and applies limits afterward.

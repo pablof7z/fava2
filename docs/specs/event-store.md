@@ -1054,8 +1054,7 @@ cache result envelope and reconcile current documentation with the implemented t
   validation or trust decision of its own.
 - A30. **Historical runtime integration (2026-10-14), replaced by A36 and A42.** The optional concrete
   `EventStore<B>` owns one physical backend and implements `EventCache`: a failed physical `read` or
-  `read_facts` contributes an empty complete cache read and increments only its own `EventStoreStatus` failure
-  count. It queues fava-events-selected full records and retired ids in order; a failed write skips that
+  `read_facts` contributes an empty complete cache read. It queues fava-events-selected full records and retired ids in order; a failed write skips that
   command's retirements. The runtime does not expose a physical error through an
   event read, or decide replacement, deletion, visibility or trust. Ephemeral write eligibility
   is owned by this runtime (A35).

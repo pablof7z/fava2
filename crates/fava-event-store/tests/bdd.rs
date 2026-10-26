@@ -91,12 +91,13 @@ fn event_readable(w: &mut W) {
 #[then("the physical backend still lacks event A")]
 fn event_not_written(w: &mut W) {
     assert!(
-        !w.fixture
+        w.fixture
             .as_ref()
             .unwrap()
             .backend
-            .contains(&w.event.as_ref().unwrap().id())
+            .read(&[Filter::new().id(w.event.as_ref().unwrap().id())])
             .unwrap()
+            .is_empty()
     );
 }
 

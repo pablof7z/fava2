@@ -126,9 +126,6 @@ impl StoreBackend for Backend {
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
         self.sqlite.is_deleted(id, author)
     }
-    fn contains(&self, id: &EventId) -> Result<bool, Self::Error> {
-        self.sqlite.contains(id)
-    }
 }
 struct Cache {
     store: EventStore<Backend>,

@@ -8,7 +8,6 @@ use fava_event_model::{
 use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey, Timestamp, matches_filter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// Physical storage of supplied changes; no Nostr interpretation belongs here beyond the shared
@@ -26,7 +25,6 @@ pub trait StoreBackend {
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error>;
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error>;
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;
-    fn contains(&self, id: &EventId) -> Result<bool, Self::Error>;
 }
 
 /// Accepted changes are readable independently of physical writes.
@@ -50,18 +48,6 @@ pub trait EventCache: Send + Sync {
     /// `deletion_targets(stopped)`. Only if the coordinate's pointer names `stopped.id`, the
     /// pointer moves to `restored` or is cleared when `restored` is `None`.
     fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>);
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EventStoreStatus {
-    pub read_failures: u64,
-    pub write_failures: u64,
-}
-
-#[derive(Default)]
-struct Status {
-    read_failures: AtomicU64,
-    write_failures: AtomicU64,
 }
 
 /// One queued write: a resolved change, or the undoing of an unpublished event.
@@ -232,29 +218,23 @@ pub struct EventStore<B> {
     backend: B,
     sender: mpsc::Sender<(u64, Arc<Write>)>,
     pending: Arc<Mutex<Pending>>,
-    status: Arc<Status>,
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
     pub fn new(backend: B) -> Self {
         let (sender, receiver) = mpsc::channel::<(u64, Arc<Write>)>();
         let pending = Arc::new(Mutex::new(Pending::default()));
-        let status = Arc::new(Status::default());
         std::thread::spawn({
             let backend = backend.clone();
             let pending = Arc::clone(&pending);
-            let status = Arc::clone(&status);
             move || {
                 for (seq, write) in receiver {
-                    let written = match &*write {
+                    let _ = match &*write {
                         Write::Change(change) => backend.write(change),
                         Write::Stop { stopped, restored } => {
                             backend.stop(stopped, restored.as_ref())
                         }
                     };
-                    if written.is_err() {
-                        status.write_failures.fetch_add(1, Ordering::Relaxed);
-                    }
                     pending
                         .lock()
                         .expect("cache pending lock poisoned")
@@ -266,23 +246,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
             backend,
             sender,
             pending,
-            status,
         }
-    }
-
-    pub fn status(&self) -> EventStoreStatus {
-        EventStoreStatus {
-            read_failures: self.status.read_failures.load(Ordering::Relaxed),
-            write_failures: self.status.write_failures.load(Ordering::Relaxed),
-        }
-    }
-
-    fn read<T>(&self, result: Result<T, B::Error>) -> Option<T> {
-        result
-            .map_err(|_| {
-                self.status.read_failures.fetch_add(1, Ordering::Relaxed);
-            })
-            .ok()
     }
 
     fn submit(&self, write: Write) {
@@ -299,7 +263,6 @@ impl<B: Clone> Clone for EventStore<B> {
             backend: self.backend.clone(),
             sender: self.sender.clone(),
             pending: self.pending.clone(),
-            status: self.status.clone(),
         }
     }
 }
@@ -313,7 +276,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
             .expect("cache pending lock poisoned")
             .records
             .clone();
-        let stored = self.read(self.backend.read(filters))?;
+        let stored = self.backend.read(filters).ok()?;
         let mut records: BTreeMap<_, _> = stored.into_iter().map(|r| (r.id(), r)).collect();
         for (id, (_, record)) in pending {
             match record {
@@ -404,7 +367,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             .coordinates
             .get(coordinate)
             .cloned();
-        let mut state = self.read(self.backend.latest(coordinate))?;
+        let mut state = self.backend.latest(coordinate).ok()?;
         for (_, op) in pending.into_iter().flatten() {
             match op {
                 CoordinateOp::Latest(rank) => state.latest = Some(rank),
@@ -454,7 +417,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         {
             return Some(*marked);
         }
-        self.read(self.backend.is_deleted(id, author))
+        self.backend.is_deleted(id, author).ok()
     }
 
     fn write(&self, change: &EventChange) {
