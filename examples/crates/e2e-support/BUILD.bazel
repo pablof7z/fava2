@@ -1,4 +1,4 @@
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_doc_test", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
 
 rust_library(
     name = "lib",
@@ -14,41 +14,12 @@ rust_doc_test(
     name = "doc",
     crate = ":lib",
     deps = [
-        "@crates//:nostr",
         "//crates/fava-event-model:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-publications:lib",
         "//crates/fava-scope:lib",
         "//crates/fava-test-support:lib",
     ],
-)
-
-rust_binary(
-    name = "nip01-wire",
-    crate_name = "nip01_wire",
-    srcs = ["src/bin/nip01_wire.rs"],
-    edition = "2024",
-    deps = [
-        "@crates//:nostr",
-        "@crates//:serde",
-        "@crates//:serde_json",
-    ],
-    visibility = ["//visibility:public"],
-)
-
-rust_test(
-    name = "auth-profiles",
-    crate_name = "e2e_support_auth_profiles",
-    srcs = ["tests/auth_profiles.rs"],
-    edition = "2024",
-    data = [
-        ":nip01-wire",
-        "//examples/crates/e2e-support/live:fixture_files",
-    ],
-    env_inherit = ["PATH"],
-    rustc_env = {
-        "FAVA_E2E_NIP01_WIRE_RUNFILE": "$(rootpath :nip01-wire)",
-    },
 )
 
 rust_test(
@@ -58,13 +29,11 @@ rust_test(
     edition = "2024",
     data = [
         "//:nostr-rs-relay",
-        ":nip01-wire",
         "//examples/crates/e2e-support/live:fixture_files",
     ],
     env_inherit = ["PATH"],
     rustc_env = {
         "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)",
-        "FAVA_E2E_NIP01_WIRE_RUNFILE": "$(rootpath :nip01-wire)",
     },
     # The fixture-lifetime check permits its supervised failure to take 45s,
     # then requires the launcher's process-group cleanup to complete.

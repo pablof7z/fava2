@@ -54,8 +54,8 @@ This table records what the `0ab7cce` baseline review covered, not current crate
 `fava-simple-groups`, `fava-router-app`, `fava-router-hints` and `fava-relay-pools` have since
 been removed from the workspace.
 
-Every first-party non-test Rust body across all 21 library crates, `e2e-repl`, `event-samples`,
-`nip01_wire.rs` and seven app entrypoints was read by at least one pass. All Python/shell fixture
+Every first-party non-test Rust body across all 21 library crates, `e2e-repl`, `event-samples`
+and seven app entrypoints was read by at least one pass. All Python/shell fixture
 bodies, ten scenario scripts, root build/module files, both relay BUILD files and the Symbol
 Gate/.wtg configs were read by the completion pass. Independent review used searches
 and spot reads of those bodies. Thirty-seven per-crate/example Cargo/BUILD files received name
@@ -90,7 +90,6 @@ source evidence, not successful execution of a future change. Links and line num
 | 11 | [Relay.inner/shared](../../crates/fava-relay/src/relay.rs#L306), [routing Work](../../crates/fava-routing/src/lib.rs#L242), [websocket Command](../../crates/fava-transport-websocket/src/lib.rs#L17), [Condition](../../crates/fava-publications/src/lib.rs#L331) | Relay field `shared`; `Arc<[Box<dyn RouterWork>]>`; `WriteRequest { frame, completion }`; `closed: Mutex<bool>`. Preserve lifecycle/locking. Each is independently useful. | Low / high | Affected owner `tests`/`doc`; routing retention, transport completion and closure outcomes |
 | 12 | [AcceptError](../../crates/fava-events/src/lib.rs#L32) repeats `VerifyEventError`; three consumers translate/match the same invalid-ID/signature facts. | `AcceptError::Invalid(VerifyEventError)`; delete the duplicate variants/translation. Preserve existing conflicting-copy handling and relay forged counts. | Low–medium / high | fava-events ingestion, fava-relay tests, fava-publications acceptance, fava tests |
 | 13 | Duplicate app `fixture_url` and `answer_name`, explorer `fail`, [CommandError::from_error](../../examples/crates/e2e-repl/src/output.rs#L234) taking `&impl Debug` | Shared helpers in `e2e-repl`; `from_debug` takes the error by value and removes forwarding `fail`. | Low / high | REPL `tests`; relevant E2E app targets |
-| 14 | [relay_inspection.py](../../examples/crates/e2e-support/live/relay_inspection.py): importers use only WebSocket/error; `sign_auth` ×3 and `challenge` ×2 | Delete unused inspection code; rename file `ws_client.py`, `InspectionError → WebSocketError`; consolidate auth/challenge helpers there. | Low / high on helper usage | `e2e-support:{auth-profiles,ordinary-checks}` and fixture lifetime checks |
 | 15 | [encode_store_state](../../crates/fava-publications/src/store.rs#L215), lines 215–255: mapped closure cannot fail | Drop intermediate `Ok(..)` and `collect::<Result<..>>`. Deletes fictitious failure handling while preserving serialization errors. | Low / high | fava-publications `file_store_tests`, `doc` |
 | 16 | Each of seven apps has Cargo `tests/e2e.rs` and [tests/bazel_e2e.rs](../../examples/e2e/replaceable-update/tests/bazel_e2e.rs); account adds an accounts runner pair. Runner difference is fixture path resolution; Bazel is the sole gate. | Pilot one app, then remove duplicate Cargo runners and their `[[test]]` entries. **Keep `autotests = false` and Bazel runner filenames**: Bazel supplies compile-time variables Cargo lacks. | Low / high; manual Cargo users unknown | Affected app Bazel targets, then all seven app targets |
 | 17 | [run-supervised.py](../../examples/crates/e2e-support/live/run-supervised.py#L586) copies process labels into nine `required` lists; `groups[label]` repeats `processes[label].pid` at 88; unused `relay_binary` parameter at 225. | Let `monitor_app` use `self.processes`; delete duplicated groups/required collections and unused parameter. Update supervisor-lifetime membership check. Confirm each profile's spawned set before deleting its required list. | Low on groups, medium on required / high on duplicate storage | `e2e-support:ordinary-checks`; all profile app launches |
@@ -139,8 +138,7 @@ by compatibility concerns. These are recommendations, not user-approved vocabula
 | [relay_sources](../../crates/fava/src/lib.rs#L368) | Sources admitted under resolved scope | `admitted_sources`; internal |
 | [Any<C>, line::Command](../../examples/crates/e2e-repl/src/run.rs#L258) | REPL command union; parsed input line | `ReplCommand<C>`, `ParsedLine`; internal |
 | [Follows](../../examples/e2e/replaceable-update/src/main.rs) | Follow edits | `FollowEdits`; app-private |
-| [FAVA_E2E_FAILURE_URL](../../examples/crates/e2e-support/live/run-supervised.py#L637), [verify_bin](../../examples/crates/e2e-support/live/nip42_relay.py#L450) | Post-handshake closing fixture URL; wire/signing/key binary | `FAVA_E2E_POST_HANDSHAKE_CLOSE_URL` without alias; `wire_bin` |
-| [Auth fixture modes](../../examples/crates/e2e-support/live/run-supervised.py#L572) | Profile-to-mode mapping uses different names for the same outcome | `reject-error`, `reject-restricted`, `audit-no-auth` used consistently in profile/mode/env names; restricted currently uses `auth-refuse`, `accept-refuse`, `RESTRICTED` |
+| [FAVA_E2E_FAILURE_URL](../../examples/crates/e2e-support/live/run-supervised.py) | Post-handshake closing fixture URL | `FAVA_E2E_POST_HANDSHAKE_CLOSE_URL` without alias |
 
 ## Deliberately retained and rejected changes
 

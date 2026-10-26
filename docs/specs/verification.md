@@ -817,7 +817,7 @@ the existing cache-visibility expectation.
   scenarios has `tests/features/*.feature`, `tests/bdd.rs` (a `harness = false` test that runs the
   features directory) and a Bazel `bdd` target (`use_libtest_harness = False`, the `.feature` files as
   `data`). Shared deterministic accounts and events live in `crates/fava-test-support`, which depends on
-  `fava-accounts`, `fava-signer-local`, `fava-primitives` and `nostr`; the crates it builds on
+  `fava-accounts`, `fava-signer-local`, and `fava-primitives`; the crates it builds on
   (`fava-accounts`, `fava-primitives`, `fava-signer-local`, `fava-live`) test with fakes instead. `fava-event-store/tests/features/read_visibility.feature`
   binds accepted-event visibility while the physical writer is blocked.
   `fava-events/tests/features/deletion_authorship.feature` binds the two selected product scenarios:
@@ -871,12 +871,10 @@ each test target and keeps its log (A4). These are completion checks over the cu
 ### Relay fixtures
 
 Tests that need a relay start a real one on the machine. The ordinary relay is Bazel's
-`//:nostr-rs-relay` (source in `fixtures/nostr-rs-relay`, kept out of the root Cargo workspace);
-the NIP-29 relay is `//:verse-groups-relay`; `//examples/crates/e2e-support:nip01-wire` verifies
-AUTH events for the NIP-42 profiles (A5). `examples/crates/e2e-support/live/run-supervised.py`
-starts a named profile (`ordinary`, `auth-accept`, `auth-decline`, `auth-refuse`, `auth-silence`,
-`auth-stale`, `auth-matrix`, `ordinary-auth-*`, `post-handshake-close`, `publication-progress`,
-`reactive-feed`, `simple-groups`, `simple-groups-qualification`), passes each
+`//:nostr-rs-relay` (source in `fixtures/nostr-rs-relay`, kept out of the root Cargo workspace) (A5).
+`examples/crates/e2e-support/live/run-supervised.py` starts a named profile (`ordinary`,
+`post-handshake-close`, `publication-progress`; NIP-42 is not supported yet, so it has no
+profiles), passes each
 relay's bound URL to the app as `FAVA_E2E_*_URL`, and tears every process down (A6). Its README is
 the reference for each profile. Test keys are generated per run (A7). What each app proves is in
 [E2E apps](e2e-apps.md).

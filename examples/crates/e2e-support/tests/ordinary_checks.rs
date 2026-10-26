@@ -1,7 +1,7 @@
-//! Registers shared ordinary-fixture lifetime and decline-audit checks.
+//! Registers shared ordinary-fixture lifetime checks.
 
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
 
 fn runfile(path: &str) -> PathBuf {
     std::env::var("TEST_SRCDIR")
@@ -32,19 +32,6 @@ fn ordinary_relay() -> PathBuf {
     )
 }
 
-fn verifier() -> PathBuf {
-    if std::env::var_os("TEST_SRCDIR").is_some() {
-        let Some(runfile_path) = option_env!("FAVA_E2E_NIP01_WIRE_RUNFILE") else {
-            panic!("Bazel must declare the NIP-01 wire verifier runfile path");
-        };
-        return runfile(runfile_path);
-    }
-    let Some(artifact) = option_env!("CARGO_BIN_EXE_nip01_wire") else {
-        panic!("Cargo must provide the NIP-01 wire verifier artifact");
-    };
-    PathBuf::from(artifact)
-}
-
 fn temporary() -> PathBuf {
     std::env::var_os("TEST_TMPDIR")
         .or_else(|| std::env::var_os("CARGO_TARGET_TMPDIR"))
@@ -53,35 +40,6 @@ fn temporary() -> PathBuf {
 
 fn assert_success(status: std::process::ExitStatus, check: &str) {
     assert!(status.success(), "{check} failed: {status}");
-}
-
-fn combined_output(output: &Output) -> String {
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
-fn decline_audit(violate: bool) -> Output {
-    let runner = runfile("examples/crates/e2e-support/live/run-supervised.py");
-    let probe = runfile("examples/crates/e2e-support/live/verify-ordinary-auth-decline.py");
-    let mut command = Command::new("python3");
-    command
-        .arg(runner)
-        .arg("--")
-        .arg("python3")
-        .arg(probe)
-        .env("TMPDIR", temporary())
-        .env("FAVA_E2E_PROFILE", "ordinary-auth-decline")
-        .env("FAVA_E2E_ORDINARY_RELAY_BIN", ordinary_relay())
-        .env("FAVA_E2E_NIP01_WIRE_BIN", verifier());
-    if violate {
-        command.arg("--violate");
-    }
-    command
-        .output()
-        .expect("start the shared ordinary-auth-decline fixture lifecycle")
 }
 
 #[test]
@@ -107,24 +65,5 @@ fn supervised_ordinary_fixture_lifetime_checks_pass() {
             .status()
             .expect("run the shared fixture-lifetime check"),
         "fixture lifetime check",
-    );
-}
-
-#[test]
-fn ordinary_auth_decline_accepts_no_auth_and_rejects_auth() {
-    let normal = decline_audit(false);
-    let normal_output = combined_output(&normal);
-    assert!(
-        normal.status.success(),
-        "ordinary-auth-decline no-AUTH check failed: output={normal_output}",
-    );
-
-    let violation = decline_audit(true);
-    let output = combined_output(&violation);
-    assert!(
-        violation.status.code() == Some(1)
-            && output.contains("ordinary-auth-decline received AUTH"),
-        "ordinary-auth-decline AUTH violation was not rejected: status={} output={output}",
-        violation.status,
     );
 }

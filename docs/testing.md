@@ -22,13 +22,10 @@ paths. the ordinary relay lives in its own Cargo workspace and Bazel dependency
 graph so its SQLite dependency does not enter the root Cargo lockfile.
 
 ```sh
-tools/bazelw build //:nostr-rs-relay //:verse-groups-relay \
-  //examples/crates/e2e-support:nip01-wire
+tools/bazelw build //:nostr-rs-relay
 
 repo_root="$(git rev-parse --show-toplevel)"
 export FAVA_E2E_ORDINARY_RELAY_BIN="$repo_root/$(tools/bazelw cquery --repository_disable_download --output=files //:nostr-rs-relay)"
-export FAVA_E2E_GROUP_RELAY_BIN="$repo_root/$(tools/bazelw cquery --repository_disable_download --output=files //:verse-groups-relay)"
-export FAVA_E2E_NIP01_WIRE_BIN="$repo_root/$(tools/bazelw cquery --repository_disable_download --output=files //examples/crates/e2e-support:nip01-wire)"
 ```
 
 absolute paths matter: a Cargo-run app can start from its package directory,
@@ -142,8 +139,7 @@ the shared `examples/crates/e2e-support/live/run-supervised.py` launcher owns
 real relay process groups, post-bind readiness, a 300-second fixture/app
 deadline, and fixture cleanup. Bazel's test timeout bounds the whole run.
 
-the supervisor-lifetime, fixture-lifetime and ordinary AUTH-decline checks
-(including deliberate AUTH rejection) run in Bazel. their focused command is:
+the supervisor-lifetime and fixture-lifetime checks run in Bazel. their focused command is:
 
 ```sh
 tools/bazelw test //examples/crates/e2e-support:ordinary-checks --nocache_test_results --repository_disable_download
