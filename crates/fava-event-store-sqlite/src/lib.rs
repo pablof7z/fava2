@@ -9,8 +9,7 @@ use fava_event_model::{
     pointer,
 };
 use fava_event_store::StoreBackend;
-use fava_primitives::Event;
-use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
+use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
 use std::fmt;
@@ -99,8 +98,12 @@ impl SqliteStoreBackend {
             let mut query = connection.prepare("SELECT event_id, author FROM deleted_ids")?;
             for row in query.query_map([], |row| {
                 Ok((
-                    values::blob(row, 0, |bytes| Ok(EventId::from_slice(bytes)?))?,
-                    values::blob(row, 1, |bytes| Ok(PublicKey::from_slice(bytes)?))?,
+                    values::blob(row, 0, |bytes| {
+                        Ok(EventId::from_byte_array(bytes.try_into()?))
+                    })?,
+                    values::blob(row, 1, |bytes| {
+                        Ok(PublicKey::from_byte_array(bytes.try_into()?))
+                    })?,
                 ))
             })? {
                 deleted.insert(row?);
@@ -131,7 +134,9 @@ fn coordinate_state(
                     None
                 } else {
                     Some(EventRank {
-                        id: values::blob(row, 0, |bytes| Ok(EventId::from_slice(bytes)?))?,
+                        id: values::blob(row, 0, |bytes| {
+                            Ok(EventId::from_byte_array(bytes.try_into()?))
+                        })?,
                         created_at: values::read_timestamp(row, 1)?,
                     })
                 };
@@ -330,13 +335,13 @@ impl StoreBackend for SqliteStoreBackend {
 mod tests {
     use super::*;
     use fava_primitives::EventBuilder;
+    use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
     use fava_test_support::TestAccount;
-    use nostr::prelude::{Kind, RelayUrl, Tag, Timestamp};
 
     async fn record(account: &TestAccount, at: u64) -> EventWithRelays {
         let event = account
             .sign(
-                EventBuilder::new(Kind::Metadata, "profile")
+                EventBuilder::new(Kind::METADATA, "profile")
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key()),
             )
@@ -350,7 +355,7 @@ mod tests {
     async fn deletion(account: &TestAccount, at: u64, tags: Vec<Tag>) -> EventWithRelays {
         let event = account
             .sign(
-                EventBuilder::new(Kind::EventDeletion, "")
+                EventBuilder::new(Kind::EVENT_DELETION, "")
                     .tags(tags)
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key()),
@@ -402,7 +407,7 @@ mod tests {
         let signed = record(&TestAccount::new("author"), 1).await;
         let mut event = (*signed.event).clone();
         event.sig = None;
-        let relay = nostr::prelude::RelayUrl::parse("wss://relay.example").unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let unsigned = EventWithRelays {
             event: Arc::new(event),
             relays: [relay.clone()].into(),
@@ -425,7 +430,7 @@ mod tests {
         let signed = EventWithRelays {
             event: Arc::new(
                 author
-                    .sign(EventBuilder::new(Kind::TextNote, "gm").finalize(author.public_key()))
+                    .sign(EventBuilder::new(Kind::TEXT_NOTE, "gm").finalize(author.public_key()))
                     .await,
             ),
             relays: Default::default(),
@@ -481,7 +486,7 @@ mod tests {
             10,
             vec![
                 Tag::event(target.id()),
-                Tag::coordinate(coordinate.clone(), None),
+                Tag::coordinate(&coordinate, None),
                 Tag::identifier("retained tag"),
             ],
         )
@@ -615,10 +620,7 @@ mod tests {
                         deletion(
                             &author,
                             2,
-                            vec![
-                                Tag::event(record.id()),
-                                Tag::coordinate(coordinate.clone(), None),
-                            ],
+                            vec![Tag::event(record.id()), Tag::coordinate(&coordinate, None)],
                         )
                         .await,
                     ),

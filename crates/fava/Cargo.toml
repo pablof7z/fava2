@@ -20,7 +20,6 @@ fava-relay-pools.workspace = true
 fava-routing.workspace = true
 fava-scope.workspace = true
 fava-subscriptions.workspace = true
-nostr.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

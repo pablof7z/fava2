@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_live::{Changes, Live, Value};
-use fava_primitives::Event;
-use nostr::prelude::RelayUrl;
-use nostr::prelude::{Filter, PublicKey};
+use fava_primitives::{Event, Filter, PublicKey, RelayUrl};
 
 /// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +68,7 @@ pub fn recipients(event: &Event) -> BTreeSet<PublicKey> {
             (values.first().is_some_and(|name| name == "p"))
                 .then(|| values.get(1))
                 .flatten()
-                .and_then(|value| PublicKey::parse(value).ok())
+                .and_then(|value| PublicKey::from_hex(value).ok())
         })
         .collect()
 }
@@ -410,7 +408,7 @@ struct Owner {
 /// use fava_routing::{
 ///     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 /// };
-/// use nostr::prelude::{Filter, RelayUrl};
+/// use fava_primitives::{Filter, RelayUrl};
 ///
 /// struct FixedRelay(RelayUrl);
 /// impl Router for FixedRelay {

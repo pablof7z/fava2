@@ -980,7 +980,7 @@ cache result envelope and reconcile current documentation with the implemented t
   recently saved or checked, and on a miss looks the id up in the database. It answers `false`
   for an id that was replaced, deleted, expired or never saved.
 - A7. A replaceable or addressable coordinate holds one winner: newest `created_at`, and on a
-  tie the lowest id (nostr's `Event` order). The loser's row is deleted; an older version that
+  tie the lowest id (`fava-primitives`' `Event` order). The loser's row is deleted; an older version that
   arrives later is dropped. No replaced version is kept.
 - A8. A NIP-09 deletion by id applies only when the deletion and its target have the same
   author. The store records the deletion permanently, so a target arriving later, from any
@@ -1002,7 +1002,7 @@ cache result envelope and reconcile current documentation with the implemented t
   read from one index, chosen in this order: `ids`; the smallest of its `#e`, `#p`, `#a`, `#q`
   sets; authors × kinds; authors; the source restriction; the smallest other tag set; kinds;
   everything. A choice that would open more than 4,096 index ranges falls through to the next.
-  Each candidate is decoded and checked with nostr's `Filter::match_event`.
+  Each candidate is decoded and checked with `fava-primitives`' `matches_filter`.
 - A15. Each event is stored as its JSON text, decoded on every read; ids and authors are stored
   as 32-byte values, tag values as text. Open: the user objected to storing events as JSON in
   NMP's store (2026-07-12, 2026-08-17) and asked on 2026-09-15 whether SQLite stores JSON;
@@ -1020,10 +1020,9 @@ cache result envelope and reconcile current documentation with the implemented t
   error as its source. fava-event-store-sqlite's own error is `SqliteEventStoreError` (`Sqlite`, `Json`,
   `InvalidDatabase`, `LockPoisoned`). The store has no recovery machinery: a failure goes to the
   caller.
-- A21. The store's code has no `search` of its own. It matches filters through nostr's
-  `Filter::match_event`, which checks `search`; no app read carries one, because fava-subscriptions
-  clears it ([fava-subscriptions](subscriptions.md) A19). The conformance suite and the benchmark have
-  no `search` case.
+- A21. `Filter` has no `search` field ([fava-primitives](primitives.md) A12), so the store matches
+  filters through `fava-primitives`' `matches_filter` with nothing to ignore. The conformance suite
+  and the benchmark have no `search` case.
 - A22. The store keeps no account: events read over AUTH as any account are in the one cache.
 - A23. The cache has no size limit, eviction or compaction; it grows until the app removes the
   file.

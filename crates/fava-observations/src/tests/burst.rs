@@ -5,9 +5,8 @@ use super::support::{self, plain_selection};
 use crate::*;
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
-use fava_primitives::{Event, EventBuilder};
+use fava_primitives::{Event, EventBuilder, Kind, Tag, Timestamp};
 use fava_test_support::TestAccount;
-use nostr::prelude::{Kind, Tag, Timestamp};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
@@ -185,7 +184,7 @@ async fn observation_burst() {
     let mut corpus: Vec<Arc<Event>> = Vec::new();
     for index in 0..1664u64 {
         let author = &keys[index as usize % keys.len()];
-        let event = EventBuilder::new(Kind::TextNote, index.to_string())
+        let event = EventBuilder::new(Kind::TEXT_NOTE, index.to_string())
             .created_at(Timestamp::from_secs(index + 1))
             .tags([
                 Tag::hashtag(format!("topic-{}", index % 64)),
@@ -233,7 +232,7 @@ async fn observation_burst() {
                     let mut filters = vec![
                         Filter::new()
                             .author(keys[index % 32].public_key())
-                            .kind(Kind::TextNote)
+                            .kind(Kind::TEXT_NOTE)
                             .limit(20),
                     ];
                     if scenario == "overlap_broad" {

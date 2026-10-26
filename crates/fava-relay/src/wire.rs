@@ -1,7 +1,6 @@
 use std::fmt;
 
-use fava_primitives::Event;
-use nostr::prelude::{EventId, Filter};
+use fava_primitives::{Event, EventId, Filter};
 use serde_json::{Value as JsonValue, json, value::RawValue};
 
 /// A Nostr frame written to a relay.
@@ -101,7 +100,7 @@ impl std::error::Error for WireError {}
 /// # async fn main() {
 /// use fava_relay::{InboundFrame, OutboundFrame, decode, encode};
 /// use fava_test_support::TestAccount;
-/// use nostr::prelude::EventId;
+/// use fava_primitives::EventId;
 ///
 /// let event = TestAccount::new("alice").note("hello", 1).await;
 /// let frame = encode(&OutboundFrame::Event(event.clone())).unwrap();
@@ -151,7 +150,7 @@ pub fn encode(frame: &OutboundFrame) -> Result<String, WireError> {
 ///
 /// ```
 /// use fava_relay::{InboundFrame, decode};
-/// use nostr::prelude::EventId;
+/// use fava_primitives::EventId;
 ///
 /// assert_eq!(
 ///     decode(r#"["OK","0000000000000000000000000000000000000000000000000000000000000000",true,"stored"]"#)

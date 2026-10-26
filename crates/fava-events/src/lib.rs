@@ -6,8 +6,7 @@ use fava_event_model::{
     EventWithRelays, deletion_targets, expired,
 };
 use fava_event_store::EventCache;
-use fava_primitives::Event;
-use nostr::prelude::{EventId, Filter, Timestamp};
+use fava_primitives::{Event, EventId, Filter, Timestamp};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::Duration;
@@ -358,9 +357,8 @@ mod tests {
     use fava_event_model::CoordinateState;
     use fava_event_store::{EventStore, StoreBackend};
     use fava_event_store_sqlite::SqliteStoreBackend;
-    use fava_primitives::{Event, EventBuilder};
+    use fava_primitives::{Coordinate, Event, EventBuilder, Kind, PublicKey, RelayUrl, Tag};
     use fava_test_support::TestAccount;
-    use nostr::prelude::{Coordinate, Kind, PublicKey, RelayUrl, Tag};
     use std::sync::Mutex;
 
     fn wrap(event: Event) -> EventWithRelays {
@@ -376,7 +374,7 @@ mod tests {
         wrap(
             built(
                 account,
-                EventBuilder::new(Kind::Metadata, "profile")
+                EventBuilder::new(Kind::METADATA, "profile")
                     .tags(tags)
                     .created_at(Timestamp::from_secs(at)),
             )
@@ -386,7 +384,7 @@ mod tests {
     async fn deletion_at(account: &TestAccount, at: u64, tags: Vec<Tag>) -> Event {
         built(
             account,
-            EventBuilder::new(Kind::EventDeletion, "")
+            EventBuilder::new(Kind::EVENT_DELETION, "")
                 .tags(tags)
                 .created_at(Timestamp::from_secs(at)),
         )
@@ -580,7 +578,7 @@ mod tests {
         assert!(events.query(&[Filter::new().hashtag("rust")]).is_empty());
         assert_eq!(
             events.query(&[
-                Filter::new().kind(Kind::Metadata).limit(1),
+                Filter::new().kind(Kind::METADATA).limit(1),
                 Filter::new().id(old.id()),
             ]),
             vec![newest, old.clone()]
@@ -606,7 +604,7 @@ mod tests {
         assert!(late.replaces.is_empty());
         assert_eq!(events.query(&[Filter::new().id(old.id())]), vec![old]);
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::Metadata)]),
+            events.query(&[Filter::new().kind(Kind::METADATA)]),
             vec![new]
         );
     }
@@ -676,7 +674,7 @@ mod tests {
         events.accept(target.clone());
         changes.recv().unwrap();
         let coordinate = target.event.coordinate().unwrap();
-        let deletion = deletion_at(&author, 2, vec![Tag::coordinate(coordinate, None)]).await;
+        let deletion = deletion_at(&author, 2, vec![Tag::coordinate(&coordinate, None)]).await;
         events.accept(wrap(deletion));
         assert_eq!(changes.recv().unwrap().deletes, vec![target.id()]);
     }
@@ -686,7 +684,7 @@ mod tests {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let ephemeral = built(
             &TestAccount::new("author"),
-            EventBuilder::new(Kind::Custom(20001), "ephemeral"),
+            EventBuilder::new(Kind::from(20001), "ephemeral"),
         )
         .await;
         let record = wrap(ephemeral);
@@ -764,7 +762,7 @@ mod tests {
         events.on_change(Arc::new(move |change| output.send(change).unwrap()));
         let event = built(
             &TestAccount::new("author"),
-            EventBuilder::new(Kind::TextNote, "ordinary"),
+            EventBuilder::new(Kind::TEXT_NOTE, "ordinary"),
         )
         .await;
         let record = wrap(event);
@@ -793,7 +791,7 @@ mod tests {
             vec![
                 Tag::event(alice_event.id()),
                 Tag::event(bob_event.id()),
-                Tag::coordinate(coordinate.clone(), None),
+                Tag::coordinate(&coordinate, None),
             ],
         )
         .await;
@@ -816,7 +814,7 @@ mod tests {
         assert_eq!(
             events.query(&[Filter::new()
                 .author(alice.public_key())
-                .kind(Kind::Metadata)]),
+                .kind(Kind::METADATA)]),
             vec![newer]
         );
         assert_eq!(
@@ -862,7 +860,7 @@ mod tests {
                 deletion_at(
                     &author,
                     at,
-                    vec![Tag::coordinate(v1.event.coordinate().unwrap(), None)],
+                    vec![Tag::coordinate(&v1.event.coordinate().unwrap(), None)],
                 )
                 .await,
             )
@@ -889,7 +887,7 @@ mod tests {
         assert!(events.query(&[Filter::new().id(v2.id())]).is_empty());
         assert!(
             events
-                .query(&[Filter::new().kind(Kind::Metadata)])
+                .query(&[Filter::new().kind(Kind::METADATA)])
                 .is_empty()
         );
         assert_eq!(events.query(&[Filter::new().id(v1.id())]), vec![v1]);
@@ -906,7 +904,7 @@ mod tests {
         events.accept(expired);
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::Metadata)]),
+            events.query(&[Filter::new().kind(Kind::METADATA)]),
             vec![old]
         );
         let plain = record(
@@ -988,7 +986,7 @@ mod tests {
         assert!(!change.superseded);
         assert_eq!(change.deletes, vec![replacement.id()]);
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::Metadata)]),
+            events.query(&[Filter::new().kind(Kind::METADATA)]),
             vec![previous]
         );
     }
@@ -1009,7 +1007,7 @@ mod tests {
         assert_eq!(change.event, Some(older.clone()));
         assert!(!change.superseded);
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::Metadata)]),
+            events.query(&[Filter::new().kind(Kind::METADATA)]),
             vec![older]
         );
     }
@@ -1026,7 +1024,7 @@ mod tests {
             deletion_at(
                 &author,
                 3,
-                vec![Tag::event(target.id()), Tag::coordinate(coordinate, None)],
+                vec![Tag::event(target.id()), Tag::coordinate(&coordinate, None)],
             )
             .await,
         );
@@ -1073,7 +1071,7 @@ mod tests {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let ephemeral = built(
             &TestAccount::new("author"),
-            EventBuilder::new(Kind::Custom(20_000), ""),
+            EventBuilder::new(Kind::from(20_000), ""),
         )
         .await;
         let id = ephemeral.id;
@@ -1109,13 +1107,13 @@ mod tests {
     async fn a_deletion_reaches_a_live_event_the_cache_does_not_hold() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let author = TestAccount::new("author");
-        let ephemeral = built(&author, EventBuilder::new(Kind::Custom(20_000), "")).await;
+        let ephemeral = built(&author, EventBuilder::new(Kind::from(20_000), "")).await;
         let id = ephemeral.id;
         events.accept(wrap(ephemeral));
         let _held = changes.recv().unwrap().event.unwrap().event;
         let deletion = built(
             &author,
-            EventBuilder::new(Kind::EventDeletion, "").tags([Tag::event(id)]),
+            EventBuilder::new(Kind::EVENT_DELETION, "").tags([Tag::event(id)]),
         )
         .await;
         events.accept(wrap(deletion));

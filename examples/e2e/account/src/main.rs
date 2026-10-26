@@ -6,11 +6,10 @@ use std::sync::Arc;
 use clap::Subcommand;
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, Session, event_output,
-    live_author_filters, subscribe_on, wait_for_events,
+    live_author_filters, parse_public_key, subscribe_on, wait_for_events,
 };
 use fava::{FilterInput, Scope, Sources, Subscription, Update};
-use fava_primitives::{Event, EventBuilder};
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
 
 #[derive(Subcommand)]
 enum AccountApp {
@@ -25,7 +24,7 @@ enum AccountApp {
         content: String,
         #[arg(long)]
         kind: u16,
-        #[arg(long = "as")]
+        #[arg(long = "as", value_parser = parse_public_key)]
         account: Option<PublicKey>,
     },
     /// Publishes a previously signed event to these relays.

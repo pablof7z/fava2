@@ -11,4 +11,3 @@ publish = false
 fava-accounts.workspace = true
 fava-primitives.workspace = true
 fava-signer-local.workspace = true
-nostr.workspace = true

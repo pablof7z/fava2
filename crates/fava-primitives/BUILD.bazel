@@ -27,5 +27,5 @@ rust_test(
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
     deps = all_crate_deps(normal = True, normal_dev = True),
     proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
-    compile_data = ["Cargo.toml", "README.md"],
+    compile_data = ["Cargo.toml", "README.md", "tests/corpus.jsonl"],
 )

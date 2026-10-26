@@ -21,7 +21,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
-nostr.workspace = true
 e2e-repl.workspace = true
 fava.workspace = true
 fava-primitives.workspace = true

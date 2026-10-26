@@ -13,7 +13,6 @@ fava-live.workspace = true
 fava-routing.workspace = true
 futures-util.workspace = true
 lru.workspace = true
-nostr.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

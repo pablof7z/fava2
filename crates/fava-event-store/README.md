@@ -12,14 +12,13 @@ visibility, one physical writer and diagnostics. The backend supplies persistenc
 ```rust
 # use std::sync::Arc;
 # use fava_event_model::{EventChange, EventWithRelays};
-# use fava_primitives::EventBuilder;
+# use fava_primitives::{EventBuilder, Filter, Kind};
 # use fava_event_store::{EventCache, EventStore};
 # use fava_event_store_sqlite::SqliteStoreBackend;
 # use fava_test_support::TestAccount;
-# use nostr::prelude::{Filter, Kind};
 let cache = EventStore::new(SqliteStoreBackend::open(":memory:")?);
 # let author = TestAccount::new("author").public_key();
-# let event = EventBuilder::new(Kind::TextNote, "hello").finalize(author);
+# let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author);
 let record = EventWithRelays { event: Arc::new(event), relays: Default::default() };
 cache.write(&EventChange { event: Some(record.clone()), ..Default::default() });
 

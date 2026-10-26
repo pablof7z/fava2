@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use fava_accounts::FavaAccounts;
-use fava_primitives::{Event, EventBuilder};
+use fava_primitives::{Event, EventBuilder, Kind, PublicKey, Timestamp};
 use fava_signer_local::LocalSigner;
-use nostr::prelude::{Kind, PublicKey, Timestamp};
 
 /// Deterministic account with a local signer: the same name always yields the same key (name up
 /// to 31 bytes). It signs through `FavaAccounts::sign`, the one way events are signed.
@@ -45,7 +44,7 @@ impl TestAccount {
     /// Signed kind-1 event at a fixed time.
     pub async fn note(&self, content: &str, created_at: u64) -> Event {
         self.sign(
-            EventBuilder::new(Kind::TextNote, content)
+            EventBuilder::new(Kind::TEXT_NOTE, content)
                 .created_at(Timestamp::from_secs(created_at))
                 .finalize(self.public_key),
         )

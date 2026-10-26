@@ -31,6 +31,12 @@ Verification): tests sign through `fava.sign` with `fava-signer-local`; there is
 An agent noted that tests which sign through `fava.sign` are asynchronous; the user answered "ok, I
 think that's fine".
 
+> Nip 42 is not even supported yet. Delete its test, all the things that are reverifying id a signature produced is valid in the tests should go; once it's ready only the local signer crate should have a test to check if signatures produced are valid
+
+2026-10-26, current conversation, relayed by the coordinating session; exact session and UTC time
+unavailable. *Adjacent* (fava-signer-local, Verification): the NIP-42 relay fixtures and the
+`nip01-wire` helper are deleted; tests do not re-verify signatures.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
@@ -57,18 +63,31 @@ think that's fine".
 - A7. **Difference from `nostr`: coordinates.** An `a` tag splits into at most three parts
   (`kind:pubkey:d`), so a `d` tag may contain colons.
 - A8. **Difference from `nostr`: kind 41.** Kind 41 is not replaceable.
-- A9. **Difference from `nostr`: hex only.** `p` tags and the NIP-11 `self` field take hex public
-  keys only. An app that accepts `npub` as input converts it before it reaches fava2.
+- A9. **Difference from `nostr`: hex only.** `p` tags, `Tags::public_keys`, `PublicKey`'s
+  `FromStr` and the NIP-11 `self` field take hex public keys only. An app that accepts `npub` as
+  input converts it with `PublicKey::from_npub` before it reaches fava2; `PublicKey::to_npub`,
+  `from_npub`, `encode_nsec` and `decode_nsec` exist for that display and input and appear on no
+  wire.
 - A10. **Relay URLs.** `RelayUrl` accepts `ws` and `wss` only. `wss://a` equals `wss://a/` and
   keeps the spelling it was parsed from.
-- A11. **Tags.** `Tag::hashtag` lowercases its value. An empty tag array does not parse. A NIP-65
-  `r` tag with an unknown marker is rejected, not read as unmarked.
+- A11. **Tags.** `Tag::hashtag` lowercases its value. An empty tag array does not parse. NIP-65
+  `r` tag parsing belongs to `fava-router-outbox`, not to `fava-primitives`: a tag with an unknown
+  or empty marker is rejected, not read as unmarked, and an unparsable URL skips the tag.
+  `Tags::identifier` reads the first `d` tag and is `None` when that tag has no value.
 - A12. **Filters.** `Filter` has no `search` field and no `Deserialize`. Matching is the existing
   rule, moved from `fava-event-model`.
-- A13. **Correctness oracle.** A small committed corpus of real events, each carrying its own `id`
-  and `sig`, which the tests recompute and verify; the BIP-340 test vectors; unit tests for the
-  tag and URL cases above and for each difference from `nostr`. There is no differential harness
-  against `nostr`.
+- A13. **Correctness oracle.** A small committed corpus of real events served by relays
+  (`crates/fava-primitives/tests/corpus.jsonl`), each carrying its own `id`, whose ids the tests
+  recompute and whose JSON they round-trip; unit tests for the tag and URL cases above and for
+  each difference from `nostr` (A7 to A11). The id rule matches `nostr` 0.45.3 byte for byte, and
+  the corpus is what shows it. There is no differential harness against `nostr`.
+- A17. **Signature coverage.** Tests do not re-verify signatures that fava produced, and
+  `fava-primitives` has no signature-verification test and no BIP-340 vectors. The one
+  signature-validity test is in `fava-signer-local`: it signs an event and checks it with
+  `Event::verify`, and checks that another key's signature fails. `Event::verify` is called at
+  ingest in `fava-relay`; its id and missing-signature branches are covered in `fava-primitives`.
+- A18. **Relay URL edge.** A relay URL containing `://` more than once is rejected, as `nostr` does.
+  Parse errors are one `ParseError` carrying a fixed message.
 - A14. **Tests sign through `fava.sign`.** `fava-test-support` has `TestAccount::new(name)`: a
   `FavaAccounts` with a `fava-signer-local` signer, and `.note(content, timestamp).await`. Tests
   that sign are `#[tokio::test] async`.

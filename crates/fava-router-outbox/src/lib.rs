@@ -7,12 +7,10 @@ use std::sync::{Arc, Mutex, Weak};
 
 use fava::{Fava, ObservationChange, Scope, Sources, Subscription, Update};
 use fava_live::{Changes, Value};
-use fava_primitives::Event;
+use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use futures_util::future::join_all;
 use lru::LruCache;
-use nostr::nips::nip65::{Nip65Tag, RelayMetadata};
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
@@ -91,7 +89,9 @@ impl Outbox {
         }
 
         let indexer = self.shared.on_indexers.subscribe(
-            Filter::new().kind(Kind::RelayList).authors(unknown.clone()),
+            Filter::new()
+                .kind(Kind::RELAY_LIST)
+                .authors(unknown.clone()),
             Arc::new(|_| {}),
         );
         let lookup = Arc::new(Lookup {
@@ -103,7 +103,7 @@ impl Outbox {
         for key in &unknown {
             let (send, mut changes) = mpsc::unbounded_channel();
             let held = self.shared.local.subscribe(
-                Filter::new().kind(Kind::RelayList).author(*key),
+                Filter::new().kind(Kind::RELAY_LIST).author(*key),
                 Arc::new(move |change| {
                     let _ = send.send(change);
                 }),
@@ -481,7 +481,7 @@ fn basis(filter: &Filter) -> (Basis, BTreeSet<PublicKey>) {
             .get(&SingleLetterTag::LOWERCASE_P)
             .into_iter()
             .flatten()
-            .filter_map(|value| PublicKey::parse(value).ok())
+            .filter_map(|value| PublicKey::from_hex(value).ok())
             .collect(),
     )
 }
@@ -552,17 +552,11 @@ impl RelayList {
             read: Vec::new(),
             write: Vec::new(),
         };
-        for (relay, metadata) in record.tags.iter().filter_map(|tag| {
-            let Nip65Tag::RelayMetadata {
-                relay_url,
-                metadata,
-            } = Nip65Tag::try_from(tag).ok()?;
-            Some((relay_url, metadata))
-        }) {
-            if !matches!(metadata, Some(RelayMetadata::Write)) {
+        for (relay, marker) in record.tags.iter().filter_map(nip65_relay) {
+            if marker != Marker::Write {
                 list.read.push(relay.clone());
             }
-            if !matches!(metadata, Some(RelayMetadata::Read)) {
+            if marker != Marker::Read {
                 list.write.push(relay);
             }
         }
@@ -570,11 +564,39 @@ impl RelayList {
     }
 }
 
+/// How a NIP-65 `r` tag marks its relay.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Marker {
+    Both,
+    Read,
+    Write,
+}
+
+/// Reads one NIP-65 relay-list tag. Tags that are not `r`, whose first value is not a relay URL,
+/// or whose marker is anything but `read` or `write` are skipped.
+fn nip65_relay(tag: &Tag) -> Option<(RelayUrl, Marker)> {
+    let [name, url, rest @ ..] = tag.as_slice() else {
+        return None;
+    };
+    if name != "r" {
+        return None;
+    }
+    let relay = RelayUrl::parse(url).ok()?;
+    let marker = match rest.first().map(String::as_str) {
+        None => Marker::Both,
+        Some("read") => Marker::Read,
+        Some("write") => Marker::Write,
+        Some(_) => return None,
+    };
+    Some((relay, marker))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use fava_primitives::Event;
     use fava_primitives::EventBuilder;
+    use fava_primitives::Timestamp;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
@@ -582,7 +604,6 @@ mod tests {
     };
     use fava_routing::Routers;
     use fava_test_support::TestAccount;
-    use nostr::prelude::{Tag, Timestamp};
     use tokio::sync::{mpsc, oneshot};
 
     #[derive(Default)]
@@ -634,8 +655,51 @@ mod tests {
         RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
     }
 
+    fn r_tag(values: &[&str]) -> Tag {
+        Tag::parse(values.iter().copied()).unwrap()
+    }
+
+    #[test]
+    fn nip65_tag_without_marker_is_read_and_write() {
+        let tag = r_tag(&["r", "wss://a.example"]);
+        assert_eq!(nip65_relay(&tag), Some((relay("a"), Marker::Both)));
+    }
+
+    #[test]
+    fn nip65_tag_read_marker_is_read_only() {
+        let tag = r_tag(&["r", "wss://a.example", "read"]);
+        assert_eq!(nip65_relay(&tag), Some((relay("a"), Marker::Read)));
+    }
+
+    #[test]
+    fn nip65_tag_write_marker_is_write_only() {
+        let tag = r_tag(&["r", "wss://a.example", "write"]);
+        assert_eq!(nip65_relay(&tag), Some((relay("a"), Marker::Write)));
+    }
+
+    #[test]
+    fn nip65_tag_with_unknown_marker_is_skipped() {
+        assert_eq!(nip65_relay(&r_tag(&["r", "wss://a.example", "both"])), None);
+    }
+
+    #[test]
+    fn nip65_tag_with_empty_marker_is_skipped() {
+        assert_eq!(nip65_relay(&r_tag(&["r", "wss://a.example", ""])), None);
+    }
+
+    #[test]
+    fn nip65_tag_with_bad_url_is_skipped() {
+        assert_eq!(nip65_relay(&r_tag(&["r", "not a url"])), None);
+    }
+
+    #[test]
+    fn nip65_ignores_tags_that_are_not_r() {
+        assert_eq!(nip65_relay(&r_tag(&["p", "wss://a.example"])), None);
+        assert_eq!(nip65_relay(&r_tag(&["R", "wss://a.example"])), None);
+    }
+
     async fn relay_list(author: &TestAccount, writes: &[&str]) -> Event {
-        let mut event = EventBuilder::new(Kind::RelayList, "").created_at(Timestamp::from_secs(1));
+        let mut event = EventBuilder::new(Kind::RELAY_LIST, "").created_at(Timestamp::from_secs(1));
         for write in writes {
             event = event.tag(Tag::parse(["r", relay(write).as_str(), "write"]).unwrap());
         }
@@ -666,13 +730,13 @@ mod tests {
         let author = TestAccount::new("author");
         let route = routing.route(match kind {
             RouteKind::Publication => {
-                let publication = EventBuilder::new(Kind::TextNote, "outbox")
+                let publication = EventBuilder::new(Kind::TEXT_NOTE, "outbox")
                     .created_at(Timestamp::from_secs(2))
                     .finalize(author.public_key());
                 RouteRequest::publication(publication)
             }
             RouteKind::Read => RouteRequest::read([Filter::new()
-                .kind(Kind::TextNote)
+                .kind(Kind::TEXT_NOTE)
                 .author(author.public_key())]),
         });
         let (connected, session) = pending.recv().await.expect("indexer connection");
@@ -697,7 +761,7 @@ mod tests {
                     filters,
                     vec![
                         Filter::new()
-                            .kind(Kind::RelayList)
+                            .kind(Kind::RELAY_LIST)
                             .author(author.public_key())
                     ]
                 );

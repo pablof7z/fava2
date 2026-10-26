@@ -37,7 +37,7 @@ use fava_relay::{
 };
 use fava_primitives::EventBuilder;
 use fava_test_support::TestAccount;
-use nostr::prelude::{Kind, RelayUrl, Tag, Timestamp};
+use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
 use tokio::sync::{mpsc, oneshot};
 
 # #[derive(Clone, Default)]
@@ -118,7 +118,7 @@ let subscription_id = match outbound.recv().await.unwrap() {
 };
 
 // Still alive with no handle but `following` itself: the event below reaches it.
-let list = EventBuilder::new(Kind::ContactList, "")
+let list = EventBuilder::new(Kind::CONTACT_LIST, "")
     .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
     .created_at(Timestamp::from_secs(1))
     .finalize(viewer.public_key());
@@ -146,7 +146,7 @@ refilters whenever the followed set changes:
 # };
 # use fava_primitives::EventBuilder;
 # use fava_test_support::TestAccount;
-# use nostr::prelude::{RelayUrl, Tag, Timestamp};
+# use fava_primitives::{RelayUrl, Tag, Timestamp};
 # use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -184,7 +184,7 @@ refilters whenever the followed set changes:
 use fava::{FilterInput, Scoped, Subscription};
 use fava_follows::follows;
 use fava_live::Live;
-use nostr::prelude::{Filter, Kind, PublicKey};
+use fava_primitives::{Filter, Kind, PublicKey};
 
 fn notes_from_followed(scope: &Scoped, viewer: PublicKey) -> Subscription {
     let following = follows(scope, Live::fixed(BTreeSet::from([viewer])));
@@ -195,7 +195,7 @@ fn notes_from_followed(scope: &Scoped, viewer: PublicKey) -> Subscription {
         (!authors.is_empty())
             .then(|| {
                 vec![Filter::new()
-                    .kind(Kind::TextNote)
+                    .kind(Kind::TEXT_NOTE)
                     .authors(authors.iter().copied())]
             })
             .unwrap_or_default()
@@ -239,7 +239,7 @@ let contact_list_subscription_id = match outbound.recv().await.unwrap() {
     OutboundFrame::Req { subscription_id, filters } => {
         assert_eq!(
             filters,
-            vec![Filter::new().kind(Kind::ContactList).author(viewer.public_key())]
+            vec![Filter::new().kind(Kind::CONTACT_LIST).author(viewer.public_key())]
         );
         subscription_id
     }
@@ -250,7 +250,7 @@ assert!(notes.requests().snapshot().is_empty());
 // Deliver a real contact list naming one followed key.
 let followed = TestAccount::new("followed").public_key();
 let mut notes_demand_changes = notes.requests().changes();
-let list = EventBuilder::new(Kind::ContactList, "")
+let list = EventBuilder::new(Kind::CONTACT_LIST, "")
     .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
     .created_at(Timestamp::from_secs(1))
     .finalize(viewer.public_key());
@@ -268,7 +268,7 @@ notes_demand_changes.changed().await.unwrap();
 // by the followed key (never the viewer) now goes out.
 match outbound.recv().await.unwrap() {
     OutboundFrame::Req { filters, .. } => {
-        assert_eq!(filters, vec![Filter::new().kind(Kind::TextNote).author(followed)]);
+        assert_eq!(filters, vec![Filter::new().kind(Kind::TEXT_NOTE).author(followed)]);
     }
     frame => panic!("expected the notes REQ for the followed author, got {frame:?}"),
 }
@@ -294,19 +294,19 @@ use fava_primitives::Event;
 use fava_follows::followed_keys;
 use fava_primitives::EventBuilder;
 use fava_test_support::TestAccount;
-use nostr::prelude::{Kind, Tag};
+use fava_primitives::{Kind, Tag};
 
 let alice = TestAccount::new("alice").public_key();
 let bob = TestAccount::new("bob").public_key();
 let author = TestAccount::new("author").public_key();
-let list: Event = EventBuilder::new(Kind::ContactList, "")
+let list: Event = EventBuilder::new(Kind::CONTACT_LIST, "")
     .tag(Tag::public_key(alice))
     .tag(Tag::public_key(bob))
     .tag(Tag::public_key(alice)) // duplicates are kept, not deduplicated here
     .finalize(author);
 assert_eq!(followed_keys(&list), vec![alice, bob, alice]);
 
-let note: Event = EventBuilder::new(Kind::TextNote, "hello")
+let note: Event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
     .tag(Tag::public_key(alice))
     .finalize(author);
 assert!(followed_keys(&note).is_empty()); // wrong kind: no contact-list rows to read
@@ -330,7 +330,7 @@ and the original order.
 use fava_primitives::Event;
 use fava_follows::{follow, followed_keys, unfollow};
 use fava_test_support::TestAccount;
-use nostr::prelude::PublicKey;
+use fava_primitives::PublicKey;
 
 fn toggle_follow(base: Option<&Event>, target: PublicKey, author: PublicKey, now_following: bool) -> Event {
     let builder = if now_following {

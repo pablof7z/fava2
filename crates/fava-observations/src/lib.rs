@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 use fava_event_model::{EventChange, EventWithRelays};
 use fava_events::FavaEvents;
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{Event, PreparedEvent};
-use nostr::prelude::{EventId, Filter, RelayUrl};
+use fava_primitives::{Event, EventId, Filter, PreparedEvent, RelayUrl};
 
 mod routing;
 mod selection;

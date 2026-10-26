@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use fava::{FilterInput, ObservationChange, Scoped, Subscription};
 use fava_live::{Live, Value};
-use fava_primitives::Event;
-use nostr::prelude::EventId;
+use fava_primitives::{Event, EventId};
 
 /// Collects this command's incremental subscription into an ordered view.
 /// The callback edits the ID map; ordering is computed when the command reads it.

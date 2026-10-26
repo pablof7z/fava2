@@ -162,7 +162,7 @@ use std::sync::Arc;
 use fava_relay::Relay;
 use fava_transport_websocket::WebSocketTransport;
 use futures_util::{SinkExt, StreamExt};
-use nostr::prelude::{Filter, Kind};
+use fava_primitives::{Filter, Kind};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
@@ -191,7 +191,7 @@ async fn main() {
     );
     // Keep `req` alive: its retained demand is what keeps the subscription
     // open and its `progress()` `Live` readable.
-    let req = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+    let req = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
     let mut progress = req.progress();
     loop {
         if progress.snapshot().eose {

@@ -5,14 +5,15 @@ use std::time::Duration;
 use fava::{Fava, ObservationChange, Scope, Scoped, Sources, Subscription, Update};
 use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
-use fava_primitives::{Event, EventBuilder, matches_filter};
+use fava_primitives::{
+    Coordinate, Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, matches_filter,
+};
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
     TransportWriter,
 };
 use fava_test_support::TestAccount;
-use nostr::prelude::{Coordinate, EventId, Filter, Kind, PublicKey, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 
 struct CollectedEvents {
@@ -178,11 +179,11 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         },
     });
 
-    let filter = Filter::new().kind(Kind::TextNote).author(account);
-    let cache_filter = Filter::new().kind(Kind::Metadata);
+    let filter = Filter::new().kind(Kind::TEXT_NOTE).author(account);
+    let cache_filter = Filter::new().kind(Kind::METADATA);
     let bob = TestAccount::new("bob");
     let cached = Arc::new(
-        bob.sign(EventBuilder::new(Kind::Metadata, "cached").finalize(bob.public_key()))
+        bob.sign(EventBuilder::new(Kind::METADATA, "cached").finalize(bob.public_key()))
             .await,
     );
     cache_backend
@@ -199,7 +200,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let mut changes = records.changes();
     let signed = fava
         .default()
-        .sign(EventBuilder::new(Kind::TextNote, "assembled").finalize(account))
+        .sign(EventBuilder::new(Kind::TEXT_NOTE, "assembled").finalize(account))
         .await
         .unwrap();
     let event = signed.clone();
@@ -426,8 +427,8 @@ fn runtime() -> tokio::runtime::Runtime {
 
 #[test]
 fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression() {
+    use fava_primitives::Timestamp;
     use fava_publications_store_json::JsonPublicationStore;
-    use nostr::prelude::Timestamp;
 
     let root = std::env::temp_dir().join(format!(
         "fava-profile-lifecycle-{}-{}",
@@ -441,11 +442,11 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
     let alice = TestAccount::new("alice");
     let relay = RelayUrl::parse("wss://relay1.example").unwrap();
     let filter = Filter::new()
-        .kind(Kind::Metadata)
+        .kind(Kind::METADATA)
         .author(alice.public_key());
     let profile = |at, name| {
         alice.sign(
-            EventBuilder::new(Kind::Metadata, name)
+            EventBuilder::new(Kind::METADATA, name)
                 .created_at(Timestamp::from_secs(at))
                 .finalize(alice.public_key()),
         )
@@ -463,7 +464,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
     runtime().block_on(async {
         let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
         let narrow = collect_events(&fava.default(), filter.clone());
-        let broad = collect_events(&fava.default(), Filter::new().kind(Kind::Metadata));
+        let broad = collect_events(&fava.default(), Filter::new().kind(Kind::METADATA));
         let mut narrow_records = narrow.events.clone();
         let mut broad_records = broad.events.clone();
         let publication = fava.default().publish(Arc::new(a.clone())).unwrap();
@@ -518,7 +519,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
             a.id
         );
         let view = collect_events(&fava.default(), filter.clone());
-        let broad = collect_events(&fava.default(), Filter::new().kind(Kind::Metadata));
+        let broad = collect_events(&fava.default(), Filter::new().kind(Kind::METADATA));
         let view_records = view.events.clone();
         let broad_records = broad.events.clone();
         // Keep signing unavailable until the worker has reported the unsigned arrival.
@@ -592,7 +593,7 @@ fn alice_profile_survives_two_offline_restarts_then_delivers_without_regression(
     runtime().block_on(async {
         let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
         let view = collect_events(&fava.default(), filter.clone());
-        let broad = collect_events(&fava.default(), Filter::new().kind(Kind::Metadata));
+        let broad = collect_events(&fava.default(), Filter::new().kind(Kind::METADATA));
         let mut broad_records = broad.events.clone();
         let exact_a = collect_events(&fava.default(), Filter::new().id(a.id));
         let exact_b = collect_events(&fava.default(), Filter::new().id(b.id));

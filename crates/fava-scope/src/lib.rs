@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use nostr::prelude::{PublicKey, RelayUrl};
+use fava_primitives::{PublicKey, RelayUrl};
 use serde::{Deserialize, Serialize};
 
 /// One partial field update.
@@ -58,9 +58,9 @@ impl Scope {
     /// ```rust
     /// use std::collections::BTreeSet;
     ///
+    /// use fava_primitives::RelayUrl;
     /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
     /// use fava_test_support::TestAccount;
-    /// use nostr::prelude::RelayUrl;
     ///
     /// let app_relay: RelayUrl = "wss://a.example".parse().unwrap();
     /// let operation_relay: RelayUrl = "wss://b.example".parse().unwrap();
@@ -150,8 +150,8 @@ impl ResolvedScope {
     /// ```rust
     /// use std::collections::BTreeSet;
     ///
+    /// use fava_primitives::RelayUrl;
     /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
-    /// use nostr::prelude::RelayUrl;
     ///
     /// let on: RelayUrl = "wss://on.example".parse().unwrap();
     /// let exclusive: RelayUrl = "wss://exclusive.example".parse().unwrap();
@@ -235,8 +235,8 @@ impl ResolvedScope {
 #[cfg(test)]
 mod tests {
     use super::{ResolvedScope, Scope, Sources, Update};
+    use fava_primitives::RelayUrl;
     use fava_test_support::TestAccount;
-    use nostr::prelude::RelayUrl;
     use std::collections::BTreeSet;
 
     fn relay(name: &str) -> RelayUrl {

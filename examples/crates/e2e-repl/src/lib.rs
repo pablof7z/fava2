@@ -18,6 +18,6 @@ pub use foundation::{
     AccountCommand, KeyCommand, ScopeCommand, live_author_filters, subscribe_on, wait_for_eose,
     wait_for_events,
 };
-pub use output::{CommandError, Output, event_output, tags_output};
+pub use output::{CommandError, Output, event_output, parse_public_key, tags_output};
 pub use run::{Commands, Session, States, run};
 pub use wait::wait_until;

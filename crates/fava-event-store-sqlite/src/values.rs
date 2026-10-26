@@ -1,6 +1,6 @@
 use std::error::Error;
 
-use nostr::prelude::Timestamp;
+use fava_primitives::Timestamp;
 use rusqlite::{Row, types::Type};
 
 pub fn timestamp(value: Timestamp) -> [u8; 8] {

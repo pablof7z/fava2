@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use fava::{FilterInput, ObservationChange, Scoped};
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventBuilder};
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, Tag};
+use fava_primitives::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
@@ -21,7 +20,7 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
         } else {
             vec![
                 Filter::new()
-                    .kind(Kind::ContactList)
+                    .kind(Kind::CONTACT_LIST)
                     .authors(authors.iter().copied()),
             ]
         }
@@ -76,10 +75,10 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// use fava_follows::followed_keys;
 /// use fava_primitives::EventBuilder;
 /// use fava_test_support::TestAccount;
-/// use nostr::prelude::{Kind, Tag};
+/// use fava_primitives::{Kind, Tag};
 ///
 /// let alice = TestAccount::new("alice").public_key();
-/// let list: Event = EventBuilder::new(Kind::ContactList, "")
+/// let list: Event = EventBuilder::new(Kind::CONTACT_LIST, "")
 ///     .tag(Tag::public_key(alice))
 ///     .finalize(TestAccount::new("author").public_key());
 ///
@@ -93,16 +92,16 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// use fava_follows::followed_keys;
 /// use fava_primitives::EventBuilder;
 /// use fava_test_support::TestAccount;
-/// use nostr::prelude::{Kind, Tag};
+/// use fava_primitives::{Kind, Tag};
 ///
-/// let note: Event = EventBuilder::new(Kind::TextNote, "hello")
+/// let note: Event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
 ///     .tag(Tag::public_key(TestAccount::new("alice").public_key()))
 ///     .finalize(TestAccount::new("author").public_key());
 ///
 /// assert!(followed_keys(&note).is_empty());
 /// ```
 pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
-    if event.kind == Kind::ContactList {
+    if event.kind == Kind::CONTACT_LIST {
         event.tags.iter().filter_map(followed_key).collect()
     } else {
         Vec::new()
@@ -144,7 +143,7 @@ pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -
         .into_iter()
         .filter(|key| known.insert(*key))
         .map(Tag::public_key);
-    EventBuilder::new(Kind::ContactList, content).tags(tags.into_iter().chain(appended))
+    EventBuilder::new(Kind::CONTACT_LIST, content).tags(tags.into_iter().chain(appended))
 }
 
 /// Builds the kind-3 contact list removing `keys` from `base`'s readable `p` rows.
@@ -173,7 +172,7 @@ pub fn unfollow(base: &Event, keys: impl IntoIterator<Item = PublicKey>) -> Even
         .iter()
         .filter(|tag| followed_key(tag).is_none_or(|key| !removed.contains(&key)))
         .cloned();
-    EventBuilder::new(Kind::ContactList, base.content.clone()).tags(tags)
+    EventBuilder::new(Kind::CONTACT_LIST, base.content.clone()).tags(tags)
 }
 
 /// The key named by one readable kind-3 `p` row, shared by `follows`, `followed_keys` and the
@@ -194,13 +193,13 @@ mod tests {
 
     use fava::{Fava, Scope, Sources, Update};
     use fava_live::Value;
+    use fava_primitives::{RelayUrl, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use fava_test_support::TestAccount;
-    use nostr::prelude::{RelayUrl, Timestamp};
     use serde_json::Value as JsonValue;
     use tokio::sync::{mpsc, oneshot};
 
@@ -256,7 +255,7 @@ mod tests {
     }
 
     async fn list(author: &TestAccount, created_at: u64, keys: &[PublicKey]) -> Event {
-        let event = EventBuilder::new(Kind::ContactList, "")
+        let event = EventBuilder::new(Kind::CONTACT_LIST, "")
             .tags(keys.iter().map(|key| {
                 Tag::parse(["p".to_owned(), key.to_hex()]).expect("a public key is a p tag")
             }))
@@ -324,7 +323,7 @@ mod tests {
             filters,
             vec![
                 Filter::new()
-                    .kind(Kind::ContactList)
+                    .kind(Kind::CONTACT_LIST)
                     .author(first_viewer.public_key())
             ]
         );
@@ -368,7 +367,7 @@ mod tests {
                         filters,
                         vec![
                             Filter::new()
-                                .kind(Kind::ContactList)
+                                .kind(Kind::CONTACT_LIST)
                                 .author(second_viewer.public_key())
                         ]
                     );
@@ -421,9 +420,8 @@ mod tests {
     }
 
     mod editing {
-        use fava_primitives::{Event, EventBuilder};
+        use fava_primitives::{Event, EventBuilder, Kind, PublicKey, Tag};
         use fava_test_support::TestAccount;
-        use nostr::prelude::{Kind, Tag};
 
         use super::super::{follow, followed_keys, unfollow};
 
@@ -432,14 +430,14 @@ mod tests {
         }
 
         fn list(tags: impl IntoIterator<Item = Tag>, content: &str) -> Event {
-            finalize(EventBuilder::new(Kind::ContactList, content).tags(tags))
+            finalize(EventBuilder::new(Kind::CONTACT_LIST, content).tags(tags))
         }
 
         fn malformed(row: &str) -> Tag {
             Tag::parse(["p".to_owned(), row.to_owned()]).unwrap()
         }
 
-        fn hinted(key: &nostr::prelude::PublicKey) -> Tag {
+        fn hinted(key: &PublicKey) -> Tag {
             Tag::parse([
                 "p".to_owned(),
                 key.to_hex(),
@@ -474,7 +472,7 @@ mod tests {
         fn followed_keys_ignores_a_non_contact_list_kind() {
             let alice = TestAccount::new("alice").public_key();
             let note =
-                finalize(EventBuilder::new(Kind::TextNote, "hi").tag(Tag::public_key(alice)));
+                finalize(EventBuilder::new(Kind::TEXT_NOTE, "hi").tag(Tag::public_key(alice)));
 
             assert!(followed_keys(&note).is_empty());
         }
@@ -486,7 +484,7 @@ mod tests {
 
             let built = finalize(follow(None, [alice, bob]));
 
-            assert_eq!(built.kind, Kind::ContactList);
+            assert_eq!(built.kind, Kind::CONTACT_LIST);
             assert_eq!(built.content, "");
             assert_eq!(
                 built.tags.iter().cloned().collect::<Vec<_>>(),

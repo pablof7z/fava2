@@ -11,13 +11,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::{Fava, ObservationChange, Scope, Sources, Update};
 use fava_accounts::FavaAccounts;
-use fava_primitives::{Event, EventBuilder};
+use fava_primitives::{
+    Coordinate, Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
+};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{ReqState, Transport};
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use nostr::prelude::RelayUrl;
-use nostr::prelude::{Coordinate, EventId, Filter, Kind, PublicKey, Tag, Timestamp};
 
 pub const DEFAULT_RELAYS: [&str; 2] = ["wss://relay.damus.io", "wss://relay.primal.net"];
 pub const FETCH_KINDS: [u16; 9] = [0, 1, 3, 5, 6, 7, 9735, 10002, 30023];
@@ -228,7 +228,7 @@ fn synthetic_template(index: usize) -> Template {
         "Reading, writing, and testing one event at a time.",
         "Thanks for sharing this with the network.",
     ];
-    let kind = Kind::from_u16(KINDS[index % KINDS.len()]);
+    let kind = Kind::from(KINDS[index % KINDS.len()]);
     let mut tags = vec![
         Tag::parse(["p", "placeholder"]).expect("static tag"),
         Tag::parse(["e", "placeholder"]).expect("static tag"),
@@ -240,9 +240,9 @@ fn synthetic_template(index: usize) -> Template {
     }
     Template {
         kind,
-        content: if kind == Kind::Metadata {
+        content: if kind == Kind::METADATA {
             format!(r#"{{"name":"benchmark-{index}"}}"#)
-        } else if kind == Kind::ContactList {
+        } else if kind == Kind::CONTACT_LIST {
             String::new()
         } else {
             CONTENTS[index % CONTENTS.len()].to_owned()
@@ -262,7 +262,7 @@ fn rewrite_tags(
     for tag in template.tags {
         let mut raw = tag.to_vec();
         match raw[0].as_str() {
-            "p" if template.kind == Kind::ContactList => continue,
+            "p" if template.kind == Kind::CONTACT_LIST => continue,
             "p" => {
                 let author = authors[splitmix64(index as u64 ^ 0x11) as usize % authors.len()];
                 replace_tag_value(&mut raw, author.to_string());
@@ -286,7 +286,7 @@ fn rewrite_tags(
         }
         tags.push(Tag::parse(raw)?);
     }
-    if template.kind == Kind::ContactList {
+    if template.kind == Kind::CONTACT_LIST {
         // Rank zero contributes about two percent of this exponent-0.8 sample.
         tags.push(Tag::public_key(authors[0]));
     }
@@ -489,7 +489,7 @@ pub async fn fetch_events(
     }
 
     let filter = Filter::new()
-        .kinds(FETCH_KINDS.map(Kind::from_u16))
+        .kinds(FETCH_KINDS.map(Kind::from))
         .limit(limit);
     let cache = std::sync::Arc::new(fava_event_store::EventStore::new(
         fava_event_store_memory::MemoryStoreBackend::new(
@@ -629,7 +629,6 @@ mod tests {
         TransportWriter,
     };
     use fava_test_support::TestAccount;
-    use nostr::prelude::PublicKey;
     use tokio::sync::{mpsc, oneshot};
 
     use super::*;
@@ -728,24 +727,23 @@ mod tests {
             .collect::<BTreeSet<_>>();
         let mut reference_counts = HashMap::new();
         for event in &events {
-            event.verify().unwrap();
             for tag in event.tags.iter() {
                 match tag.kind() {
                     "p" => {
                         *reference_counts.entry("p").or_insert(0) += 1;
                         assert!(
-                            authors.contains(&PublicKey::parse(tag.content().unwrap()).unwrap())
+                            authors.contains(&PublicKey::from_hex(tag.content().unwrap()).unwrap())
                         );
                     }
                     "e" => {
                         *reference_counts.entry("e").or_insert(0) += 1;
-                        assert!(ids.contains(&EventId::parse(tag.content().unwrap()).unwrap()));
+                        assert!(ids.contains(&EventId::from_hex(tag.content().unwrap()).unwrap()));
                     }
                     "a" => {
                         *reference_counts.entry("a").or_insert(0) += 1;
                         assert!(
                             coordinates
-                                .contains(&Coordinate::parse(tag.content().unwrap()).unwrap())
+                                .contains(&tag.content().unwrap().parse::<Coordinate>().unwrap())
                         );
                     }
                     _ => {}

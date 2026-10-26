@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
+use fava_primitives::{Filter, PublicKey, RelayUrl};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
-use nostr::prelude::{Filter, PublicKey, RelayUrl};
 
 /// Covers request pubkeys no earlier router covers. List it last.
 pub struct Fallback(BTreeSet<RelayUrl>);

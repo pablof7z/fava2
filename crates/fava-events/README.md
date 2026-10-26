@@ -60,7 +60,7 @@ validation before submitting it.
 ```rust
 use std::sync::Arc;
 use fava_event_model::EventWithRelays;
-# fn example(events: &fava_events::FavaEvents, event: fava_primitives::Event, relay: nostr::prelude::RelayUrl) {
+# fn example(events: &fava_events::FavaEvents, event: fava_primitives::Event, relay: fava_primitives::RelayUrl) {
 events.accept(EventWithRelays {
     event: Arc::new(event),
     relays: [relay].into(),
@@ -133,7 +133,7 @@ upgrades an unsigned event. `event(id)` returns `Option<Arc<Event>>` through a w
 the cache or a consumer must retain the event for a later lookup to find it.
 
 ```rust
-# fn example(events: &fava_events::FavaEvents, filters: &[nostr::prelude::Filter]) {
+# fn example(events: &fava_events::FavaEvents, filters: &[fava_primitives::Filter]) {
 for record in events.query(filters) {
     println!("{}: {}", record.event.id, record.event.content);
 }

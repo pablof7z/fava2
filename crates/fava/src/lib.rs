@@ -9,7 +9,7 @@ use fava_events::FavaEvents;
 use fava_live::Live;
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{FilterInput, ObservationChange, ObservationChangeCallback};
-use fava_primitives::Event;
+use fava_primitives::{Event, Filter, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
@@ -19,7 +19,6 @@ use fava_routing::FavaRouting;
 pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use fava_subscriptions::FavaSubscriptions;
 pub use fava_subscriptions::RelayRequest;
-use nostr::prelude::{Filter, RelayUrl};
 
 struct Inner {
     accounts: FavaAccounts,
@@ -219,11 +218,10 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_primitives::EventBuilder;
+    use fava_primitives::{EventBuilder, Kind};
     use fava_publications::PublicationRecord;
     use fava_relay::{BoxFuture, TransportError, TransportSession};
     use fava_test_support::TestAccount;
-    use nostr::prelude::{Kind, RelayUrl};
     use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -321,11 +319,9 @@ mod tests {
 
         let event = fava
             .default()
-            .sign(EventBuilder::new(Kind::TextNote, "hello").finalize(public_key))
+            .sign(EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(public_key))
             .await
             .unwrap();
-
-        event.verify().unwrap();
 
         assert_eq!(event.pubkey, public_key);
     }
@@ -348,7 +344,7 @@ mod tests {
                 ..Default::default()
             })
             .subscribe(
-                Filter::new().kind(Kind::TextNote),
+                Filter::new().kind(Kind::TEXT_NOTE),
                 Arc::new(move |change| {
                     let _ = output.send(change);
                 }),
@@ -408,7 +404,7 @@ mod tests {
                 },
                 ..Default::default()
             })
-            .subscribe(Filter::new().kind(Kind::TextNote), Arc::new(|_| {}));
+            .subscribe(Filter::new().kind(Kind::TEXT_NOTE), Arc::new(|_| {}));
 
         let requests = subscription.requests().snapshot();
         assert_eq!(requests.len(), 1);

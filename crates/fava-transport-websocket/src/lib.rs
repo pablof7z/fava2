@@ -77,7 +77,7 @@ impl WebSocketTransport {
 impl Transport for WebSocketTransport {
     fn connect(
         &self,
-        relay: nostr::prelude::RelayUrl,
+        relay: fava_primitives::RelayUrl,
     ) -> BoxFuture<Result<TransportSession, TransportError>> {
         Box::pin(async move {
             let (socket, _) = tokio_tungstenite::connect_async(relay.as_str())
@@ -161,7 +161,7 @@ impl Transport for WebSocketTransport {
 
     fn document(
         &self,
-        relay: nostr::prelude::RelayUrl,
+        relay: fava_primitives::RelayUrl,
     ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
         let client = self.documents.clone();
         Box::pin(async move {

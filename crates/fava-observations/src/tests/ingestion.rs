@@ -5,9 +5,8 @@ use crate::*;
 use fava_event_model::{CoordinateState, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-use fava_primitives::EventBuilder;
+use fava_primitives::{Coordinate, EventBuilder, Kind, PublicKey, Tag, Timestamp};
 use fava_test_support::TestAccount;
-use nostr::prelude::{Coordinate, Kind, PublicKey, Tag, Timestamp};
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -189,7 +188,7 @@ fn filters(index: usize, keys: &[TestAccount]) -> Vec<Filter> {
     let mut filters = vec![
         Filter::new()
             .author(keys[index % 32].public_key())
-            .kind(Kind::TextNote)
+            .kind(Kind::TEXT_NOTE)
             .until(Timestamp::from_secs(20_000))
             .limit(20),
         Filter::new()
@@ -253,7 +252,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         notes.push(
             event(
                 &keys[i % 32],
-                Kind::TextNote,
+                Kind::TEXT_NOTE,
                 if i < 2048 {
                     i as u64 + 1
                 } else {
@@ -288,7 +287,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
     let marker = |phase: u64| {
         event(
             &keys[0],
-            Kind::TextNote,
+            Kind::TEXT_NOTE,
             50_000 + phase,
             format!("completion-{phase}"),
             vec![],
@@ -363,7 +362,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         let other = &notes[2048 + 32 + (index + 1) % 32];
         let future = event(
             &keys[index],
-            Kind::TextNote,
+            Kind::TEXT_NOTE,
             8100 + index as u64,
             "target arriving after deletion",
             vec![Tag::hashtag(format!("topic-{index}"))],
@@ -371,7 +370,7 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         .await;
         let deletion = event(
             &keys[index],
-            Kind::EventDeletion,
+            Kind::EVENT_DELETION,
             9000 + index as u64,
             "",
             vec![
@@ -395,10 +394,10 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
         let current = &new_profiles[index];
         let deletion = event(
             &keys[index],
-            Kind::EventDeletion,
+            Kind::EVENT_DELETION,
             7500,
             "",
-            vec![Tag::coordinate(old.event.coordinate().unwrap(), None)],
+            vec![Tag::coordinate(&old.event.coordinate().unwrap(), None)],
         )
         .await;
         let slot = deletions.records.len();
@@ -699,11 +698,11 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
             "author_kind",
             Filter::new()
                 .author(keys[0].public_key())
-                .kind(Kind::TextNote)
+                .kind(Kind::TEXT_NOTE)
                 .limit(20),
         ),
         ("tag", Filter::new().hashtag("topic-0").limit(20)),
-        ("kind", Filter::new().kind(Kind::TextNote).limit(20)),
+        ("kind", Filter::new().kind(Kind::TEXT_NOTE).limit(20)),
     ] {
         let expected = plain_selection(
             corpus

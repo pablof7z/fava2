@@ -10,7 +10,6 @@ description = "Live NIP-02 follow sets for fava2"
 fava.workspace = true
 fava-primitives.workspace = true
 fava-live.workspace = true
-nostr.workspace = true
 
 [dev-dependencies]
 fava-event-store.workspace = true

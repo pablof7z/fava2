@@ -45,7 +45,7 @@ those owners.
 
 ```rust
 # use fava::Fava;
-# use nostr::prelude::{PublicKey, RelayUrl};
+# use fava_primitives::{PublicKey, RelayUrl};
 # fn example(fava: &Fava, url: RelayUrl, account: PublicKey) {
 let relay = fava.relays().relay(url, Some(account));
 # }
@@ -59,7 +59,7 @@ leaves the current account selection unchanged.
 
 ```rust
 # use fava::{Fava, Scope, Sources, Update};
-# use nostr::prelude::{PublicKey, RelayUrl};
+# use fava_primitives::{PublicKey, RelayUrl};
 # fn example(fava: &Fava, account: PublicKey, relay: RelayUrl) {
 let scoped = fava.scoped(Scope {
     account: Update::set(Some(account)),
@@ -81,9 +81,9 @@ event, for example with `fava.accounts().current_account()`.
 ```rust
 # use fava::Fava;
 # use fava_primitives::EventBuilder;
-# use nostr::prelude::Kind;
-# async fn example(fava: &Fava, author: nostr::prelude::PublicKey) -> Result<(), fava_accounts::SignError> {
-let event = EventBuilder::new(Kind::TextNote, "hello").finalize(author);
+# use fava_primitives::Kind;
+# async fn example(fava: &Fava, author: fava_primitives::PublicKey) -> Result<(), fava_accounts::SignError> {
+let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author);
 let event = fava.default().sign(event).await?;
 println!("{} signed {}", event.pubkey, event.id);
 # Ok(())
@@ -166,10 +166,10 @@ new publications enter that cache through the same event-processing path as rela
 ```rust
 # use std::sync::Arc;
 # use fava::{Fava, ObservationChange};
-# use nostr::prelude::{Filter, Kind};
+# use fava_primitives::{Filter, Kind};
 # fn example(fava: &Fava) {
 let scoped = fava.default();
-let filter = Filter::new().kind(Kind::TextNote).limit(20);
+let filter = Filter::new().kind(Kind::TEXT_NOTE).limit(20);
 for event in scoped.query(std::slice::from_ref(&filter)) {
     println!("{}: {}", event.id, event.content);
 }

@@ -33,7 +33,6 @@ fava-router-outbox.workspace = true
 fava-routing.workspace = true
 fava-signer-local.workspace = true
 fava-transport-websocket.workspace = true
-nostr.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

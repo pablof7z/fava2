@@ -868,7 +868,7 @@ exclusive work consults no routers. fava-scope owns selection and read admission
   is retained once in first-occurrence order, following the user's August 25 B1 choice.
   URL normalization remains with the parser; constructor and reference decoding share only
   the selected-host collection rule.
-  It returns the existing `nostr::error::Error`, also used for an empty ID or empty relay
+  It returns the existing `fava_primitives::ParseError`, also used for an empty ID or empty relay
   collection under the existing Invalid category (agent design); at least one group relay was
   already requested on 2026-08-24. The ID wrapper and its error are removed, together with
   their uses in metadata/edit IDs.

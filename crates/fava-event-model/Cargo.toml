@@ -8,7 +8,6 @@ description = "Shared event-cache values and NIP-09 applicability"
 
 [dependencies]
 fava-primitives.workspace = true
-nostr.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

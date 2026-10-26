@@ -6,9 +6,8 @@ use fava_event_model::{
     merge, pointer,
 };
 use fava_event_store::StoreBackend;
-use fava_primitives::{Event, matches_filter};
+use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey, matches_filter};
 use lru::LruCache;
-use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -207,13 +206,13 @@ impl StoreBackend for MemoryStoreBackend {
 mod tests {
     use super::*;
     use fava_primitives::EventBuilder;
+    use fava_primitives::{Kind, Tag, Timestamp};
     use fava_test_support::TestAccount;
-    use nostr::prelude::{Kind, Tag, Timestamp};
 
     async fn event(account: &TestAccount, at: u64) -> EventWithRelays {
         let event = account
             .sign(
-                EventBuilder::new(Kind::Metadata, "profile")
+                EventBuilder::new(Kind::METADATA, "profile")
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key()),
             )
@@ -227,7 +226,7 @@ mod tests {
     async fn deletion(account: &TestAccount, at: u64, tags: Vec<Tag>) -> EventWithRelays {
         let event = account
             .sign(
-                EventBuilder::new(Kind::EventDeletion, "")
+                EventBuilder::new(Kind::EVENT_DELETION, "")
                     .tags(tags)
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key()),
@@ -279,10 +278,7 @@ mod tests {
             deletion(
                 &author,
                 at,
-                vec![
-                    Tag::event(new.id()),
-                    Tag::coordinate(coordinate.clone(), None),
-                ],
+                vec![Tag::event(new.id()), Tag::coordinate(&coordinate, None)],
             )
             .await
         };

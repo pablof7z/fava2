@@ -24,7 +24,7 @@ let offline = fava.scoped(Scope {
     ..Default::default()
 });
 let drafts = offline.subscribe(
-    Filter::new().kind(Kind::TextNote).author(me),
+    Filter::new().kind(Kind::TEXT_NOTE).author(me),
     Arc::new(|change| match change {
         ObservationChange::AddedOrUpdated(event) => show_event(event),
         ObservationChange::Removed(id) => remove_event(id),
@@ -35,7 +35,7 @@ let drafts = offline.subscribe(
 `query` takes the same scope and answers once, synchronously, with no REQ either:
 
 ```rust
-let notes = offline.query(&[Filter::new().kind(Kind::TextNote).author(me)]);
+let notes = offline.query(&[Filter::new().kind(Kind::TEXT_NOTE).author(me)]);
 ```
 
 The app supplies one event cache. Its physical reads can fail: cache status counts the failure
@@ -64,17 +64,7 @@ turned relay work off on purpose; a publish still names where it means to go eve
 is reachable.
 
 ```rust
-let mut unsigned = EventBuilder::new(Kind::TextNote, "gm").finalize_unsigned(me);
-unsigned.ensure_id();
-let event = fava_event_model::Event {
-    id: unsigned.id.expect("ensure_id sets it"),
-    pubkey: unsigned.pubkey,
-    created_at: unsigned.created_at,
-    kind: unsigned.kind,
-    tags: unsigned.tags,
-    content: unsigned.content,
-    sig: None,                                  // no signer needed to accept it
-};
+let event = EventBuilder::new(Kind::TEXT_NOTE, "gm").finalize(me);   // sig is None: no signer needed to accept it
 let id = fava.default().publish(Arc::new(event))?;
 
 let state = fava.default().publication(id).expect("just admitted");

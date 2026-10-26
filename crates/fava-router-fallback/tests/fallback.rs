@@ -1,20 +1,19 @@
 use std::sync::Arc;
 
 use fava_live::{Changes, Value};
-use fava_primitives::EventBuilder;
+use fava_primitives::{EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag, Tags};
 use fava_router_fallback::Fallback;
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
 };
 use fava_test_support::TestAccount;
-use nostr::prelude::{Filter, Kind, PublicKey, RelayUrl, Tag, Tags};
 
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
 
 fn filter(authors: impl IntoIterator<Item = PublicKey>) -> Filter {
-    Filter::new().kind(Kind::TextNote).authors(authors)
+    Filter::new().kind(Kind::TEXT_NOTE).authors(authors)
 }
 
 fn destination(name: &str, authors: impl IntoIterator<Item = PublicKey> + Clone) -> Destination {
@@ -123,7 +122,7 @@ async fn later_coverage_refines_fallback_without_a_special_engine_path() {
 
 #[test]
 fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them() {
-    let filter = Filter::new().kind(Kind::TextNote);
+    let filter = Filter::new().kind(Kind::TEXT_NOTE);
     let routing = FavaRouting::new();
     routing.install(Routers::new().with(Fallback::new([relay("fallback")])));
     let route = routing.route(RouteRequest::read([filter.clone()]));
@@ -169,7 +168,7 @@ fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
 fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
     let author = TestAccount::new("author").public_key();
     let recipient = TestAccount::new("recipient").public_key();
-    let event = EventBuilder::new(Kind::TextNote, "hello")
+    let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
         .tags(Tags::from_list(vec![
             Tag::parse(["p", recipient.to_hex().as_str()]).unwrap(),
         ]))

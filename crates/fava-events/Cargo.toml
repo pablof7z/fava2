@@ -11,7 +11,6 @@ description = "Shared event interpretation with background input processing"
 fava-primitives.workspace = true
 fava-event-model.workspace = true
 fava-event-store.workspace = true
-nostr.workspace = true
 
 [dev-dependencies]
 fava-event-store-sqlite.workspace = true

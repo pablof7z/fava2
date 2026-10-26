@@ -18,17 +18,17 @@ Two audiences use this crate differently:
 use fava_routing::RouteRequest;
 use fava_primitives::EventBuilder;
 use fava_test_support::TestAccount;
-use nostr::prelude::{Filter, Kind, Tag};
+use fava_primitives::{Filter, Kind, Tag};
 
 // A read: its filters.
-let read = RouteRequest::read([Filter::new().kind(Kind::TextNote)]);
+let read = RouteRequest::read([Filter::new().kind(Kind::TEXT_NOTE)]);
 assert_eq!(read.as_read().unwrap().filters().len(), 1);
 assert!(read.as_publication().is_none());
 
 // A publication: the retained event snapshot at route-open time, including before signing.
 let author = TestAccount::new("author").public_key();
 let recipient = TestAccount::new("recipient").public_key();
-let unsigned = EventBuilder::new(Kind::TextNote, "hi")
+let unsigned = EventBuilder::new(Kind::TEXT_NOTE, "hi")
     .tag(Tag::parse(["p", &recipient.to_hex()]).unwrap())
     .finalize(author);
 let publication = RouteRequest::publication(unsigned.clone());
@@ -51,7 +51,7 @@ use std::collections::BTreeSet;
 use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
-use nostr::prelude::{Filter, RelayUrl};
+use fava_primitives::{Filter, RelayUrl};
 
 struct FixedRelay(RelayUrl);
 
@@ -126,7 +126,7 @@ use fava_live::{Changes, Live, Value};
 use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
-use nostr::prelude::{Filter, RelayUrl};
+use fava_primitives::{Filter, RelayUrl};
 
 // Always present from the first pass, covering nobody specifically (same shape as `FixedRelay`).
 struct Fixed(RelayUrl);
@@ -313,6 +313,6 @@ impl FavaRouting { // Clone; all clones share one engine
 ```
 
 `fava-routing` re-exports nothing; an external crate names `Changes`/`Live` from `fava-live`,
-`Event` from `fava-primitives`, and `Filter`/`PublicKey`/`RelayUrl` from `nostr` on
-its own. See [fava-routing](../../docs/specs/routing.md) for the system-wide design this engine
+`Event` from `fava-primitives`, and `Filter`/`PublicKey`/`RelayUrl` from `fava-primitives`
+on its own. See [fava-routing](../../docs/specs/routing.md) for the system-wide design this engine
 implements, including the built-in routers' exact relay-selection rules.

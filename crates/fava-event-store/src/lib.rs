@@ -5,8 +5,7 @@ use fava_event_model::{
     CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, deletion_targets,
     merge, pointer,
 };
-use fava_primitives::{Event, matches_filter};
-use nostr::prelude::{Coordinate, EventId, Filter, PublicKey, Timestamp};
+use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey, Timestamp, matches_filter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicU64, Ordering};

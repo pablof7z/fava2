@@ -9,7 +9,7 @@ description = "WebSocket transport for fava-relay"
 [dependencies]
 fava-relay.workspace = true
 futures-util.workspace = true
-nostr.workspace = true
+fava-primitives.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

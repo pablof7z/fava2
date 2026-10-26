@@ -11,7 +11,7 @@ fava-live.workspace = true
 fava-relay.workspace = true
 fava-routing.workspace = true
 fava-scope.workspace = true
-nostr.workspace = true
+fava-primitives.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

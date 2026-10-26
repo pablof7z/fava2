@@ -4,8 +4,7 @@ use std::sync::Arc;
 
 use super::ObservationChange;
 use fava_event_model::{EventChange, EventWithRelays};
-use fava_primitives::{Event, PreparedEvent};
-use nostr::prelude::{EventId, Filter, RelayUrl};
+use fava_primitives::{Event, EventId, Filter, PreparedEvent, RelayUrl};
 
 struct Candidate {
     event: Arc<Event>,

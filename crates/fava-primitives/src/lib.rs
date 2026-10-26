@@ -1,16 +1,30 @@
 //! Nostr's values and the pure rules over them.
 #![doc = include_str!("../README.md")]
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use nostr::prelude::{
-    Coordinate, EventId, Filter, Kind, PublicKey, Signature, SingleLetterTag, Tags, Timestamp,
-};
 use serde::{Deserialize, Serialize};
 
 mod builder;
+mod coordinate;
+mod error;
+mod filter;
+mod hex;
+mod ids;
+mod kind;
+mod npub;
+mod relay_url;
+mod tag;
+mod time;
 
 pub use builder::EventBuilder;
+pub use coordinate::Coordinate;
+pub use error::ParseError;
+pub use filter::{Filter, PreparedEvent, matches_filter};
+pub use ids::{EventId, PublicKey, Signature};
+pub use kind::Kind;
+pub use npub::{decode_nsec, encode_nsec};
+pub use relay_url::RelayUrl;
+pub use tag::{SingleLetterTag, Tag, Tags};
+pub use time::Timestamp;
 
 /// A Nostr event. A locally created event may not have its signature yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,68 +130,6 @@ impl std::fmt::Display for VerifyError {
 }
 
 impl std::error::Error for VerifyError {}
-
-/// Returns whether an event matches one NIP-01 filter, ignoring its limit.
-pub fn matches_filter(event: &Event, filter: &Filter) -> bool {
-    if filter.generic_tags.is_empty() {
-        matches_fields(event, filter)
-    } else {
-        PreparedEvent::new(event).matches(filter)
-    }
-}
-
-/// Borrows an event and prepares its searchable tag values once for repeated filter matching.
-pub struct PreparedEvent<'a> {
-    event: &'a Event,
-    tags: BTreeMap<SingleLetterTag, BTreeSet<&'a str>>,
-}
-
-impl<'a> PreparedEvent<'a> {
-    /// Prepares the event's single-letter tag names and first values.
-    pub fn new(event: &'a Event) -> Self {
-        let mut tags = BTreeMap::<SingleLetterTag, BTreeSet<&str>>::new();
-        for tag in event.tags.iter() {
-            if let (Some(letter), Some(content)) = (tag.single_letter_tag(), tag.content()) {
-                tags.entry(letter).or_default().insert(content);
-            }
-        }
-        Self { event, tags }
-    }
-
-    /// Returns searchable tag names and values for candidate lookup.
-    pub fn tag_values(&self) -> impl Iterator<Item = (SingleLetterTag, &'a str)> + '_ {
-        self.tags
-            .iter()
-            .flat_map(|(letter, values)| values.iter().map(move |value| (*letter, *value)))
-    }
-
-    /// Matches one NIP-01 filter using the prepared tags, ignoring the filter's limit.
-    pub fn matches(&self, filter: &Filter) -> bool {
-        matches_fields(self.event, filter)
-            && filter.generic_tags.iter().all(|(letter, values)| {
-                self.tags.get(letter).is_some_and(|contents| {
-                    values.iter().any(|value| contents.contains(value.as_str()))
-                })
-            })
-    }
-}
-
-fn matches_fields(event: &Event, filter: &Filter) -> bool {
-    filter
-        .ids
-        .as_ref()
-        .is_none_or(|ids| ids.is_empty() || ids.contains(&event.id))
-        && filter
-            .authors
-            .as_ref()
-            .is_none_or(|authors| authors.is_empty() || authors.contains(&event.pubkey))
-        && filter
-            .kinds
-            .as_ref()
-            .is_none_or(|kinds| kinds.is_empty() || kinds.contains(&event.kind))
-        && filter.since.is_none_or(|since| event.created_at >= since)
-        && filter.until.is_none_or(|until| event.created_at <= until)
-}
 
 #[cfg(test)]
 mod tests;

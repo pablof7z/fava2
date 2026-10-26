@@ -183,7 +183,7 @@ enum SendOutcome { Accepted { message: String }, Refused { message: String } }
 struct SendProgress { attempts: u32 }
 struct ReqProgress { state: ReqState, eose: bool }
 enum ReqState { Pending, Active, Closed(String) }
-struct RelayDocument { fields: serde_json::Value, self_key: Option<nostr::PublicKey> }
+struct RelayDocument { fields: serde_json::Value, self_key: Option<fava_primitives::PublicKey> }
 type EventCallback = Arc<dyn Fn(fava_event_model::EventWithRelays) + std::marker::Send + Sync>
 
 trait Transport: std::marker::Send + Sync + 'static {
@@ -218,7 +218,7 @@ fn decode(text: &str) -> Result<Option<InboundFrame>, WireError>
 ```
 
 `fava-relay` re-exports nothing from its dependencies; the examples below name `fava_primitives::Event`,
-`nostr::prelude` types (`EventId`, `Filter`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventWithRelays`
+the other `fava_primitives` types (`EventId`, `Filter`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventWithRelays`
 from each crate's own dependency. `Live` is `fava-live`'s type; `snapshot()`, `changed()` and
 closure are that crate's contract, used here as shown below.
 
@@ -237,7 +237,7 @@ use fava_relay::{
     TransportSession, TransportWriter,
 };
 use fava_test_support::TestAccount;
-use nostr::prelude::RelayUrl;
+use fava_primitives::RelayUrl;
 use serde_json::Value as JsonValue;
 use tokio::sync::{mpsc, oneshot};
 
@@ -345,7 +345,7 @@ async fn main() {
 ```rust
 use std::sync::Arc;
 use fava_relay::{OutboundFrame, Relay, ReqState};
-use nostr::prelude::{Filter, Kind, RelayUrl};
+use fava_primitives::{Filter, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 # use fava_relay::{BoxFuture, InboundFrame, Transport, TransportError, TransportSession, TransportWriter};
 # use serde_json::Value as JsonValue;
@@ -383,7 +383,7 @@ async fn main() {
         records,
     );
 
-    let notes = vec![Filter::new().kind(Kind::TextNote)];
+    let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
     let first = relay.request(notes.clone());
     assert_eq!(first.progress().snapshot().state, ReqState::Pending);
 
@@ -432,10 +432,10 @@ async fn main() {
 
     // Refiltering `first` moves its demand to a new subscription; `second`
     // alone still holds the old one, so it is not closed by this.
-    first.set_filters(vec![Filter::new().kind(Kind::Metadata)]);
+    first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
     let new_subscription_id = match written.recv().await.unwrap() {
         OutboundFrame::Req { subscription_id, filters } => {
-            assert_eq!(filters, vec![Filter::new().kind(Kind::Metadata)]);
+            assert_eq!(filters, vec![Filter::new().kind(Kind::METADATA)]);
             subscription_id
         }
         other => panic!("expected REQ, got {other:?}"),
@@ -451,10 +451,10 @@ async fn main() {
     // old subscription's id sorts before this third one's, so if it had been
     // wrongly left closable, its `CLOSE` would be written first in this same
     // pass and show up here instead of the `REQ` this asserts on.
-    let third = relay.request(vec![Filter::new().kind(Kind::Reaction)]);
+    let third = relay.request(vec![Filter::new().kind(Kind::from(7))]);
     let third_subscription_id = match written.recv().await.unwrap() {
         OutboundFrame::Req { subscription_id, filters } => {
-            assert_eq!(filters, vec![Filter::new().kind(Kind::Reaction)]);
+            assert_eq!(filters, vec![Filter::new().kind(Kind::from(7))]);
             subscription_id
         }
         other => panic!("expected REQ, got {other:?}"),
@@ -492,7 +492,7 @@ async fn main() {
 use std::sync::Arc;
 use fava_relay::{Relay, SendOutcome};
 use fava_test_support::TestAccount;
-use nostr::prelude::{Filter, Kind, RelayUrl};
+use fava_primitives::{Filter, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 # use fava_relay::{BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession, TransportWriter};
 # use serde_json::Value as JsonValue;
@@ -533,7 +533,7 @@ async fn main() {
 
     // This `Req` is the *other* demand that will keep the connection open
     // long enough, after release below, for the in-flight answer to arrive.
-    let _kept_open = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+    let _kept_open = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
 
     let send = relay.send(event.clone());
 
@@ -594,7 +594,7 @@ async fn main() {
 use std::sync::Arc;
 use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
 use fava_test_support::TestAccount;
-use nostr::prelude::RelayUrl;
+use fava_primitives::RelayUrl;
 use serde_json::Value as JsonValue;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -680,7 +680,7 @@ async fn main() {
 # async fn main() {
 use fava_relay::{InboundFrame, OutboundFrame, decode, encode};
 use fava_test_support::TestAccount;
-use nostr::prelude::EventId;
+use fava_primitives::EventId;
 
 let event = TestAccount::new("alice").note("hello", 1).await;
 let frame = encode(&OutboundFrame::Event(event.clone())).unwrap();

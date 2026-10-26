@@ -7,8 +7,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use fava_live::{Live, Notification, Value};
-use fava_primitives::Event;
-use nostr::prelude::{PublicKey, Signature};
+use fava_primitives::{Event, PublicKey, Signature};
 
 /// The availability an attached signer currently reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

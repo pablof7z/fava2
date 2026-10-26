@@ -1022,10 +1022,9 @@ fava-subscriptions retains relay demand and progress without collecting selected
   arrives, and the 2026-09-19 agreement does not say which path.
 - A18. Replacement, deletion (NIP-09) and expiry (NIP-40) apply to the whole level; an expired
   record leaves every open read.
-- A19. A filter's NIP-50 `search` field is silently set to `None` when any of the four reads
-  opens (`FavaSubscriptions::open`), so no app read searches and none is refused. This is the one
-  place it is cleared, because `nostr::Filter` carries the field. The store's suite and benchmark
-  have no `search` case ([fava-event-store](event-store.md) A21).
+- A19. `fava_primitives::Filter` has no NIP-50 `search` field ([fava-primitives](primitives.md)
+  A12), so no app read searches and nothing strips one. The store's suite and benchmark have no
+  `search` case ([fava-event-store](event-store.md) A21).
 - A20. `subscribe` and `watch` return with the current records already readable, for every
   store. The user left this "up to the cache" (2026-09-11).
 - A21. Dropping the last holder of a subscription, and of every value derived from it, releases
@@ -1106,8 +1105,8 @@ The user decided these; master does not do them.
   The same message allowed the scoped form to come "in a followup … whatever is simpler". Master
   builds a live input with its own call and scope (A25); [fava-scope](scope.md) A13 states the same requirement.
 - Remove everything related to NIP-50 search: "completely remove from everything anything related
-  to nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. Master strips
-  `search` from every read (A19); `nostr::Filter` still carries the field, so the strip stays as the one point that drops it, and the event store's suite and benchmark no longer test search.
+  to nip-50 search; it's too early to support that" (2026-09-15 15:06). Firm. `fava_primitives::Filter` has
+  no `search` field (A19), and the event store's suite and benchmark no longer test search.
 - No compatibility code: `RelayReply::eose` was documented as a "Compatibility projection" of
   `status`; it is gone (A7). Firm: the codebase "MUST remain completely free of … any type of
   code that allows for ANY type of compatibility with prior versions of fava" (2026-09-06 13:16,

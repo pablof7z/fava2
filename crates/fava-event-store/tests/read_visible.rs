@@ -3,9 +3,8 @@ mod support;
 use fava_event_model::{EventChange, EventRank, EventWithRelays};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_primitives::{Event, EventBuilder};
+use fava_primitives::{Event, EventBuilder, Filter, Kind, Tag, Timestamp};
 use fava_test_support::TestAccount;
-use nostr::prelude::{Filter, Kind, Tag, Timestamp};
 use std::sync::Arc;
 use support::gated;
 
@@ -35,11 +34,11 @@ fn change(event: &EventWithRelays) -> EventChange {
 async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
     let (backend, store, started, permit, done) = gated(4);
     let author = TestAccount::new("author");
-    let record = signed(&author, Kind::Metadata, 1, vec![]).await;
+    let record = signed(&author, Kind::METADATA, 1, vec![]).await;
     let coordinate = record.event.coordinate().unwrap();
     let deleter = signed(
         &author,
-        Kind::EventDeletion,
+        Kind::EVENT_DELETION,
         2,
         vec![Tag::event(record.id())],
     )
@@ -71,11 +70,11 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
 async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
     let (backend, store, started, permit, done) = gated(1);
 
-    let ephemeral = signed(&TestAccount::new("author"), Kind::Custom(20001), 1, vec![]).await;
+    let ephemeral = signed(&TestAccount::new("author"), Kind::from(20001), 1, vec![]).await;
     store.write(&change(&ephemeral));
     assert!(store.query(&[Filter::new().id(ephemeral.id())]).is_empty());
 
-    let ordinary = signed(&TestAccount::new("other"), Kind::TextNote, 1, vec![]).await;
+    let ordinary = signed(&TestAccount::new("other"), Kind::TEXT_NOTE, 1, vec![]).await;
     store.write(&change(&ordinary));
 
     // The gate only fires for a write that actually reaches the backend, so this is the
@@ -94,7 +93,7 @@ async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied
 async fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
     let (_backend, store, _started, permit, done) = gated(4);
     let author = TestAccount::new("author");
-    let full = signed(&author, Kind::TextNote, 1, vec![]).await;
+    let full = signed(&author, Kind::TEXT_NOTE, 1, vec![]).await;
     let unsigned = EventWithRelays {
         event: Arc::new(Event {
             sig: None,
@@ -122,11 +121,11 @@ async fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
 async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
     let (backend, store, started, permit, done) = gated(4);
     let author = TestAccount::new("author");
-    let first = signed(&author, Kind::Metadata, 1, vec![]).await;
-    let second = signed(&author, Kind::Metadata, 2, vec![]).await;
+    let first = signed(&author, Kind::METADATA, 1, vec![]).await;
+    let second = signed(&author, Kind::METADATA, 2, vec![]).await;
     let deleter = signed(
         &author,
-        Kind::EventDeletion,
+        Kind::EVENT_DELETION,
         3,
         vec![Tag::event(first.id())],
     )
@@ -153,7 +152,7 @@ async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
         second.id()
     );
     assert_eq!(
-        store.query(&[Filter::new().kind(Kind::Metadata)]),
+        store.query(&[Filter::new().kind(Kind::METADATA)]),
         vec![second]
     );
     assert_eq!(
@@ -172,17 +171,17 @@ async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_i
     let build = async |kind: Kind, at: u64| signed(&author, kind, at, vec![]).await;
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
     let (v1, v2) = (
-        build(Kind::Metadata, 1).await,
-        build(Kind::Metadata, 2).await,
+        build(Kind::METADATA, 1).await,
+        build(Kind::METADATA, 2).await,
     );
     let (note1, note2) = (
-        build(Kind::TextNote, 3).await,
-        build(Kind::TextNote, 4).await,
+        build(Kind::TEXT_NOTE, 3).await,
+        build(Kind::TEXT_NOTE, 4).await,
     );
     for event in [&v1, &v2, &note1, &note2] {
         store.write(&change(event));
     }
-    let profiles = Filter::new().kind(Kind::Metadata);
+    let profiles = Filter::new().kind(Kind::METADATA);
     assert_eq!(
         store.query(std::slice::from_ref(&profiles)),
         vec![v2.clone()]
@@ -191,7 +190,7 @@ async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_i
     // Newest first, each filter's limit applied, filters unioned.
     assert_eq!(
         store.query(&[
-            Filter::new().kind(Kind::TextNote).limit(1),
+            Filter::new().kind(Kind::TEXT_NOTE).limit(1),
             profiles.clone()
         ]),
         vec![note2, v2.clone()]
@@ -210,8 +209,8 @@ async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_i
 async fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
     let author = TestAccount::new("author");
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
-    let old = signed(&author, Kind::Metadata, 1, vec![]).await;
-    let new = signed(&author, Kind::Metadata, 2, vec![]).await;
+    let old = signed(&author, Kind::METADATA, 1, vec![]).await;
+    let new = signed(&author, Kind::METADATA, 2, vec![]).await;
     let coordinate = new.event.coordinate().unwrap();
     store.write(&change(&new));
     store.write(&EventChange {
@@ -224,7 +223,7 @@ async fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
         Some(EventRank::of(&new.event))
     );
     assert_eq!(
-        store.query(&[Filter::new().kind(Kind::Metadata)]),
+        store.query(&[Filter::new().kind(Kind::METADATA)]),
         vec![new]
     );
     assert_eq!(store.query(&[Filter::new().id(old.id())]), vec![old]);
@@ -233,7 +232,7 @@ async fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
 #[tokio::test]
 async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_without_a_pointer() {
     let author = TestAccount::new("author");
-    let build = async |at: u64| signed(&author, Kind::Metadata, at, vec![]).await;
+    let build = async |at: u64| signed(&author, Kind::METADATA, at, vec![]).await;
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
     let (v1, v2, v3) = (build(1).await, build(3).await, build(5).await);
     let coordinate = v1.event.coordinate().unwrap();
@@ -244,9 +243,9 @@ async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_witho
         event: Some(
             signed(
                 &author,
-                Kind::EventDeletion,
+                Kind::EVENT_DELETION,
                 4,
-                vec![Tag::coordinate(coordinate.clone(), None)],
+                vec![Tag::coordinate(&coordinate, None)],
             )
             .await,
         ),
@@ -256,7 +255,7 @@ async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_witho
     // v3 is published and stopped unconfirmed: v1 is under the cutoff, so the pointer is cleared.
     store.write(&change(&v3));
     store.stop(&v3.event, None);
-    let profiles = Filter::new().kind(Kind::Metadata);
+    let profiles = Filter::new().kind(Kind::METADATA);
     assert!(store.query(&[profiles]).is_empty());
     assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1]);
 }
@@ -266,18 +265,15 @@ async fn unflushed_stop_moves_the_pointer_back_and_unmarks_before_the_writer_run
     let (backend, store, _started, permit, done) = gated(8);
     let author = TestAccount::new("author");
     let (v1, v2) = (
-        signed(&author, Kind::Metadata, 1, vec![]).await,
-        signed(&author, Kind::Metadata, 2, vec![]).await,
+        signed(&author, Kind::METADATA, 1, vec![]).await,
+        signed(&author, Kind::METADATA, 2, vec![]).await,
     );
     let coordinate = v1.event.coordinate().unwrap();
     let deleter = signed(
         &author,
-        Kind::EventDeletion,
+        Kind::EVENT_DELETION,
         5,
-        vec![
-            Tag::event(v1.id()),
-            Tag::coordinate(coordinate.clone(), None),
-        ],
+        vec![Tag::event(v1.id()), Tag::coordinate(&coordinate, None)],
     )
     .await;
     for event in [&v1, &v2, &deleter] {
@@ -320,8 +316,8 @@ async fn stopping_a_version_the_pointer_does_not_name_leaves_the_pointer() {
     let author = TestAccount::new("author");
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
     let (v1, v2) = (
-        signed(&author, Kind::Metadata, 1, vec![]).await,
-        signed(&author, Kind::Metadata, 2, vec![]).await,
+        signed(&author, Kind::METADATA, 1, vec![]).await,
+        signed(&author, Kind::METADATA, 2, vec![]).await,
     );
     let coordinate = v1.event.coordinate().unwrap();
     store.write(&change(&v1));

@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, Session, collect_events,
-    live_author_filters, subscribe_on, wait_for_events, wait_until,
+    live_author_filters, parse_public_key, subscribe_on, wait_for_events, wait_until,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
@@ -19,14 +19,15 @@ use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_follows::follows;
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventBuilder};
+use fava_primitives::{
+    Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp, decode_nsec,
+};
 use fava_relay::ReqState;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::{Outbox, OutboxConfig};
 use fava_routing::Routers;
 use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, SecretKey, Tag, Timestamp};
 
 #[derive(Subcommand)]
 enum ExplorerApp {
@@ -65,7 +66,7 @@ struct EventPublish {
     content: String,
     #[arg(long)]
     kind: u16,
-    #[arg(long = "as")]
+    #[arg(long = "as", value_parser = parse_public_key)]
     account: PublicKey,
     #[arg(long = "relay")]
     relay: RelayUrl,
@@ -240,7 +241,7 @@ enum RelayCommand {
         #[arg(long)]
         kind: Option<u16>,
         /// Only this author's events.
-        #[arg(long)]
+        #[arg(long, value_parser = parse_public_key)]
         author: Option<PublicKey>,
         /// Only events created within this many seconds before now.
         #[arg(long)]
@@ -329,9 +330,9 @@ struct Seed {
     /// The event kind.
     #[arg(long)]
     kind: u16,
-    /// The author's secret key.
-    #[arg(long)]
-    secret_key: SecretKey,
+    /// The author's secret key, as `nsec1...`.
+    #[arg(long, value_parser = decode_nsec)]
+    secret_key: [u8; 32],
     /// The relay to publish to.
     #[arg(long)]
     relay: RelayUrl,
@@ -371,7 +372,7 @@ impl Seed {
             if let Some(seconds) = self.created_at {
                 builder = builder.created_at(Timestamp::from_secs(seconds));
             }
-            let signer = LocalSigner::from_secret_bytes(self.secret_key.to_secret_bytes())
+            let signer = LocalSigner::from_secret_bytes(self.secret_key)
                 .ok_or_else(|| CommandError::new("not a valid secp256k1 secret key"))?;
             let author = seeder.accounts().add_signer(Arc::new(signer));
             let scoped = seeder.scoped(Scope {
@@ -443,6 +444,7 @@ enum QueryCommand {
         /// The number `/query open` returned.
         query: usize,
         /// The new author.
+        #[arg(value_parser = parse_public_key)]
         author: PublicKey,
     },
 }
@@ -453,13 +455,13 @@ struct Open {
     #[arg(long)]
     relay: RelayUrl,
     /// An author that never changes.
-    #[arg(long)]
+    #[arg(long, value_parser = parse_public_key)]
     direct: PublicKey,
     /// The author `/query author` changes; starts as this key.
-    #[arg(long = "live")]
+    #[arg(long = "live", value_parser = parse_public_key)]
     live_author: PublicKey,
     /// The key whose kind-3 follow list names more authors.
-    #[arg(long)]
+    #[arg(long, value_parser = parse_public_key)]
     viewer: PublicKey,
 }
 
@@ -503,7 +505,7 @@ impl QueryCommand {
                             .collect::<BTreeSet<PublicKey>>()
                     });
                 let (subscription, events) =
-                    collect_events(&scope, live_author_filters(Kind::TextNote, authors));
+                    collect_events(&scope, live_author_filters(Kind::TEXT_NOTE, authors));
                 let queries = &mut session.state::<Reads>().queries;
                 queries.push(Query {
                     subscription,
@@ -553,6 +555,7 @@ enum RouteCommand {
     /// returns the relays first asked, once the route has any: `{ route, asked }`.
     Open {
         /// The author.
+        #[arg(value_parser = parse_public_key)]
         author: PublicKey,
     },
     /// Waits until the relays asked are exactly the `--asked` ones, every relay sent EOSE and
@@ -584,7 +587,7 @@ impl RouteCommand {
             Self::Open { author } => {
                 let (subscription, events) = collect_events(
                     &fava.default(),
-                    Filter::new().kind(Kind::TextNote).author(author),
+                    Filter::new().kind(Kind::TEXT_NOTE).author(author),
                 );
                 // Routers answer from memory when the route opens: the first relays asked are
                 // the ones covering the author before any discovery answered.
@@ -662,13 +665,12 @@ mod tests {
     use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
     use fava_event_store::{EventCache, EventStore, StoreBackend};
     use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-    use fava_primitives::Event;
+    use fava_primitives::{Coordinate, Event, PublicKey, RelayUrl};
     use fava_relay::{
         BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use fava_test_support::TestAccount;
-    use nostr::prelude::{Coordinate, PublicKey, RelayUrl};
     use tokio::sync::{mpsc, watch};
 
     use super::*;
@@ -738,7 +740,7 @@ mod tests {
         let seed = Seed {
             content: "ephemeral".into(),
             kind: 20001,
-            secret_key: SecretKey::from_slice(&LocalSigner::generate().secret_bytes()).unwrap(),
+            secret_key: LocalSigner::generate().secret_bytes(),
             relay: RelayUrl::parse("wss://relay.example").unwrap(),
             created_at: None,
             tags: Vec::new(),

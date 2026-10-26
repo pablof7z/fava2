@@ -46,10 +46,9 @@ the operation waiting, with no timeout, until attachment and availability permit
 
 ```rust
 # use fava_accounts::{FavaAccounts, SignError};
-# use fava_primitives::EventBuilder;
-# use nostr::prelude::{Kind, PublicKey};
+# use fava_primitives::{EventBuilder, Kind, PublicKey};
 # async fn example(accounts: &FavaAccounts, author: PublicKey) -> Result<(), SignError> {
-let event = EventBuilder::new(Kind::TextNote, "hello").finalize(author);
+let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author);
 let signed = accounts.sign(event).await?;
 assert!(signed.sig.is_some());
 println!("{} signed {}", signed.pubkey, signed.id);
@@ -67,8 +66,7 @@ An application implements `Signer: Send + Sync + 'static`:
 ```rust
 # use std::sync::Mutex;
 # use fava_accounts::{Signer, SignerAvailability, SignerError};
-# use fava_primitives::Event;
-# use nostr::prelude::{PublicKey, Signature};
+# use fava_primitives::{Event, PublicKey, Signature};
 
 struct ApplicationSigner {
     public_key: PublicKey,
@@ -99,7 +97,7 @@ changes availability; pending signing operations then reconsider the new value.
 
 ```rust
 # use fava_accounts::FavaAccounts;
-# use nostr::prelude::PublicKey;
+# use fava_primitives::PublicKey;
 # fn example(accounts: &FavaAccounts, account: PublicKey) -> Result<(), fava_accounts::AccountError> {
 accounts.refresh_signer_availability(account)?;
 # Ok(())

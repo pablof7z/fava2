@@ -3,10 +3,8 @@ use fava_event_model::{EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
-use fava_primitives::Event;
-use fava_primitives::EventBuilder;
+use fava_primitives::{Event, EventBuilder, EventId, Filter, Kind, Tag, Timestamp};
 use fava_test_support::TestAccount;
-use nostr::prelude::{EventId, Filter, Kind, Tag, Timestamp};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -80,7 +78,7 @@ async fn authorship(w: &mut W) {
     let second = with_relays(TestAccount::new("bob").note("event 2", 1).await);
     let deletion = alice
         .sign(
-            EventBuilder::new(Kind::EventDeletion, "")
+            EventBuilder::new(Kind::EVENT_DELETION, "")
                 .tags([Tag::event(first.id()), Tag::event(second.id())])
                 .created_at(Timestamp::from_secs(2))
                 .finalize(alice.public_key()),

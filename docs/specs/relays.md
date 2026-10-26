@@ -1038,7 +1038,7 @@ logic and consumer-value review before completion.
   over-validate and artificially limit shit"); a 404 means no document.
   A WebSocket close, socket read error or ended stream ends the session with a transport error.
   `channel_transport` is the test transport.
-- A25. Relays are named by `nostr::RelayUrl` everywhere; there is no separate type for relays
+- A25. Relays are named by `fava_primitives::RelayUrl` everywhere; there is no separate type for relays
   read from and relays written to.
 - A26. A relay does not filter local or private addresses, has no blocklist gate, keeps no score
   or ranking, and keeps no memory of recent checks.

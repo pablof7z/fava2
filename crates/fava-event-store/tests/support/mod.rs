@@ -1,8 +1,7 @@
 use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-use fava_primitives::Event;
-use nostr::prelude::{Coordinate, EventId, Filter, PublicKey};
+use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey};
 use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Clone)]

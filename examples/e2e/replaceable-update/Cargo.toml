@@ -22,4 +22,3 @@ fava.workspace = true
 fava-primitives.workspace = true
 fava-follows.workspace = true
 fava-live.workspace = true
-nostr.workspace = true

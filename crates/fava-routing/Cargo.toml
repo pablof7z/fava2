@@ -12,7 +12,6 @@ path = "src/lib.rs"
 [dependencies]
 fava-primitives.workspace = true
 fava-live.workspace = true
-nostr.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

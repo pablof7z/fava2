@@ -4,8 +4,7 @@
 use std::sync::Arc;
 
 use fava_accounts::{Signer, SignerAvailability, SignerError};
-use fava_primitives::Event;
-use nostr::prelude::{PublicKey, Signature};
+use fava_primitives::{Event, PublicKey, Signature};
 use secp256k1::rand::rngs::OsRng;
 use secp256k1::{Keypair, SECP256K1, SecretKey};
 

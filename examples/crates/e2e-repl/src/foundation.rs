@@ -7,13 +7,12 @@ use clap::Subcommand;
 use fava::{Fava, FilterInput, Scope, Sources, Subscription, Update};
 use fava_accounts::Signer;
 use fava_live::{Capture, Live};
-use fava_primitives::Event;
+use fava_primitives::{Event, Filter, Kind, PublicKey, RelayUrl, decode_nsec, encode_nsec};
 use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use nostr::prelude::{Filter, Kind, PublicKey, RelayUrl, SecretKey, ToBech32};
 
-use crate::{CommandError, Output, Session, collect_events};
+use crate::{CommandError, Output, Session, collect_events, parse_public_key};
 
 /// `/key`, shared by each REPL that needs disposable test identities.
 #[derive(Subcommand)]
@@ -29,14 +28,7 @@ impl KeyCommand {
                 let signer = LocalSigner::generate();
                 let public_key = signer.public_key();
                 Ok(Output::record([
-                    (
-                        "secret_key",
-                        SecretKey::from_slice(&signer.secret_bytes())
-                            .expect("a generated secret key is valid")
-                            .to_bech32()
-                            .expect("a generated secret key encodes as nsec")
-                            .into(),
-                    ),
+                    ("secret_key", encode_nsec(&signer.secret_bytes()).into()),
                     ("public_key", public_key.into()),
                     ("public_key_hex", public_key.to_hex().into()),
                 ]))
@@ -52,16 +44,19 @@ pub enum AccountCommand {
     #[command(name = "add-signer")]
     AddSigner { secret_key: String },
     /// Selects a known account for scoped signing: `{ public_key }`.
-    Select { public_key: PublicKey },
+    Select {
+        #[arg(value_parser = parse_public_key)]
+        public_key: PublicKey,
+    },
 }
 
 impl AccountCommand {
     pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
         match self {
             Self::AddSigner { secret_key } => {
-                let secret = SecretKey::parse(&secret_key)
-                    .map_err(|error| CommandError::from_error(&error))?;
-                let signer = LocalSigner::from_secret_bytes(secret.to_secret_bytes())
+                let secret =
+                    decode_nsec(&secret_key).map_err(|error| CommandError::from_error(&error))?;
+                let signer = LocalSigner::from_secret_bytes(secret)
                     .ok_or_else(|| CommandError::new("not a valid secp256k1 secret key"))?;
                 let public_key = session.fava().accounts().add_signer(Arc::new(signer));
                 Ok(Output::record([("public_key", public_key.into())]))
@@ -311,7 +306,7 @@ mod tests {
         let (subscription, mut records) = subscribe_on(
             &fava,
             relay,
-            live_author_filters(Kind::TextNote, authors.live()),
+            live_author_filters(Kind::TEXT_NOTE, authors.live()),
         );
         let mut changes = records.changes();
 
@@ -423,7 +418,9 @@ mod tests {
         let (subscription, mut records) = subscribe_on(
             &fava,
             relay.clone(),
-            Filter::new().kind(Kind::TextNote).author(keys.public_key()),
+            Filter::new()
+                .kind(Kind::TEXT_NOTE)
+                .author(keys.public_key()),
         );
 
         let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
@@ -512,7 +509,7 @@ mod tests {
             &fava,
             relay.clone(),
             Filter::new()
-                .kind(Kind::TextNote)
+                .kind(Kind::TEXT_NOTE)
                 .author(keys.public_key())
                 .limit(1),
         );
@@ -612,7 +609,7 @@ mod tests {
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let (subscription, _) = subscribe_on(&fava, relay, Filter::new().kind(Kind::TextNote));
+        let (subscription, _) = subscribe_on(&fava, relay, Filter::new().kind(Kind::TEXT_NOTE));
 
         let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
             .await
@@ -676,14 +673,14 @@ mod tests {
         let router = ChangingRouter(Value::new(RouterObservation {
             destinations: vec![Destination {
                 relay: first.clone(),
-                filters: vec![Filter::new().kind(Kind::TextNote)],
+                filters: vec![Filter::new().kind(Kind::TEXT_NOTE)],
                 covers: BTreeSet::new(),
             }],
             finished: false,
         }));
         fava.routing().install(Routers::new().with(router.clone()));
         let (subscription, mut records) =
-            collect_events(&fava.default(), Filter::new().kind(Kind::TextNote));
+            collect_events(&fava.default(), Filter::new().kind(Kind::TEXT_NOTE));
         let route_added = Arc::new(AtomicBool::new(false));
         let waiting_for_route = Arc::clone(&route_added);
         let mut waited = Box::pin(wait_for_events(&subscription, &mut records, move |_, _| {
@@ -728,12 +725,12 @@ mod tests {
                 destinations: vec![
                     Destination {
                         relay: first,
-                        filters: vec![Filter::new().kind(Kind::TextNote)],
+                        filters: vec![Filter::new().kind(Kind::TEXT_NOTE)],
                         covers: BTreeSet::new(),
                     },
                     Destination {
                         relay: second,
-                        filters: vec![Filter::new().kind(Kind::TextNote)],
+                        filters: vec![Filter::new().kind(Kind::TEXT_NOTE)],
                         covers: BTreeSet::new(),
                     },
                 ],

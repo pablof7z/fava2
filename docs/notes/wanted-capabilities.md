@@ -969,7 +969,7 @@ in `docs/specs/authentication.md`. Current account and publishing examples do no
 
 **Applies to fava2:** yes for local and delayed signers; NIP-46 and signer encryption are parked (2026-09-24).
 
-**On master today:** `fava-signer-local` adapts a `nostr::Keys` key to the `fava_accounts::Signer` contract. No remote signer: searched `nip46|bunker|nostrconnect|nip07|nip55` in `crates/`, no hit. No encryption: searched `nip44|nip04|encrypt|decrypt` in `crates/`, no hit.
+**On master today:** `fava-signer-local` holds a secret key and adapts it to the `fava_accounts::Signer` contract. No remote signer: searched `nip46|bunker|nostrconnect|nip07|nip55` in `crates/`, no hit. No encryption: searched `nip44|nip04|encrypt|decrypt` in `crates/`, no hit.
 
 ## Accounts and sessions
 

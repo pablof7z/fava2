@@ -19,7 +19,6 @@ use e2e_support::MemoryPublicationStore;
 use fava::Fava;
 use fava_event_store::EventCache;
 use fava_transport_websocket::WebSocketTransport;
-use nostr::prelude::ToBech32;
 
 /// No command runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -119,7 +118,7 @@ impl Session {
             .accounts()
             .snapshot()
             .current()
-            .and_then(|account| account.to_bech32().ok())
+            .map(|account| account.to_npub())
             .map_or_else(|| "fava".to_owned(), |npub| format!("{}…", &npub[..12]))
     }
 

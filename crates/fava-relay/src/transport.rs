@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use nostr::prelude::RelayUrl;
+use fava_primitives::RelayUrl;
 use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 

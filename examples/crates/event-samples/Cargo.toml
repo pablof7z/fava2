@@ -28,7 +28,6 @@ fava-relay.workspace = true
 fava-signer-local.workspace = true
 fava-transport-websocket.workspace = true
 futures-util.workspace = true
-nostr.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 

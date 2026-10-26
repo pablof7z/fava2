@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_event_model::EventCallback;
+use fava_primitives::{PublicKey, RelayUrl};
 use fava_relay::{Relay, Transport};
-use nostr::prelude::{PublicKey, RelayUrl};
 
 /// Creates and retains one relay per URL and required account, shared by clones.
 #[derive(Clone)]

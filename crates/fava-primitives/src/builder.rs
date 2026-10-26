@@ -1,6 +1,4 @@
-use nostr::prelude::{Kind, PublicKey, Tag, Tags, Timestamp};
-
-use crate::{Event, compute_id};
+use crate::{Event, Kind, PublicKey, Tag, Tags, Timestamp, compute_id};
 
 /// Builds an event's fields. [`finalize`](EventBuilder::finalize) fixes its author and id;
 /// signing is a separate step the account's signer performs.

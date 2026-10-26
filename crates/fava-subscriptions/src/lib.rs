@@ -2,10 +2,10 @@
 #![doc = include_str!("../README.md")]
 
 use fava_live::{Live, Value};
+use fava_primitives::{Filter, PublicKey, RelayUrl};
 use fava_relay::{Relay, Req, ReqProgress};
 use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::ResolvedScope;
-use nostr::prelude::{Filter, PublicKey, RelayUrl};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -84,7 +84,7 @@ impl FavaSubscriptions {
     /// # use fava_routing::FavaRouting;
     /// # use fava_scope::{ResolvedScope, Scope, Sources, Update};
     /// # use fava_subscriptions::FavaSubscriptions;
-    /// # use nostr::prelude::{Filter, Kind, RelayUrl};
+    /// # use fava_primitives::{Filter, Kind, RelayUrl};
     /// #
     /// # struct Offline;
     /// # impl Transport for Offline {
@@ -101,7 +101,7 @@ impl FavaSubscriptions {
     ///     FavaRouting::new(),
     ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
     /// );
-    /// let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+    /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
     /// let scope = ResolvedScope::from(Scope {
     ///     sources: Sources {
     ///         exclusive_relays: Update::set(Some([relay.clone()].into())),
@@ -113,15 +113,15 @@ impl FavaSubscriptions {
     /// let subscription = subscriptions.subscribe(filters.live(), scope);
     /// let requests = subscription.requests();
     /// assert_eq!(requests.snapshot()[0].relay, relay);
-    /// assert_eq!(requests.snapshot()[0].filters.as_ref(), &[Filter::new().kind(Kind::TextNote)]);
+    /// assert_eq!(requests.snapshot()[0].filters.as_ref(), &[Filter::new().kind(Kind::TEXT_NOTE)]);
     ///
     /// // Refiltering replaces the relay's REQ only once the filters it is asked actually change.
     /// let mut changes = requests.changes();
-    /// filters.set(vec![Filter::new().kind(Kind::Metadata)]).unwrap();
+    /// filters.set(vec![Filter::new().kind(Kind::METADATA)]).unwrap();
     /// changes.changed().await.unwrap();
     /// assert_eq!(
     ///     requests.snapshot()[0].filters.as_ref(),
-    ///     &[Filter::new().kind(Kind::Metadata)]
+    ///     &[Filter::new().kind(Kind::METADATA)]
     /// );
     /// # }
     /// ```
@@ -281,9 +281,9 @@ impl RelayRequests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_primitives::Kind;
     use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
     use fava_scope::{Scope, Sources, Update};
-    use nostr::prelude::Kind;
 
     struct Offline;
     impl Transport for Offline {
@@ -304,7 +304,7 @@ mod tests {
             FavaRouting::new(),
             Arc::new(|_, _| panic!("local read created relay")),
         );
-        let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope {
             sources: Sources {
                 use_relays: Some(false),
@@ -328,7 +328,7 @@ mod tests {
             FavaRouting::new(),
             Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
         );
-        let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope {
             sources: Sources {
                 exclusive_relays: Update::set(Some([relay.clone()].into())),
@@ -341,12 +341,12 @@ mod tests {
         assert_eq!(requests.snapshot()[0].relay, relay);
         let mut changes = requests.changes();
         filters
-            .set(vec![Filter::new().kind(Kind::Metadata)])
+            .set(vec![Filter::new().kind(Kind::METADATA)])
             .unwrap();
         changes.changed().await.unwrap();
         assert_eq!(
             requests.snapshot()[0].filters.as_ref(),
-            &[Filter::new().kind(Kind::Metadata)]
+            &[Filter::new().kind(Kind::METADATA)]
         );
         filters.set(vec![]).unwrap();
         changes.changed().await.unwrap();

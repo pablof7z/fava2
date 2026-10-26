@@ -98,15 +98,14 @@ use fava_live::Value;
 use fava_routing::FavaRouting;
 use fava_scope::{ResolvedScope, Scope, Sources};
 use fava_subscriptions::FavaSubscriptions;
-use nostr::prelude::Filter;
-use nostr::prelude::Kind;
+use fava_primitives::{Filter, Kind};
 
 // A local-only scope never calls the relay factory.
 let subscriptions = FavaSubscriptions::new(
     FavaRouting::new(),
     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
 );
-let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
 let local = ResolvedScope::from(Scope {
     sources: Sources { use_relays: Some(false), ..Default::default() },
     ..Default::default()
@@ -124,7 +123,7 @@ use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
 use fava_routing::FavaRouting;
 use fava_scope::{ResolvedScope, Scope, Sources, Update};
 use fava_subscriptions::FavaSubscriptions;
-use nostr::prelude::{Filter, Kind, RelayUrl};
+use fava_primitives::{Filter, Kind, RelayUrl};
 
 struct Offline;
 impl Transport for Offline {
@@ -141,7 +140,7 @@ let owner = FavaSubscriptions::new(
     FavaRouting::new(),
     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
 );
-let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
 let scope = ResolvedScope::from(Scope {
     sources: Sources {
         exclusive_relays: Update::set(Some([relay.clone()].into())),
@@ -155,9 +154,9 @@ let demands = subscription.requests();
 assert_eq!(demands.snapshot()[0].relay, relay);
 let mut changes = demands.changes();
 
-filters.set(vec![Filter::new().kind(Kind::Metadata)]).unwrap();
+filters.set(vec![Filter::new().kind(Kind::METADATA)]).unwrap();
 changes.changed().await.unwrap();
-assert_eq!(demands.snapshot()[0].filters.as_ref(), &[Filter::new().kind(Kind::Metadata)]);
+assert_eq!(demands.snapshot()[0].filters.as_ref(), &[Filter::new().kind(Kind::METADATA)]);
 
 filters.set(vec![]).unwrap(); // no filters: every REQ is released
 changes.changed().await.unwrap();

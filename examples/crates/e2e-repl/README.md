@@ -153,7 +153,7 @@ use e2e_support::MemoryPublicationStore;
 use fava::Fava;
 use fava_live::Value;
 use fava_relay::Transport;
-use nostr::prelude::{Kind, PublicKey, RelayUrl};
+use fava_primitives::{Kind, PublicKey, RelayUrl};
 
 async fn read_for_author(
     transport: Arc<dyn Transport>,
@@ -165,7 +165,7 @@ async fn read_for_author(
     ));
     let fava = Fava::new(MemoryPublicationStore::new(), cache, transport)?;
     let authors = Value::new(BTreeSet::from([author]));
-    let (subscription, mut records) = subscribe_on(&fava, relay, live_author_filters(Kind::TextNote, authors.live()));
+    let (subscription, mut records) = subscribe_on(&fava, relay, live_author_filters(Kind::TEXT_NOTE, authors.live()));
 
     wait_for_eose(&subscription).await?; // every current demand reached EOSE
     let level = wait_for_events(&subscription, &mut records, |records, _| !records.is_empty()).await?;
@@ -181,7 +181,7 @@ async fn read_for_author(
 It derives `Debug`, `Clone`, `PartialEq` and `Eq`, so a test can build an expected `Output` and
 compare it directly instead of rendering both sides to text. `Output::record([(name, value), ...])`
 builds a `Record` from fixed fields; `From` is implemented for `bool`, `u64`, `u16`, `&str`,
-`String`, `nostr`'s `PublicKey` (renders as bech32 `npub`) and `EventId` (renders as lowercase
+`String`, `fava-primitives`'s `PublicKey` (renders as bech32 `npub`) and `EventId` (renders as lowercase
 hex), `&RelayUrl`, and `Option<T>`/`Vec<T>` over anything that is itself `Into<Output>`.
 `CommandError` is the one error type every command returns: `CommandError::new(message)` for a
 message the command wrote itself, `CommandError::from_error(&e)` to name a fava2 error by its
@@ -197,9 +197,9 @@ use e2e_repl::Output;
 use fava_primitives::EventBuilder;
 use fava_signer_local::LocalSigner;
 use fava_accounts::Signer;
-use nostr::prelude::Kind;
+use fava_primitives::Kind;
 
-let event = EventBuilder::new(Kind::TextNote, "hello")
+let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
     .finalize(LocalSigner::generate().public_key());
 let rendered = Output::record([
     ("id", event.id.into()),
@@ -276,7 +276,7 @@ impl Output {
     // From<bool|u64|u16|&str|String|PublicKey|EventId|&RelayUrl> and From<Option<T>|Vec<T>> where T: Into<Output>
 }
 fn event_output(event: &fava_primitives::Event) -> Output
-fn tags_output(tags: &nostr::Tags) -> Output
+fn tags_output(tags: &fava_primitives::Tags) -> Output
 
 struct CommandError(..);
 impl CommandError {

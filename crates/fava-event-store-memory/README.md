@@ -12,7 +12,7 @@ writes and final query selection.
 # use std::num::NonZeroUsize;
 # use fava_event_store::{EventCache, EventStore};
 # use fava_event_store_memory::MemoryStoreBackend;
-# use nostr::prelude::Filter;
+# use fava_primitives::Filter;
 let backend = MemoryStoreBackend::new(NonZeroUsize::new(1_000).unwrap());
 let cache = EventStore::new(backend);
 assert!(cache.query(&[Filter::new()]).is_empty());

@@ -5,8 +5,7 @@ use crate::*;
 use fava_event_model::{CoordinateState, EventWithRelays, merge};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_primitives::matches_filter;
-use nostr::prelude::Coordinate;
+use fava_primitives::{Coordinate, matches_filter};
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc;
 
@@ -118,7 +117,7 @@ impl EventCache for TestCache {
     fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
         self.store.versions(coordinate)
     }
-    fn is_deleted(&self, id: &EventId, author: &nostr::prelude::PublicKey) -> Option<bool> {
+    fn is_deleted(&self, id: &EventId, author: &fava_primitives::PublicKey) -> Option<bool> {
         self.store.is_deleted(id, author)
     }
     fn write(&self, change: &EventChange) {

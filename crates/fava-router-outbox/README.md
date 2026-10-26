@@ -42,7 +42,7 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 # use fava::Fava;
 # use fava_publications_store_json::JsonPublicationStore;
 # use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
-# use nostr::prelude::RelayUrl;
+# use fava_primitives::RelayUrl;
 # use std::sync::Arc;
 # struct OfflineTransport;
 # impl Transport for OfflineTransport {
@@ -128,7 +128,7 @@ route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 # use fava_routing::{RouteRequest, Routers};
 # use fava_primitives::EventBuilder;
 # use fava_test_support::TestAccount;
-# use nostr::prelude::{Filter, Kind, RelayUrl, Tag, Timestamp};
+# use fava_primitives::{Filter, Kind, RelayUrl, Tag, Timestamp};
 # use std::sync::Arc;
 # use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone)]
@@ -184,7 +184,7 @@ assert!(
 let OutboundFrame::Req { subscription_id, .. } = written.recv().await.unwrap() else {
     panic!("expected a REQ for the author's relay list")
 };
-let list = EventBuilder::new(Kind::RelayList, "")
+let list = EventBuilder::new(Kind::RELAY_LIST, "")
     .tag(Tag::parse(["r", "wss://alice-writes.example", "write"]).unwrap())
     .created_at(Timestamp::from_secs(1))
     .finalize(author.public_key());

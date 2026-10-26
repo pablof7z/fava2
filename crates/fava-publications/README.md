@@ -32,7 +32,7 @@ publications.on_stop(Arc::new(|id| println!("stopped event: {id}")));
 # use fava_publications::FavaPublications;
 # use fava_relay::Relay;
 # use fava_routing::FavaRouting;
-# use nostr::prelude::{PublicKey, RelayUrl};
+# use fava_primitives::{PublicKey, RelayUrl};
 # fn example(publications: &FavaPublications, accounts: FavaAccounts, routing: FavaRouting,
 #     relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static) {
 publications.start_delivery(accounts, routing, relay_for);
@@ -144,7 +144,7 @@ accepted relays can include relays outside the intended targets.
 
 ```rust
 # use fava_publications::{FavaPublications, PublicationId, RelayAnswer, StoreFailure};
-# use nostr::prelude::RelayUrl;
+# use fava_primitives::RelayUrl;
 # fn example(publications: &FavaPublications, id: PublicationId, relay: RelayUrl, message: String)
 #     -> Result<(), StoreFailure> {
 publications.answer(id, relay, RelayAnswer::Accepted { message })?;

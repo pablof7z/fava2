@@ -2,8 +2,16 @@
 
 use std::fmt::{self, Write as _};
 
-use fava_primitives::Event;
-use nostr::prelude::{EventId, PublicKey, RelayUrl, Tags, ToBech32};
+use fava_primitives::{Event, EventId, ParseError, PublicKey, RelayUrl, Tags};
+
+/// A public key as a person types it: `npub1...` or 64-character hex.
+pub fn parse_public_key(text: &str) -> Result<PublicKey, ParseError> {
+    if text.starts_with("npub1") {
+        PublicKey::from_npub(text)
+    } else {
+        PublicKey::from_hex(text)
+    }
+}
 
 /// A command's whole result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,7 +173,7 @@ impl From<String> for Output {
 
 impl From<PublicKey> for Output {
     fn from(key: PublicKey) -> Self {
-        Self::Text(key.to_bech32().expect("a public key encodes as npub"))
+        Self::Text(key.to_npub())
     }
 }
 
@@ -299,9 +307,9 @@ mod tests {
     #[test]
     fn a_public_key_given_as_hex_and_npub_is_one_key() {
         let key = TestAccount::new("key").public_key();
-        let npub = key.to_bech32().unwrap();
-        assert_eq!(npub.parse::<PublicKey>().unwrap(), key);
-        assert_eq!(key.to_hex().parse::<PublicKey>().unwrap(), key);
+        let npub = key.to_npub();
+        assert_eq!(parse_public_key(&npub).unwrap(), key);
+        assert_eq!(parse_public_key(&key.to_hex()).unwrap(), key);
         assert_eq!(Output::from(key), Output::Text(npub));
     }
 

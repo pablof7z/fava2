@@ -875,7 +875,7 @@ and is read through `account()`, `uses_relays()`,
 `work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
 `admitted_relays()` derives the optional read admission union. fava-scope applies supplied values directly,
 without normalization or rejection (A4, A19). `fava-scope` depends only on
-`nostr` and owns no runtime.
+`fava-primitives` and owns no runtime.
 
 ### Defaults and handles
 

@@ -33,7 +33,7 @@ handles at the same URL.
 
 ```rust
 # use fava_relay_pools::FavaRelayPools;
-# use nostr::prelude::{Filter, PublicKey};
+# use fava_primitives::{Filter, PublicKey};
 # fn example(pools: FavaRelayPools, alice: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
 let url = "wss://relay.example".parse()?;
 let relay = pools.relay(url, Some(alice));

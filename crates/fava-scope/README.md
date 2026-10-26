@@ -9,8 +9,8 @@ account override or exclusive relay set; `Update::Inherit` preserves it. `Resolv
 these updates and exposes the complete context used by other owners.
 
 ```rust
+use fava_primitives::RelayUrl;
 use fava_scope::{ResolvedScope, Scope, Sources, Update};
-use nostr::prelude::RelayUrl;
 
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let context = ResolvedScope::from(Scope {

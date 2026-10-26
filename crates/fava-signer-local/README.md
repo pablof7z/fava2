@@ -26,14 +26,13 @@ Await the signing operation within Tokio.
 ```rust
 # use std::sync::Arc;
 # use fava_accounts::FavaAccounts;
-# use fava_primitives::EventBuilder;
+# use fava_primitives::{EventBuilder, Kind};
 # use fava_signer_local::LocalSigner;
-# use nostr::prelude::Kind;
 # async fn example() -> Result<(), fava_accounts::SignError> {
 let accounts = FavaAccounts::new();
 let account = accounts.add_signer(Arc::new(LocalSigner::generate()));
 
-let event = EventBuilder::new(Kind::TextNote, "hello").finalize(account);
+let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(account);
 let signed = accounts.sign(event).await?;
 assert_eq!(signed.pubkey, account);
 assert!(signed.verify().is_ok());
@@ -45,11 +44,10 @@ assert!(signed.verify().is_ok());
 
 ```rust
 # use fava_accounts::{Signer, SignerAvailability};
-# use fava_primitives::EventBuilder;
+# use fava_primitives::{EventBuilder, Kind};
 # use fava_signer_local::LocalSigner;
-# use nostr::prelude::Kind;
 let signer = LocalSigner::generate();
-let event = EventBuilder::new(Kind::TextNote, "local signature").finalize(signer.public_key());
+let event = EventBuilder::new(Kind::TEXT_NOTE, "local signature").finalize(signer.public_key());
 
 let signature = signer.sign(&event)?;
 println!("{signature}");

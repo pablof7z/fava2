@@ -9,5 +9,4 @@ description = "Local Nostr key signer for fava-accounts"
 [dependencies]
 fava-accounts.workspace = true
 fava-primitives.workspace = true
-nostr.workspace = true
 secp256k1.workspace = true

@@ -9,12 +9,11 @@ use std::sync::Arc;
 use clap::{Args, Subcommand};
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, ScopeCommand, Session,
-    collect_events, event_output, tags_output, wait_until,
+    collect_events, event_output, parse_public_key, tags_output, wait_until,
 };
 use fava::{Scope, Sources, Subscription, Update};
 use fava_follows::{follow, unfollow};
-use fava_primitives::EventBuilder;
-use nostr::prelude::{EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
+use fava_primitives::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 
 #[derive(Args)]
 struct PublicationOptions {
@@ -129,6 +128,7 @@ enum FollowCommand {
     /// until the event given is the one list shown, signed, and returns it.
     Winner {
         /// The author whose follow list it is.
+        #[arg(value_parser = parse_public_key)]
         author: PublicKey,
         /// The event that must be the one list shown.
         event: EventId,
@@ -137,18 +137,20 @@ enum FollowCommand {
     /// (a new list when none is shown): `{ edit, content, tags }`.
     Add {
         /// The author whose list is edited; `/follow winner` opened it.
+        #[arg(value_parser = parse_public_key)]
         author: PublicKey,
         /// The keys to add.
-        #[arg(required = true)]
+        #[arg(required = true, value_parser = parse_public_key)]
         keys: Vec<PublicKey>,
     },
     /// Builds the edit `unfollow` makes of the list shown for an author, removing
     /// keys: `{ edit, content, tags }`.
     Remove {
         /// The author whose list is edited; `/follow winner` opened it.
+        #[arg(value_parser = parse_public_key)]
         author: PublicKey,
         /// The keys to remove.
-        #[arg(required = true)]
+        #[arg(required = true, value_parser = parse_public_key)]
         keys: Vec<PublicKey>,
     },
     /// Publishes a built edit as it was built, whatever the list has become since.
@@ -214,7 +216,7 @@ impl FollowCommand {
                 if let Entry::Vacant(slot) = follows.lists.entry(author) {
                     let lists = collect_events(
                         &fava.default(),
-                        Filter::new().kind(Kind::ContactList).author(author),
+                        Filter::new().kind(Kind::CONTACT_LIST).author(author),
                     );
                     slot.insert(lists);
                 }

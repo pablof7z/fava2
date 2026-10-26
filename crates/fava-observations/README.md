@@ -26,7 +26,7 @@ through `FavaEvents::on_change`, the callback that delivers its resolved changes
 `FavaEvents`; cloning it shares that registry. `observe(filters, admitted_relays, on_change)` returns an
 `Observation`.
 
-`filters` accepts a single `nostr::prelude::Filter`, a vector or array of filters, or
+`filters` accepts a single `fava_primitives::Filter`, a vector or array of filters, or
 `FilterInput::live(Live<Vec<Filter>>)`. Each filter selects independently; their union contains
 each event ID once.
 
@@ -40,11 +40,11 @@ of that limit, including arrivals older than the backfill and observations opene
 ```rust
 use std::sync::Arc;
 use fava_observations::{FavaObservations, ObservationChange};
-use nostr::prelude::{Filter, Kind};
+use fava_primitives::{Filter, Kind};
 # fn example(events: fava_events::FavaEvents) {
 let observations = FavaObservations::new(events);
 let observation = observations.observe(
-    Filter::new().kind(Kind::TextNote).limit(20),
+    Filter::new().kind(Kind::TEXT_NOTE).limit(20),
     None,
     Arc::new(|change| match change {
         ObservationChange::AddedOrUpdated(event) => println!("{}: {}", event.id, event.content),
@@ -85,12 +85,12 @@ combined membership.
 ```rust,no_run
 use fava_live::Value;
 use fava_observations::{FavaObservations, FilterInput, ObservationChangeCallback};
-use nostr::prelude::{Filter, Kind};
+use fava_primitives::{Filter, Kind};
 # fn example(observations: &FavaObservations, on_change: ObservationChangeCallback) {
-let filters = Value::new(vec![Filter::new().kind(Kind::TextNote)]);
+let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
 let observation = observations.observe(FilterInput::live(filters.live()), None, on_change);
 
-filters.set(vec![Filter::new().kind(Kind::Metadata)]).unwrap();
+filters.set(vec![Filter::new().kind(Kind::METADATA)]).unwrap();
 # }
 ```
 
@@ -106,9 +106,9 @@ by descending `created_at`, then ascending event ID on ties.
 
 ```rust
 use fava_observations::FavaObservations;
-use nostr::prelude::{Filter, Kind};
+use fava_primitives::{Filter, Kind};
 # fn example(observations: &FavaObservations) {
-let filters = [Filter::new().kind(Kind::TextNote).limit(20)];
+let filters = [Filter::new().kind(Kind::TEXT_NOTE).limit(20)];
 for event in observations.query(&filters, None) {
     println!("{}: {}", event.id, event.content);
 }

@@ -1,7 +1,7 @@
 use super::*;
 use fava_primitives::EventBuilder;
+use fava_primitives::{Kind, Tag, Tags};
 use fava_test_support::TestAccount;
-use nostr::prelude::{Kind, Tags, ToBech32};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
@@ -10,7 +10,7 @@ fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
 fn filter(authors: impl IntoIterator<Item = PublicKey>) -> Filter {
-    Filter::new().kind(Kind::Metadata).authors(authors)
+    Filter::new().kind(Kind::METADATA).authors(authors)
 }
 fn read(authors: impl IntoIterator<Item = PublicKey>) -> RouteRequest {
     RouteRequest::read([filter(authors)])
@@ -245,10 +245,8 @@ async fn an_included_relay_that_covers_no_one_does_not_stop_the_last_router() {
 async fn reads_and_publications_follow_the_same_rules() {
     let alice = TestAccount::new("alice").public_key();
     let bob = TestAccount::new("bob").public_key();
-    let tags = Tags::from_list(vec![
-        nostr::prelude::Tag::parse(["p", bob.to_hex().as_str()]).unwrap(),
-    ]);
-    let event = EventBuilder::new(Kind::TextNote, "hi")
+    let tags = Tags::from_list(vec![Tag::parse(["p", bob.to_hex().as_str()]).unwrap()]);
+    let event = EventBuilder::new(Kind::TEXT_NOTE, "hi")
         .tags(tags)
         .finalize(alice);
     let request = RouteRequest::publication(event);
@@ -284,25 +282,19 @@ async fn routes_opened_before_installation_stay_empty_until_routers_arrive() {
 }
 
 #[test]
-fn publication_recipients_keep_tolerant_public_key_parsing() {
+fn publication_recipients_read_hex_p_tags_only() {
     let author = TestAccount::new("author").public_key();
     let recipient = TestAccount::new("recipient").public_key();
     let hex_recipient = TestAccount::new("hex-recipient").public_key();
     let ignored = TestAccount::new("ignored").public_key();
-    let event = EventBuilder::new(Kind::TextNote, "recipients")
+    let event = EventBuilder::new(Kind::TEXT_NOTE, "recipients")
         .tags([
-            nostr::prelude::Tag::parse([
-                "p",
-                recipient.to_bech32().unwrap().as_str(),
-                "relay",
-                "extra",
-            ])
-            .unwrap(),
-            nostr::prelude::Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),
-            nostr::prelude::Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),
-            nostr::prelude::Tag::parse(["P", ignored.to_hex().as_str()]).unwrap(),
-            nostr::prelude::Tag::parse(["p", "invalid"]).unwrap(),
-            nostr::prelude::Tag::parse(["p"]).unwrap(),
+            Tag::parse(["p", recipient.to_hex().as_str(), "relay", "extra"]).unwrap(),
+            Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),
+            Tag::parse(["P", ignored.to_hex().as_str()]).unwrap(),
+            Tag::parse(["p", "invalid"]).unwrap(),
+            Tag::parse(["p"]).unwrap(),
         ])
         .finalize(author);
     assert_eq!(

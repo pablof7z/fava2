@@ -68,11 +68,10 @@ mod tests {
     use std::sync::Arc;
 
     use fava_event_model::EventCallback;
-    use fava_primitives::{Event, EventBuilder};
+    use fava_primitives::{Event, EventBuilder, Kind, RelayUrl};
     use fava_publications::FavaPublications;
     use fava_scope::{ResolvedScope, Scope, Sources};
     use fava_test_support::TestAccount;
-    use nostr::prelude::{Kind, RelayUrl};
 
     use super::JsonPublicationStore;
 
@@ -82,7 +81,7 @@ mod tests {
 
     /// An event nobody has signed yet; these tests only store it.
     fn unsigned(content: &str) -> Event {
-        EventBuilder::new(Kind::TextNote, content).finalize(TestAccount::new("alice").public_key())
+        EventBuilder::new(Kind::TEXT_NOTE, content).finalize(TestAccount::new("alice").public_key())
     }
 
     #[tokio::test]

@@ -7,8 +7,7 @@ use std::task::{Context, Poll};
 
 use fava_event_model::{EventCallback, EventWithRelays};
 use fava_live::{Live, Value};
-use fava_primitives::Event;
-use nostr::prelude::{EventId, Filter, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
@@ -170,7 +169,7 @@ impl SendHandle {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, Relay, SendOutcome, Transport, TransportError, TransportSession, TransportWriter};
     /// use fava_test_support::TestAccount;
-    /// use nostr::prelude::{Filter, Kind, RelayUrl};
+    /// use fava_primitives::{Filter, Kind, RelayUrl};
     /// use tokio::sync::{mpsc, oneshot};
     ///
     /// # #[derive(Clone)]
@@ -208,7 +207,7 @@ impl SendHandle {
     ///
     /// // This `Req` is the *other* demand that keeps the connection open
     /// // long enough, after release below, for the in-flight answer to arrive.
-    /// let _kept_open = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+    /// let _kept_open = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
     ///
     /// let send = relay.send(event.clone());
     ///
@@ -412,7 +411,7 @@ impl Relay {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, Relay, SendOutcome, Transport, TransportError, TransportSession, TransportWriter};
     /// use fava_test_support::TestAccount;
-    /// use nostr::prelude::RelayUrl;
+    /// use fava_primitives::RelayUrl;
     /// use tokio::sync::{mpsc, oneshot};
     ///
     /// // A minimal in-process stand-in for a real network connection.
@@ -573,7 +572,7 @@ impl Relay {
     /// # async fn main() {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, OutboundFrame, Relay, ReqState, Transport, TransportError, TransportSession, TransportWriter};
-    /// use nostr::prelude::{Filter, Kind, RelayUrl};
+    /// use fava_primitives::{Filter, Kind, RelayUrl};
     /// use tokio::sync::{mpsc, oneshot};
     ///
     /// #[derive(Clone)]
@@ -608,7 +607,7 @@ impl Relay {
     ///     Arc::new(|_record: fava_event_model::EventWithRelays| {}),
     /// );
     ///
-    /// let notes = vec![Filter::new().kind(Kind::TextNote)];
+    /// let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
     /// let first = relay.request(notes.clone());
     /// assert_eq!(first.progress().snapshot().state, ReqState::Pending);
     ///
@@ -635,10 +634,10 @@ impl Relay {
     ///
     /// // Refiltering `first` moves its demand to a new subscription;
     /// // `second` alone still holds the old one, so it is not closed by this.
-    /// first.set_filters(vec![Filter::new().kind(Kind::Metadata)]);
+    /// first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
     /// let new_subscription_id = match written.recv().await.unwrap() {
     ///     OutboundFrame::Req { subscription_id, filters } => {
-    ///         assert_eq!(filters, vec![Filter::new().kind(Kind::Metadata)]);
+    ///         assert_eq!(filters, vec![Filter::new().kind(Kind::METADATA)]);
     ///         subscription_id
     ///     }
     ///     other => panic!("expected REQ, got {other:?}"),
@@ -700,7 +699,7 @@ impl Relay {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
     /// use fava_test_support::TestAccount;
-    /// use nostr::prelude::RelayUrl;
+    /// use fava_primitives::RelayUrl;
     /// use serde_json::Value as JsonValue;
     /// use tokio::io::{AsyncReadExt, AsyncWriteExt};
     /// use tokio::net::{TcpListener, TcpStream};
@@ -802,7 +801,7 @@ fn fetch_document(inner: Arc<Inner>) {
                 let self_key = fields
                     .get("self")
                     .and_then(JsonValue::as_str)
-                    .and_then(|key| PublicKey::parse(key).ok());
+                    .and_then(|key| PublicKey::from_hex(key).ok());
                 Ok(RelayDocument { fields, self_key })
             }
             Ok(None) => Err("relay serves no NIP-11 document".into()),
@@ -1166,8 +1165,8 @@ fn emit(inner: &Inner, event: Event) {
 mod tests {
     use super::*;
     use crate::{BoxFuture, TransportError, TransportSession, TransportWriter};
+    use fava_primitives::Kind;
     use fava_test_support::TestAccount;
-    use nostr::prelude::Kind;
     use tokio::sync::mpsc;
 
     #[derive(Clone)]
@@ -1325,7 +1324,7 @@ mod tests {
         let mut document = relay.nip11();
         let lazy = document_requests.recv().await.unwrap();
 
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let first = connection_requests.recv().await.unwrap();
         let (_writes, _incoming, first_session) = session();
         assert!(first.send(first_session).is_ok());
@@ -1557,7 +1556,7 @@ mod tests {
             transport,
             record_sink(records),
         );
-        let demand = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let demand = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let event = event("late answer").await;
         let send = relay.send(event.clone());
         let request = requested.recv().await.unwrap();
@@ -1641,7 +1640,7 @@ mod tests {
             transport,
             record_sink(records),
         );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let connect = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
             .await
             .unwrap()
@@ -1686,8 +1685,8 @@ mod tests {
             transport,
             record_sink(records),
         );
-        let first = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
-        let second = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let first = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let second = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let connect = requested.recv().await.unwrap();
         let (mut writes, _incoming, session) = session();
         assert!(connect.send(session).is_ok());
@@ -1703,10 +1702,10 @@ mod tests {
                 .is_err()
         );
 
-        first.set_filters(vec![Filter::new().kind(Kind::Metadata)]);
+        first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
 
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::Metadata)])
+            matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::METADATA)])
         );
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv())
@@ -1729,7 +1728,7 @@ mod tests {
             transport,
             record_sink(records),
         );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let connect = requested.recv().await.unwrap();
         let (mut writes, incoming, session) = session();
         assert!(connect.send(session).is_ok());
@@ -1772,7 +1771,7 @@ mod tests {
             transport,
             record_sink(records),
         );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let connect = requested.recv().await.unwrap();
         let (mut writes, _incoming, session) = session();
         assert!(connect.send(session).is_ok());
@@ -1801,7 +1800,7 @@ mod tests {
             transport,
             record_sink(records),
         );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let connect = requested.recv().await.unwrap();
         let (mut writes, permits, _incoming, session) = gated_session();
         assert!(connect.send(session).is_ok());
@@ -1811,14 +1810,14 @@ mod tests {
             } => subscription_id,
             frame => panic!("expected REQ, got {frame:?}"),
         };
-        request.set_filters(vec![Filter::new().kind(Kind::Metadata)]);
+        request.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
         permits.send(()).unwrap();
         assert!(
             matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id }) if subscription_id == old_id)
         );
         permits.send(()).unwrap();
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::Metadata)])
+            matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::METADATA)])
         );
         permits.send(()).unwrap();
     }
@@ -1833,7 +1832,7 @@ mod tests {
             transport,
             record_sink(records),
         );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let connect = requested.recv().await.unwrap();
         let (mut writes, incoming, session) = session();
         assert!(connect.send(session).is_ok());
@@ -1881,7 +1880,7 @@ mod tests {
             Arc::new(TestTransport { connects }),
             discarded_records(),
         );
-        let request = relay.request(vec![Filter::new().kind(Kind::TextNote)]);
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let mut connected = relay.connected();
 
         let first = requested.recv().await.unwrap();

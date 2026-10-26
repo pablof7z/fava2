@@ -1,13 +1,14 @@
 //! Live publication signing, routing and exact relay answers.
 use clap::Subcommand;
-use e2e_repl::{AccountCommand, CommandError, Commands, KeyCommand, Output, Session};
+use e2e_repl::{
+    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, parse_public_key,
+};
 use fava::{Fava, Scope, Sources, Update};
 use fava_live::Live;
-use fava_primitives::EventBuilder;
+use fava_primitives::{EventBuilder, Kind, PublicKey, RelayUrl};
 use fava_publications::{PublicationId, PublicationState, RelayAnswer};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
-use nostr::prelude::{Kind, PublicKey, RelayUrl};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::process::ExitCode;
@@ -30,7 +31,7 @@ enum PublicationCommand {
         content: String,
         #[arg(long)]
         kind: u16,
-        #[arg(long = "as")]
+        #[arg(long = "as", value_parser = parse_public_key)]
         account: Option<PublicKey>,
         #[arg(long = "relay")]
         relays: Vec<RelayUrl>,
@@ -206,11 +207,10 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use fava_accounts::{FavaAccounts, Signer, SignerAvailability, SignerError};
-    use fava_primitives::Event;
+    use fava_primitives::{Event, Signature};
     use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
     use fava_routing::FavaRouting;
     use fava_test_support::TestAccount;
-    use nostr::prelude::Signature;
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -243,7 +243,7 @@ mod tests {
     #[tokio::test]
     async fn wait_and_output_report_an_actual_signing_failure_then_cancellation() {
         let author = TestAccount::new("alice").public_key();
-        let event = Arc::new(EventBuilder::new(Kind::TextNote, "declined").finalize(author));
+        let event = Arc::new(EventBuilder::new(Kind::TEXT_NOTE, "declined").finalize(author));
         let owner = FavaPublications::open(Store::default()).unwrap();
         let accounts = FavaAccounts::new();
         owner.start_delivery(accounts.clone(), FavaRouting::new(), |_, _| {
