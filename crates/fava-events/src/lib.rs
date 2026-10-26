@@ -11,6 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::Duration;
 
+mod verify;
+
 /// Decides which event is current for a coordinate and reports NIP-09 deletion and
 /// NIP-40 expiration. `FavaEvents` is cheap to `Clone`: every clone shares the
 /// same cache, change callback and background processing worker.
@@ -189,6 +191,16 @@ impl Worker {
     }
 
     fn accept(&mut self, record: EventWithRelays) {
+        let known = || {
+            self.interner.get(&record.event.id).is_some()
+                || !self
+                    .cache
+                    .query(&[Filter::new().id(record.event.id)])
+                    .is_empty()
+        };
+        if verify::verify_event(&record.event, &record.relays, known).is_err() {
+            return;
+        }
         let record = self.interner.record(record);
         let change = {
             let event = &record.event;
@@ -585,7 +597,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let unsigned = EventWithRelays {
             event: Arc::new(event),
-            relays: [relay.clone()].into(),
+            relays: Default::default(),
         };
         events.accept(unsigned.clone());
         changes.recv().unwrap();
@@ -597,10 +609,79 @@ mod tests {
         assert_eq!(changes.recv().unwrap().event, Some(shown.clone()));
         // A repeat of the unsigned copy is delivered as the live signed one.
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(shown.clone()));
+        assert_eq!(
+            changes.recv().unwrap().event,
+            Some(wrap((*signed.event).clone()))
+        );
         events.accept(unsigned.clone());
-        assert_eq!(changes.recv().unwrap().event, Some(shown.clone()));
+        assert_eq!(
+            changes.recv().unwrap().event,
+            Some(wrap((*signed.event).clone()))
+        );
         assert_eq!(events.query(&[Filter::new()]), vec![shown]);
+    }
+
+    fn shown_by(record: &EventWithRelays, url: &str) -> EventWithRelays {
+        EventWithRelays {
+            event: Arc::clone(&record.event),
+            relays: [RelayUrl::parse(url).unwrap()].into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn unseen_valid_relay_event_is_accepted() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let shown = shown_by(
+            &record(&TestAccount::new("author"), 1, vec![]).await,
+            "wss://a.example",
+        );
+        events.accept(shown.clone());
+        assert_eq!(changes.recv().unwrap().event, Some(shown));
+    }
+
+    #[tokio::test]
+    async fn relay_event_with_invalid_signature_is_rejected() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let good = record(&TestAccount::new("author"), 1, vec![]).await;
+        let mut forged = (*good.event).clone();
+        forged.sig = Some(fava_primitives::Signature::from_byte_array([7; 64]));
+        events.accept(EventWithRelays {
+            event: Arc::new(forged),
+            relays: [RelayUrl::parse("wss://a.example").unwrap()].into(),
+        });
+        // Accepted after the forged one, so its arrival proves the forged one was dropped.
+        let later = shown_by(
+            &record(&TestAccount::new("author"), 2, vec![]).await,
+            "wss://a.example",
+        );
+        events.accept(later.clone());
+        assert_eq!(changes.recv().unwrap().event, Some(later));
+        assert_eq!(events.query(&[Filter::new().id(good.id())]), vec![]);
+    }
+
+    #[tokio::test]
+    async fn known_event_from_second_relay_is_not_verified_again() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let good = record(&TestAccount::new("author"), 1, vec![]).await;
+        events.accept(shown_by(&good, "wss://a.example"));
+        changes.recv().unwrap();
+        // A copy with an invalid signature would be rejected if checked; it is accepted
+        // because the id is already known.
+        let mut copy = (*good.event).clone();
+        copy.sig = Some(fava_primitives::Signature::from_byte_array([7; 64]));
+        let second = EventWithRelays {
+            event: Arc::new(copy),
+            relays: [RelayUrl::parse("wss://b.example").unwrap()].into(),
+        };
+        events.accept(second);
+        let change = changes.recv().unwrap();
+        assert!(
+            change
+                .event
+                .unwrap()
+                .relays
+                .contains(&RelayUrl::parse("wss://b.example").unwrap())
+        );
     }
 
     #[tokio::test]

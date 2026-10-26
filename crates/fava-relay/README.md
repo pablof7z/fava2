@@ -97,11 +97,11 @@ everything the relay accepts, and calls it **synchronously**, inline on its own 
 once per accepted event, with no relay-internal lock held across the call. There are
 two distinct sources handed to it:
 
-- An inbound `EVENT` whose id *and* signature both verify (`fava_primitives::Event::verify()`) is wrapped in
-  one `fava_event_model::EventWithRelays` (relays: just this relay's URL, which showed the event) and passed to the sink. One
-  that fails either check is dropped silently; `fava-relay` makes no other judgment about it.
+- An inbound `EVENT` is wrapped in one `fava_event_model::EventWithRelays` (relays: just this
+  relay's URL, which showed the event) and passed to the sink. `fava-relay` does not check its id or
+  signature; `fava-events` does.
 - An `OK { accepted: true, .. }` re-emits the *caller's own* `Event` — the exact value given to
-  `send(event)` — the same way, with no independent `verify()` call of its own (the caller is
+  `send(event)` — the same way (the caller is
   trusted to have signed what it asked to send). `OK { accepted: false, .. }` emits nothing.
 
 ## NIP-11 document

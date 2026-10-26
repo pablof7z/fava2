@@ -54,8 +54,12 @@ back. An event any relay has accepted or shown stays.
 
 `accept(record)` queues a `fava_event_model::EventWithRelays` without waiting for cache work or
 the output callback. The relays are those that accepted the event (`OK` true) or returned it on a
-REQ; a relay it is merely intended for is not included. Producers complete any required
-validation before submitting it.
+REQ; a relay it is merely intended for is not included.
+
+The worker checks the id and signature of an event shown by a relay whose id it has not seen,
+once; an event with no relay (the app's own) or already known is not checked. A failing event is
+dropped. The policy lives in the private `verify_event(event, source)`, which calls
+`fava_primitives::Event::verify`.
 
 ```rust
 use std::sync::Arc;

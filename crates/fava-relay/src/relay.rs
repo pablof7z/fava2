@@ -1085,7 +1085,7 @@ async fn write_pending(
 
 fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
     match frame {
-        InboundFrame::Event { event, .. } if event.verify().is_ok() => emit(inner, event),
+        InboundFrame::Event { event, .. } => emit(inner, event),
         InboundFrame::Eose { subscription_id } => {
             if let Some(request) = inner
                 .requests

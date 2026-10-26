@@ -59,6 +59,8 @@ ingest; a second check in another layer is a second owner.
 2026-10-10, current conversation. This changes the earlier description of a shared fava-events ingest
 check: the input edge owns whatever checks it needs before the event enters the rest of fava2.
 `fava-events` receives an ordinary admitted event and makes neither a trust nor validation judgment.
+Superseded on 2026-10-26: the user placed the id and signature check in `fava-events`
+([fava-events](events.md) A52).
 The user named a relay receiver only as an example, not as a settled placement; observers do not
 validate events.
 
@@ -1358,9 +1360,9 @@ current Rust; the parsed SQLite representation stays within the adapter (A20).
   no new owner or special facade lookup interface.
 - A read and a write reach a relay only through `fava-relay`; besides it, only the transport
   adapter handles wire frames ([fava-relay and fava-relay-pools](relays.md)).
-- Input validation is decided once by the receiver that accepts an event into fava2. That receiver
-  may be the relay-facing path for a wire event, but this is not a blanket assignment of every
-  source to `fava-relay`; a locally built event need not be rechecked.
+- Id and signature checks of relay-shown events belong to `fava-events` alone, once per unseen
+  event, through its private `verify_event(event, source)` ([fava-events](events.md) A52).
+  `fava-relay` does not check; a locally built event is not rechecked.
 
 ### Master vs rulings
 
