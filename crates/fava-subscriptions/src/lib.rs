@@ -115,7 +115,7 @@ impl FavaSubscriptions {
     /// assert_eq!(requests.snapshot()[0].relay, relay);
     /// assert_eq!(requests.snapshot()[0].filters.as_ref(), &[Filter::new().kind(Kind::TEXT_NOTE)]);
     ///
-    /// // Refiltering replaces the relay's REQ only once the filters it is asked actually change.
+    /// // Refiltering moves the relay's held REQ to the new filters.
     /// let mut changes = requests.changes();
     /// filters.set(vec![Filter::new().kind(Kind::METADATA)]).unwrap();
     /// changes.changed().await.unwrap();
@@ -187,28 +187,24 @@ fn refresh(
         .held
         .lock()
         .expect("subscription demands lock poisoned");
-    let mut previous = std::mem::take(&mut *held);
-    let mut next = BTreeMap::new();
-    let mut displaced = Vec::new();
+    // A relay no longer wanted drops its REQ; a held relay's REQ is moved to its new filters by
+    // `fava-relay`, which decides what that means on the wire.
+    held.retain(|relay, _| wanted.contains_key(relay));
     for (relay, filters) in wanted {
-        if let Some(existing) = previous.remove(&relay) {
-            if existing.filters.as_ref() == filters.as_slice() {
-                next.insert(relay, existing);
-                continue;
-            }
-            displaced.push(existing);
+        if let Some(existing) = held.get_mut(&relay) {
+            existing.request.set_filters(filters.clone());
+            existing.filters = filters.into();
+        } else {
+            let request = relay_for(&relay, scope.account()).request(filters.clone());
+            held.insert(
+                relay,
+                HeldRequest {
+                    filters: filters.into(),
+                    request: Arc::new(request),
+                },
+            );
         }
-        let request = relay_for(&relay, scope.account()).request(filters.clone());
-        next.insert(
-            relay,
-            HeldRequest {
-                filters: filters.into(),
-                request: Arc::new(request),
-            },
-        );
     }
-    // Acquire replacements before releasing displaced REQs.
-    *held = next;
     let current = held
         .iter()
         .map(|(relay, held)| RelayRequest {
@@ -322,7 +318,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refilter_replaces_and_empty_filters_release_demand() {
+    async fn refilter_moves_held_req_and_empty_filters_release_demand() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
@@ -339,11 +335,14 @@ mod tests {
         let subscription = owner.subscribe(filters.live(), scope);
         let requests = subscription.requests();
         assert_eq!(requests.snapshot()[0].relay, relay);
+        let before = Arc::as_ptr(&subscription.owner.demands.held.lock().unwrap()[&relay].request);
         let mut changes = requests.changes();
         filters
             .set(vec![Filter::new().kind(Kind::METADATA)])
             .unwrap();
         changes.changed().await.unwrap();
+        let after = Arc::as_ptr(&subscription.owner.demands.held.lock().unwrap()[&relay].request);
+        assert_eq!(before, after, "a held REQ is moved, not replaced");
         assert_eq!(
             requests.snapshot()[0].filters.as_ref(),
             &[Filter::new().kind(Kind::METADATA)]

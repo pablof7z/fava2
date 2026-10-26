@@ -1,7 +1,7 @@
 # fava-subscriptions
 
 Owns routing and relay demand for a live filter set. It watches filters and route changes, acquires
-the required relay REQs, replaces them when necessary, and releases them when the last demand
+the required relay REQs, moves them to new filters when the wanted filters change, and releases them when the last demand
 handle drops, deciding which relay gets asked for a filter and with what.
 
 ## State and ownership
@@ -65,10 +65,10 @@ route state:
   with the narrower filters that destination's router gave it, deduplicated against whatever that
   relay was already asked under the explicit set.
 
-A relay's current REQ stays untouched when the new filter list for it is equal, element for
-element in the same order, to what it was last given. A relay whose wanted filters changed gets a
-brand-new REQ acquired and installed before its old one is released — which is also when an
-unwanted relay's REQ is finally dropped.
+This crate only states the wanted filters per relay. A relay not yet held gets a `fava_relay::Req`; a
+held relay's `Req` gets `Req::set_filters` with the new filters (`fava-relay` decides what that means
+on the wire, including doing nothing for equal filters); a relay no longer wanted has its `Req`
+dropped. A held relay's `RelayRequest.progress` is the same live value across a filter change.
 
 ## Lifetime: what keeps a REQ open
 
@@ -85,10 +85,10 @@ drops every currently held `fava_relay::Req`, and closes the `requests()` `Live`
 outstanding `changes()` waiter on it ends.
 
 A clone of one `RelayRequest`'s own `progress` retains only that one REQ
-(`Arc<Req>`), independently of the subscription's own bookkeeping: if a refresh later replaces
-that relay's REQ (a refilter, or the relay dropping out of `work_relays()`), a caller who kept the
-replaced `RelayRequest`'s `progress` clone keeps that specific REQ open on the relay until that
-clone, too, is dropped.
+(`Arc<Req>`), independently of the subscription's own bookkeeping: if a refresh later drops that
+relay's REQ (the relay dropping out of the wanted set), a caller who kept that `RelayRequest`'s
+`progress` clone keeps the REQ open on the relay until that clone, too, is dropped. A refilter does
+not drop the REQ; its filters move and its `progress` keeps reporting.
 
 ## Using it
 

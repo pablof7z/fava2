@@ -899,7 +899,7 @@ fava-subscriptions retains relay demand and progress without collecting selected
   exercised without that same setup. Every doctest is adapted from this crate's own README samples
   and this crate's own `#[cfg(test)] mod tests`
   (`local_only_filters_need_neither_relay_nor_tokio_runtime`,
-  `refilter_replaces_and_empty_filters_release_demand`); none is invented; the three resulting
+  `refilter_moves_held_req_and_empty_filters_release_demand`); none is invented; the three resulting
   doctests pass under `cargo test --doc -p
   fava-subscriptions`. Every example uses only this crate's own public API
   (`fava_subscriptions::{FavaSubscriptions, Subscription, Demand}`) plus the test doubles
@@ -925,8 +925,12 @@ fava-subscriptions retains relay demand and progress without collecting selected
   handles. Changing inputs refilters that same observation and recomputes only relay demand.
   Its resolved cache choice and admitted-relay projection pass unchanged to fava-events' one selection
   and observation path; fava-subscriptions performs no second admission or matching step.
-  Explicit and routed filters for the same relay are unioned; an unchanged held REQ is not
-  reconfigured. A changed held REQ is acquired as a replacement before its prior demand releases.
+  Explicit and routed filters for the same relay are unioned. fava-subscriptions only states the
+  wanted filters per relay: it opens a `Req` for a relay it does not hold, calls `Req::set_filters`
+  on the one it holds (fava-relay decides what that does on the wire, including nothing for equal
+  filters), and drops the `Req` of a relay no longer wanted. A held relay's progress observation
+  stays the same live value across a filter change (user, 2026-10-26: "having fava-subscriptions
+  deciding when fava-relay needs to replace filters is wrong").
   `Subscription::sample` captures the selected-record capture, current demands and each demand's
   already-armed progress cursor plus frozen progress capture under that subscription's transition
   lock. Consumer predicates and waits run only after the lock is released, so they cannot combine

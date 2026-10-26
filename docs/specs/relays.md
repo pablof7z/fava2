@@ -916,8 +916,8 @@ logic and consumer-value review before completion.
   relay owner's real read demand. It exposes one live `ReqProgress` with Pending, Active or
   Closed state plus an `eose` fact. The relay rewrites that REQ after reconnect and emits matching
   `EventWithRelays` (the event and this relay) on its ordinary event channel. EOSE changes progress only: it neither
-  releases nor completes the request. Dropping the handle releases that demand. Filter replacement
-  reopens the same demand; sharing, covering and batching are deliberately not restored here.
+  releases nor completes the request. Dropping the handle releases that demand. `Req::set_filters` moves
+  the same demand to the new filters and is the only caller-side filter-change door; it is a no-op for equal filters; sharing, covering and batching are deliberately not restored here.
 
 - A1. `fava-relay` is one relay: its connection while it is
   needed, its REQs, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
