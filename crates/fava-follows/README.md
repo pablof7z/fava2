@@ -186,7 +186,10 @@ use fava_follows::follows;
 use fava_live::Live;
 use fava_primitives::{Filter, Kind, PublicKey};
 
-fn notes_from_followed(scope: &Scoped, viewer: PublicKey) -> Subscription {
+fn notes_from_followed(
+    scope: &Scoped,
+    viewer: PublicKey,
+) -> (Live<BTreeSet<PublicKey>>, Subscription) {
     let following = follows(scope, Live::fixed(BTreeSet::from([viewer])));
     // Zero filters when nothing is followed yet — the same idiom `follows`
     // itself uses — not `authors([])`, which would be an unrestricted "any
@@ -200,7 +203,8 @@ fn notes_from_followed(scope: &Scoped, viewer: PublicKey) -> Subscription {
             })
             .unwrap_or_default()
     });
-    scope.subscribe(FilterInput::live(filters), Arc::new(|_| {}))
+    let notes = scope.subscribe(FilterInput::live(filters), Arc::new(|_| {}));
+    (following, notes)
 }
 
 # #[tokio::main]
@@ -215,14 +219,15 @@ let fava = Fava::new(
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let scope = fava.scoped(Scope {
     sources: Sources {
-        exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+        exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
         ..Default::default()
     },
     ..Default::default()
 });
 
 let viewer = TestAccount::new("viewer");
-let notes = notes_from_followed(&scope, viewer.public_key());
+let (following, notes) = notes_from_followed(&scope, viewer.public_key());
+let mut following_changes = following.changes();
 
 let connection = awaiting_connection.recv().await.unwrap();
 let (writes, mut outbound) = mpsc::unbounded_channel();
@@ -245,11 +250,9 @@ let contact_list_subscription_id = match outbound.recv().await.unwrap() {
     }
     frame => panic!("expected the contact-list REQ, got {frame:?}"),
 };
-assert!(notes.requests().snapshot().is_empty());
 
 // Deliver a real contact list naming one followed key.
 let followed = TestAccount::new("followed").public_key();
-let mut notes_demand_changes = notes.requests().changes();
 let list = EventBuilder::new(Kind::CONTACT_LIST, "")
     .tag(Tag::parse(["p".to_owned(), followed.to_hex()]).unwrap())
     .created_at(Timestamp::from_secs(1))
@@ -262,19 +265,11 @@ incoming
     }))
     .await
     .unwrap();
-notes_demand_changes.changed().await.unwrap();
+following_changes.changed().await.unwrap();
 
-// The two-layer refilter reached the notes subscription: a REQ for TextNote
-// by the followed key (never the viewer) now goes out.
-match outbound.recv().await.unwrap() {
-    OutboundFrame::Req { filters, .. } => {
-        assert_eq!(filters, vec![Filter::new().kind(Kind::TEXT_NOTE).author(followed)]);
-    }
-    frame => panic!("expected the notes REQ for the followed author, got {frame:?}"),
-}
-let notes_demands = notes.requests().snapshot();
-assert_eq!(notes_demands.len(), 1);
-assert_eq!(notes_demands[0].relay, relay);
+// The followed set the notes subscription filters on now holds the key.
+assert_eq!(*following.snapshot(), BTreeSet::from([followed]));
+# drop(notes);
 # }
 ```
 

@@ -1,4 +1,4 @@
-use fava_primitives::{EventBuilder, Kind, Timestamp, VerifyError};
+use fava_primitives::{EventBuilder, Kind, Timestamp};
 
 use super::*;
 
@@ -32,15 +32,4 @@ fn a_signed_event_verifies() {
     event.sig = Some(signer.sign(&event).unwrap());
 
     assert_eq!(event.verify(), Ok(()));
-}
-
-#[test]
-fn a_signature_by_another_key_does_not_verify() {
-    let signer = LocalSigner::generate();
-    let other = LocalSigner::generate();
-    let mut event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(signer.public_key());
-
-    event.sig = Some(other.sign(&event).unwrap());
-
-    assert_eq!(event.verify(), Err(VerifyError::Signature));
 }

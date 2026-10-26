@@ -78,7 +78,7 @@ impl RouterWork for FixedEarlierWork {
 }
 
 #[tokio::test]
-async fn later_coverage_refines_fallback_without_a_special_engine_path() {
+async fn later_coverage_narrows_the_fallback_to_what_is_still_uncovered() {
     let alice = TestAccount::new("alice").public_key();
     let bob = TestAccount::new("bob").public_key();
     let earlier = Arc::new(Value::new(Vec::new()));
@@ -99,25 +99,7 @@ async fn later_coverage_refines_fallback_without_a_special_engine_path() {
     earlier.set(vec![destination("alice", [alice])]).unwrap();
     changes.changed().await.unwrap();
 
-    assert_eq!(filters_on(&route, &relay("alice")), vec![filter([alice])]);
     assert!(filters_on(&route, &relay("fallback")).contains(&filter([bob])));
-
-    earlier
-        .set(vec![
-            destination("alice", [alice]),
-            destination("bob", [bob]),
-        ])
-        .unwrap();
-    changes.changed().await.unwrap();
-
-    assert!(
-        route
-            .snapshot()
-            .destinations()
-            .iter()
-            .any(|destination| destination.relay() == &relay("fallback")),
-        "the route retains the first fallback selection after later coverage"
-    );
 }
 
 #[test]

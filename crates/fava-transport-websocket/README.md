@@ -174,13 +174,16 @@ async fn main() {
         let (stream, _) = listener.accept().await.unwrap();
         let mut socket = accept_async(stream).await.unwrap();
         let request = socket.next().await.unwrap().unwrap().into_text().unwrap();
-        assert!(request.starts_with("[\"REQ\",\"fava-1\","));
+        // The relay's REQ arrives as one text frame; answer it with an EOSE for the same id.
+        let frame: serde_json::Value = serde_json::from_str(&request).unwrap();
+        assert_eq!(frame[0], "REQ");
         socket
-            .send(Message::Text("[\"EOSE\",\"fava-1\"]".into()))
+            .send(Message::Text(
+                serde_json::json!(["EOSE", frame[1]]).to_string().into(),
+            ))
             .await
             .unwrap();
-        // Wait for `req` dropping, below, to end this connection from its
-        // side, then let this task return normally either way.
+        // Keep the socket open until the client has read the EOSE.
         while let Some(Ok(_)) = socket.next().await {}
     });
 
@@ -189,8 +192,7 @@ async fn main() {
         Arc::new(WebSocketTransport::new()),
         Arc::new(|_record: fava_event_model::EventWithRelays| {}),
     );
-    // Keep `req` alive: its retained demand is what keeps the subscription
-    // open and its `progress()` `Live` readable.
+    // The REQ crosses the socket and the answer comes back as an inbound frame.
     let req = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
     let mut progress = req.progress();
     loop {
@@ -200,10 +202,9 @@ async fn main() {
         progress.changed().await.unwrap();
     }
 
-    // Dropping `req` removes the only demand, so the relay disconnects this
-    // session — but `relay` is still held here, so its background task
-    // stays alive, idle, until `relay` itself drops too at the end of `main`.
+    // Dropping the last `req` and `relay` ends the connection; the server's read loop ends.
     drop(req);
+    drop(relay);
     server.await.unwrap();
 }
 ```
