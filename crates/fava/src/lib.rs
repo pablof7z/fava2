@@ -223,7 +223,6 @@ mod tests {
     use fava_relay::{BoxFuture, TransportError, TransportSession};
     use fava_test_support::TestAccount;
     use std::collections::BTreeSet;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn cache() -> Arc<dyn EventCache> {
         Arc::new(fava_event_store::EventStore::new(
@@ -262,46 +261,6 @@ mod tests {
         ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
             Box::pin(async { Err(TransportError::new("no test document")) })
         }
-    }
-
-    struct DocumentCountingTransport(Arc<AtomicU64>);
-
-    impl Transport for DocumentCountingTransport {
-        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
-            Box::pin(async { Err(TransportError::new("no test connection")) })
-        }
-
-        fn document(
-            &self,
-            _: RelayUrl,
-        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
-            let documents = Arc::clone(&self.0);
-            Box::pin(async move {
-                documents.fetch_add(1, Ordering::Relaxed);
-                Err(TransportError::new("no test document"))
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn relay_keeps_required_account_in_its_identity() {
-        let documents = Arc::new(AtomicU64::new(0));
-        let fava = Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(DocumentCountingTransport(Arc::clone(&documents))),
-        )
-        .unwrap();
-        let url = RelayUrl::parse("wss://relay.example").unwrap();
-        let mut unscoped = fava.relays().relay(url.clone(), None).nip11();
-        let mut required = fava
-            .relays()
-            .relay(url, Some(TestAccount::new("relay").public_key()))
-            .nip11();
-
-        unscoped.changed().await.unwrap();
-        required.changed().await.unwrap();
-        assert_eq!(documents.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]

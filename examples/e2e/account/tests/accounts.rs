@@ -26,16 +26,11 @@ fn selection_script_passes() {
 }
 
 #[test]
-fn results_are_json() {
-    scenarios::results_are_json(&binary());
+fn status_is_json() {
+    scenarios::status_is_json(&binary());
 }
 
 #[test]
-fn failures_end_the_script() {
-    scenarios::failures_end_the_script(&binary());
-}
-
-#[test]
-fn environment_values_are_read_by_name() {
-    scenarios::environment_values_are_read_by_name(&binary());
+fn signing_without_an_account_fails() {
+    scenarios::signing_without_an_account_fails(&binary());
 }
