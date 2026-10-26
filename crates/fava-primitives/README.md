@@ -1,105 +1,178 @@
 # fava-primitives
 
-Nostr's values and the pure rules over them. Every fava2 crate imports an event, its id, key,
-signature, kind, tags, timestamp, relay URL, filter and the filter matching from here, so one type
-travels from a relay through the store to the app and nothing converts between representations. No
-crate depends on the external `nostr` crate.
+Nostr's core data types and the pure rules over them, in Rust: events, event ids, public keys,
+signatures, kinds, tags, timestamps, relay URLs, filters, and NIP-01 filter matching.
 
-`fava-primitives` does no I/O, holds no policy, and has no secret key or signing code. It depends
-on no fava crate. The design is in `docs/specs/primitives.md`.
+Everything is plain values with no I/O. Building an event, parsing one from JSON, hashing it,
+verifying it and testing it against a subscription filter are synchronous and local.
+
+The crate has no dependency on the external `nostr` crate.
+
+## Events
+
+`Event` is the NIP-01 event object: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content` and
+`sig: Option<Signature>`. It implements `Serialize` and `Deserialize` as that JSON object. `sig` is
+`None` while a locally built event waits for a signer.
+
+`EventBuilder` creates events:
+
+```rust
+# use fava_primitives::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let author = PublicKey::from_hex(
+    "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+)?;
+let event = EventBuilder::new(Kind::TEXT_NOTE, "hello nostr")
+    .tag(Tag::hashtag("nostr"))
+    .created_at(Timestamp::from_secs(1_700_000_000)) // defaults to now
+    .finalize(author);
+
+assert_eq!(event.id, event.compute_id());
+assert_eq!(event.sig, None);
+# Ok(())
+# }
+```
+
+`finalize` sets `pubkey` and computes `id`. Signing is the caller's step: it finds the signer for
+`event.pubkey`, which takes the finalized `Event` and supplies the `Signature` for `sig`.
+
+The id is SHA-256 over the NIP-01 serialization `[0, pubkey, created_at, kind, tags, content]`;
+`compute_id()` recomputes it.
+
+### Verifying
+
+`event.verify()` checks that `id` is the hash of the fields and that `sig` is the author's BIP-340
+signature over `id`. It fails with `VerifyError::Id`, `VerifyError::Unsigned` or
+`VerifyError::Signature`.
+
+```rust
+# use fava_primitives::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let author = PublicKey::from_hex(
+#     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+# )?;
+# let text = serde_json::to_string(&EventBuilder::new(Kind::TEXT_NOTE, "hi").finalize(author))?;
+let received: Event = serde_json::from_str(&text)?;
+let verdict = received.verify(); // Err(VerifyError::Unsigned): this event has no `sig`
+# assert_eq!(verdict, Err(VerifyError::Unsigned));
+# Ok(())
+# }
+```
+
+### Replaceable and addressable events
+
+`event.coordinate()` returns the event's `Coordinate` (`kind:pubkey:identifier`) when its kind is
+replaceable or addressable, and `None` for an ordinary event. For an addressable event the
+identifier is the value of its first `d` tag. Replaceable kinds are 0, 3 and 10000 to 19999;
+addressable kinds are 30000 to 39999; ephemeral kinds are 20000 to 29999. Every other kind is
+ordinary.
+
+```rust
+# use fava_primitives::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let author = PublicKey::from_hex(
+#     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+# )?;
+let article = EventBuilder::new(Kind::from(30023), "# Title\n\nBody")
+    .tag(Tag::identifier("my-article"))
+    .finalize(author);
+
+let coordinate = article.coordinate().unwrap();
+assert_eq!(coordinate.to_string(), format!("30023:{author}:my-article"));
+assert_eq!(coordinate, coordinate.to_string().parse()?);
+# Ok(())
+# }
+```
+
+A coordinate splits into at most three parts, so its identifier may contain colons.
 
 ## Values
 
-| Type | What it is |
+| Type | Contents |
 | --- | --- |
-| `EventId`, `PublicKey`, `Signature` | 32, 32 and 64 bytes. Written and parsed as hex (either case in, lowercase out). |
-| `Kind` | A `u16`. Named constants `METADATA`, `TEXT_NOTE`, `CONTACT_LIST`, `EVENT_DELETION`, `RELAY_LIST`; `Kind::from(n)` makes any other. `is_replaceable` (0, 3, 10000 to 19999), `is_ephemeral`, `is_addressable`. |
-| `Timestamp` | Whole seconds since the epoch. |
-| `Tag`, `Tags` | A tag is a non-empty array of strings. `Tags` reads `identifier()`, `expiration()`, `public_keys()`, `event_ids()`, `coordinates()`, `hashtags()`. |
-| `SingleLetterTag` | One ASCII letter, the only tag name a filter selects on. |
-| `Coordinate` | `kind:pubkey:identifier`. The identifier is everything after the second colon. |
-| `RelayUrl` | A `ws` or `wss` URL. `wss://a` equals `wss://a/` and shows the spelling it was parsed from. |
-| `Filter` | One NIP-01 filter. It is written to relays, never read back, and has no `search` field. |
+| `EventId`, `PublicKey`, `Signature` | 32, 32 and 64 bytes. `from_hex`/`to_hex`, `FromStr`/`Display`, and serde as hex strings. Hex parses in either case and prints lowercase. |
+| `Kind` | A `u16`. Constants `METADATA`, `TEXT_NOTE`, `CONTACT_LIST`, `EVENT_DELETION`, `RELAY_LIST`; `Kind::from(n)` makes any other. `is_replaceable()`, `is_ephemeral()`, `is_addressable()`. |
+| `Timestamp` | Whole seconds since the Unix epoch. `from_secs`, `as_secs`, `now`. |
+| `Tag`, `Tags` | A `Tag` is a non-empty array of strings whose first element is the name. Constructors such as `Tag::event`, `Tag::public_key`, `Tag::identifier`, `Tag::coordinate`, `Tag::expiration`, `Tag::hashtag` (lowercases) and `Tag::custom`. `Tag::kind()` is the name and `Tag::content()` the first value; `as_slice()` gives every element. `Tags` reads `identifier()`, `expiration()`, `public_keys()`, `event_ids()`, `coordinates()` and `hashtags()`. |
+| `SingleLetterTag` | One ASCII letter: the tag names a filter can select on. |
+| `Coordinate` | `kind:pubkey:identifier`. |
+| `RelayUrl` | A `ws` or `wss` URL. Parsing normalizes it (scheme and host lowercased, default port dropped), so equal relays compare, order and hash equal. `wss://a` equals `wss://a/`; display keeps a trailing slash only if the input had one. |
 
-`PublicKey` parses from hex only, in tags and in `FromStr`. An app that shows or accepts `npub` and
-`nsec` text uses `PublicKey::to_npub`, `PublicKey::from_npub`, `encode_nsec` and `decode_nsec`.
+Public keys in tags, `Tags::public_keys` and `FromStr` are hex only. `PublicKey::to_npub`,
+`PublicKey::from_npub`, `encode_nsec` and `decode_nsec` convert to and from bech32 text for an
+app's display and input.
 
-## Event
+Parsing fails with `ParseError`, which carries a fixed message.
 
-`Event` is one Nostr event: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content`, and
-`sig: Option<Signature>`. The signature is absent while a locally created event is still waiting
-to be signed; everything else is already fixed. `coordinate()` returns the replaceable or
-addressable `Coordinate` the event belongs to (`None` for an ordinary event). `Event` implements
-`Serialize` and `Deserialize` as the NIP-01 event object.
+## Filters
 
-`EventBuilder::new(kind, content)` takes `.tag(..)`, `.tags(..)` and `.created_at(..)`.
-`.finalize(pubkey)` sets the author and computes the id; the result has no signature. A signer
-adds it ([fava-accounts](../fava-accounts/README.md)); the builder never signs.
+`Filter` is one NIP-01 subscription filter: `ids`, `authors`, `kinds`, `since`, `until`, `limit`
+and single-letter tag sets in `generic_tags`. It is built with chained methods and serializes to
+the NIP-01 JSON a relay expects.
 
 ```rust
-use fava_primitives::{EventBuilder, Kind, PublicKey, Timestamp};
+# use fava_primitives::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let author = PublicKey::from_hex(
+#     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+# )?;
+let filter = Filter::new()
+    .kind(Kind::TEXT_NOTE)
+    .author(author)
+    .hashtag("nostr")
+    .since(Timestamp::from_secs(1_700_000_000))
+    .limit(50);
 
-let author = PublicKey::from_hex(
-    "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
-)
-.unwrap();
-let event = EventBuilder::new(Kind::METADATA, "{}")
-    .created_at(Timestamp::from_secs(1_700_000_000))
-    .finalize(author);
-
-assert!(event.coordinate().is_some()); // Kind::METADATA is replaceable
-assert_eq!(event.id, event.compute_id());
-assert_eq!(event.sig, None);
+let json = serde_json::to_string(&filter)?;
+// {"authors":["79be…"],"kinds":[1],"since":1700000000,"limit":50,"#t":["nostr"]}
+# assert!(json.contains(r##""#t":["nostr"]"##));
+# Ok(())
+# }
 ```
 
-The id is SHA-256 over `[0, pubkey, created_at, kind, tags, content]` written with `serde_json`.
-`verify()` checks that `id` is the hash of the fields and that `sig` is the author's BIP-340
-signature over it. An unsigned event fails with `VerifyError::Unsigned`.
+The builder also has `id`, `ids`, `authors`, `kinds`, `event`, `events`, `pubkey`, `pubkeys`,
+`hashtags`, `identifier`, `coordinate`, `coordinates`, `until`, `custom_tag` and `custom_tags`.
 
-## Filter matching
+### Matching
 
-`matches_filter(event: &Event, filter: &Filter) -> bool` reports whether `event` matches one NIP-01
-filter's `ids`, `authors`, `kinds`, `since`, `until` and single-letter tag sets
-(`filter.generic_tags`). It reads no other field: `limit` is ignored; the event cache applies
-`limit` after matching. `ids`, `authors` and `kinds` each treat an absent field and an explicitly
-empty collection the same way, as unconstrained. A generic-tag entry with an empty value list is
-never satisfied.
-
-For repeated matching, `PreparedEvent::new(&event)` borrows the event and prepares its
-single-letter tag values once. Its `matches(&Filter)` uses the same rules as `matches_filter`;
-`tag_values()` yields distinct tag names and first values for candidate lookup.
+`matches_filter(&event, &filter)` reports whether an event satisfies a filter's `ids`, `authors`,
+`kinds`, `since`, `until` and tag sets. `limit` is ignored; applying it belongs to whoever
+collects the matches. An absent field and an empty collection are both unconstrained, except that
+a tag entry with no values matches nothing.
 
 ```rust
-use std::collections::BTreeSet;
-
-use fava_primitives::{
-    EventBuilder, Filter, Kind, PreparedEvent, PublicKey, SingleLetterTag, Tag, Timestamp,
-    matches_filter,
-};
-
-let author = PublicKey::from_hex(
-    "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
-)
-.unwrap();
-let event = EventBuilder::new(Kind::TEXT_NOTE, "note")
-    .tag(Tag::hashtag("nostr"))
-    .created_at(Timestamp::from_secs(500))
-    .finalize(author);
-
-let filter = Filter::new().kind(Kind::TEXT_NOTE).author(author);
-assert!(matches_filter(&event, &filter));
+# use fava_primitives::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let author = PublicKey::from_hex(
+#     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+# )?;
+# let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author);
+assert!(matches_filter(&event, &Filter::new().kind(Kind::TEXT_NOTE).author(author)));
 assert!(!matches_filter(&event, &Filter::new().kind(Kind::METADATA)));
-
-let mut unconstrained = Filter::new();
-unconstrained.ids = Some(BTreeSet::new());
-assert!(matches_filter(&event, &unconstrained));
-
-let impossible = Filter::new().custom_tags(SingleLetterTag::LOWERCASE_T, Vec::<String>::new());
-assert!(!matches_filter(&event, &impossible));
-
-let prepared = PreparedEvent::new(&event);
-assert!(prepared.matches(&filter));
-assert!(prepared.tag_values().any(|(letter, value)| {
-    letter == SingleLetterTag::LOWERCASE_T && value == "nostr"
-}));
+# Ok(())
+# }
 ```
+
+To match one event against many filters, build a `PreparedEvent` once. Its `matches(&filter)`
+follows the same rules as `matches_filter`.
+
+```rust
+# use fava_primitives::*;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let author = PublicKey::from_hex(
+#     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+# )?;
+# let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
+#     .tag(Tag::hashtag("nostr"))
+#     .finalize(author);
+# let filters = vec![Filter::new().hashtag("nostr"), Filter::new().kind(Kind::METADATA)];
+let prepared = PreparedEvent::new(&event);
+let matching: Vec<&Filter> = filters.iter().filter(|f| prepared.matches(f)).collect();
+# assert_eq!(matching.len(), 1);
+# Ok(())
+# }
+```
+
+`prepared.tag_values()` yields the event's distinct single-letter tag names with their first
+values. A caller that indexes filters by tag constraint looks those pairs up to choose candidates,
+still tests filters with no tag constraint, and confirms each candidate with `matches`.
