@@ -1,6 +1,7 @@
 //! One command line: words, the binding form and `$` references.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::output::{CommandError, Output};
 
@@ -16,7 +17,8 @@ pub(crate) struct Word {
 pub(crate) struct Command {
     /// The `$name` a result binds to, without the `$`.
     pub(crate) binding: Option<String>,
-    /// The command words, the first still carrying its `/`.
+    /// The command words, the first still carrying its `/`; or the one `$`
+    /// reference of a line that only inspects a value.
     pub(crate) words: Vec<Word>,
 }
 
@@ -48,6 +50,9 @@ pub(crate) fn parse(line: &str) -> Result<Option<Command>, CommandError> {
     }
     match words.first() {
         Some(first) if !first.quoted && first.text.starts_with('/') && first.text.len() > 1 => {
+            Ok(Some(Command { binding, words }))
+        }
+        Some(first) if words.len() == 1 && !first.quoted && first.text.starts_with('$') => {
             Ok(Some(Command { binding, words }))
         }
         Some(first) => Err(CommandError::new(format!(
@@ -122,13 +127,18 @@ fn valid_segment(segment: &str) -> bool {
             .all(|next| next.is_ascii_alphanumeric() || next == '_')
 }
 
-/// The variables a session has bound.
-#[derive(Default)]
-pub(crate) struct Variables(BTreeMap<String, Output>);
+/// The variables a session has bound. Clones share one set: the engine binds
+/// and resolves, the terminal's completer reads.
+#[derive(Clone, Default)]
+pub(crate) struct Variables(Arc<Mutex<BTreeMap<String, Output>>>);
 
 impl Variables {
-    pub(crate) fn bind(&mut self, name: String, value: Output) {
-        self.0.insert(name, value);
+    fn bound(&self) -> MutexGuard<'_, BTreeMap<String, Output>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn bind(&self, name: String, value: Output) {
+        self.bound().insert(name, value);
     }
 
     /// Replaces a whole unquoted reference by the scalar it names.
@@ -137,18 +147,37 @@ impl Variables {
         word: &Word,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<String, CommandError> {
-        let plain = word.text.clone();
+        match self.reference(word, env)? {
+            None => Ok(word.text.clone()),
+            Some(Output::Null) => Ok("null".to_owned()),
+            Some(Output::Bool(value)) => Ok(value.to_string()),
+            Some(Output::Number(value)) => Ok(value.to_string()),
+            Some(Output::Text(text)) => Ok(text),
+            Some(Output::Record(_)) => {
+                Err(CommandError::new(format!("`{}` is a record", word.text)))
+            }
+            Some(Output::List(_)) => Err(CommandError::new(format!("`{}` is a list", word.text))),
+        }
+    }
+
+    /// The value a whole unquoted `$` reference names, or `None` when the word
+    /// is ordinary text.
+    pub(crate) fn reference(
+        &self,
+        word: &Word,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Option<Output>, CommandError> {
         if word.quoted {
-            return Ok(plain);
+            return Ok(None);
         }
         let Some(reference) = word.text.strip_prefix('$') else {
-            return Ok(plain);
+            return Ok(None);
         };
         let mut segments = reference.split('.');
         let name = segments.next().unwrap_or_default();
         let path: Vec<&str> = segments.collect();
         if !valid_name(name) || !path.iter().all(|segment| valid_segment(segment)) {
-            return Ok(plain);
+            return Ok(None);
         }
         if name == "env" {
             let [variable] = path.as_slice() else {
@@ -157,12 +186,14 @@ impl Variables {
                     word.text
                 )));
             };
-            return env(variable).ok_or_else(|| {
-                CommandError::new(format!("environment variable `{variable}` is not set"))
-            });
+            return env(variable)
+                .map(|value| Some(Output::Text(value)))
+                .ok_or_else(|| {
+                    CommandError::new(format!("environment variable `{variable}` is not set"))
+                });
         }
-        let mut value = self
-            .0
+        let bound = self.bound();
+        let mut value = bound
             .get(name)
             .ok_or_else(|| CommandError::new(format!("`${name}` is not bound")))?;
         let mut walked = format!("${name}");
@@ -196,14 +227,65 @@ impl Variables {
             };
             walked = format!("{walked}.{segment}");
         }
-        match value {
-            Output::Null => Ok("null".to_owned()),
-            Output::Bool(value) => Ok(value.to_string()),
-            Output::Number(value) => Ok(value.to_string()),
-            Output::Text(text) => Ok(text.clone()),
-            Output::Record(_) => Err(CommandError::new(format!("`{walked}` is a record"))),
-            Output::List(_) => Err(CommandError::new(format!("`{walked}` is a list"))),
+        Ok(Some(value.clone()))
+    }
+
+    /// The references that extend the partial `$` word: bound names, or the
+    /// fields and positions of the record or list the word reaches. A record
+    /// or list ends in `.` so the next Tab goes deeper; the flag is true for a
+    /// scalar, which is complete.
+    pub(crate) fn complete(&self, word: &str) -> Vec<(String, bool)> {
+        let Some(reference) = word.strip_prefix('$') else {
+            return Vec::new();
+        };
+        let bound = self.bound();
+        let Some((parent, partial)) = reference.rsplit_once('.') else {
+            return bound
+                .iter()
+                .filter(|(name, _)| name.starts_with(reference))
+                .map(|(name, value)| completion(format!("${name}"), value))
+                .collect();
+        };
+        let mut segments = parent.split('.');
+        let Some(mut value) = segments.next().and_then(|name| bound.get(name)) else {
+            return Vec::new();
+        };
+        for segment in segments {
+            let next = match value {
+                Output::Record(fields) => fields
+                    .iter()
+                    .find(|(field, _)| field == segment)
+                    .map(|(_, field)| field),
+                Output::List(items) => segment.parse::<usize>().ok().and_then(|at| items.get(at)),
+                _ => None,
+            };
+            let Some(next) = next else {
+                return Vec::new();
+            };
+            value = next;
         }
+        let children: Vec<(String, &Output)> = match value {
+            Output::Record(fields) => fields.iter().map(|(key, v)| (key.clone(), v)).collect(),
+            Output::List(items) => items
+                .iter()
+                .enumerate()
+                .map(|(at, item)| (at.to_string(), item))
+                .collect(),
+            _ => Vec::new(),
+        };
+        children
+            .into_iter()
+            .filter(|(key, _)| key.starts_with(partial))
+            .map(|(key, child)| completion(format!("${parent}.{key}"), child))
+            .collect()
+    }
+}
+
+fn completion(reference: String, value: &Output) -> (String, bool) {
+    if matches!(value, Output::Record(_) | Output::List(_)) {
+        (reference + ".", false)
+    } else {
+        (reference, true)
     }
 }
 
@@ -234,7 +316,7 @@ mod tests {
     }
 
     fn variables() -> Variables {
-        let mut variables = Variables::default();
+        let variables = Variables::default();
         variables.bind(
             "l".into(),
             Output::record([
@@ -361,6 +443,41 @@ mod tests {
             quoted: true,
         };
         assert_eq!(variables().resolve(&word, &unset).unwrap(), "$l.note");
+    }
+
+    #[test]
+    fn a_reference_line_names_the_value_whole() {
+        let variables = variables();
+        let reference = |text: &str| {
+            let line = parse(text).unwrap().unwrap();
+            variables.reference(&line.words[0], &unset).unwrap()
+        };
+        assert!(matches!(reference("$l.accounts"), Some(Output::List(_))));
+        assert!(matches!(reference("$l.count"), Some(Output::Number(3))));
+        assert!(parse("$l extra").is_err());
+        assert!(parse("\"$l\"").is_err());
+    }
+
+    #[test]
+    fn a_partial_reference_completes_names_fields_and_positions() {
+        let variables = variables();
+        let found = |word: &str| -> Vec<(String, bool)> { variables.complete(word) };
+        let pair = |text: &str, scalar: bool| (text.to_owned(), scalar);
+        assert_eq!(found("$B"), [pair("$Bob_2", true)]);
+        assert_eq!(found("$"), [pair("$Bob_2", true), pair("$l.", false)]);
+        assert_eq!(
+            found("$l.n"),
+            [pair("$l.note", true), pair("$l.none", true)]
+        );
+        assert_eq!(found("$l.acc"), [pair("$l.accounts.", false)]);
+        assert_eq!(found("$l.accounts."), [pair("$l.accounts.0.", false)]);
+        assert_eq!(
+            found("$l.accounts.0."),
+            [pair("$l.accounts.0.public_key", true)]
+        );
+        assert!(found("$l.count.").is_empty());
+        assert!(found("$nobody.").is_empty());
+        assert!(found("plain").is_empty());
     }
 
     #[test]

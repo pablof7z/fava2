@@ -190,10 +190,10 @@ fn command_tree<C: Commands>() -> Command {
 }
 
 impl<C: Commands> Repl<C> {
-    fn new(session: Session) -> Self {
+    fn new(session: Session, variables: Variables) -> Self {
         Self {
             session,
-            variables: Variables::default(),
+            variables,
             command: command_tree::<C>(),
             app: PhantomData,
         }
@@ -216,6 +216,21 @@ impl<C: Commands> Repl<C> {
         reader: &'a mut Reader,
     ) -> Pending<'a, Result<Reply, CommandError>> {
         Box::pin(async move {
+            // A line of one reference prints the value it names.
+            if let [word] = words.as_slice()
+                && !word.text.starts_with('/')
+            {
+                return match self
+                    .variables
+                    .reference(word, &|name| std::env::var(name).ok())?
+                {
+                    Some(value) => Ok(Reply::Result(value)),
+                    None => Err(CommandError::new(format!(
+                        "`{}` is not a command or a variable",
+                        word.text
+                    ))),
+                };
+            }
             let Some(name) = words
                 .first()
                 .filter(|word| !word.quoted)
@@ -422,8 +437,9 @@ fn clap_error(error: &clap::Error) -> CommandError {
 /// A terminal runs interactively. Any other input runs as a script: each
 /// command line is echoed, and the run stops at the first failure.
 pub fn run<C: Commands>() -> ExitCode {
+    let variables = Variables::default();
     let reader = if io::stdin().is_terminal() {
-        Reader::spawn(Terminal::new(command_tree::<C>()))
+        Reader::spawn(Terminal::new(command_tree::<C>(), variables.clone()))
     } else {
         Reader::spawn(Script(io::BufReader::new(io::stdin())))
     };
@@ -440,7 +456,10 @@ pub fn run<C: Commands>() -> ExitCode {
     let passed = runtime.block_on(async {
         // fava2 starts its tasks when it is built, so it is built on the runtime.
         match Session::new::<C>() {
-            Ok(session) => drive::<C>(session, reader, &mut io::stdout(), &mut io::stderr()).await,
+            Ok(session) => {
+                let (mut out, mut err) = (io::stdout(), io::stderr());
+                drive::<C>(session, variables, reader, &mut out, &mut err).await
+            }
             Err(error) => {
                 eprintln!("error: {error}");
                 false
@@ -457,13 +476,14 @@ pub fn run<C: Commands>() -> ExitCode {
 /// Reads lines until the input ends or, in a script, a line fails.
 async fn drive<C: Commands>(
     session: Session,
+    variables: Variables,
     mut reader: Reader,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
     let interactive = reader.interactive();
     let styled = reader.styled();
-    let mut repl = Repl::<C>::new(session);
+    let mut repl = Repl::<C>::new(session, variables);
     let mut number = 0;
     let mut passed = true;
     while let Some(text) = reader.line(&repl.session.prompt()).await {
@@ -580,8 +600,8 @@ mod tests {
             asked: Arc::clone(&asked),
         });
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let passed =
-            drive::<Test>(Session::new::<Test>().unwrap(), reader, &mut out, &mut err).await;
+        let session = Session::new::<Test>().unwrap();
+        let passed = drive::<Test>(session, Variables::default(), reader, &mut out, &mut err).await;
         Outcome {
             passed,
             out: String::from_utf8(out).unwrap(),
@@ -612,6 +632,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_line_of_one_reference_prints_the_value() {
+        let outcome = script(&["$a = /say hello", "$a", "$a.text", "$env.NOT_SET_E2E"]).await;
+        assert_eq!(
+            outcome.out,
+            "> $a = /say hello\n{\"text\":\"hello\"}\n> $a\n{\"text\":\"hello\"}\n> $a.text\n\"hello\"\n> $env.NOT_SET_E2E\n"
+        );
+        assert!(outcome.err.contains("NOT_SET_E2E"), "{}", outcome.err);
+        let outcome = script(&["$nobody"]).await;
+        assert!(
+            outcome.err.contains("`$nobody` is not bound"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["$5"]).await;
+        assert!(outcome.err.contains("not a command"), "{}", outcome.err);
+    }
+
+    #[tokio::test]
     async fn a_failing_line_ends_the_script() {
         let outcome = script(&["/say one", "/boom", "/say three"]).await;
         assert!(!outcome.passed);
@@ -621,7 +659,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_command_leaves_the_old_value() {
-        let mut repl = Repl::<Test>::new(Session::new::<Test>().unwrap());
+        let mut repl = Repl::<Test>::new(Session::new::<Test>().unwrap(), Variables::default());
         let mut reader = Reader::spawn(TestInput {
             lines: VecDeque::new(),
             answers: VecDeque::new(),

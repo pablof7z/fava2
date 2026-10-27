@@ -24,8 +24,11 @@ $me = /account add-signer $bob.private_key
   trailing segment) is left as ordinary literal text, not an error. A well-formed reference does
   fail the line, though: resolving to an unbound name, a missing field, or a value that is itself
   a `Record`/`List` rather than a scalar (`Null` resolves to the text `null`) all fail it.
+  A line that is only one reference (`$bob`, `$bob.public_key`, `$env.NAME`) prints the value it
+  names, a record or list as any result prints, a scalar as a scalar.
 - **Modes.** A terminal runs interactively: line editing and session history (`reedline`), Tab
-  completes command names and flags from the app's own `clap` tree, and a missing required argument
+  completes command names and flags from the app's own `clap` tree and `$` references from the
+  bound variables (`$bo` completes `$bob.`, then Tab lists its fields and list positions), and a missing required argument
   is asked for instead of failing the line. Any other input (a pipe, a file) runs as a script: each
   command line is echoed as `> line` before it runs, a missing argument fails the line immediately,
   and the run stops at the first failure with `line N: message` on stderr and exit status 1.

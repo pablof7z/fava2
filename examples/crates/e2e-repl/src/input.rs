@@ -16,6 +16,8 @@ use reedline::{
 };
 use tokio::sync::mpsc as async_mpsc;
 
+use crate::line::Variables;
+
 /// A blocking source of lines and answers.
 pub(crate) trait Input: Send + 'static {
     /// Whether a person is typing: prompts are asked, not failed.
@@ -57,9 +59,11 @@ pub(crate) struct Terminal {
     editor: Reedline,
 }
 
-/// Completes command names and flags from the clap command tree.
+/// Completes command names and flags from the clap command tree, and `$`
+/// references from the session's variables.
 struct TreeCompleter {
     root: Command,
+    variables: Variables,
 }
 
 impl Completer for TreeCompleter {
@@ -67,6 +71,19 @@ impl Completer for TreeCompleter {
         let before = line.get(..pos).unwrap_or(line);
         let start = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
         let word = &before[start..];
+        if word.starts_with('$') {
+            return self
+                .variables
+                .complete(word)
+                .into_iter()
+                .map(|(value, scalar)| Suggestion {
+                    value,
+                    span: Span::new(start, pos),
+                    append_whitespace: scalar,
+                    ..Suggestion::default()
+                })
+                .collect();
+        }
         let mut done: &[&str] = &before[..start].split_whitespace().collect::<Vec<_>>();
         // A binding `$name =` leads the command.
         if done.len() >= 2 && done[0].starts_with('$') && done[1] == "=" {
@@ -102,7 +119,7 @@ impl Completer for TreeCompleter {
                 .collect();
         }
         let top = done.is_empty();
-        if top && !(word.is_empty() || word.starts_with('/') || word.starts_with('$')) {
+        if top && !(word.is_empty() || word.starts_with('/')) {
             return Vec::new();
         }
         command
@@ -123,7 +140,7 @@ impl Completer for TreeCompleter {
 }
 
 impl Terminal {
-    pub(crate) fn new(root: Command) -> Self {
+    pub(crate) fn new(root: Command, variables: Variables) -> Self {
         let menu = ColumnarMenu::default().with_name("completion_menu");
         let mut keybindings = default_emacs_keybindings();
         keybindings.add_binding(
@@ -136,7 +153,7 @@ impl Terminal {
         );
         Self {
             editor: Reedline::create()
-                .with_completer(Box::new(TreeCompleter { root }))
+                .with_completer(Box::new(TreeCompleter { root, variables }))
                 .with_menu(ReedlineMenu::EngineCompleter(Box::new(menu)))
                 .with_edit_mode(Box::new(Emacs::new(keybindings))),
         }
@@ -247,8 +264,15 @@ mod tests {
     use clap::Arg;
 
     use super::*;
+    use crate::output::Output;
 
     fn tree() -> TreeCompleter {
+        let variables = Variables::default();
+        variables.bind(
+            "alice".into(),
+            Output::record([("public_key", "ab".into()), ("tags", Output::List(vec![]))]),
+        );
+        variables.bind("al2".into(), "x".into());
         let mut root = Command::new("").no_binary_name(true).subcommand(
             Command::new("account")
                 .about("Accounts.")
@@ -260,7 +284,7 @@ mod tests {
                 .subcommand(Command::new("select")),
         );
         root.build();
-        TreeCompleter { root }
+        TreeCompleter { root, variables }
     }
 
     fn values(line: &str) -> Vec<String> {
@@ -276,6 +300,16 @@ mod tests {
         assert_eq!(values("/ac"), ["/account"]);
         assert_eq!(values("/account s"), ["sign", "select"]);
         assert_eq!(values("$a = /acc"), ["/account"]);
+    }
+
+    #[test]
+    fn a_reference_completes_wherever_it_can_appear() {
+        assert_eq!(values("$al"), ["$al2", "$alice."]);
+        assert_eq!(values("$alice.p"), ["$alice.public_key"]);
+        assert_eq!(values("$alice."), ["$alice.public_key", "$alice.tags."]);
+        assert_eq!(values("/account sign $alice.pu"), ["$alice.public_key"]);
+        assert_eq!(values("$bob = /account sign $al2"), ["$al2"]);
+        assert_eq!(values("$b"), Vec::<String>::new());
     }
 
     #[test]
