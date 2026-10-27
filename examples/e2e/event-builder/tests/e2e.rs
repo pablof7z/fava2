@@ -31,6 +31,11 @@ fn edited_events_are_detectably_invalid() {
 }
 
 #[test]
+fn an_assignment_prints_what_was_assigned() {
+    scenarios::an_assignment_prints_what_was_assigned(&binary());
+}
+
+#[test]
 fn help_shows_event_sign_and_validate() {
     scenarios::help_shows_event_sign_and_validate(&binary());
 }

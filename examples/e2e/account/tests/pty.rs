@@ -73,7 +73,10 @@ fn quoted(text: &str) -> String {
 
 pub fn import_masks_the_password(binary: &Path) {
     let mut terminal = start(binary);
-    enter(&mut terminal, &format!("/account add-signer {}", ncryptsec()));
+    enter(
+        &mut terminal,
+        &format!("/account add-signer {}", ncryptsec()),
+    );
     expect(&mut terminal, "Password: ");
     terminal.send(PASSWORD).unwrap();
     terminal.flush().unwrap();
@@ -101,7 +104,10 @@ pub fn import_masks_the_password(binary: &Path) {
 
 pub fn cancelling_attaches_nothing(binary: &Path) {
     let mut terminal = start(binary);
-    enter(&mut terminal, &format!("/account add-signer {}", ncryptsec()));
+    enter(
+        &mut terminal,
+        &format!("/account add-signer {}", ncryptsec()),
+    );
     expect(&mut terminal, "Password: ");
     terminal.send("ab").unwrap();
     terminal.send_control('c').unwrap();
@@ -113,7 +119,10 @@ pub fn cancelling_attaches_nothing(binary: &Path) {
 
 pub fn a_wrong_password_attaches_nothing(binary: &Path) {
     let mut terminal = start(binary);
-    enter(&mut terminal, &format!("/account add-signer {}", ncryptsec()));
+    enter(
+        &mut terminal,
+        &format!("/account add-signer {}", ncryptsec()),
+    );
     expect(&mut terminal, "Password: ");
     terminal.send("wrong").unwrap();
     terminal.send("\r").unwrap();

@@ -2560,6 +2560,46 @@ writes:
   defining it in a differetn way". Asked whether every command should live in shared `e2e-repl`
   with apps only choosing which to mount, the user answered "ok, that makes sense I think"
   (e2e-apps A52).
+- What an assignment shows (2026-10-27, current Codex conversation; exact session and UTC message
+  time unavailable): the user corrected the output of `$e.kind = 1`, which had printed the whole
+  edited event:
+
+  > an assignemtn should show what was assigned:
+  >
+  > fava> $e.kind = 1
+  > {
+  >   "content": "",
+  >   "created_at": null,
+  >   "kind": 1,
+  >   "tags": []
+  > }
+  >
+  > should have shown
+  >
+  > 1
+  >
+  > as the output
+
+  A successful assignment shows the value assigned (e2e-apps A54). This changes the earlier
+  behavior where an edit printed the edited object.
+- The REPL's input language (2026-10-27, current conversation; exact session and UTC message
+  times unavailable), in order:
+
+  > so the repl line splitter is just doing some arbitrary mtching but for example if I do `/event from {` it doesn't recognize that I opened a `{` and didnt close it? is this hand rolled? shouldnt we be using something more professsioan and well supported to interprtet the repl's input? research and advice
+
+  An agent proposed letting the splitter treat a word starting with `{` or `[` as JSON through
+  `serde_json`; the user rejected it: "no, this sounds like adding more hacks...". The user
+  wanted a package that gives a REPL "complete, with help, with string interpolation, with
+  variables, with assignments, with multi-line inputs when an unfinished { [ " or such character
+  shows up". An agent embedded Nushell's REPL; the user abandoned it: "nah, ok, I don't want
+  this; I dont want to keep this nu-cli fork.... it's too much to ask, let's abandon this
+  experiment". An agent then proposed writing the current syntax as a formal grammar parsed with
+  `winnow`, with the parser reporting unfinished input so the terminal continues the line; the
+  user answered "yes, both". Asked whether he wanted string interpolation, floated as part of the
+  package he wanted, the user answered "yes, whatever is the easiest way to do robust, non-hacky
+  interpolation -- if there's a crate for interpolation that we should consider, we can". Asked
+  which characters continue a line, since he had named `{`, `[` and `"`, he answered "whatever is
+  the normal fucking characters! yes, I didnt fucking list them all, obviously" (e2e-apps A11).
 
 ## Verification
 
@@ -2662,6 +2702,9 @@ writes:
   and Primal relays (2026-09-11).
 - "I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff"
   (2026-10-18, current conversation). `fava-subscriptions` ("subsc") is named explicitly.
+- "I want the latest rust and the latest of all my dependencies" (2026-10-27, current
+  conversation). The repository builds on the latest stable Rust and every dependency is on its
+  latest release, with no `=` pins that only freeze old versions.
 
 ## Miscellaneous
 

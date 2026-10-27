@@ -160,7 +160,9 @@ impl Measurement {
 #[tokio::test]
 #[ignore = "release delivery measurement; run alone with --nocapture --test-threads=1"]
 async fn observation_burst() {
-    assert!(!cfg!(debug_assertions), "run with cargo test --release");
+    if cfg!(debug_assertions) {
+        panic!("run with cargo test --release");
+    }
     // Isolate finite computation-state storage from event payloads and held membership.
     let before = LIVE_BYTES.load(Ordering::Relaxed);
     let mut memo = Routing::default();

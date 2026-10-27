@@ -22,7 +22,7 @@ hex_value!(
 impl PublicKey {
     /// The key as a secp256k1 x-only key, or an error when the bytes are not a point on the curve.
     pub fn xonly(&self) -> Result<secp256k1::XOnlyPublicKey, ParseError> {
-        secp256k1::XOnlyPublicKey::from_slice(&self.0)
+        secp256k1::XOnlyPublicKey::from_byte_array(self.0)
             .map_err(|_| ParseError::new("public key is not a point on the curve"))
     }
 }

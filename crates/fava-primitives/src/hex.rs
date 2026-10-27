@@ -20,8 +20,9 @@ pub(crate) fn decode<const N: usize>(text: &str) -> Result<[u8; N], ParseError> 
         return Err(ParseError::new("hex has the wrong length"));
     }
     let mut bytes = [0u8; N];
-    for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
-        *byte = (digit(pair[0])? << 4) | digit(pair[1])?;
+    let (pairs, _) = digits.as_chunks::<2>();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        *byte = (digit(*high)? << 4) | digit(*low)?;
     }
     Ok(bytes)
 }

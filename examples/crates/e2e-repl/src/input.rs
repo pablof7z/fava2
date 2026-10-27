@@ -13,14 +13,14 @@ use clap::Command;
 use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::terminal;
 use reedline::{
-    ColumnarMenu, Completer, DefaultPrompt, DefaultPromptSegment, Emacs, KeyCode, KeyModifiers,
-    MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, Span, Suggestion,
-    default_emacs_keybindings,
+    ColumnarMenu, Completer, CompletionResult, DefaultPrompt, DefaultPromptSegment, Emacs, KeyCode,
+    KeyModifiers, MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, Span, Suggestion,
+    ValidationResult, Validator, default_emacs_keybindings,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::line::Variables;
+use crate::line::{self, Parsed, Variables};
 
 /// A blocking source of lines and answers.
 pub(crate) trait Input: Send + 'static {
@@ -50,10 +50,22 @@ impl<R: BufRead + Send + 'static> Input for Script<R> {
     }
 
     fn line(&mut self, _label: &str) -> Option<String> {
-        let mut line = String::new();
-        match self.0.read_line(&mut line) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(line.trim_end_matches(['\n', '\r']).to_owned()),
+        let mut text = String::new();
+        loop {
+            let mut line = String::new();
+            match self.0.read_line(&mut line) {
+                Ok(0) | Err(_) => return (!text.is_empty()).then_some(text),
+                Ok(_) => {}
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(line.trim_end_matches(['\n', '\r']));
+            // The statement continues while the parser reports unfinished input; input that
+            // ends first is handed over as it is, and the engine reports it.
+            if !matches!(line::parse(&text), Ok(Parsed::Unfinished)) {
+                return Some(text);
+            }
         }
     }
 
@@ -67,6 +79,18 @@ pub(crate) struct Terminal {
     editor: Reedline,
 }
 
+/// Continues the line while the parser reports unfinished input.
+struct Continuation;
+
+impl Validator for Continuation {
+    fn validate(&self, line: &str) -> ValidationResult {
+        match line::parse(line) {
+            Ok(Parsed::Unfinished) => ValidationResult::Incomplete,
+            _ => ValidationResult::Complete,
+        }
+    }
+}
+
 /// Completes command names and flags from the clap command tree, and `$`
 /// references from the session's variables.
 struct TreeCompleter {
@@ -75,7 +99,13 @@ struct TreeCompleter {
 }
 
 impl Completer for TreeCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion> {
+    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        CompletionResult::fresh(self.suggestions(line, pos))
+    }
+}
+
+impl TreeCompleter {
+    fn suggestions(&self, line: &str, pos: usize) -> Vec<Suggestion> {
         let before = line.get(..pos).unwrap_or(line);
         let start = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
         let word = &before[start..];
@@ -166,6 +196,7 @@ impl Terminal {
         Self {
             editor: Reedline::create()
                 .with_completer(Box::new(TreeCompleter { root, variables }))
+                .with_validator(Box::new(Continuation))
                 .with_menu(ReedlineMenu::EngineCompleter(Box::new(menu)))
                 .with_edit_mode(Box::new(Emacs::new(keybindings))),
         }
@@ -428,10 +459,26 @@ mod tests {
 
     fn values(line: &str) -> Vec<String> {
         tree()
-            .complete(line, line.len())
+            .suggestions(line, line.len())
             .into_iter()
             .map(|suggestion| suggestion.value)
             .collect()
+    }
+
+    #[test]
+    fn a_script_joins_lines_while_the_statement_is_unfinished() {
+        let mut script = Script(std::io::Cursor::new(
+            "# c\n/a {\n  \"k\": [\n1]\n}\n\n/b one \\\n  two\n/c \"open\nstill\"\n/d {\n",
+        ));
+        let mut next = || script.line("");
+        assert_eq!(next().as_deref(), Some("# c"));
+        assert_eq!(next().as_deref(), Some("/a {\n  \"k\": [\n1]\n}"));
+        assert_eq!(next().as_deref(), Some(""));
+        assert_eq!(next().as_deref(), Some("/b one \\\n  two"));
+        assert_eq!(next().as_deref(), Some("/c \"open\nstill\""));
+        // Input that ends inside a container is handed over as it is.
+        assert_eq!(next().as_deref(), Some("/d {"));
+        assert_eq!(next(), None);
     }
 
     #[test]

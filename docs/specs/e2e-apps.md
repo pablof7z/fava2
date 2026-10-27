@@ -567,6 +567,25 @@ user's answer to the question whether the merged result keeps the plan's `/expec
 master's `$err = /command` with `/expect $err.error == true`. It removes the plan's
 `/expect-failure` and applies A48 to A51 to commands, assignments and appends (A54).
 
+> an assignemtn should show what was assigned:
+>
+> fava> $e.kind = 1
+> {
+>   "content": "",
+>   "created_at": null,
+>   "kind": 1,
+>   "tags": []
+> }
+>
+> should have shown
+>
+> 1
+>
+> as the output
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. A
+successful assignment shows and yields the value assigned (A54).
+
 > Use shared command modules, as recorded on master (Recommended)
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
@@ -608,7 +627,7 @@ the account signs through `fava.default()`; a draft finalizes for the default sc
 > /account add-signer ncryptsc11...
 > Password: *****
 
-2026-10-27, current Codex conversation; exact session and UTC message time unavailable. A58
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. A60
 records the design.
 
 ### NIP-19 REPL
@@ -634,6 +653,34 @@ illustrative.
 sentence asks to replace `/expect-failure` with a negated `/expect`; the second is an idea for
 capturing a failure in a variable; the third hands the design to the agent. The spellings are the
 agent's decision (A48 to A51).
+
+### Input language
+
+> so the repl line splitter is just doing some arbitrary mtching but for example if I do `/event from {` it doesn't recognize that I opened a `{` and didnt close it? is this hand rolled? shouldnt we be using something more professsioan and well supported to interprtet the repl's input? research and advice
+
+> no, this sounds like adding more hacks...
+
+> … complete, with help, with string interpolation, with variables, with assignments, with multi-line inputs when an unfinished { [ " or such character shows up
+
+> nah, ok, I don't want this; I dont want to keep this nu-cli fork.... it's too much to ask, let's abandon this experiment
+
+> yes, both
+
+2026-10-27, current conversation; exact session and UTC message times unavailable. The first
+reports that `/event from {` does not continue. The second rejects an agent's proposal to make
+the word splitter treat a word starting with `{` or `[` as JSON. The third describes the package
+the user wanted. The fourth abandons an agent's embedding of Nushell's REPL. The fifth accepts an agent's proposal to write the current syntax as
+a formal grammar parsed with `winnow`, the parser itself reporting unfinished input so the
+terminal continues the line. A11 is the grammar.
+
+> yes, whatever is the easiest way to do robust, non-hacky interpolation -- if there's a crate for interpolation that we should consider, we can
+
+> whatever is the normal fucking characters! yes, I didnt fucking list them all, obviously
+
+2026-10-27, current conversation; exact session and UTC message times unavailable. The first
+answers an agent asking whether string interpolation is wanted and with what syntax; the second
+answers which characters continue a line, the user having named `{`, `[` and `"`. Both are in
+A11.
 
 ## Assumptions
 
@@ -738,22 +785,78 @@ agent's decision (A48 to A51).
 - A10. One example-only engine crate, `examples/crates/e2e-repl`, holds the REPL and the
   plumbing every app shares; each app holds only its own commands; `e2e-support` stays the fixture
   owner. It uses `clap` (arguments and help), `reedline` (line editing, session history) and
-  its terminal backend `crossterm`, which the engine does not call itself. The user asked for "a proper and good repl crate" and floated shared crates as an
+  its terminal backend `crossterm`, which the engine does not call itself, and `winnow` for the
+  input grammar (A11). The user asked for "a proper and good repl crate" and floated shared crates as an
   idea; the one-crate split and the crate choices are the agent's. The user's words for the
   scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is
   `e2e_repl::wait_until` over a `Live`; the library adds no wait combinator (`live-values.md` A12),
   and each app uses it when it becomes a REPL instead of a local wait helper.
-- A11. The line grammar is `/command words`; `$name = /command words` binds the command's whole
-  result; `$name.field.N` reads into it; `$env.NAME` reads the environment; `"…"` keeps spaces;
-  `#` starts a comment. The user offered `=> $variable` (2026-08-27) and then both
-  `=> [variable]` and `bobPubkey = /command` (2026-09-09) as ideas; the engine takes
-  `$name = /command`. One executor serves three statements: `/command words`,
-  `$object.field = <JSON or $reference>` and `$object.field << <JSON or $reference>` (A54), each
-  optionally bound with `$name = `. The edit forms parse the untouched right-hand side as one
-  value, not words.
+- A11. **Input grammar (2026-10-27), built.** Every statement the REPL reads, at
+  a terminal or from a script, is this grammar, parsed by `winnow`. `/` is ordered choice, `[ x ]`
+  optional, `{ x }` zero or more, `{ x }-` one or more, and `( not a, b )` any character but
+  those, `&x` and `!x` a lookahead that consumes nothing (`x` must, or must not, follow), and
+  `end` the end of the statement; `ws` is one or more spaces, tabs, or `\` followed by a line
+  break, and a statement may have `ws` before and after it.
+
+  ```text
+  statement  = comment / [ binding ] ( edit / command / read )
+  comment    = "#" { any character up to the end of the line }
+  binding    = "$" name ws "=" ws                   ; name is not "env"
+  edit       = "$" name "." field ws ( "=" / "<<" ) ws ( reference / json )
+  command    = "/" { not ws }- { ws argument }
+  read       = reference
+  argument   = string / container / reference &( ws / end ) / word
+  reference  = "$" path
+  path       = name { "." field }
+  word       = ( not ws, '"', "{", "[" ) { not ws }
+  name       = letter { letter / digit / "_" }
+  field      = { letter / digit / "_" }-
+  json       = string / container / number / "true" / "false" / "null"
+  container  = object / array                       ; RFC 8259, with `string` as its strings
+  string     = '"' { escape / interp / !"${" ( any character but '"' and "\" ) } '"'
+  interp     = "${" path "}"
+  escape     = "\" ( '"' / "\" / "/" / "$" / "b" / "f" / "n" / "r" / "t" / "u" 4 hex digits )
+  number     = RFC 8259 number
+  ```
+
+  A blank line does nothing. An argument ends at `ws` or the end of the statement, so `"a"b` and
+  `{}x` are errors. A `$` word that is not a whole `reference` (`a$l`, `$5`, `$l.`) is a `word`.
+  The parse result carries the meaning, so nothing after parsing re-reads text: a `string` is its
+  decoded text and interpolations, a `word` its verbatim text, a `reference` the path A53
+  resolves (`$env.NAME` reads the environment), a `container` argument reaches the command as its
+  compact JSON text, and an edit's `json` reaches the object's module as a JSON value (A54).
+  Unlike RFC 8259, a `string` may contain line breaks, inside a container too. A string's escapes
+  are JSON's plus `\$`, a literal `$`: `\n` is a line break, and any other backslash sequence is
+  an error.
+
+  A string interpolates `${path}`, the braced form of the reference `$path`, as a JavaScript
+  template literal does: `"hi from ${alice.npub}"`, `"${env.HOME}/keys"`. A `$` not followed by
+  `{` is text, so `"${ x}"` is an error. When the statement runs, each interpolation is resolved
+  as its reference would be and replaced by the value's text if it is text, otherwise by the
+  value as one line of JSON, as a script prints it (A14). The result is text, never a reference.
+
+  Input that ends inside a `string` or `container`, or right after a `\` outside a string, is
+  unfinished, not wrong; so every `"`, `{` and `[`, and a trailing `\`, continue. Input that ends
+  inside an `interp` is an error, since no line break can finish a path. At a terminal, Enter on
+  unfinished input starts a new line of the same statement (the line editor's validator asks the
+  parser). In a script the next line joins the statement after a line break; a script ending
+  inside one fails with `line N: … is never closed` (A12). An unclosed `"` therefore takes the
+  following lines into the string up to the next `"`. A prompt answer (A13) does not continue.
+  So this continues at a terminal and works in a script:
+
+  ```text
+  $draft = /event from {
+    "content": "hello world",
+    "created_at": 10000
+  }
+  ```
+
+  The user offered `=> $variable` (2026-08-27) and then both `=> [variable]` and
+  `bobPubkey = /command` (2026-09-09) as ideas; the grammar takes `$name = `. One executor runs
+  the three statement forms, each optionally bound.
 - A12. Terminal input runs interactively; any other input runs as a script, echoing each line as
-  `> line`, stopping at the first failing line with `line N: message` on standard error and exit
-  status 1, else exit 0. No pty is involved.
+  `> line`, stopping at the first failing statement with `line N: message` (N its first line) on
+  standard error and exit status 1, else exit 0. No pty is involved.
 - A13. A missing required argument is prompted for interactively and fails the line in a script.
   A reply that is one whole `$` reference is read like a typed one and still fills one argument;
   any other reply, JSON included, is that argument verbatim (A53).
@@ -768,7 +871,7 @@ agent's decision (A48 to A51).
 - A15. A script checks results with `/expect` (A48); a must-fail command is captured by a binding
   (A49). There is no `dump` of variables for an outside checker, which the user sketched on
   2026-08-27. Readback names the relay explicitly and checks its observed relay fact.
-- A16. Every command fails after 30 seconds, not counting time spent waiting for a password (A58).
+- A16. Every command fails after 30 seconds, not counting time spent waiting for a password (A60).
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
   is derived from fava-accounts' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its
@@ -877,21 +980,27 @@ agent's decision (A48 to A51).
   live until the session ends: no clone, delete, collection or capacity mechanism. As a clap
   argument a reference is passed as text: an account as its hexadecimal public key, an app object
   in a private encoding (a character nobody types, then the id) that only the shared `parse_object`
-  value parser accepts, so no handle syntax is public. A quoted word is always literal text, and a
-  prompt answer that is a whole reference is read like a typed one while any other answer stays
-  one verbatim argument. `/account new` makes a `LocalSigner`, registers it with `fava-accounts`
+  value parser accepts, so no handle syntax is public. `/account new` makes a `LocalSigner`, registers it with `fava-accounts`
   and returns the account; `/account add-signer` returns the same kind; neither selects an
   account or changes the default scope. An account reads as `{ npub, pubkey }`.
 - A54. **Edits (2026-10-27).** `$object.field = <value>` replaces one top-level field and
-  `$object.field << <value>` appends one item to a list field. The right-hand side is not split
-  into words: one JSON value, or one complete unquoted `$` reference (a snapshot's value is used
-  as JSON; an object stays a typed `Operand::Object` for the module to refuse or interpret). A
-  quoted `"$x"` is the JSON string `$x`. An edit names exactly one field of an object; `$env` and
+  `$object.field << <value>` appends one item to a list field. The value is one reference or one
+  JSON value (A11); a referenced snapshot's value is used as JSON, and an object stays a typed
+  `Operand::Object` for the module to refuse or interpret. An edit names exactly one field of an object; `$env` and
   non-objects cannot be edited. Edits go through the same executor as commands: `$e = <edit>`
   binds `{ error: true, message }` and the script continues when the object's module rejects the
   edit, exactly as A49 does for a command's own `run`; errors before the edit reaches its module
-  (grammar, unbound names, a snapshot as target) end the script. A successful edit prints the object's new state and
-  binds the object itself, an alias that sees later edits. There is no `/expect-failure` for edits either (A51).
+  (grammar, unbound names, a snapshot as target) end the script. A successful assignment yields
+  the value assigned ("an assignemtn should show what was assigned", 2026-10-27, see Requested):
+  `$e.kind = 1` prints `1` and `$k = $e.kind = 1` binds the snapshot `1`, which `/expect $k == 1`
+  reads. The value is the operand as given, made into an `Output` before the module applies the
+  edit, so an operand an `Output` cannot hold (a negative or fractional number) fails the line
+  with the object unchanged, and `$e = $obj.field = bad` captures that failure like a module's
+  rejection. When the operand is a reference to an account or object, the result is that
+  reference. An append yields the edited object, printed in its current state, and binds the
+  object itself, an alias that sees later edits. Reading a reference (`$e`, `$e.kind`) still sees
+  current state and `/inspect $e` stays frozen. There is no `/expect-failure` for edits either
+  (A51).
 - A55. **`/inspect` (2026-10-27).** `/inspect $reference` prints a frozen copy of what the
   reference shows now and is a built-in beside `/expect`. It is handled before clap because it
   reads a whole reference rather than text; the clap entry exists for `/help` and completion.
@@ -911,22 +1020,6 @@ agent's decision (A48 to A51).
   account or event reports that it is not supported; the shell never chooses `p`, `e`, `a` or
   author tags (their rules belong to `fava-event-builder` and are deferred). Signing and
   validating are A57.
-- A58. **Encrypted `/account add-signer` (2026-10-27).** The user's `ncryptsc11...` is read as
-  the protocol's `ncryptsec1`; no misspelt alias is accepted. An argument whose first ten
-  characters are `ncryptsec1` (any letter case) asks for one `Password:` and decrypts with
-  `fava-nip49`; the 32 bytes go through the existing `LocalSigner` and account registration.
-  Hex and nsec behave as in A41. The prompt exists only at a terminal. In script mode an
-  ordinary `ncryptsec1` import fails with `a password is needed but this input cannot ask for
-  one`, and a capturing binding (`$e = /account add-signer ncryptsec1…`) receives that error and
-  the script continues; no following line is read as a password. A bound import at a terminal
-  prompts as usual. Typing is masked with `*`; Backspace erases, Enter
-  accepts, Ctrl-C or Ctrl-D cancels (`password entry cancelled`), and the text is verbatim: no
-  `$` substitution, history or completion. A wrong password reports `fava-nip49`'s message and
-  attaches nothing. The input thread owns every read, so an abandoned request cannot stop it,
-  and `crossterm` (the version `reedline` uses) does the masked read. The 30 s deadline (A16)
-  moves later by the time a command spent waiting for a password; the credit belongs to that
-  command only. Export, a password flag, environment or configuration source and retry are not
-  added.
 - A57. **`/event sign` and `/event validate` (2026-10-27).** The user: "move /sign into
   `/event sign event [account]`" and "add `/event validate event` too". `/sign` is removed with
   no alias; `EventCommands` is deleted and an app mounts `#[command(subcommand)]
@@ -961,6 +1054,31 @@ agent's decision (A48 to A51).
   unbound validation that fails ends a script like any failing command. A draft is not an event:
   `a draft is not an event; /event sign finalizes it`. `/account select` sets the current
   account only and is not "for scoped signing".
+- A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
+  allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
+  substitute names from a map into finished text. Used here, one would re-read a string after
+  the parser had decoded it, with a second escape syntax that would expand a decoded `\$` again.
+  The `winnow` parser already reads strings and references, so `interp` is one rule in it. The
+  braced-only `${path}` follows JavaScript template literals, which keeps a bare `$` in event
+  content as text; rendering a non-text value as its JSON follows `jq`'s string interpolation.
+  The trailing `\` is the shell's and Python's line continuation, kept because commands with
+  many flags are long lines that no bracket continues.
+- A60. **Encrypted `/account add-signer` (2026-10-27).** The user's `ncryptsc11...` is read as
+  the protocol's `ncryptsec1`; no misspelt alias is accepted. An argument whose first ten
+  characters are `ncryptsec1` (any letter case) asks for one `Password:` and decrypts with
+  `fava-nip49`; the 32 bytes go through the existing `LocalSigner` and account registration.
+  Hex and nsec behave as in A41. The prompt exists only at a terminal. In script mode an
+  ordinary `ncryptsec1` import fails with `a password is needed but this input cannot ask for
+  one`, and a capturing binding (`$e = /account add-signer ncryptsec1…`) receives that error and
+  the script continues; no following line is read as a password. A bound import at a terminal
+  prompts as usual. Typing is masked with `*`; Backspace erases, Enter accepts, Ctrl-C or Ctrl-D
+  cancels (`password entry cancelled`). The password is read outside the line grammar (A59): it
+  is verbatim, with no `$` or `${}` interpolation, JSON, continuation, history or completion. A
+  wrong password reports `fava-nip49`'s message and attaches nothing. The input thread owns every
+  read, so an abandoned request cannot stop it, and `crossterm` (the version `reedline` uses)
+  does the masked read. The 30 s deadline (A16) moves later by the time a command spent waiting
+  for a password; the credit belongs to that command only. Export, a password flag, environment
+  or configuration source and retry are not added.
 
 ## Design
 
@@ -1007,7 +1125,10 @@ $event1.kind = 1
 /event validate $event1
 ```
 
-The engine owns parsing, prompting, JSON output, references and edits, and bounded
+Its input language is one grammar (A11): JSON objects and arrays are arguments, a quoted string
+interpolates `${name.field}`, and an unclosed string or container, or a trailing `\`, continues
+the statement onto the next line. The engine owns parsing, prompting,
+JSON output, references and edits, and bounded
 signal-driven waits. Each app mounts the shared command modules it needs (key, account, event)
 beside its own clap command enum and calls `e2e_repl::run`.
 Session construction creates fava within Tokio, using a required event cache and the normal

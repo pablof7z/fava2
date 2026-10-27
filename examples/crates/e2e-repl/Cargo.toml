@@ -28,6 +28,7 @@ futures-util.workspace = true
 reedline.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+winnow.workspace = true
 
 [dev-dependencies]
 fava-test-support.workspace = true
