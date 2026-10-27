@@ -493,9 +493,8 @@ The user decided these; master does not do them.
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. The runnable apps cover part of the current public surface
   ([Public API coverage](#public-api-coverage)).
-- The REPL's input is one formal grammar parsed with `winnow`, continuing an unfinished `{`, `[`
-  or `"` (2026-10-27, [Input language](#input-language)). Master still splits words by hand
-  (A11, A58).
+- The REPL's input grammar parsed with `winnow` (2026-10-27, [Input language](#input-language),
+  A11). Master still splits words by hand (A58).
 
 > "relay facts" is another stupid fucking bullshit term
 
@@ -643,11 +642,9 @@ agent's decision (A48 to A51).
 > yes, both
 
 2026-10-27, current conversation; exact session and UTC message times unavailable. The first
-reports that `/event from {"created_at": 1}` breaks on spaces and that `/event from {` does not
-continue. The second rejects an agent's proposal to make the word splitter treat a word starting
-with `{` or `[` as JSON. The third describes the package the user wanted. The fourth abandons
-an embedded Nushell REPL; a survey found no other package giving those features without
-imposing its own language. The fifth accepts an agent's proposal to write the current syntax as
+reports that `/event from {` does not continue. The second rejects an agent's proposal to make
+the word splitter treat a word starting with `{` or `[` as JSON. The third describes the package
+the user wanted. The fourth abandons an agent's embedding of Nushell's REPL. The fifth accepts an agent's proposal to write the current syntax as
 a formal grammar parsed with `winnow`, the parser itself reporting unfinished input so the
 terminal continues the line. A11 is the grammar; A58 its delivery; A59 what it leaves open.
 
@@ -760,10 +757,10 @@ terminal continues the line. A11 is the grammar; A58 its delivery; A59 what it l
   scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is
   `e2e_repl::wait_until` over a `Live`; the library adds no wait combinator (`live-values.md` A12),
   and each app uses it when it becomes a REPL instead of a local wait helper.
-- A11. **Input grammar (2026-10-27), decided, not yet built.** Everything the REPL reads, at a
-  terminal or from a script, is this grammar, parsed by `winnow`. `/` is ordered choice, `[ x ]`
+- A11. **Input grammar (2026-10-27), decided, not yet built.** Every statement the REPL reads, at
+  a terminal or from a script, is this grammar, parsed by `winnow`. `/` is ordered choice, `[ x ]`
   optional, `{ x }` zero or more, `{ x }-` one or more, and `( not a, b )` any character but
-  those; `ws` is one or more spaces or tabs, and a statement may have `ws` before and after it.
+  those, `&x` a lookahead that consumes nothing, and `end` the end of the statement; `ws` is one or more spaces or tabs, and a statement may have `ws` before and after it.
 
   ```text
   statement  = comment / [ binding ] ( edit / command / read )
@@ -772,8 +769,8 @@ terminal continues the line. A11 is the grammar; A58 its delivery; A59 what it l
   edit       = "$" name "." field ws ( "=" / "<<" ) ws ( reference / json )
   command    = "/" { not ws }- { ws argument }
   read       = reference
-  argument   = string / container / reference / word
-  reference  = "$" name { "." field }               ; only as a whole argument
+  argument   = string / container / reference &( ws / end ) / word
+  reference  = "$" name { "." field }
   word       = ( not ws, '"', "{", "[" ) { not ws }
   name       = letter { letter / digit / "_" }
   field      = { letter / digit / "_" }-
@@ -796,8 +793,8 @@ terminal continues the line. A11 is the grammar; A58 its delivery; A59 what it l
   Input that ends inside a `string` or `container` is unfinished, not wrong. At a terminal, Enter
   then starts a new line of the same statement (the line editor's validator asks the parser). In
   a script the next line joins the statement after a line break; a script ending inside one
-  fails with `line N: … is never closed` (A12). A prompt
-  answer (A13) is one line and is not parsed. So this continues at a terminal and works in a
+  fails with `line N: … is never closed` (A12). An unclosed `"` therefore takes the following
+  lines into the string up to the next `"`. A prompt answer (A13) does not continue. So this continues at a terminal and works in a
   script:
 
   ```text
@@ -1016,10 +1013,15 @@ terminal continues the line. A11 is the grammar; A58 its delivery; A59 what it l
     `editing.txt`'s escaped `/event from "{\"content\":…}"` becomes a multi-line
     `/event from {`, and the scripts cover an unclosed string and container.
   - `winnow` joins the workspace dependencies at its then-current release.
-- A59. **Open: string interpolation.** The user wants a REPL "with string interpolation"
-  (2026-10-27); A11 has none, and a `$` inside a string is text. Its syntax and meaning are
-  undecided. Only `{`, `[` and `"` continue a line; the user's "or such character" names no
-  other. Completion (A14), `/help`, variables and assignments (A11, A53, A54) exist.
+  - What changes for today's input: `\n` and the other JSON escapes in a quoted string are
+    decoded (today only `\"` and `\\` are, and `\n` stays two characters); an unknown escape is
+    an error; a word starting with `{` or `[` must be JSON; a container argument reaches the
+    command re-serialized compactly, with object keys in `serde_json`'s sorted order; some error
+    messages become the parser's. No checked script relies on the old behaviour.
+  This entry is removed when the change lands.
+- A59. **Open: string interpolation.** The user floated a REPL "with string interpolation"
+  (2026-10-27) as part of the package he wanted, then dropped that package. A11 has none: a `$`
+  inside a string is text. Whether it is wanted, and its syntax, are undecided.
 
 ## Design
 

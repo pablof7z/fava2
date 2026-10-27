@@ -2565,8 +2565,8 @@ writes:
   this; I dont want to keep this nu-cli fork.... it's too much to ask, let's abandon this
   experiment". An agent then proposed writing the current syntax as a formal grammar parsed with
   `winnow`, with the parser reporting unfinished input so the terminal continues the line; the
-  user answered "yes, both". String interpolation is wanted and not yet decided (e2e-apps A11,
-  A59).
+  user answered "yes, both". String interpolation, floated as part of the package he wanted, is
+  an idea, not settled (e2e-apps A59).
 
 ## Verification
 
