@@ -76,6 +76,16 @@ appends one item to a list. Everything after `=` or `<<` is one JSON value (`1`,
 `[["t","nostr"]]`, `null`) or one `$` reference. A quoted `"$alice"` is the text `$alice`, not a
 reference.
 
+An assignment prints the value assigned, not the edited event, and `$k = $event.kind = 1` binds
+that value:
+
+```text
+$event1.kind = 1
+1
+```
+
+Appending prints the edited event. `$event1` and `$event1.kind` read the event as it is now.
+
 A draft has `kind`, `content`, `tags` and `created_at`; `kind` and `created_at` accept `null`.
 A finished event has `id`, `pubkey`, `created_at`, `kind`, `tags`, `content` and `sig`, and every
 one is editable. An edit changes only the field you assign. A signed event keeps its `id` and

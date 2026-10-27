@@ -69,7 +69,7 @@ own state in the `Session`. Binding a reference binds the object, not a copy.
 ```text
 $alice = /account new            # a reference to the account
 $event1 = /event new             # a reference to an event
-$event1.kind = 1                 # prints the event's new state
+$event1.kind = 1                 # prints 1, the value assigned
 $before = /inspect $event1       # a snapshot
 $event1.content = "changed"
 /expect $before.content == ""    # the snapshot is frozen
@@ -86,6 +86,11 @@ $same = $event1                  # an alias of the same event
   `$alice`. A reference to a snapshot supplies its value as JSON. A reference to an account or
   object reaches the module typed, and the module decides what it means or refuses it. The
   object's module rejects an edit that does not fit its fields and changes nothing.
+- **Edit results.** A successful assignment yields the value assigned: `$x.kind = 1` prints `1`,
+  and `$k = $x.kind = 1` binds the snapshot `1`. When the operand is a reference to an account or
+  object, the result is that reference. An operand a snapshot cannot hold (a negative or
+  fractional number) fails the assignment before the module sees it. Appending yields the edited
+  object, printed in its current state.
 - **References as arguments.** Plain command words resolve references to text: an account becomes
   its hexadecimal public key, an object an encoding only `parse_object` accepts, so a typed word
   never names an object. A quoted word stays literal text. In an interactive prompt a reply that
@@ -219,7 +224,7 @@ fn new_counter(session: &mut Session) -> Binding {
 }
 ```
 
-An edit that returns an error changes nothing, and `$e = $counter.count = "x"` captures it.
+An edit that returns an error changes nothing, and `$e = $counter.count = "x"` captures it. A successful `$counter.count = 2` yields `2`.
 `Edit::Append` and `Operand::Object` reach the module the same way.
 
 ## Read helpers

@@ -567,6 +567,25 @@ user's answer to the question whether the merged result keeps the plan's `/expec
 master's `$err = /command` with `/expect $err.error == true`. It removes the plan's
 `/expect-failure` and applies A48 to A51 to commands, assignments and appends (A54).
 
+> an assignemtn should show what was assigned:
+>
+> fava> $e.kind = 1
+> {
+>   "content": "",
+>   "created_at": null,
+>   "kind": 1,
+>   "tags": []
+> }
+>
+> should have shown
+>
+> 1
+>
+> as the output
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. A
+successful assignment shows and yields the value assigned (A54).
+
 > Use shared command modules, as recorded on master (Recommended)
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
@@ -882,8 +901,17 @@ agent's decision (A48 to A51).
   non-objects cannot be edited. Edits go through the same executor as commands: `$e = <edit>`
   binds `{ error: true, message }` and the script continues when the object's module rejects the
   edit, exactly as A49 does for a command's own `run`; errors before the edit reaches its module
-  (grammar, unbound names, a snapshot as target) end the script. A successful edit prints the object's new state and
-  binds the object itself, an alias that sees later edits. There is no `/expect-failure` for edits either (A51).
+  (grammar, unbound names, a snapshot as target) end the script. A successful assignment yields
+  the value assigned ("an assignemtn should show what was assigned", 2026-10-27, see Requested):
+  `$e.kind = 1` prints `1` and `$k = $e.kind = 1` binds the snapshot `1`, which `/expect $k == 1`
+  reads. The value is the operand as given, made into an `Output` before the module applies the
+  edit, so an operand an `Output` cannot hold (a negative or fractional number) fails the line
+  with the object unchanged, and `$e = $obj.field = bad` captures that failure like a module's
+  rejection. When the operand is a reference to an account or object, the result is that
+  reference. An append yields the edited object, printed in its current state, and binds the
+  object itself, an alias that sees later edits. Reading a reference (`$e`, `$e.kind`) still sees
+  current state and `/inspect $e` stays frozen. There is no `/expect-failure` for edits either
+  (A51).
 - A55. **`/inspect` (2026-10-27).** `/inspect $reference` prints a frozen copy of what the
   reference shows now and is a built-in beside `/expect`. It is handled before clap because it
   reads a whole reference rather than text; the clap entry exists for `/help` and completion.

@@ -2552,6 +2552,28 @@ writes:
   defining it in a differetn way". Asked whether every command should live in shared `e2e-repl`
   with apps only choosing which to mount, the user answered "ok, that makes sense I think"
   (e2e-apps A52).
+- What an assignment shows (2026-10-27, current Codex conversation; exact session and UTC message
+  time unavailable): the user corrected the output of `$e.kind = 1`, which had printed the whole
+  edited event:
+
+  > an assignemtn should show what was assigned:
+  >
+  > fava> $e.kind = 1
+  > {
+  >   "content": "",
+  >   "created_at": null,
+  >   "kind": 1,
+  >   "tags": []
+  > }
+  >
+  > should have shown
+  >
+  > 1
+  >
+  > as the output
+
+  A successful assignment shows the value assigned (e2e-apps A54). This changes the earlier
+  behavior where an edit printed the edited object.
 
 ## Verification
 

@@ -206,7 +206,7 @@ const LINES: &str = "Lines:
   /command arguments                   runs a command
   $name = /command arguments           binds its result; an object result binds the object
   $name, $name.field.0, $list.count    prints a value; an object's fields are read now
-  $name.field = <JSON or $reference>   replaces one field of an object
+  $name.field = <JSON or $reference>   replaces one field of an object; its result is the value
   $name.field << <JSON or $reference>  appends one item to an object's list field
   $e = <command or edit>               binds { error, message } if the command or edit fails
   \"text\"                               one literal argument; a `$` inside is not read";
@@ -383,15 +383,34 @@ impl<C: Commands> Repl<C> {
                 }
             },
         };
+        // An assignment yields what was assigned. It is made before the edit, so an operand
+        // an `Output` cannot hold fails the line with the object unchanged.
+        let assigned = if append {
+            Ok(object.into())
+        } else {
+            Self::assigned(&operand)
+        };
         let edit = if append {
             Edit::Append(operand)
         } else {
             Edit::Assign(operand)
         };
-        match self.session.edit_object(id, field, edit) {
+        let outcome = assigned.and_then(|result| {
+            self.session.edit_object(id, field, edit)?;
+            Ok(result)
+        });
+        match outcome {
             Err(error) if capture => self.result(captured(&error)),
             Err(error) => Err(error),
-            Ok(()) => self.result(object.into()),
+            Ok(result) => self.result(result),
+        }
+    }
+
+    /// What an assignment yields: the value as a snapshot, or the object the operand refers to.
+    fn assigned(operand: &Operand) -> Result<Binding, CommandError> {
+        match operand {
+            Operand::Value(json) => Ok(Output::from_json(json.clone())?.into()),
+            Operand::Object(reference) => Ok((*reference).into()),
         }
     }
 
@@ -747,6 +766,8 @@ mod tests {
                     .as_array_mut()
                     .ok_or_else(|| CommandError::new("not a list"))?
                     .push(value),
+                // Test objects link to each other by assignment, to try a reference result.
+                Edit::Assign(Operand::Object(ObjectRef::App(_))) => *slot = "linked".into(),
                 Edit::Assign(Operand::Object(object)) | Edit::Append(Operand::Object(object)) => {
                     return Err(CommandError::new(format!("cannot take {object:?}")));
                 }
@@ -1073,7 +1094,7 @@ mod tests {
         assert_eq!(
             outcome.out,
             "> $r = /make\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
-             > $r.name = \"second\"\n{\"list\":[],\"name\":\"second\",\"number\":1}\n\
+             > $r.name = \"second\"\n\"second\"\n\
              > $r.list << 5\n{\"list\":[5],\"name\":\"second\",\"number\":1}\n\
              > $r.list << [6, \"x\"]\n{\"list\":[5,[6,\"x\"]],\"name\":\"second\",\"number\":1}\n\
              > /expect $r.list.1.1 == x\n\"x\"\n\
@@ -1117,7 +1138,7 @@ mod tests {
             "/expect $f.message == \"not a list\"",
             "/expect $r.number == 1",
             "$ok = $r.number = 2",
-            "/expect $ok.number == 2",
+            "/expect $ok == 2",
             "/expect $r.number == 2",
         ])
         .await;
@@ -1129,6 +1150,93 @@ mod tests {
             "{}",
             outcome.err
         );
+        assert!(!outcome.out.contains("after"));
+    }
+
+    #[tokio::test]
+    async fn an_assignment_prints_and_binds_what_was_assigned() {
+        let outcome = script(&[
+            "$r = /make",
+            "$r.number = 7",
+            "$r.list = [1, \"a\"]",
+            "$x = $r.number = 8",
+            "$r.number = 9",
+            "/expect $x == 8",
+            "/expect $r.number == 9",
+            "$name = $r.name = \"second\"",
+            "/expect $name == second",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(
+            outcome.out,
+            "> $r = /make\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
+             > $r.number = 7\n7\n\
+             > $r.list = [1, \"a\"]\n[1,\"a\"]\n\
+             > $x = $r.number = 8\n8\n\
+             > $r.number = 9\n9\n\
+             > /expect $x == 8\n\"8\"\n\
+             > /expect $r.number == 9\n\"9\"\n\
+             > $name = $r.name = \"second\"\n\"second\"\n\
+             > /expect $name == second\n\"second\"\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_assigned_object_reference_is_the_result() {
+        let outcome = script(&[
+            "$r = /make",
+            "$s = /make",
+            "$link = $r.name = $s",
+            "$s.number = 5",
+            "/expect $link.number == 5",
+            "/expect $r.name == linked",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn an_append_still_yields_the_object() {
+        let outcome = script(&[
+            "$r = /make",
+            "$same = $r.list << 5",
+            "$r.list << 6",
+            "/expect $same.list.count == 2",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains(
+                "> $same = $r.list << 5\n{\"list\":[5],\"name\":\"first\",\"number\":1}\n"
+            ),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_assignment_changes_nothing() {
+        for line in [
+            "$f = $r.number = -1",
+            "$f = $r.number = 1.5",
+            "$f = $r.list = [1, 2.5]",
+            "$f = $r.nope = 1",
+        ] {
+            let outcome = script(&[
+                "$r = /make",
+                line,
+                "/expect $f.error == true",
+                "$after = /inspect $r",
+                "/expect $after.number == 1",
+                "/expect $after.list.count == 0",
+            ])
+            .await;
+            assert!(outcome.passed, "{line}: {}", outcome.err);
+        }
+        let outcome = script(&["$r = /make", "$r.number = 1.5", "/say after"]).await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.contains("1.5"), "{}", outcome.err);
         assert!(!outcome.out.contains("after"));
     }
 
