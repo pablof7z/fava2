@@ -533,6 +533,14 @@ the event and finds the signer by its `pubkey`. The design is in [fava-primitive
 2026-10-25, current conversation; exact session and UTC time unavailable. Tests use
 `fava-signer-local` through `FavaAccounts::sign` ([fava-primitives](primitives.md) A14).
 
+> public key is ALWAYS hex
+> secret key is ALWAYS hex (and should be called "private key", not "secret")
+>
+> nsec => bech32 private key
+> npub => bech32 public key
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+
 ## Assumptions
 
 - A1. An account is a public key. Attaching a signer makes the signer's own public key an account;
@@ -617,6 +625,9 @@ the event and finds the signer by its `pubkey`. The design is in [fava-primitive
   fixed: `publish(Event { pubkey: alice, id: alice_id, sig: None })` under a Bob account scope
   stays Alice's event. The handoff preserves the event without a mismatch check or new publication
   rejection.
+- A23. **Private key API.** `LocalSigner::from_private_key_bytes([u8; 32])` takes decoded private
+  key bytes and `private_key_bytes()` returns them. Text conversion belongs at the application
+  input and display edges: key text is hex, while `nsec` and `npub` name Bech32 encodings.
 
 ## Design
 
@@ -654,8 +665,8 @@ A signer implements `Signer`: `public_key()`, `availability()` returning
 never exposes it.
 
 Each kind of signer is its own crate. `fava-signer-local` provides `LocalSigner`, which owns an
-in-memory secret key: `generate()`, `from_secret_bytes` and BIP-340 signing (A17). No encrypting or
-remote signer exists yet; both are parked (A16, A17).
+in-memory private key: `generate()`, `from_private_key_bytes` and BIP-340 signing (A17, A23).
+No encrypting or remote signer exists yet; both are parked (A16, A17).
 
 ### Signing
 

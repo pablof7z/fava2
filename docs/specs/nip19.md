@@ -10,6 +10,14 @@ NIP-19 encoding and decoding of human-facing Nostr keys, ids and shareable refer
 the placement and incomplete `npub`/`nsec` support after asking about `nevent`, `nprofile` and
 `naddr`.
 
+> public key is ALWAYS hex
+> secret key is ALWAYS hex (and should be called "private key", not "secret")
+>
+> nsec => bech32 private key
+> npub => bech32 public key
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-nip19` owns every NIP-19 codec. It depends only on `fava-primitives` for
@@ -17,7 +25,7 @@ the placement and incomplete `npub`/`nsec` support after asking about `nevent`, 
   dependency; applications call `fava-nip19` at their display and input edges.
 - A2. **API.** `encode(&Nip19) -> Result<String, Error>` and `decode(&str) -> Result<Nip19, Error>`
   are the codec operations. `Nip19` represents `npub`, `nsec`, `note`, `nprofile`, `nevent`,
-  `naddr` and deprecated `nrelay`. Keys and ids use `PublicKey` and `EventId`; secret keys are
+  `naddr` and deprecated `nrelay`. Keys and ids use `PublicKey` and `EventId`; private keys are
   32 bytes, without curve validation. Reference kinds are `u32`, preserving NIP-19's four-byte
   field independently of the narrower `Kind` used for events.
 - A3. **Metadata.** Relay hints are strings, preserving spelling, order and duplicates without
@@ -29,6 +37,9 @@ the placement and incomplete `npub`/`nsec` support after asking about `nevent`, 
   Each TLV value is at most 255 bytes. Reuse the dependency's checksum constants with its
   1023-character code-length restriction removed; NIP-19 recommends an application limit of
   5000 characters rather than requiring a codec limit.
+- A5. **Key representation.** Public and private key text is hex. `npub` and `nsec` name their
+  Bech32 encodings. `Nip19` contains the decoded bytes; decoding does not leave encoded strings
+  in key fields.
 
 ## Design
 

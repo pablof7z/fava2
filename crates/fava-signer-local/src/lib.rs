@@ -8,7 +8,7 @@ use fava_primitives::{Event, PublicKey, Signature};
 use secp256k1::rand::rngs::OsRng;
 use secp256k1::{Keypair, SECP256K1, SecretKey};
 
-/// Signer backed by an in-process Nostr secret key.
+/// Signer backed by an in-process Nostr private key.
 ///
 /// Use this only where the application intentionally owns key material. Remote
 /// and hardware-backed signers should implement [`fava_accounts::Signer`]
@@ -34,15 +34,15 @@ impl LocalSigner {
         Self::from_keypair(Keypair::new(SECP256K1, &mut OsRng))
     }
 
-    /// Wraps the secret key `bytes`, or `None` when they are not a valid secp256k1 secret key.
-    pub fn from_secret_bytes(bytes: [u8; 32]) -> Option<Self> {
-        SecretKey::from_byte_array(&bytes)
-            .ok()
-            .map(|secret| Self::from_keypair(Keypair::from_secret_key(SECP256K1, &secret)))
+    /// Wraps the private key `bytes`, or `None` when they are not a valid secp256k1 private key.
+    pub fn from_private_key_bytes(bytes: [u8; 32]) -> Option<Self> {
+        SecretKey::from_byte_array(&bytes).ok().map(|private_key| {
+            Self::from_keypair(Keypair::from_secret_key(SECP256K1, &private_key))
+        })
     }
 
-    /// The secret key, for an application that shows or stores it.
-    pub fn secret_bytes(&self) -> [u8; 32] {
+    /// The private key bytes, for an application that shows or stores it.
+    pub fn private_key_bytes(&self) -> [u8; 32] {
         self.keypair.secret_bytes()
     }
 
