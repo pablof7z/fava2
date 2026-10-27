@@ -20,7 +20,7 @@ enum App {
 impl Commands for App {
     async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await.map(Binding::from),
+            Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
             Self::Events(command) => command.run(session).await,
         }

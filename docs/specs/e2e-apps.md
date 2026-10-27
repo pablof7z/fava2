@@ -803,8 +803,9 @@ agent's decision (A48 to A51).
   [Authentication](authentication.md).
 - A32. The shared REPL owns line parsing, variables, references and edits (A53, A54), output,
   key generation, signer attachment, account creation and selection, event objects and signing
-  (A56), `/inspect` and default relay scope. Apps own only their session setup and any
-  state of their own. It also exposes helpers for exact-relay subscriptions,
+  (A56), `/inspect` and default relay scope. Apps own their session setup and any state of
+  their own; `account`, `replaceable-update` and `relay-query-routing-explorer` also still own
+  their `/sign` and `/event publish` until consolidated (A52). It also exposes helpers for exact-relay subscriptions,
   live author filters and signal-driven waits for records/relay EOSE. Event construction,
   publication and retained app handles use current public scoped operations directly.
 - A33. The desired AUTH example scenarios are delayed decision, decline, rejection and stale
@@ -834,8 +835,8 @@ agent's decision (A48 to A51).
   consistently the same thing; we shouldn't have the possibility of having one app defining what
   /event means and another defining it in a differetn way". Every command module lives in shared
   `e2e-repl`; an app lists the modules it mounts and supplies only its session setup (routers,
-  event cache). Apps define no commands, so no app gives a command name its own meaning. Not every
-  app mounts every module. The `/event` and `/sign` of `account`, `replaceable-update` and
+  event cache). The target is that apps define no commands, so no app gives a command name its
+  own meaning. Not every app mounts every module. The `/event` and `/sign` of `account`, `replaceable-update` and
   `relay-query-routing-explorer` predate this and are still app-owned; consolidating them into
   the shared modules is separate work.
 - A53. **References and snapshots (2026-10-27).** A variable holds a `Binding`: an `Output`
@@ -865,8 +866,8 @@ agent's decision (A48 to A51).
   non-objects cannot be edited. Edits go through the same executor as commands: `$e = <edit>`
   binds `{ error: true, message }` and the script continues when the object's module rejects the
   edit, exactly as A49 does for a command's own `run`; errors before the edit reaches its module
-  (grammar, unbound names, a snapshot as target) end the script. A successful edit prints and
-  binds the object's new state. There is no `/expect-failure` for edits either (A51).
+  (grammar, unbound names, a snapshot as target) end the script. A successful edit prints the object's new state and
+  binds the object itself, an alias that sees later edits. There is no `/expect-failure` for edits either (A51).
 - A55. **`/inspect` (2026-10-27).** `/inspect $reference` prints a frozen copy of what the
   reference shows now and is a built-in beside `/expect`. It is handled before clap because it
   reads a whole reference rather than text; the clap entry exists for `/help` and completion.

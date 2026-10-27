@@ -134,7 +134,7 @@ impl EventCommand {
 impl Commands for ExplorerApp {
     async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await.map(Binding::from),
+            Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
             Self::Event(command) => command.run(session).await.map(Binding::from),
             Self::Relay(command) => command.run(session).await.map(Binding::from),

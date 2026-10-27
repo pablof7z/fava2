@@ -66,7 +66,7 @@ struct State {
 impl Commands for AccountApp {
     async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await.map(Binding::from),
+            Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
             Self::Status => {
                 let accounts = session.fava().accounts().snapshot();

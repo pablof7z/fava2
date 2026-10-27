@@ -118,10 +118,10 @@ enum UpdateApp {
 impl Commands for UpdateApp {
     async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await.map(Binding::from),
+            Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
             Self::Event(command) => command.run(session).await.map(Binding::from),
-            Self::Scope(command) => command.run(session).await.map(Binding::from),
+            Self::Scope(command) => command.run(session).await,
             Self::Follow(command) => command.run(session).await.map(Binding::from),
         }
     }

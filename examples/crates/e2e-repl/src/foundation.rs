@@ -26,13 +26,13 @@ pub enum KeyCommand {
 }
 
 impl KeyCommand {
-    pub async fn run(self, _: &mut Session) -> Result<Output, CommandError> {
+    pub async fn run(self, _: &mut Session) -> Result<Binding, CommandError> {
         match self {
             Self::Generate => {
                 let signer = LocalSigner::generate();
                 let public_key = signer.public_key();
                 let private_key = signer.private_key_bytes();
-                Ok(Output::record([
+                Ok(Binding::from(Output::record([
                     (
                         "private_key",
                         private_key
@@ -54,7 +54,7 @@ impl KeyCommand {
                             .expect("a 32-byte public key always encodes")
                             .into(),
                     ),
-                ]))
+                ])))
             }
         }
     }
@@ -128,14 +128,15 @@ pub enum ScopeCommand {
 }
 
 impl ScopeCommand {
-    pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+    pub async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         let Self::Apply { relays } = self;
         let relays: BTreeSet<_> = relays.into_iter().collect();
         session.fava().apply(default_relay_scope(relays.clone()));
         Ok(Output::record([(
             "relays",
             Output::List(relays.iter().map(Into::into).collect()),
-        )]))
+        )])
+        .into())
     }
 }
 

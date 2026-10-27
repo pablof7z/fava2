@@ -102,8 +102,10 @@ An app defines one `#[derive(Subcommand)]` enum whose variants are the shared co
 handling its own variants directly, then calls `run::<App>()` from `main`. `Commands::run`
 returns a `Binding`: what that line should print and (if the line was `$x = ...`) bind. An
 ordinary result is `output.into()`, a snapshot; an object is an `ObjectRef` (see Objects).
-Commands mean one thing in every app, so an app does not define a command a shared module
-already provides; it only chooses which modules to mount.
+The shared modules define `/event new|from`, `/sign`, `/account` and `/inspect`, so an app mounts
+them instead of defining its own. The `account`, `replaceable-update` and
+`relay-query-routing-explorer` apps still define their own `/sign` and `/event publish`, pending
+consolidation into the shared modules.
 
 ```rust
 use clap::Subcommand;
@@ -126,7 +128,7 @@ enum App {
 impl Commands for App {
     async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await.map(Binding::from),
+            Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
             Self::Events(command) => command.run(session).await,
             Self::Echo { text } => Ok(e2e_repl::Output::from(text).into()),
