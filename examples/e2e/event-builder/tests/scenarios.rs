@@ -154,6 +154,76 @@ pub fn edited_events_are_detectably_invalid(binary: &Path, script: &str) {
     assert_eq!(forged.verify(), Err(VerifyError::Signature));
 }
 
+/// Appending an account or a signed event to a draft's tags yields the rows `tag_pubkey` and
+/// `tag_event` choose, once each, and a written duplicate is kept.
+pub fn appending_accounts_and_events_tags_the_draft(binary: &Path, script: &str) {
+    let run = checked_in(binary, "tagging.txt", script);
+    let alice = result_after(&run.stdout, "$alice = /account new")["pubkey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let bob = result_after(&run.stdout, "$bob = /account new")["pubkey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = |line: &str| {
+        result_after(&run.stdout, line)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let note = id("/event sign $note $alice");
+    let article = id("/event sign $article $alice");
+
+    // One account is one p row, however often it is appended.
+    let tags = |line: &str| result_after(&run.stdout, line)["tags"].clone();
+    assert_eq!(
+        results(&run.stdout, "$draft.tags << $bob")[0]["tags"],
+        serde_json::json!([["p", bob]])
+    );
+    assert_eq!(
+        results(&run.stdout, "$draft.tags << $bob")[1]["tags"],
+        serde_json::json!([["p", bob]])
+    );
+    // A p row written by hand already references the account; a second written one is kept.
+    assert_eq!(
+        tags("$written.tags << $alice"),
+        serde_json::json!([["p", alice]])
+    );
+    let written = results(&run.stdout, "$written.tags << [\"p\", \"${alice.pubkey}\"]");
+    assert_eq!(written[0]["tags"], serde_json::json!([["p", alice]]));
+    assert_eq!(
+        written[1]["tags"],
+        serde_json::json!([["p", alice], ["p", alice]])
+    );
+    // A regular event is an e row that carries its author, then a p row for the author.
+    assert_eq!(
+        tags("$tagged = /inspect $draft"),
+        serde_json::json!([["p", bob], ["e", note, "", alice], ["p", alice]])
+    );
+    // An addressable event also adds its coordinate; the author's p row is already there.
+    let coordinate = format!("30023:{alice}:my-article");
+    assert_eq!(
+        tags("$both = /inspect $draft"),
+        serde_json::json!([
+            ["p", bob],
+            ["e", note, "", alice],
+            ["p", alice],
+            ["a", coordinate],
+            ["e", article, "", alice]
+        ])
+    );
+    // Appending again changes nothing, and the tagged draft signs and verifies.
+    assert_eq!(
+        tags("$again = $draft.tags << $article"),
+        tags("$both = /inspect $draft")
+    );
+    assert_eq!(
+        event(result_after(&run.stdout, "/event validate $draft")).verify(),
+        Ok(())
+    );
+}
+
 /// An assignment prints what was assigned, not the edited event, and a binding keeps that value.
 pub fn an_assignment_prints_what_was_assigned(binary: &Path) {
     let first = run(binary, "$e = /event new\n$e.kind = 1\n");

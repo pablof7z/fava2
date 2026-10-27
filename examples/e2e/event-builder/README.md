@@ -99,9 +99,30 @@ $event1.content = "edited"
 
 The inspection shows the new content with the old `id` and `sig`; `Event::verify` reports the
 `id` does not match, and `scripts/tampering.txt` checks that. An edit that cannot become a valid
-draft or event, such as `$event1.kind = "one"`, leaves the event as it was. Appending an
-account or an event (`$event1.tags << $bob`) reports that it is not supported yet; choosing
-`p`, `e` or `a` tags belongs to `fava-event-builder` and is not built.
+draft or event, such as `$event1.kind = "one"`, leaves the event as it was.
+
+### Tag a draft with an account or an event
+
+Appending an account to a draft's `tags` calls `EventBuilder::tag_pubkey`, and appending a signed
+event calls `EventBuilder::tag_event`. The app chooses no tag: `fava-event-builder` adds a `p`
+row for the account, and for an event an `a` row (replaceable or addressable events), an `e` row
+that carries the author after an empty relay hint, and a `p` row for the author. It skips a row the
+draft already has, so appending the same account or event again changes nothing. A row written
+by hand with `$draft.tags << ["p", "..."]` is kept as written.
+
+```text
+$note = /event from {"kind": 1, "content": "hello"}
+/event sign $note $alice
+$reply = /event new
+$reply.kind = 1
+$reply.tags << $note
+$reply.tags << $bob
+```
+
+`$reply.tags` is now `[["e", "<note id>", "", "<alice>"], ["p", "<alice>"], ["p", "<bob>"]]`.
+A draft cannot be tagged (sign it first), only a draft takes an account or an event, and an
+account or an event can only be appended to `tags`; each of those is an error that changes
+nothing. `scripts/tagging.txt` runs this flow, and its test checks the rows from outside.
 
 To expect a failure, bind it: a failed command or edit binds `{ error, message }` and the script
 goes on.

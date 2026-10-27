@@ -28,6 +28,7 @@ rust_test(
         ":event-builder",
         "scripts/editing.txt",
         "scripts/objects.txt",
+        "scripts/tagging.txt",
         "scripts/tampering.txt",
     ],
 )

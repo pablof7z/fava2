@@ -5,6 +5,8 @@
 //! the object serializes, the edit changes one top-level field of the JSON, and the object is
 //! rebuilt from it by its owner's own deserialization. The edit verifies nothing, so an edited
 //! signed event keeps its old id and signature and no longer verifies; `/event validate` says so.
+//! The one exception is an account or a finished event appended to a draft's `tags`: that is a
+//! call to the draft's `tag_pubkey` or `tag_event`, which choose the rows.
 
 use std::collections::BTreeMap;
 
@@ -180,6 +182,41 @@ impl EventObjects {
         self.0.insert(id, EventObject::Event(event.clone()));
         Ok(event)
     }
+
+    /// `$draft.tags << $account` and `$draft.tags << $event`: the draft's `tag_pubkey` or
+    /// `tag_event` is called with the operand and chooses the rows. Every other use of an account
+    /// or an event as an operand is refused, and a refusal changes nothing.
+    fn tag(
+        &mut self,
+        id: ObjectId,
+        field: &str,
+        append: bool,
+        operand: ObjectRef,
+    ) -> Result<(), CommandError> {
+        if !append || field != "tags" {
+            return Err(CommandError::new(
+                "an account or an event can only be appended to a draft's `tags`",
+            ));
+        }
+        let EventObject::Draft(draft) = self.get(id)? else {
+            return Err(CommandError::new(
+                "only a draft takes an account or an event; a finished event's `tags` take rows",
+            ));
+        };
+        let tagged = match operand {
+            ObjectRef::Account(account) => draft.clone().tag_pubkey(account),
+            ObjectRef::App(other) => match self.get(other)? {
+                EventObject::Event(event) => draft.clone().tag_event(event),
+                EventObject::Draft(_) => {
+                    return Err(CommandError::new(
+                        "a draft is not an event; /event sign finalizes it",
+                    ));
+                }
+            },
+        };
+        self.0.insert(id, EventObject::Draft(tagged));
+        Ok(())
+    }
 }
 
 impl Objects for EventObjects {
@@ -192,10 +229,9 @@ impl Objects for EventObjects {
             Edit::Assign(operand) => (false, operand),
             Edit::Append(operand) => (true, operand),
         };
-        let Operand::Value(operand) = operand else {
-            return Err(CommandError::new(
-                "assigning or appending an account or an event is not supported yet",
-            ));
+        let operand = match operand {
+            Operand::Value(value) => value,
+            Operand::Object(reference) => return self.tag(id, field, append, reference),
         };
         let object = self.get(id)?;
         let mut json = object.to_json()?;
@@ -301,6 +337,106 @@ mod tests {
         ] {
             assert!(objects.edit(id, field, edit).is_err(), "{field}");
             assert_eq!(text(&objects, id), before, "{field}");
+        }
+    }
+
+    #[test]
+    fn appending_an_account_or_an_event_to_tags_calls_the_drafts_tagging() {
+        let mut table = ObjectTable::default();
+        let (draft, note_id, article_id) = (
+            table.create::<EventObjects>(),
+            table.create::<EventObjects>(),
+            table.create::<EventObjects>(),
+        );
+        let (alice, bob) = (account(), account());
+        let note = EventBuilder::new().kind(1).finalize(alice).unwrap();
+        let article = EventBuilder::new()
+            .kind(30023)
+            .tag(fava_primitives::Tag::identifier("a"))
+            .finalize(alice)
+            .unwrap();
+        let mut objects = EventObjects::default();
+        objects
+            .0
+            .insert(draft, EventObject::Draft(EventBuilder::new()));
+        objects.0.insert(note_id, EventObject::Event(note.clone()));
+        objects
+            .0
+            .insert(article_id, EventObject::Event(article.clone()));
+        for operand in [
+            ObjectRef::Account(bob),
+            ObjectRef::Account(bob),
+            ObjectRef::App(note_id),
+            ObjectRef::App(article_id),
+            ObjectRef::Account(alice),
+        ] {
+            objects
+                .edit(draft, "tags", Edit::Append(Operand::Object(operand)))
+                .unwrap();
+        }
+        let expected = EventBuilder::new()
+            .tag_pubkey(bob)
+            .tag_event(&note)
+            .tag_event(&article)
+            .tag_pubkey(alice);
+        let Ok(EventObject::Draft(tagged)) = objects.get(draft) else {
+            panic!("a draft stays one");
+        };
+        assert_eq!(
+            serde_json::to_value(tagged).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_account_or_an_event_is_taken_only_by_appending_to_a_drafts_tags() {
+        let mut table = ObjectTable::default();
+        let (draft, finished) = (
+            table.create::<EventObjects>(),
+            table.create::<EventObjects>(),
+        );
+        let mut objects = EventObjects::default();
+        objects
+            .0
+            .insert(draft, EventObject::Draft(EventBuilder::new()));
+        objects.0.insert(
+            finished,
+            EventObject::Event(EventBuilder::new().kind(1).finalize(account()).unwrap()),
+        );
+        let before = (text(&objects, draft), text(&objects, finished));
+        for (target, field, edit) in [
+            (
+                draft,
+                "tags",
+                Edit::Assign(Operand::Object(ObjectRef::Account(account()))),
+            ),
+            (
+                draft,
+                "content",
+                Edit::Append(Operand::Object(ObjectRef::Account(account()))),
+            ),
+            (
+                draft,
+                "tags",
+                Edit::Append(Operand::Object(ObjectRef::App(draft))),
+            ),
+            (
+                finished,
+                "tags",
+                Edit::Append(Operand::Object(ObjectRef::Account(account()))),
+            ),
+            (
+                finished,
+                "tags",
+                Edit::Append(Operand::Object(ObjectRef::App(finished))),
+            ),
+        ] {
+            assert!(objects.edit(target, field, edit).is_err(), "{field}");
+            assert_eq!(
+                (text(&objects, draft), text(&objects, finished)),
+                before,
+                "{field}"
+            );
         }
     }
 

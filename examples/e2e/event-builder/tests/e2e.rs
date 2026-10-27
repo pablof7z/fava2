@@ -26,6 +26,11 @@ fn editing_script_passes() {
 }
 
 #[test]
+fn appending_accounts_and_events_tags_the_draft() {
+    scenarios::appending_accounts_and_events_tags_the_draft(&binary(), &script("tagging.txt"));
+}
+
+#[test]
 fn edited_events_are_detectably_invalid() {
     scenarios::edited_events_are_detectably_invalid(&binary(), &script("tampering.txt"));
 }

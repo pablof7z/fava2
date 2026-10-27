@@ -1009,9 +1009,8 @@ A11.
   object only if that succeeds. So draft `kind` and `created_at` accept `null`, a completed
   event's `id`, `pubkey` and `sig` are editable with `sig` nullable, untouched fields keep their
   bytes, and editing verifies nothing, recomputes no id and clears no signature. Appending an
-  account or event reports that it is not supported; the shell never chooses `p`, `e`, `a` or
-  author tags (their rules belong to `fava-event-builder` and are deferred). Signing and
-  validating are A57.
+  account or an event to a draft's `tags` calls the builder (A60); the shell never chooses `p`,
+  `e`, `a` or author tags. Signing and validating are A57.
 - A57. **`/event sign` and `/event validate` (2026-10-27).** The user: "move /sign into
   `/event sign event [account]`" and "add `/event validate event` too". `/sign` is removed with
   no alias; `EventCommands` is deleted and an app mounts `#[command(subcommand)]
@@ -1055,6 +1054,18 @@ A11.
   content as text; rendering a non-text value as its JSON follows `jq`'s string interpolation.
   The trailing `\` is the shell's and Python's line continuation, kept because commands with
   many flags are long lines that no bracket continues.
+- A60. **Tagging a draft by reference (2026-10-27).** `$draft.tags << $account` calls the
+  draft's `EventBuilder::tag_pubkey` and `$draft.tags << $event`, where `$event` is a finished
+  event of the same event objects, calls `EventBuilder::tag_event`
+  ([fava-event-builder](event-builder.md) A10, A11). The shell maps an operand to one builder call
+  and chooses no row, so the rows and the skipping of rows the draft already has are the
+  builder's. The edit yields the edited draft, as every append does (A54). Every other use of an
+  account or an event as an operand is an error that changes nothing: assigning one, appending one
+  to a field other than `tags` (`an account or an event can only be appended to a draft's
+  `tags``), appending to a finished event (`only a draft takes an account or an event; a finished
+  event's `tags` take rows`), and appending a draft (`a draft is not an event; /event sign
+  finalizes it`). An object of another module is `no such event`. `scripts/tagging.txt` runs the
+  flow through the real binary.
 
 ## Design
 

@@ -76,12 +76,12 @@ $f = $draft.nope = 1
 /expect $f.error == true
 $f = $draft.created_at = -1
 /expect $f.error == true
-$f = $draft.tags << $alice
-/expect $f.message == "assigning or appending an account or an event is not supported yet"
 $f = $draft.tags << $draft
-/expect $f.error == true
+/expect $f.message == "a draft is not an event; /event sign finalizes it"
 $f = $draft.content = $bob
-/expect $f.error == true
+/expect $f.message == "an account or an event can only be appended to a draft's `tags`"
+$f = $draft.tags = $alice
+/expect $f.message == "an account or an event can only be appended to a draft's `tags`"
 /expect $draft.kind == 1
 /expect $draft.content == changed
 /expect $draft.created_at == 10000

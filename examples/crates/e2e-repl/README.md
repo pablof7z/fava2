@@ -186,7 +186,11 @@ defaults to returning the `Fava` unchanged. See
   fails with `NoAccount` and a draft fails before it is finalized and stays as it was. No REPL
   command sets the default scope's account; an app may in `Commands::configure`. The signer, not
   the REPL, rejects an event authored by another key. Validating calls `Event::verify` and changes nothing: it returns the event, or fails with
-  `Id`, `Unsigned` or `Signature`; a draft fails because it is not an event.
+  `Id`, `Unsigned` or `Signature`; a draft fails because it is not an event. Appending an account
+  to a draft's `tags` (`$draft.tags << $alice`) calls `EventBuilder::tag_pubkey` and appending a
+  finished event (`$draft.tags << $note`) calls `EventBuilder::tag_event`; the builder chooses the
+  rows and skips those the draft already has. Any other account or event operand is an error that
+  changes nothing.
 - `ScopeCommand::Apply { relays }` — `/scope apply --relay URL...` adds relays that later
   operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
 
