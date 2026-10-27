@@ -8,6 +8,7 @@ description = "A DSL and JSON drafts for constructing Nostr events"
 autotests = false
 
 [dependencies]
+fava-nip19.workspace = true
 fava-primitives.workspace = true
 serde.workspace = true
 serde_json.workspace = true

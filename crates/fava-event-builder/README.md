@@ -25,7 +25,7 @@ println!("{} by {}", event.id, event.pubkey);
 ```
 
 `new()` starts with empty content and no tags. `kind` takes a number or a `Kind`.
-`content` sets the content string, `tag` appends one tag, `tags` appends several in order, and
+`content` sets the content from text or from a `content!` value ([below](#mention-keys-and-events-in-content)), `tag` appends one tag, `tags` appends several in order, and
 `created_at(Timestamp)` sets an explicit creation time. All return the builder for chaining.
 
 `finalize(&self, author)` borrows the draft and returns `Result<Event, BuildError>`. The event
@@ -162,6 +162,51 @@ a public key, and they are written in canonical form; `I` and `K` need a non-emp
 an external type such as `web`); later values are kept as written; a tag that cannot be read is
 skipped. The parent's own lowercase `p` tags are not copied. A comment with no readable root tag is
 an ordinary parent and becomes the root.
+
+## Mention keys and events in content
+
+`content!` takes a template literal with a `{}` for each mention and returns
+`Result<Content, fava_nip19::Error>`. `EventBuilder::content` takes the `Content` and sets the text
+with every mention written as a `nostr:` URI, then adds the tags the mentions need, each unless the
+draft already has a tag with the same name and first value:
+
+| Mention | In the text | Tags added |
+| --- | --- | --- |
+| a `PublicKey` | `nostr:nprofile1…` | `["p", <key>]` |
+| an `&Event` that is replaceable or addressable | `nostr:naddr1…` | `["q", "<kind>:<pubkey>:<d>"]`, `["p", <author>]` |
+| any other `&Event` | `nostr:nevent1…` with id, author and kind | `["q", <id>, "", <author>]`, `["p", <author>]` |
+
+```rust
+# use fava_event_builder::{EventBuilder, content};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let alice = fava_primitives::PublicKey::from_byte_array([1; 32]);
+# let bob = fava_primitives::PublicKey::from_byte_array([2; 32]);
+# let carol = fava_primitives::PublicKey::from_byte_array([3; 32]);
+# let article = EventBuilder::new()
+#     .kind(30023)
+#     .tag(fava_primitives::Tag::identifier("intro"))
+#     .finalize(bob)?;
+# let event = EventBuilder::new().kind(1).content("a note").finalize(carol)?;
+let post = EventBuilder::new()
+    .kind(1)
+    .content(content!("hello {}, read {} and {}", alice, &article, &event)?)
+    .finalize(bob)?;
+assert!(post.content.starts_with("hello nostr:nprofile1"));
+// ["p", alice], ["q", "30023:<bob>:intro"], ["p", bob], ["q", event.id, "", carol], ["p", carol]
+assert_eq!(post.tags.len(), 5);
+# Ok(())
+# }
+```
+
+A `{}` takes a `PublicKey` or an `&Event` and nothing else; the template must be a string literal,
+and `{{` and `}}` are literal braces. A named capture such as `{alice}` does not compile, so a
+mention is never left as untagged text. Mentions carry no relay hints, because the builder knows
+no relay.
+
+Encoding can fail: an addressable event whose `d` value is over 255 bytes cannot be written as an
+`naddr`, and `content!` returns the `fava_nip19::Error` instead of dropping the mention. The `?`
+in `builder.content(content!(…)?)` returns from the caller's function and takes the draft with
+it; bind the result first, `let content = content!(…)?;`, to keep the draft.
 
 ## Start from a JSON object
 

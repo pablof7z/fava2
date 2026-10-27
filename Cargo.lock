@@ -655,6 +655,7 @@ name = "fava-event-builder"
 version = "0.1.0"
 dependencies = [
  "cucumber",
+ "fava-nip19",
  "fava-primitives",
  "serde",
  "serde_json",

@@ -72,7 +72,7 @@ follows.
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The code
 is illustrative syntax. `tag_pubkey` and `tag_event` are built ([Design](#design), A8 to A12), and
 so is the reply to a kind 1 note (A13) and the NIP-22 comment on any other kind (A14); content
-references are not.
+references are built too (A15), as an agent-chosen form that the user has not chosen.
 
 ## Assumptions
 
@@ -80,7 +80,8 @@ references are not.
   or re-export `fava-event-builder`. Both JSON input and the DSL populate one draft; finalization
   uses the canonical id operation from `fava-primitives`.
 - A2. **Rust API.** `EventBuilder::new() -> Self` starts a draft. `kind(impl Into<Kind>)` and
-  `content(impl Into<String>)` set fields; `created_at(Timestamp)` sets the time. Existing
+  `content(impl Into<Content>)` set fields (text converts as before; a `Content` built by
+  `content!` also adds its rows, A15); `created_at(Timestamp)` sets the time. Existing
   `tag(Tag)` and `tags(impl IntoIterator<Item = Tag>)` append tags in order. Setters consume and
   return `Self`. `finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError>` borrows the
   draft so failure leaves it editable. `BuildError::MissingKind` identifies the required field.
@@ -231,6 +232,43 @@ references are not.
   root to continue; (5) a comment to a kind 1 parent is never produced: NIP-22 does not say, and the user's
   "nip-10 reply for kind:1" rule sends kind 1 to A13; (6) the `e` row is NIP-01's, with the
   author as the fourth value, as in A11.
+- A15. **Content mentions (2026-10-27, agent design assumption).** The user's request names a
+  variadic method call; Rust has no variadic methods, and the user has not chosen among the
+  Rust forms offered. The agent chose `content!("hello {}, read {} and {}", alice, &article,
+  &event)?` because it is closest to the requested call and uses `{}`, the placeholder in the
+  user's 2026-08-19 `.content("hello {}", bob)` ([boundaries](boundaries.md)). This is the agent's
+  reading, neither a user approval nor a user quote; the user can still choose another form.
+  - **Surface.** `content!` (exported at the crate root) returns `Result<Content,
+    fava_nip19::Error>`. `Content` holds the text and the rows its mentions need; it converts from
+    any `Into<String>`, so `EventBuilder::content(impl Into<Content>)` stays the one content
+    setter. A mention is `Mention`, built only from a `PublicKey` or an `&Event`. The two
+    `#[doc(hidden)]` methods on `Content` exist only because the macro expands in the caller's
+    crate. The draft still stores `content: String`; `Serialize`, `EventBuilder::from` and the
+    REPL's JSON edits are unchanged.
+  - **Template.** One string literal, `format!` rules: each `{}` takes one mention in order, `{{`
+    and `}}` are literal braces, a wrong count is a compile error, and a named capture such as
+    `{alice}` is refused (the template passes through `concat!`, so `format_args!` will not
+    capture variables from it, RFC 2795). A template that is not a literal does not compile. The
+    REPL does not expose mentions: it has no template syntax, and a runtime template would be a
+    second form.
+  - **Text and rows**, with `nostr:` URIs from NIP-21 and NIP-27 and `q` rows from NIP-18, NIP-10
+    and NIP-22, all at the revision of A9, encoded by `fava-nip19` (never here). A `PublicKey` is
+    `nostr:nprofile1…` and `["p", <key>]`. A replaceable or addressable event is `nostr:naddr1…`
+    (identifier from the first `d` tag, empty for kinds 0, 3 and 10000 to 19999; author; kind),
+    `["q", "<kind>:<pubkey>:<d>"]` and `["p", <author>]`. Any other event is `nostr:nevent1…` with
+    its id, author and kind, `["q", <id>, "", <author>]` and `["p", <author>]`. No relay hint is
+    written, for the reason in A11. NIP-18 says mentions of `nevent`, `note` and `naddr` "must be
+    converted into `q` tags"; NIP-10 and NIP-22 say the authors of `q` tags and mentioned pubkeys
+    should be `p`-tagged; NIP-27 leaves `p` for a mentioned profile to the client.
+  - **Setting.** `EventBuilder::content` replaces the text and adds the rows in mention order
+    through the reference check of A9 (the one private duplicate-check helper), so a key
+    mentioned twice, or a key that also wrote a mentioned event, gets one `p`, and a row already in
+    the draft stays as it is. A second `content` call replaces the text and leaves earlier rows.
+  - **Errors.** `fava_nip19::Error` is returned as the codec reports it (for example an `naddr`
+    whose `d` value exceeds 255 bytes). There is no fallback to `nevent` and no mention is
+    dropped. The draft is untouched because the error comes before `content` runs. In
+    `builder.content(content!(…)?)` the `?` returns from the caller's function with the builder,
+    so a caller that keeps the draft binds the `Content` first.
 
 ## Design
 

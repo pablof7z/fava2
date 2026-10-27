@@ -29,7 +29,8 @@ the placement and incomplete `npub`/`nsec` support after asking about `nevent`, 
 
 - A1. **Owner.** `fava-nip19` owns every NIP-19 codec. It depends only on `fava-primitives` for
   shared values and `bech32` for the encoding algorithm. `fava-primitives` has no NIP-19 API or
-  dependency; applications call `fava-nip19` at their display and input edges.
+  dependency; applications call `fava-nip19` at their display and input edges, and
+  `fava-event-builder` calls it to write content mentions ([event-builder](event-builder.md) A15).
 - A2. **API.** `encode(&Nip19) -> Result<String, Error>` and `decode(&str) -> Result<Nip19, Error>`
   are the codec operations. `Nip19` represents `npub`, `nsec`, `note`, `nprofile`, `nevent`,
   `naddr` and deprecated `nrelay`. Keys and ids use `PublicKey` and `EventId`; private keys are

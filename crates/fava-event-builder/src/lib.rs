@@ -3,10 +3,146 @@
 
 use std::fmt;
 
+use fava_nip19::Nip19;
 use fava_primitives::{
     Coordinate, Event, EventId, Kind, PublicKey, Tag, Tags, Timestamp, compute_id,
 };
 use serde::Serialize;
+
+/// Content text with mentions written in, as `nostr:` URIs (NIP-21, NIP-27).
+///
+/// The template is a string literal whose `{}` placeholders take one [`Mention`] each, a
+/// `PublicKey` or an `&Event`, in order; `{{` and `}}` are literal braces. The result is a
+/// [`Content`] for [`EventBuilder::content`], or the [`fava_nip19::Error`] of an encoding that
+/// failed.
+///
+/// ```
+/// # use fava_event_builder::{EventBuilder, content};
+/// # use fava_primitives::PublicKey;
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// # let alice = PublicKey::from_byte_array([1; 32]);
+/// let draft = EventBuilder::new().kind(1).content(content!("hello {}", alice)?);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Placeholders are `{}` only; a named capture is rejected at compile time:
+///
+/// ```compile_fail
+/// # use fava_event_builder::content;
+/// # let alice = fava_primitives::PublicKey::from_byte_array([1; 32]);
+/// let text = content!("hello {alice}");
+/// ```
+#[macro_export]
+macro_rules! content {
+    ($template:literal $(, $mention:expr)* $(,)?) => {{
+        let mut content = $crate::Content::from("");
+        'content: {
+            let text = ::std::format!(::core::concat!($template), $(
+                match content.__mention($crate::Mention::from($mention)) {
+                    ::core::result::Result::Ok(uri) => uri,
+                    ::core::result::Result::Err(error) => {
+                        break 'content ::core::result::Result::Err(error)
+                    }
+                }
+            ),*);
+            content.__finish(text)
+        }
+    }};
+}
+
+/// The value [`EventBuilder::content`] sets: text, and the tags its [`content!`] mentions add.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Content {
+    text: String,
+    tags: Vec<Tag>,
+}
+
+impl<T: Into<String>> From<T> for Content {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            tags: Vec::new(),
+        }
+    }
+}
+
+impl Content {
+    /// Writes one mention for [`content!`] and keeps the tags it needs.
+    #[doc(hidden)]
+    pub fn __mention(&mut self, mention: Mention<'_>) -> Result<String, fava_nip19::Error> {
+        let (value, tags) = match mention.0 {
+            Target::PublicKey(public_key) => (
+                Nip19::Nprofile {
+                    public_key,
+                    relays: Vec::new(),
+                },
+                vec![Tag::public_key(public_key)],
+            ),
+            Target::Event(event) => match event.coordinate() {
+                Some(coordinate) => (
+                    Nip19::Naddr {
+                        identifier: coordinate.identifier.clone(),
+                        public_key: event.pubkey,
+                        kind: u32::from(event.kind.as_u16()),
+                        relays: Vec::new(),
+                    },
+                    vec![
+                        Tag::custom("q", [coordinate.to_string()]),
+                        Tag::public_key(event.pubkey),
+                    ],
+                ),
+                None => (
+                    Nip19::Nevent {
+                        id: event.id,
+                        relays: Vec::new(),
+                        author: Some(event.pubkey),
+                        kind: Some(u32::from(event.kind.as_u16())),
+                    },
+                    vec![
+                        Tag::custom(
+                            "q",
+                            [event.id.to_hex(), String::new(), event.pubkey.to_hex()],
+                        ),
+                        Tag::public_key(event.pubkey),
+                    ],
+                ),
+            },
+        };
+        let uri = format!("nostr:{}", fava_nip19::encode(&value)?);
+        self.tags.extend(tags);
+        Ok(uri)
+    }
+
+    /// Sets the text of the finished template for [`content!`].
+    #[doc(hidden)]
+    pub fn __finish(mut self, text: String) -> Result<Self, fava_nip19::Error> {
+        self.text = text;
+        Ok(self)
+    }
+}
+
+/// What [`content!`] can mention: a `PublicKey`, or an `&Event`.
+#[derive(Clone, Copy, Debug)]
+pub struct Mention<'a>(Target<'a>);
+
+#[derive(Clone, Copy, Debug)]
+enum Target<'a> {
+    PublicKey(PublicKey),
+    Event(&'a Event),
+}
+
+impl From<PublicKey> for Mention<'_> {
+    fn from(public_key: PublicKey) -> Self {
+        Self(Target::PublicKey(public_key))
+    }
+}
+
+impl<'a> From<&'a Event> for Mention<'a> {
+    fn from(event: &'a Event) -> Self {
+        Self(Target::Event(event))
+    }
+}
 
 /// Editable event fields, completed for an author by [`Self::finalize`].
 ///
@@ -48,10 +184,13 @@ impl EventBuilder {
         self
     }
 
-    /// Sets the content string.
-    pub fn content(mut self, content: impl Into<String>) -> Self {
-        self.content = content.into();
-        self
+    /// Sets the content, and adds each tag its mentions need unless the draft references it.
+    /// Text sets the content string and nothing else; a [`Content`] from [`content!`] also adds
+    /// its tags. A second call replaces the text and leaves earlier tags in place.
+    pub fn content(mut self, content: impl Into<Content>) -> Self {
+        let Content { text, tags } = content.into();
+        self.content = text;
+        tags.into_iter().fold(self, Self::tag_unless_referenced)
     }
 
     /// Appends one tag.

@@ -1342,7 +1342,7 @@ entries used only in tests.
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([fava-live](live-values.md)) | none | any Nostr type |
 | `fava-primitives` | Nostr's values: `Event`, ids and their calculation, keys, signatures, kinds, tags, filters and their matching, relay URLs ([fava-primitives](primitives.md)) | none | I/O, policy, private keys, signing |
-| `fava-event-builder` | `EventBuilder`, its DSL, JSON drafts and finalization ([fava-event-builder](event-builder.md)) | `fava-primitives` | signing, routing, publishing |
+| `fava-event-builder` | `EventBuilder`, its DSL, JSON drafts and finalization ([fava-event-builder](event-builder.md)) | `fava-nip19`, `fava-primitives` | signing, routing, publishing |
 | `fava-nip19` | every NIP-19 human-facing encoding ([fava-nip19](nip19.md)) | `fava-primitives` | fetching, routing, signing |
 | `fava-nip49` | password encryption and decryption of raw 32-byte private keys as `ncryptsec` ([fava-nip49](nip49.md)) | none | signers, key validity, storage |
 | `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
