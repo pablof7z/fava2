@@ -811,6 +811,12 @@ agent's decision (A48 to A51).
   list ends. Commands do not return hand-made count fields.
 - A51. `/expect-failure` is removed. A must-fail case is `$e = <command>` followed by
   `/expect $e.error == true` and `/expect $e.message == "<exact message>"`.
+- A52. **One meaning per command (2026-10-27).** The user: "I do want commands to mean
+  consistently the same thing; we shouldn't have the possibility of having one app defining what
+  /event means and another defining it in a differetn way". Every command module lives in shared
+  `e2e-repl`; an app lists the modules it mounts and supplies only its session setup (routers,
+  event cache). Apps define no commands, so no app gives a command name its own meaning. Not every
+  app mounts every module.
 
 ## Design
 
