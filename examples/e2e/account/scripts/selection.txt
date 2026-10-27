@@ -7,7 +7,7 @@ $bob = /key generate
 $a = /sign Alice --kind 1
 /account select $bob.public_key
 $b = /sign Bob --kind 1
-/expect $a.author $alice.public_key
-/expect $b.author $bob.public_key
+/expect $a.author == $alice.public_key
+/expect $b.author == $bob.public_key
 $status = /status
-/expect $status.current $bob.public_key
+/expect $status.current == $bob.public_key

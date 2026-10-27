@@ -9,8 +9,8 @@ rendering. Nothing in fava2 depends on this crate: an app opts in by giving it o
 # a comment
 $bob = /key generate
 $me = /account add-signer $bob.private_key
-/expect $me.pubkey $bob.public_key
-/expect $me.npub $bob.npub
+/expect $me.pubkey == $bob.public_key
+/expect $me.npub == $bob.npub
 ```
 
 ## Behaviour
@@ -37,10 +37,16 @@ $me = /account add-signer $bob.private_key
   contain Bech32 public and private keys. A failure names the fava2 error's `Debug` form
   (`CommandError::from_error`) unless the command built its own message. At a terminal only, results
   are indented and coloured and errors are printed in red.
-- **Built-ins**, mounted beside an app's own commands: `/expect <actual> <expected>` fails unless
-  the two strings are equal and otherwise returns the value; `/expect-failure <line...>` runs the
-  rest of the line, which must itself fail, and returns `{ message }`; `/help` (clap's own) prints
+- **Built-ins**, mounted beside an app's own commands: `/expect <actual> == <expected>` and
+  `/expect <actual> != <expected>` fail unless the comparison holds and otherwise return the actual
+  value; `/help` (clap's own) prints
   the command tree at the current position.
+- **Expected failures.** `$e = /command` binds `{ error: true, message }` and the script goes on
+  when the app command's own `run` fails; check it with `/expect $e.error == true` and
+  `/expect $e.message == "<exact message>"`. Failures before `run` (unknown command, bad or
+  missing arguments, an unbound `$ref`, the deadline) end the script, as does `$e = /expect ...`.
+  A success has no `error` field.
+- **Counts.** `.count` after a list is its length: `/expect $x.pending.count == 0`.
 - **Deadline.** Every command — built-in or the app's own — is cancelled and fails naming the
   deadline if it has not finished within 30 seconds.
 - **Session state.** `Session::state::<T>()` is one app-chosen `T: Default` value kept across
@@ -121,7 +127,7 @@ deadline (see Behaviour) is what actually bounds a call to one of them from insi
 failing it with `/<path>: did not finish within the 30 s command deadline`; called from anywhere
 else, they wait exactly as long as the condition takes to become true. Each one's own failure
 message, below, is a different, narrower condition than that engine timeout, and is what an
-`/expect`/`/expect-failure` script actually matches on.
+`/expect` script actually matches on.
 
 - `subscribe_on` opens one scoped subscription restricted to exactly one relay (`exclusive_relays`
   set to that relay alone, `on_relays` cleared), returning the subscription and the REPL's event

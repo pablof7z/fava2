@@ -2,19 +2,19 @@
 $alice = /key generate
 $bob = /key generate
 $attached = /account add-signer $alice.private_key
-/expect $attached.pubkey $alice.public_key
-/expect $attached.npub $alice.npub
+/expect $attached.pubkey == $alice.public_key
+/expect $attached.npub == $alice.npub
 $attached_nsec = /account add-signer $alice.nsec
-/expect $attached_nsec.pubkey $attached.pubkey
-/expect $attached_nsec.npub $attached.npub
+/expect $attached_nsec.pubkey == $attached.pubkey
+/expect $attached_nsec.npub == $attached.npub
 /account add-signer $bob.private_key
 /account select $alice.public_key
 $status = /status
-/expect $status.current $alice.public_key
-/expect $status.accounts.0.can_sign true
-/expect $status.accounts.1.can_sign true
+/expect $status.current == $alice.public_key
+/expect $status.accounts.0.can_sign == true
+/expect $status.accounts.1.can_sign == true
 $signed = /sign "hello world" --kind 1 --as $bob.public_key
-/expect $signed.author $bob.public_key
-/expect $signed.content "hello world"
+/expect $signed.author == $bob.public_key
+/expect $signed.content == "hello world"
 $after = /status
-/expect $after.current $alice.public_key
+/expect $after.current == $alice.public_key

@@ -41,11 +41,11 @@ Use `/decode <text>` with an encoded string or a variable holding one. Continue 
 
 ```text
 $decoded = /decode $event
-/expect $decoded.prefix nevent
-/expect $decoded.id $event1.id
-/expect $decoded.author $event1.pubkey
-/expect $decoded.kind 30023
-/expect $decoded.relays.0 wss://relay.example
+/expect $decoded.prefix == nevent
+/expect $decoded.id == $event1.id
+/expect $decoded.author == $event1.pubkey
+/expect $decoded.kind == 30023
+/expect $decoded.relays.0 == wss://relay.example
 /decode $address
 ```
 
@@ -80,14 +80,14 @@ Re-encode the stored string to keep its metadata. Private keys can come from `/k
 
 ```text
 $again = /encode $event nevent
-/expect $again $event
+/expect $again == $event
 $keys = /key generate
 $nsec = /encode $keys.private_key nsec
 $private = /decode $nsec
-/expect $private.private_key $keys.private_key
+/expect $private.private_key == $keys.private_key
 $relay = /encode wss://relay.example nrelay
 $decoded_relay = /decode $relay
-/expect $decoded_relay.relay wss://relay.example
+/expect $decoded_relay.relay == wss://relay.example
 ```
 
 Metadata is carried into formats that represent it. For `nprofile`, `nevent` and `naddr`, add

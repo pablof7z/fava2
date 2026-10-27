@@ -133,19 +133,15 @@ impl Session {
 // Commands every REPL has.
 #[derive(Subcommand)]
 enum Builtin {
-    /// Fails unless the two arguments have the same text.
+    /// Fails unless the comparison holds: `/expect <a> == <b>` or `/expect <a> != <b>`.
     Expect {
         /// The value read.
         actual: String,
-        /// The value it must equal.
+        /// `==` or `!=`.
+        #[arg(value_parser = ["==", "!="])]
+        operator: String,
+        /// The value compared with.
         expected: String,
-    },
-    /// Runs the rest of the line, which must fail, and returns its message.
-    #[command(name = "expect-failure")]
-    ExpectFailure {
-        /// A command line, starting with `/`.
-        #[arg(num_args = 1.., trailing_var_arg = true, allow_hyphen_values = true)]
-        line: Vec<String>,
     },
 }
 
@@ -203,7 +199,8 @@ impl<C: Commands> Repl<C> {
         let Some(parsed) = line::parse(text)? else {
             return Ok(Reply::Silent);
         };
-        let reply = self.words(parsed.words, reader).await?;
+        let capture = parsed.binding.is_some();
+        let reply = self.words(parsed.words, capture, reader).await?;
         if let (Some(name), Reply::Result(output)) = (parsed.binding, &reply) {
             self.variables.bind(name, output.clone());
         }
@@ -213,6 +210,7 @@ impl<C: Commands> Repl<C> {
     fn words<'a>(
         &'a mut self,
         words: Vec<Word>,
+        capture: bool,
         reader: &'a mut Reader,
     ) -> Pending<'a, Result<Reply, CommandError>> {
         Box::pin(async move {
@@ -240,9 +238,6 @@ impl<C: Commands> Repl<C> {
                 return Err(CommandError::new("a command starts with `/`"));
             };
             let name = name.to_owned();
-            if name == "expect-failure" {
-                return self.expect_failure(words[1..].to_vec(), reader).await;
-            }
             let mut argv = vec![name];
             for word in &words[1..] {
                 argv.push(
@@ -250,32 +245,14 @@ impl<C: Commands> Repl<C> {
                         .resolve(word, &|name| std::env::var(name).ok())?,
                 );
             }
-            self.dispatch(argv, reader).await
+            self.dispatch(argv, capture, reader).await
         })
-    }
-
-    async fn expect_failure(
-        &mut self,
-        inner: Vec<Word>,
-        reader: &mut Reader,
-    ) -> Result<Reply, CommandError> {
-        if inner.is_empty() {
-            return Err(CommandError::new("missing the command line to run"));
-        }
-        match self.words(inner, reader).await {
-            Ok(_) => Err(CommandError::new(
-                "the line was expected to fail and succeeded",
-            )),
-            Err(error) => Ok(Reply::Result(Output::record([(
-                "message",
-                error.message().into(),
-            )]))),
-        }
     }
 
     async fn dispatch(
         &mut self,
         mut argv: Vec<String>,
+        capture: bool,
         reader: &mut Reader,
     ) -> Result<Reply, CommandError> {
         let mut asked = false;
@@ -325,13 +302,19 @@ impl<C: Commands> Repl<C> {
             .map_err(|error| CommandError::new(error.to_string()))?;
         let outcome = tokio::time::timeout(DEADLINE, async {
             match command {
-                Any::Builtin(Builtin::Expect { actual, expected }) => {
-                    Self::expect(actual, &expected)
-                }
-                Any::Builtin(Builtin::ExpectFailure { .. }) => {
-                    unreachable!("`/expect-failure` is run before its words are parsed")
-                }
-                Any::App(command) => command.run(&mut self.session).await,
+                Any::Builtin(Builtin::Expect {
+                    actual,
+                    operator,
+                    expected,
+                }) => Self::expect(actual, &operator, &expected),
+                // A binding captures only the app command's own failure.
+                Any::App(command) => match command.run(&mut self.session).await {
+                    Err(error) if capture => Ok(Output::record([
+                        ("error", true.into()),
+                        ("message", error.message().into()),
+                    ])),
+                    result => result,
+                },
             }
         })
         .await;
@@ -344,13 +327,16 @@ impl<C: Commands> Repl<C> {
         }
     }
 
-    fn expect(actual: String, expected: &str) -> Result<Output, CommandError> {
-        if actual == expected {
-            return Ok(Output::Text(actual));
+    fn expect(actual: String, operator: &str, expected: &str) -> Result<Output, CommandError> {
+        match (operator, actual == expected) {
+            ("==", true) | ("!=", false) => Ok(Output::Text(actual)),
+            ("==", false) => Err(CommandError::new(format!(
+                "expected {expected}, got {actual}"
+            ))),
+            _ => Err(CommandError::new(format!(
+                "expected a value other than {expected}, got {actual}"
+            ))),
         }
-        Err(CommandError::new(format!(
-            "expected {expected}, got {actual}"
-        )))
     }
 }
 
@@ -548,6 +534,8 @@ mod tests {
         Boom,
         /// Never finishes.
         Hang,
+        /// Returns a list of two.
+        List,
     }
 
     impl Commands for Test {
@@ -558,6 +546,7 @@ mod tests {
                 Self::Keep { value } => Ok(value.into()),
                 Self::Boom => Err(CommandError::new("Boom")),
                 Self::Hang => std::future::pending().await,
+                Self::List => Ok(Output::record([("items", vec!["a", "b"].into())])),
             }
         }
     }
@@ -620,13 +609,13 @@ mod tests {
             "# a comment",
             "",
             "$a = /say hello",
-            "/expect $a.text hello",
+            "/expect $a.text == hello",
         ])
         .await;
         assert!(outcome.passed);
         assert_eq!(
             outcome.out,
-            "> $a = /say hello\n{\"text\":\"hello\"}\n> /expect $a.text hello\n\"hello\"\n"
+            "> $a = /say hello\n{\"text\":\"hello\"}\n> /expect $a.text == hello\n\"hello\"\n"
         );
         assert_eq!(outcome.err, "");
     }
@@ -658,20 +647,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_command_leaves_the_old_value() {
-        let mut repl = Repl::<Test>::new(Session::new::<Test>().unwrap(), Variables::default());
-        let mut reader = Reader::spawn(TestInput {
-            lines: VecDeque::new(),
-            answers: VecDeque::new(),
-            interactive: false,
-            asked: Arc::default(),
-        });
-        repl.line("$a = /say one", &mut reader).await.unwrap();
-        assert!(repl.line("$a = /boom", &mut reader).await.is_err());
-        assert!(repl.line("/expect $a.text one", &mut reader).await.is_ok());
-        assert!(repl.line("$b = /boom", &mut reader).await.is_err());
-        assert!(repl.line("/expect $b.text one", &mut reader).await.is_err());
-        repl.session.finish().await;
+    async fn a_failing_app_command_is_captured_by_a_binding() {
+        let outcome = script(&[
+            "$e = /boom",
+            "/expect $e.error == true",
+            "/expect $e.message == Boom",
+            "$ok = /say hi",
+            "/expect $ok.error == true",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.starts_with("line 5:"), "{}", outcome.err);
+        assert!(outcome.err.contains("no field `error`"), "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn errors_before_the_command_runs_are_never_captured() {
+        for line in [
+            "$e = /nothing",
+            "$e = /say",
+            "$e = /say $nobody.x",
+            "$e = /expect a == b",
+            "$e = /expect a",
+            "$e = nonsense",
+        ] {
+            let outcome = script(&[line, "/say after"]).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(outcome.err.starts_with("line 1:"), "{line}: {}", outcome.err);
+            assert!(!outcome.out.contains("after"), "{line}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_deadline_is_never_captured() {
+        let outcome = script(&["$e = /hang", "/say later"]).await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.contains("command deadline"), "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_failed_capture_replaces_the_old_value() {
+        let outcome = script(&[
+            "$a = /say one",
+            "$a = /boom",
+            "/expect $a.error == true",
+            "/expect $a.text == one",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.starts_with("line 4:"), "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn count_is_the_length_of_a_list() {
+        let outcome = script(&[
+            "$l = /list",
+            "/expect $l.items.count == 2",
+            "/expect $l.items.count != 3",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
     }
 
     #[tokio::test]
@@ -701,25 +736,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expect_returns_its_value_and_a_mismatch_shows_both() {
-        let outcome = script(&["/expect a a", "/expect a b"]).await;
+    async fn expect_compares_with_a_required_operator() {
+        let outcome = script(&["/expect a == a", "/expect a != b"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
         assert!(outcome.out.contains("\"a\""));
-        assert!(outcome.err.starts_with("line 2: expected b, got a"));
+        let outcome = script(&["/expect a == b"]).await;
+        assert!(outcome.err.starts_with("line 1: expected b, got a"));
+        let outcome = script(&["/expect a != a"]).await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.contains("other than a"), "{}", outcome.err);
+        let outcome = script(&["/expect a a"]).await;
+        assert!(!outcome.passed);
+        let outcome = script(&["/expect a = a"]).await;
         assert!(!outcome.passed);
     }
 
     #[tokio::test]
-    async fn an_expected_failure_binds_its_message_and_a_success_fails() {
-        let outcome = script(&[
-            "$e = /expect-failure /boom",
-            "/expect $e.message Boom",
-            "/expect-failure /expect $nobody.x 1",
-        ])
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
-        let outcome = script(&["/expect-failure /say hi"]).await;
-        assert!(!outcome.passed);
-        assert!(outcome.err.contains("expected to fail"));
+    async fn expect_of_a_missing_variable_field_or_index_is_an_error() {
+        for line in [
+            "/expect $nobody.x == 1",
+            "/expect $nobody.x != 1",
+            "/expect $a.text.nope != 1",
+            "/expect $a.nope != 1",
+            "/expect $l.items.5 != 1",
+        ] {
+            let outcome = script(&["$a = /say hi", "$l = /list", line]).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(outcome.err.starts_with("line 3:"), "{line}: {}", outcome.err);
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -738,7 +782,7 @@ mod tests {
         assert!(outcome.err.contains("nothing"), "{}", outcome.err);
         let outcome = script(&["/help"]).await;
         assert!(outcome.passed);
-        assert!(outcome.out.contains("expect-failure"), "{}", outcome.out);
+        assert!(outcome.out.contains("expect"), "{}", outcome.out);
     }
 
     #[tokio::test]

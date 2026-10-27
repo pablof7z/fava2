@@ -2467,6 +2467,17 @@ writes:
   (2026-09-24). Asked whether to start building `e2e-account-repl`'s first part, the user told the
   agent to build it all the way, not just part 1 (2026-09-24); that answered when to build, not the
   plan's scope.
+- Checks in e2e scripts (2026-10-27): the user asked "would it make sense to remove /expect-failure
+  and make `/expect` accept some kind of `not` argument? like `/expect not $alice = $bob`", then
+  proposed "`$variable = ` (empty assignment) starts an empty block ... capturing whatever like if
+  it throws an error", adding "I don't want some super complex machine ... you tell me what we
+  should do". The agent chose the spellings (e2e-apps A48 to A51).
+- Command meaning across e2e apps (2026-10-27): "I do not want all commands to be forced to be
+  available in all e2e apps, but I do want commands to mean consistently the same thing; we
+  shouldn't have the possibility of having one app defining what /event means and another
+  defining it in a differetn way". Asked whether every command should live in shared `e2e-repl`
+  with apps only choosing which to mount, the user answered "ok, that makes sense I think"
+  (e2e-apps A52).
 
 ## Verification
 

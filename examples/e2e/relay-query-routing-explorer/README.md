@@ -24,7 +24,7 @@ published to it.
 > /account add-signer $me.private_key
 > $note = /event publish "hello" --kind 1 --as $me.public_key --relay $env.FAVA_E2E_RELAY_URL
 > /relay sent $env.FAVA_E2E_RELAY_URL --id $note.event_id --limit 1
-{"relay":"ws://127.0.0.1:…","count":1,"events":[{"id":"…","created_at":…,"occurrence_count":1,"occurrences":["ws://127.0.0.1:…"]}]}
+{"relay":"ws://127.0.0.1:…","events":[{"id":"…","created_at":…,"occurrences":["ws://127.0.0.1:…"]}]}
 ```
 
 `occurrences` are the relays that accepted or showed the event, still available in the supplied cache; an empty
@@ -46,7 +46,7 @@ author's write relay; routes only grow:
 
 ```text
 > $first = /route open $author.public_key
-{"route":1,"asked_count":1,"asked":["<fallback>"]}
+{"route":1,"asked":["<fallback>"]}
 > /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --asked $env.FAVA_E2E_RELAY_URL --event $note.event_id
 ```
 

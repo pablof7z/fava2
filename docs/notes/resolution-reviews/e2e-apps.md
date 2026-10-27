@@ -334,7 +334,7 @@ Work: none.
 ### e2e-apps A11, A12, A15: grammar, script mode, `dump`
 
 Today: `$name = /command` binding, no-pty script mode that fails at the first bad line,
-`/expect` and `/expect-failure` (`e2e-repl/src/line.rs`, `run.rs`). No `dump`.
+`/expect` (`e2e-repl/src/line.rs`, `run.rs`). No `dump`.
 
 His words:
 

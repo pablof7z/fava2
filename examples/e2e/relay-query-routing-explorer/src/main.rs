@@ -195,7 +195,6 @@ fn listed<'a>(records: impl IntoIterator<Item = &'a Arc<Event>>, cache: &dyn Eve
                 Output::record([
                     ("id", event.id.into()),
                     ("created_at", event.created_at.as_secs().into()),
-                    ("occurrence_count", (relays.len() as u64).into()),
                     (
                         "occurrences",
                         Output::List(relays.iter().map(Into::into).collect()),
@@ -236,7 +235,7 @@ enum RelayCommand {
         relay: RelayUrl,
     },
     /// What the relay itself sends for a filter, read once it has sent EOSE:
-    /// `{ relay, count, events: [{ id, created_at, occurrences }] }`.
+    /// `{ relay, events: [{ id, created_at, occurrences }] }`.
     Sent {
         /// The relay to ask, and only it.
         relay: RelayUrl,
@@ -314,7 +313,6 @@ impl RelayCommand {
                 let level = wait_for_events(&sent, &mut records, |_, _| true).await?;
                 Ok(Output::record([
                     ("relay", (&relay).into()),
-                    ("count", (level.value().len() as u64).into()),
                     (
                         "events",
                         listed(level.value().iter(), session.event_cache().as_ref()),
@@ -605,7 +603,6 @@ impl RouteCommand {
                 routes.push((subscription, events));
                 Ok(Output::record([
                     ("route", (routes.len() as u64).into()),
-                    ("asked_count", (asked.len() as u64).into()),
                     (
                         "asked",
                         Output::List(asked.iter().map(Into::into).collect()),

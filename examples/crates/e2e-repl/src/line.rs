@@ -197,6 +197,7 @@ impl Variables {
             .get(name)
             .ok_or_else(|| CommandError::new(format!("`${name}` is not bound")))?;
         let mut walked = format!("${name}");
+        let mut counted;
         for segment in path {
             value = match value {
                 Output::Record(fields) => fields
@@ -206,6 +207,10 @@ impl Variables {
                     .ok_or_else(|| {
                         CommandError::new(format!("`{walked}` has no field `{segment}`"))
                     })?,
+                Output::List(items) if segment == "count" => {
+                    counted = Output::Number(items.len() as u64);
+                    &counted
+                }
                 Output::List(items) => {
                     let position: usize = segment.parse().map_err(|_| {
                         CommandError::new(format!(

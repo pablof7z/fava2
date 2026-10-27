@@ -13,24 +13,24 @@ $base = /event publish "opaque application content" --kind 3 --relay $env.FAVA_E
 /follow winner $author.public_key $base.event_id
 # Adding a followed key changes nothing; adding a new one appends its row.
 $edit = /follow add $author.public_key $kept.public_key $added.public_key
-/expect $edit.content "opaque application content"
-/expect $edit.tags.0.1 $kept.public_key
-/expect $edit.tags.0.2 wss://hint.invalid
-/expect $edit.tags.1.1 not-a-public-key
-/expect $edit.tags.2.0 x-app
-/expect $edit.tags.3.0 x-app
-/expect $edit.tags.4.1 $added.public_key
-/expect-failure /expect $edit.tags.5.0 x-app
+/expect $edit.content == "opaque application content"
+/expect $edit.tags.0.1 == $kept.public_key
+/expect $edit.tags.0.2 == wss://hint.invalid
+/expect $edit.tags.1.1 == not-a-public-key
+/expect $edit.tags.2.0 == x-app
+/expect $edit.tags.3.0 == x-app
+/expect $edit.tags.4.1 == $added.public_key
+/expect $edit.tags.count == 5
 # No timestamp was chosen, so publishing stamps it now, after the base.
 $update = /follow publish $edit.edit --relay $env.FAVA_E2E_RELAY_URL
-/expect-failure /expect $update.event.created_at 1700000000
-/expect $update.event.content "opaque application content"
-/expect $update.event.tags.4.1 $added.public_key
+/expect $update.event.created_at != 1700000000
+/expect $update.event.content == "opaque application content"
+/expect $update.event.tags.4.1 == $added.public_key
 $winner = /follow winner $author.public_key $update.event_id
-/expect $winner.content "opaque application content"
-/expect $winner.tags.0.2 wss://hint.invalid
-/expect $winner.tags.3.2 keep
-/expect $winner.tags.4.1 $added.public_key
+/expect $winner.content == "opaque application content"
+/expect $winner.tags.0.2 == wss://hint.invalid
+/expect $winner.tags.3.2 == keep
+/expect $winner.tags.4.1 == $added.public_key
 
 # A later replacement wins over an edit built earlier, and the edit does not absorb it.
 $author2 = /key generate
@@ -41,21 +41,21 @@ $competitor = /key generate
 $base2 = /event publish "selected base content" --kind 3 --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000000 --tags p $removed.public_key wss://base-hint.invalid ; p still-not-a-key keep ; client opaque-client-state
 /follow winner $author2.public_key $base2.event_id
 $edit2 = /follow remove $author2.public_key $removed.public_key
-/expect $edit2.content "selected base content"
-/expect $edit2.tags.0.1 still-not-a-key
-/expect $edit2.tags.1.0 client
-/expect-failure /expect $edit2.tags.2.0 client
+/expect $edit2.content == "selected base content"
+/expect $edit2.tags.0.1 == still-not-a-key
+/expect $edit2.tags.1.0 == client
+/expect $edit2.tags.count == 2
 # The competing replacement lands after the edit was built, and before it is published.
 $rival = /event publish "competing content" --kind 3 --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000002 --tags p $competitor.public_key ; competitor must-not-be-rebased-into-update
 /follow winner $author2.public_key $rival.event_id
 $late = /follow publish $edit2.edit --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000001
-/expect $late.event.created_at 1700000001
-/expect $late.event.content "selected base content"
-/expect $late.event.tags.0.1 still-not-a-key
-/expect $late.event.tags.1.1 opaque-client-state
-/expect-failure /expect $late.event.tags.2.0 client
-/expect-failure /expect $late.event_id $rival.event_id
+/expect $late.event.created_at == 1700000001
+/expect $late.event.content == "selected base content"
+/expect $late.event.tags.0.1 == still-not-a-key
+/expect $late.event.tags.1.1 == opaque-client-state
+/expect $late.event.tags.count == 2
+/expect $late.event_id != $rival.event_id
 # The competitor is still the one list shown, and its content and tags are its own.
 $actual = /follow winner $author2.public_key $rival.event_id
-/expect $actual.content "competing content"
-/expect $actual.tags.1.0 competitor
+/expect $actual.content == "competing content"
+/expect $actual.tags.1.0 == competitor
