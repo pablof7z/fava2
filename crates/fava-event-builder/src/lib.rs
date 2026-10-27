@@ -14,7 +14,8 @@ use serde::Serialize;
 /// The template is a string literal whose `{}` placeholders take one [`Mention`] each, a
 /// `PublicKey` or an `&Event`, in order; `{{` and `}}` are literal braces. The result is a
 /// [`Content`] for [`EventBuilder::content`], or the [`fava_nip19::Error`] of an encoding that
-/// failed.
+/// failed. The tags follow the order of the arguments, not the order of the placeholders in the
+/// text, so with explicit indices (`"{1} then {0}"`) the text and the tags can differ in order.
 ///
 /// ```
 /// # use fava_event_builder::{EventBuilder, content};
@@ -394,7 +395,8 @@ fn marked_event(event: &Event, marker: &str) -> Tag {
 /// A parent's NIP-22 root-scope row as this draft writes it, `None` when the row is not one or its
 /// first value cannot be read: `E` an event id, `A` a coordinate and `P` a public key, written in
 /// canonical form; `I` and `K` any non-empty value as written (`K` can be an external type such
-/// as `web`). Later values stay as written.
+/// as `web`). Later values stay as written, except an `E` row's author (its fourth value), which is
+/// kept in canonical form only when it is a public key and otherwise dropped with what follows it.
 fn root_scope_row(row: &Tag) -> Option<Tag> {
     let value = row.content()?;
     let canonical = match row.kind() {
@@ -404,10 +406,20 @@ fn root_scope_row(row: &Tag) -> Option<Tag> {
         "I" | "K" if !value.is_empty() => value.to_owned(),
         _ => return None,
     };
-    let rest = row.as_slice()[2..].iter().cloned();
+    let rest = &row.as_slice()[2..];
+    let later: Vec<String> = if row.kind() == "E" {
+        let author = rest.get(1).and_then(|text| PublicKey::from_hex(text).ok());
+        rest.iter()
+            .take(1)
+            .cloned()
+            .chain(author.map(|key| key.to_hex()))
+            .collect()
+    } else {
+        rest.to_vec()
+    };
     Some(Tag::custom(
         row.kind(),
-        std::iter::once(canonical).chain(rest),
+        std::iter::once(canonical).chain(later),
     ))
 }
 

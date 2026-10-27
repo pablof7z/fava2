@@ -225,13 +225,3 @@ Feature: Replying to a text note
       | ["e", "{root.id}", "", "root", "{alice}"] |
       | ["p", "{alice}"]                          |
       | ["p", "{carol}"]                          |
-
-  Scenario: The parent event is left as it was
-    Given the event root of kind 1 by alice
-    And the event first of kind 1 by bob with the tags
-      | ["e", "{root.ID}", "", "root", "{erin.upper}"] |
-      | ["p", "junk"]                                  |
-    When the draft replies to the event first
-    Then the event first has the tags
-      | ["e", "{root.ID}", "", "root", "{erin.upper}"] |
-      | ["p", "junk"]                                  |

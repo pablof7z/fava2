@@ -72,7 +72,18 @@ follows.
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The code
 is illustrative syntax. `tag_pubkey` and `tag_event` are built ([Design](#design), A8 to A12), and
 so is the reply to a kind 1 note (A13) and the NIP-22 comment on any other kind (A14); content
-references are built too (A15), as an agent-chosen form that the user has not chosen.
+references are built too (A15), in the macro shape the user chose below.
+
+An agent offered Rust forms for the content call, since Rust has no variadic methods. The one it
+recommended, closest to the requested call, was a template macro with `{}` placeholders:
+`.content(content!("hello {}, checkout this article! {} and this nice event {}", alice, &article,
+&note)?)`. The user chose it:
+
+> Template macro with `{}` placeholders (Recommended)
+
+2026-10-27, current Codex conversation, relayed by the orchestrating agent; exact session and UTC
+message time unavailable. The user's words are only the quoted choice; the proposal above is the
+agent's.
 
 ## Assumptions
 
@@ -212,8 +223,10 @@ references are built too (A15), as an agent-chosen form that the user has not ch
     `P` rows in the parent's order. A row is readable when its first value is: `E` an event id
     (`EventId`), `A` a coordinate (`Coordinate`) and `P` a public key (`PublicKey`), each written
     in canonical form (lowercase hex); `I` and `K` any non-empty value as written, because `K` can
-    be an external type such as `web` (NIP-73). Later values (hints, the `E` author slot) stay as
-    written, and a row that is not readable is skipped. The parent continues a thread only when
+    be an external type such as `web` (NIP-73). Later values (hints) stay as written, except an
+    `E` row's author slot (its fourth value): it is written in canonical form when it is a public
+    key (`PublicKey::from_hex`) and dropped, with any values after it, when it is not, as the
+    NIP-10 path does. A row that is not readable is skipped. The parent continues a thread only when
     one of these rows is an `E`, `A` or `I`. The copied rows go through the reference check of
     A9, so an uppercase `P` and a lowercase one of the same key become one row, the first. A
     comment on an external identifier has an `I` and no `P`, and none is added. Any other parent
@@ -232,12 +245,17 @@ references are built too (A15), as an agent-chosen form that the user has not ch
   root to continue; (5) a comment to a kind 1 parent is never produced: NIP-22 does not say, and the user's
   "nip-10 reply for kind:1" rule sends kind 1 to A13; (6) the `e` row is NIP-01's, with the
   author as the fourth value, as in A11.
-- A15. **Content mentions (2026-10-27, agent design assumption).** The user's request names a
-  variadic method call; Rust has no variadic methods, and the user has not chosen among the
-  Rust forms offered. The agent chose `content!("hello {}, read {} and {}", alice, &article,
-  &event)?` because it is closest to the requested call and uses `{}`, the placeholder in the
-  user's 2026-08-19 `.content("hello {}", bob)` ([boundaries](boundaries.md)). This is the agent's
-  reading, neither a user approval nor a user quote; the user can still choose another form.
+- A15. **Content mentions (2026-10-27).** The user's request names a variadic method call; Rust
+  has no variadic methods. **The macro shape is the user's selection:** offered Rust forms, the
+  user chose "Template macro with `{}` placeholders (Recommended)" (quoted under
+  [Requested](#requested)), so `content!("hello {}, read {} and {}", alice, &article, &event)?`
+  passed to `EventBuilder::content` is the user's choice. History: the orchestrating agent had
+  announced that same form as its own pick, as the closest to the requested call and using `{}`,
+  the placeholder in the user's 2026-08-19 `.content("hello {}", bob)`
+  ([boundaries](boundaries.md)), before the user answered; the user's answer then confirmed it.
+  Everything below beyond that shape is agent assumption, not a user choice or quote: the
+  `Content` and `Mention` types, the `#[doc(hidden)]` helpers, the `concat!` pass-through, the
+  blanket conversion from text, and the exact tag rows.
   - **Surface.** `content!` (exported at the crate root) returns `Result<Content,
     fava_nip19::Error>`. `Content` holds the text and the rows its mentions need; it converts from
     any `Into<String>`, so `EventBuilder::content(impl Into<Content>)` stays the one content
@@ -260,9 +278,11 @@ references are built too (A15), as an agent-chosen form that the user has not ch
     written, for the reason in A11. NIP-18 says mentions of `nevent`, `note` and `naddr` "must be
     converted into `q` tags"; NIP-10 and NIP-22 say the authors of `q` tags and mentioned pubkeys
     should be `p`-tagged; NIP-27 leaves `p` for a mentioned profile to the client.
-  - **Setting.** `EventBuilder::content` replaces the text and adds the rows in mention order
-    through the reference check of A9 (the one private duplicate-check helper), so a key
-    mentioned twice, or a key that also wrote a mentioned event, gets one `p`, and a row already in
+  - **Setting.** `EventBuilder::content` replaces the text and adds the rows in argument order
+    (the macro's arguments in the order written, not the order of the placeholders in the text:
+    with explicit indices, `"{1} then {0}"`, the text names the second argument first and the rows
+    still list the first argument first), through the reference check of A9 (the one private
+    duplicate-check helper), so a key mentioned twice, or a key that also wrote a mentioned event, gets one `p`, and a row already in
     the draft stays as it is. A second `content` call replaces the text and leaves earlier rows.
   - **Errors.** `fava_nip19::Error` is returned as the codec reports it (for example an `naddr`
     whose `d` value exceeds 255 bytes). There is no fallback to `nevent` and no mention is

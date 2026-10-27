@@ -310,6 +310,19 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
   code is illustrative syntax.
 
+- On 2026-10-27, an agent offered Rust forms for the content call above, since Rust has no variadic
+  methods. The form it recommended was a template macro with `{}` placeholders, closest to the
+  requested call:
+  `.content(content!("hello {}, checkout this article! {} and this nice event {}", alice, &article, &note)?)`.
+  The user chose that form:
+
+  > Template macro with `{}` placeholders (Recommended)
+
+  2026-10-27, current Codex conversation, relayed by the orchestrating agent; exact session and UTC
+  message time unavailable. The user's words are only the quoted choice. This settles the
+  macro-with-`{}` shape of the content call; the earlier request's code stays illustrative syntax
+  and the rest of the implementation is not part of the choice.
+
 ## fava-nip19
 
 - On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all

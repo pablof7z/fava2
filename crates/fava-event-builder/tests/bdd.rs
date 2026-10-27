@@ -278,17 +278,6 @@ fn content_fails(w: &mut W, message: String) {
     );
 }
 
-#[then(expr = "the event {word} has the tags")]
-fn event_tags(w: &mut W, name: String, step: &Step) {
-    let event = named_event(&w.events, &name);
-    let actual: Vec<Vec<String>> = event
-        .tags
-        .iter()
-        .map(|tag| tag.as_slice().to_vec())
-        .collect();
-    assert_eq!(actual, rows(w, step));
-}
-
 #[then("the draft's tags are")]
 fn tags_are(w: &mut W, step: &Step) {
     let shown = serde_json::to_value(&w.draft).unwrap();

@@ -196,6 +196,29 @@ Feature: Replying to an event that is not a text note
       | ["k", "1111"]                                 |
       | ["p", "{bob}"]                                |
 
+  Scenario: An E root row's author is written canonically or dropped when it is not a key
+    Given the event root of kind 1063 by alice
+    And the event first of kind 1111 by bob with the tags
+      | ["E", "{root.id}", "wss://a.example", "{erin.upper}"] |
+      | ["K", "1063"]                                         |
+    And the event second of kind 1111 by bob with the tags
+      | ["E", "{root.id}", "wss://a.example", "junk", "extra"] |
+      | ["K", "1063"]                                          |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["E", "{root.id}", "wss://a.example", "{erin}"] |
+      | ["K", "1063"]                                   |
+      | ["e", "{first.id}", "", "{bob}"]                |
+      | ["k", "1111"]                                   |
+      | ["p", "{bob}"]                                  |
+    When the draft replies to the event second
+    Then the draft's tags are
+      | ["E", "{root.id}", "wss://a.example"] |
+      | ["K", "1063"]                         |
+      | ["e", "{second.id}", "", "{bob}"]     |
+      | ["k", "1111"]                         |
+      | ["p", "{bob}"]                        |
+
   Scenario: A comment whose only root rows cannot be read is an ordinary parent
     Given the event first of kind 1111 by bob with the tags
       | ["E"]            |
