@@ -20,7 +20,7 @@ enum AccountApp {
     Account(AccountCommand),
     /// Current account and known signer availability.
     Status,
-    /// Signs without publishing, retaining the signed event for /publish.
+    /// Signs an event and retains it for /publish.
     Sign {
         content: String,
         #[arg(long)]
