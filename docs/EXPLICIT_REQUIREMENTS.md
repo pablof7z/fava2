@@ -2587,8 +2587,11 @@ writes:
   this; I dont want to keep this nu-cli fork.... it's too much to ask, let's abandon this
   experiment". An agent then proposed writing the current syntax as a formal grammar parsed with
   `winnow`, with the parser reporting unfinished input so the terminal continues the line; the
-  user answered "yes, both". String interpolation, floated as part of the package he wanted, is
-  an idea, not settled (e2e-apps A59).
+  user answered "yes, both". Asked whether he wanted string interpolation, floated as part of the
+  package he wanted, the user answered "yes, whatever is the easiest way to do robust, non-hacky
+  interpolation -- if there's a crate for interpolation that we should consider, we can". Asked
+  which characters continue a line, since he had named `{`, `[` and `"`, he answered "whatever is
+  the normal fucking characters! yes, I didnt fucking list them all, obviously" (e2e-apps A11).
 
 ## Verification
 
