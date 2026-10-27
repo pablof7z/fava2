@@ -500,7 +500,36 @@ The user decided these; master does not do them.
 The wording correction and illustrative event shape are recorded in
 [Product](product.md#event-terminology).
 
+### Event-builder REPL
+
+> I want to make an e2e repl for it as well -- let's design the examples/e2e/event-builder README -- $prime-context $write-readme
+
+2026-10-27, Codex session `01a1780b-0cf6-7f11-89b2-565b3818b4dd`; exact UTC message time
+unavailable. This authorizes designing the event-builder REPL's README. Its proposed command
+language and state model below are agent choices, not additional quoted requirements.
+
 ## Assumptions
+
+- A37. **Proposed event-builder REPL (2026-10-27), design only.** The consumer README is
+  [`examples/e2e/event-builder/README.md`](../../examples/e2e/event-builder/README.md). It proposes
+  package `fava2-event-builder` and one current `EventBuilder` per session. `/builder new` and
+  `from` begin a draft; `kind`, `content`, `created-at`, `tag` and `tags` call the corresponding
+  public DSL methods. `tag` accepts one row of strings; `tags` accepts JSON text containing an
+  array of rows. The REPL owns text parsing and passes an object to `EventBuilder::from`.
+  `/builder finalize <public-key>` accepts a hexadecimal public key, returns the existing
+  `e2e-repl::event_output` shape, and preserves the draft for further edits or finalization.
+  Shared `/key generate`, variables, assertions, prompts and replay complete the proposed
+  flows. This app exercises local event construction; relay fixtures, accounts, signing and
+  publishing are outside this proposed app's area. Existing all-app network assumptions A3/A4
+  describe the implemented networked apps; applying their fixture launcher to this local app
+  is not part of A37.
+- A38. **Open local REPL assembly (2026-10-27).** The shared `e2e-repl::Session` currently
+  constructs `Fava`, event cache, publication store and websocket transport for every app;
+  `Commands::configure` runs after their construction. The proposed event-builder commands
+  require none of that composition. Reusing the engine's grammar, app state and output without
+  mandatory network-owner assembly needs a design decision before the REPL is implemented.
+  This documentation change does not choose a new session API or authorize a shared-engine
+  refactor. The builder crate's implementation is independent of that open REPL decision.
 
 - A36. **Finish the current example surface (2026-10-18).** Keep the four meaningful REPLs supported
   by current owners: account, replaceable-update, publication-progress and the query/routing
@@ -646,6 +675,9 @@ defect fixed in fava2, never worked around in the app. The same holds for an app
 narrow what a feature allows, or carry state (such as the current account) fava2 already has.
 
 ### The apps
+
+The proposed local `event-builder` REPL is defined in A37 and its consumer README; it is not one
+of the implemented apps listed below.
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |

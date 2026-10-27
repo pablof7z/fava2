@@ -2293,6 +2293,10 @@ writes:
 
 ## End-to-end apps
 
+- The user asked for an event-builder e2e REPL and to start by designing its README:
+  "I want to make an e2e repl for it as well -- let's design the examples/e2e/event-builder README -- $prime-context $write-readme"
+  (2026-10-27, Codex session `01a1780b-0cf6-7f11-89b2-565b3818b4dd`; exact UTC message time
+  unavailable).
 - An e2e app is a real app the agent itself runs to validate things end to end; one that is never
   run has no point (2026-08-16, about NMP's single consumer test app). An agent then said it does
   run the app; the user answered that that app's UI did not matter as long as it is actually run.
