@@ -89,7 +89,8 @@ $same = $event1                  # an alias of the same event
 - **Edit results.** A successful assignment yields the value assigned: `$x.kind = 1` prints `1`,
   and `$k = $x.kind = 1` binds the snapshot `1`. When the operand is a reference to an account or
   object, the result is that reference. An operand a snapshot cannot hold (a negative or
-  fractional number) fails the assignment before the module sees it. Appending yields the edited
+  fractional number) fails the assignment before the module sees it, and `$e = $x.field = -1`
+  captures that failure like a module's rejection. Appending yields the edited
   object, printed in its current state.
 - **References as arguments.** Plain command words resolve references to text: an account becomes
   its hexadecimal public key, an object an encoding only `parse_object` accepts, so a typed word
