@@ -1214,6 +1214,18 @@ complete request is in [fava-event-builder](event-builder.md). It assigns the co
 and finalization to `fava-event-builder`, while `fava-primitives` owns canonical id calculation.
 The DSL and JSON draft input are implemented in `fava-event-builder`.
 
+### Key terminology
+
+> public key is ALWAYS hex
+> secret key is ALWAYS hex (and should be called "private key", not "secret")
+>
+> nsec => bech32 private key
+> npub => bech32 public key
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+The shared vocabulary is specified in [Product](product.md#key-terminology). `fava-nip19`
+owns Bech32 conversion; `fava-signer-local` owns private-key signing.
+
 ## Assumptions
 
 - A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite
@@ -1326,7 +1338,7 @@ entries used only in tests.
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([fava-live](live-values.md)) | none | any Nostr type |
-| `fava-primitives` | Nostr's values: `Event`, ids and their calculation, keys, signatures, kinds, tags, filters and their matching, relay URLs ([fava-primitives](primitives.md)) | none | I/O, policy, secret keys, signing |
+| `fava-primitives` | Nostr's values: `Event`, ids and their calculation, keys, signatures, kinds, tags, filters and their matching, relay URLs ([fava-primitives](primitives.md)) | none | I/O, policy, private keys, signing |
 | `fava-event-builder` | `EventBuilder`, its DSL, JSON drafts and finalization ([fava-event-builder](event-builder.md)) | `fava-primitives` | signing, routing, publishing |
 | `fava-nip19` | every NIP-19 human-facing encoding ([fava-nip19](nip19.md)) | `fava-primitives` | fetching, routing, signing |
 | `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
@@ -1335,8 +1347,8 @@ entries used only in tests.
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-events` | Nostr replacement/deletion/expiry interpretation on its processing worker ([fava-events](events.md)) | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
 | `fava-observations` | membership, affected-reader matching and event-change delivery ([fava-observations](observations.md)) | `fava-event-model`, `fava-events`, `fava-live` | physical storage, signing, wire frames |
-| `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live`, `fava-primitives` | storage of secrets, login policy |
-| `fava-signer-local` | one local secret key as a `Signer`: key generation and BIP-340 signing | `fava-accounts`, `fava-primitives` | account selection |
+| `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live`, `fava-primitives` | storage of private keys, login policy |
+| `fava-signer-local` | one local private key as a `Signer`: key generation and BIP-340 signing | `fava-accounts`, `fava-primitives` | account selection |
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
 | `fava-relay-pools` | one `Relay` per `(URL, required account)` | `fava-relay` | a relay's transport or protocol |
