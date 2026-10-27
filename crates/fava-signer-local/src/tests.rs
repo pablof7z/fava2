@@ -3,24 +3,24 @@ use fava_primitives::{Kind, Timestamp};
 
 use super::*;
 
-/// BIP-340 test vector 0: secret key 3 has this x-only public key.
+/// BIP-340 test vector 0: private key 3 has this x-only public key.
 #[test]
-fn secret_key_three_has_the_bip340_vector_public_key() {
-    let mut secret = [0u8; 32];
-    secret[31] = 3;
-    let signer = LocalSigner::from_secret_bytes(secret).unwrap();
+fn private_key_three_has_the_bip340_vector_public_key() {
+    let mut private_key = [0u8; 32];
+    private_key[31] = 3;
+    let signer = LocalSigner::from_private_key_bytes(private_key).unwrap();
 
     assert_eq!(
         signer.public_key().to_hex(),
         "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
     );
-    assert_eq!(signer.secret_bytes(), secret);
+    assert_eq!(signer.private_key_bytes(), private_key);
 }
 
 #[test]
-fn an_invalid_secret_key_is_refused() {
-    assert!(LocalSigner::from_secret_bytes([0; 32]).is_none());
-    assert!(LocalSigner::from_secret_bytes([0xff; 32]).is_none());
+fn an_invalid_private_key_is_refused() {
+    assert!(LocalSigner::from_private_key_bytes([0; 32]).is_none());
+    assert!(LocalSigner::from_private_key_bytes([0xff; 32]).is_none());
 }
 
 #[test]

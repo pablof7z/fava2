@@ -15,10 +15,10 @@ pub struct TestAccount {
 
 impl TestAccount {
     pub fn new(name: &str) -> Self {
-        let mut secret = [0u8; 32];
-        secret[0] = 1;
-        secret[1..=name.len()].copy_from_slice(name.as_bytes());
-        let signer = Arc::new(LocalSigner::from_secret_bytes(secret).unwrap());
+        let mut private_key = [0u8; 32];
+        private_key[0] = 1;
+        private_key[1..=name.len()].copy_from_slice(name.as_bytes());
+        let signer = Arc::new(LocalSigner::from_private_key_bytes(private_key).unwrap());
         let accounts = FavaAccounts::new();
         let public_key = accounts.add_signer(signer.clone());
         Self {

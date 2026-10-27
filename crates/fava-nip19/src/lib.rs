@@ -8,9 +8,10 @@ use fava_primitives::{EventId, PublicKey};
 /// A decoded NIP-19 value. Relay hints keep their original spelling and order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Nip19 {
-    /// A public key (`npub`).
+    /// A decoded public key, encoded as `npub` in Bech32 text.
     Npub(PublicKey),
-    /// Secret key bytes (`nsec`). This codec does not check curve validity.
+    /// Decoded private key bytes, encoded as `nsec` in Bech32 text.
+    /// This codec does not check curve validity.
     Nsec([u8; 32]),
     /// An event id (`note`).
     Note(EventId),
@@ -75,8 +76,8 @@ pub fn encode(value: &Nip19) -> Result<String, Error> {
             payload.extend_from_slice(key.as_bytes());
             "npub"
         }
-        Nip19::Nsec(secret) => {
-            payload.extend_from_slice(secret);
+        Nip19::Nsec(private_key) => {
+            payload.extend_from_slice(private_key);
             "nsec"
         }
         Nip19::Note(id) => {

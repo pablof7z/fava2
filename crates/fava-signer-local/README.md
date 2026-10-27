@@ -7,9 +7,9 @@ application that holds a local key can attach it to `FavaAccounts`. It always re
 ## Creating one
 
 - `LocalSigner::generate()` makes a new random key.
-- `LocalSigner::from_secret_bytes([u8; 32])` wraps an existing secret key, or returns `None` when
-  the bytes are not a valid secp256k1 secret key.
-- `secret_bytes()` returns the secret key for an application that shows or stores it.
+- `LocalSigner::from_private_key_bytes([u8; 32])` wraps an existing private key, or returns `None`
+  when the bytes are not a valid secp256k1 private key.
+- `private_key_bytes()` returns the private key bytes for an application that shows or stores it.
 
 ## Implementing `Signer`
 

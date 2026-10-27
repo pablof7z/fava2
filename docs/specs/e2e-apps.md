@@ -729,7 +729,7 @@ This corrects the earlier REPL presentation that returned npub under `public_key
   checked in records. EOSE reports relay progress; selected records and
   demand/progress are independent samples.
 - A35. The account REPL covers key generation, signer attachment, selection and inspection,
-  signing without publishing, publishing the retained signed event, explicit-relay
+  signing, publishing the retained signed event, explicit-relay
   readback, and a live author request that follows current-account switches. It preserves the
   distinction between signing, admission and relay observation. The former AUTH, direct-accept
   and cache-off commands are removed rather than adapted through obsolete APIs.
@@ -751,7 +751,7 @@ of the implemented apps listed below.
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
-| `account` | Key generation, signer attachment, current/named-account signing, signing without publishing, publication of the retained signed event, explicit-relay readback, and one retained subscription that follows current-account switches. |
+| `account` | Key generation, signer attachment, current/named-account signing, publication of the retained signed event, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
 | `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, and incremental fava-router-outbox/fava-router-fallback routing. |
