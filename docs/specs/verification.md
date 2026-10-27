@@ -339,7 +339,7 @@ a test using something is no reason to keep it. Same rule on 2026-09-11 15:42 be
 
 2026-09-02 21:51, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. An agent had reported
 that nothing had signed the Symbol Gate policy and 1,497 of 1,500 symbols were unsigned, and that
-signing needed the user's secret key.
+signing needed the user's private key.
 
 > delete tools/crate_readme_api.py -- no longer needed
 

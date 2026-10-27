@@ -1084,6 +1084,22 @@ delivery plan. This changes observation output, not readable live state elsewher
 2026-10-26, current Codex conversation; exact session and UTC message time unavailable. The
 complete request and the README-first contract are in [fava-event-builder](event-builder.md).
 
+### Key terminology
+
+> it looks like there are many places where there's a confusion between public key using bech32 encoding
+>
+> public key is ALWAYS hex
+> secret key is ALWAYS hex (and should be called "private key", not "secret")
+>
+> nsec => bech32 private key
+> npub => bech32 public key
+>
+> use subagents to explore and fix this comprehensively and consistently
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+This corrects key names and textual representations throughout the product. Historical user
+quotations and third-party API identifiers retain their original spelling.
+
 ## Assumptions
 
 - A16. **Relay wording (2026-10-22), type replaced 2026-10-23.** Describe which relays accepted or
@@ -1262,9 +1278,10 @@ Each crate's README says what the crate is for and what it owns, and shows real 
   follow a change, the primitive is fixed instead. Internal mechanisms do not reach app-facing
   code.
 - **Plain names.** Names say what a thing is to its caller and use Nostr's own vocabulary (outbox,
-  relay list, EOSE); invented jargon is not used. Bech32 appears only where a value is shown to or
-  read from a person, such as `SimpleGroupReference::encode` and `SimpleGroupReference::decode` in
-  `fava-simple-groups`.
+  relay list, EOSE); invented jargon is not used. Public keys and private keys use hexadecimal
+  text. `npub` names a Bech32-encoded public key; `nsec` names a Bech32-encoded private key.
+  Internal typed keys and byte arrays retain their types; `fava-nip19` owns Bech32 conversion
+  at the input and output boundary.
   Events are called events; `EventWithRelays` names an event together with the relays that accepted
   or showed it (A15).
 - **Dead code is removed.** An API is not kept because a test uses it, and not removed because
