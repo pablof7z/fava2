@@ -37,3 +37,19 @@ fn a_signed_event_verifies() {
 
     assert_eq!(event.verify(), Ok(()));
 }
+
+#[test]
+fn an_event_authored_by_another_key_is_refused_with_a_pubkey_mismatch() {
+    let signer = LocalSigner::generate();
+    let other = LocalSigner::generate();
+    let event = EventBuilder::new()
+        .kind(Kind::TEXT_NOTE)
+        .content("hello")
+        .created_at(Timestamp::from_secs(1))
+        .finalize(other.public_key())
+        .unwrap();
+
+    let error = signer.sign(&event).unwrap_err();
+
+    assert!(error.to_string().contains("pubkey mismatch"), "{error}");
+}

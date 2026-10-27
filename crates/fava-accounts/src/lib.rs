@@ -26,7 +26,9 @@ pub trait Signer: Send + Sync + 'static {
     /// Returns whether the signer can currently sign an event.
     fn availability(&self) -> SignerAvailability;
 
-    /// Returns the signature over a finalized event authored by this signer's public key.
+    /// Returns the signature over a finalized event authored by this signer's public key. An
+    /// event whose `pubkey` differs from [`Signer::public_key`] is refused with a
+    /// [`SignerError`].
     ///
     /// # Arguments
     ///
@@ -159,12 +161,15 @@ impl std::error::Error for AccountError {}
 /// Failure attaching the signer's signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignError {
+    /// No account was named to sign with.
+    NoAccount,
     /// The signer failed.
     Signer(SignerError),
 }
 impl fmt::Display for SignError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoAccount => formatter.write_str("no account to sign with"),
             Self::Signer(error) => error.fmt(formatter),
         }
     }
@@ -389,17 +394,20 @@ impl FavaAccounts {
         Ok(())
     }
 
-    /// Returns one asynchronous signing operation for `event`, which `event.pubkey` authored.
-    /// Missing attachment or availability leaves it waiting. The returned future owns its
-    /// account dependency; dropping it releases the wait. The event keeps its id and fields; the
-    /// result is the same event with the signer's signature. Poll this future within a Tokio
-    /// runtime.
+    /// Returns one asynchronous signing operation for `event`, signed by `account`'s signer.
+    /// `None` resolves to [`SignError::NoAccount`]; neither `event.pubkey` nor the current
+    /// account substitutes. Missing attachment or availability leaves a named account waiting.
+    /// The returned future owns its account dependency; dropping it releases the wait. The event
+    /// keeps its id and fields; the result is the same event with the signer's signature. Poll
+    /// this future within a Tokio runtime.
     pub fn sign(
         &self,
+        account: Option<PublicKey>,
         event: Event,
     ) -> impl Future<Output = Result<Event, SignError>> + Send + 'static {
         let accounts = self.clone();
         async move {
+            let account = account.ok_or(SignError::NoAccount)?;
             // Arm the change cursor before checking readiness, so attachment/refresh cannot
             // fall between an unavailable snapshot and the next await.
             let mut changes = accounts.live();
@@ -410,7 +418,7 @@ impl FavaAccounts {
                         .state
                         .lock()
                         .expect("FavaAccounts lock poisoned");
-                    state.accounts.get(&event.pubkey).and_then(|account| {
+                    state.accounts.get(&account).and_then(|account| {
                         (account.availability == Some(SignerAvailability::Available))
                             .then(|| account.signer.as_ref().map(Arc::clone))
                             .flatten()

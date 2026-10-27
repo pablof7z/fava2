@@ -597,3 +597,87 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
     });
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn app() -> Fava {
+    let (connects, _) = mpsc::unbounded_channel();
+    Fava::new(
+        MemoryStore::default(),
+        Arc::new(EventStore::new(MemoryCache::default())),
+        Arc::new(TestTransport { connects }),
+    )
+    .unwrap()
+}
+
+fn unsigned_note(author: PublicKey) -> Event {
+    EventBuilder::new()
+        .kind(Kind::TEXT_NOTE)
+        .content("to sign")
+        .finalize(author)
+        .unwrap()
+}
+
+/// Signs with a fixed signature and counts its calls, so a test sees which account was asked.
+struct CountingSigner {
+    key: PublicKey,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl fava_accounts::Signer for CountingSigner {
+    fn public_key(&self) -> PublicKey {
+        self.key
+    }
+    fn availability(&self) -> fava_accounts::SignerAvailability {
+        fava_accounts::SignerAvailability::Available
+    }
+    fn sign(&self, _: &Event) -> Result<fava_primitives::Signature, fava_accounts::SignerError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(fava_primitives::Signature::from_byte_array([1; 64]))
+    }
+}
+
+#[tokio::test]
+async fn scoped_signing_uses_the_scope_account_and_no_other() {
+    use std::sync::atomic::Ordering;
+    let fava = app();
+    let key = |seed: u8| PublicKey::from_byte_array([seed; 32]);
+    let (scope_account, current, author) = (key(1), key(2), key(3));
+    let signer = |key| {
+        Arc::new(CountingSigner {
+            key,
+            calls: Default::default(),
+        })
+    };
+    let (scope_signer, current_signer, author_signer) =
+        (signer(scope_account), signer(current), signer(author));
+    fava.accounts().add_signer(scope_signer.clone());
+    fava.accounts().add_signer(current_signer.clone());
+    fava.accounts().add_signer(author_signer.clone());
+    fava.accounts().select_account(current).unwrap();
+
+    let signed = fava
+        .scoped(Scope {
+            account: Update::set(Some(scope_account)),
+            ..Default::default()
+        })
+        .sign(unsigned_note(author))
+        .await
+        .unwrap();
+
+    assert_eq!(signed.pubkey, author);
+    assert!(signed.sig.is_some());
+    assert_eq!(scope_signer.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(current_signer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(author_signer.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_scope_without_an_account_cannot_sign_even_with_a_current_account() {
+    let fava = app();
+    let alice = TestAccount::new("alice");
+    fava.accounts().add_signer(alice.signer());
+    fava.accounts().select_account(alice.public_key()).unwrap();
+
+    let result = fava.default().sign(unsigned_note(alice.public_key())).await;
+
+    assert_eq!(result, Err(fava_accounts::SignError::NoAccount));
+}

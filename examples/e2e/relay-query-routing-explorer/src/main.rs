@@ -382,11 +382,11 @@ impl Seed {
                 .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
             let author = seeder.accounts().add_signer(Arc::new(signer));
             let scoped = seeder.scoped(Scope {
+                account: Update::set(Some(author)),
                 sources: Sources {
                     exclusive_relays: Update::set(Some(BTreeSet::from([self.relay.clone()]))),
                     ..Default::default()
                 },
-                ..Default::default()
             });
             let event = scoped
                 .sign(builder.finalize(author).map_err(|error| fail(&error))?)

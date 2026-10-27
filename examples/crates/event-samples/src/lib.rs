@@ -343,14 +343,15 @@ pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
             1 => THIRTY_DAYS,
             _ => splitmix64(index as u64 ^ 0xe703_7ed1_a0b4_28db) % (THIRTY_DAYS + 1),
         };
+        let author = authors[schedule.author(index)];
         let event = EventBuilder::new()
             .kind(kind)
             .content(content)
             .tags(tags)
             .created_at(Timestamp::from(start + offset))
-            .finalize(authors[schedule.author(index)])
+            .finalize(author)
             .unwrap();
-        let event = runtime.block_on(accounts.sign(event))?;
+        let event = runtime.block_on(accounts.sign(Some(author), event))?;
         serde_json::to_writer(&mut writer, &event)?;
         writer.write_all(b"\n")?;
         event_ids.push(event.id);

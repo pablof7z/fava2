@@ -100,8 +100,10 @@ target answered. A refusal settles its target too. Signing errors remain distinc
 durable terminality.
 
 Publishing requires a relay delivery path in the scope and a successful initial save. Missing
-signer attachment or availability leaves an unsigned publication awaiting its author. Signing
-preserves the finalized event's author, fields and ID, while relay lookup uses the scope's account.
+signer attachment or availability leaves an unsigned publication awaiting the scope account's
+signer. A scope without an account records `SignError::NoAccount` as the signing error; the event's
+author and the current account never substitute. Signing preserves the finalized event's author,
+fields and ID, while relay lookup and signing both use the scope's account.
 
 ## Stop delivery
 

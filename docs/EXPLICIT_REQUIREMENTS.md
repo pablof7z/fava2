@@ -19,6 +19,8 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   > signing should be an explicit .sign() action imo and event builder shouldn't be involved imo; it should be fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer
 
+  The signer choice was changed on 2026-10-27 (see fava-accounts).
+
   On naming, the user said:
 
   > don't call it .custom_created_at -- just .created_at(<val>)
@@ -347,6 +349,16 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 - An explicitly named signer or account is a public key internally, never an npub: bech32 is only
   for showing to or reading from a person (2026-07-28).
 - Signing goes through one door, and there is one way of signing (2026-08-19).
+- Which account signs, in order: on 2026-10-25 the user said signing is `fava.sign(raw_event)` and
+  uses "the raw_event.pubkey to get the fava signer". On 2026-10-27 an agent's plan changed this,
+  and the user directed that it be implemented: "A previous agent produced the plan below to
+  accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of
+  user intent …" (current conversation; exact session and UTC time unavailable). The plan's signing
+  section: the signing account comes from the scope only; no account in scope fails with a
+  `NoAccount` error; a named account waits for its signer as before; selection never falls back to
+  the event's author or to the current account; the signer requires the event's public key to match
+  its own. This changes the 2026-10-25 rule and the earlier default of signing with the current
+  account (2026-07-28, 2026-08-12, 2026-08-17).
 - Signers are asynchronous and can take real time (2026-08-12). There can be different types of
   signers, each in its own crate; signers can take time to answer or be temporarily unavailable
   (2026-09-03).

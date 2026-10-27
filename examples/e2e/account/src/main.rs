@@ -99,7 +99,10 @@ impl Commands for AccountApp {
                     .ok_or_else(|| CommandError::new("no account selected"))?;
                 let signed = session
                     .fava()
-                    .default()
+                    .scoped(Scope {
+                        account: Update::set(Some(author)),
+                        ..Default::default()
+                    })
                     .sign(
                         EventBuilder::new()
                             .kind(kind)

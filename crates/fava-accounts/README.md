@@ -5,12 +5,13 @@ signing operation. Callers pass a finalized event and await the same event with 
 
 ## How it works
 
-`sign(event)` finds the signer by `event.pubkey` and waits for it to be attached and available.
-Account changes wake pending operations. The signer's blocking call runs in Tokio's blocking pool,
+`sign(account, event)` finds the signer of the named `account` and waits for it to be attached and
+available. Account changes wake pending operations. The signer's blocking call runs in Tokio's blocking pool,
 so a slow signer leaves other operations free to proceed.
 
 The signer returns a `Signature` over `event.id`. `fava-accounts` sets it as `event.sig` on the
-same event. The signer's result is trusted; event fields, IDs and signatures are not reverified.
+same event. The signer's result is trusted; event fields, IDs and signatures are not reverified. A
+`Signer` refuses an event whose `pubkey` is not its own; `fava-accounts` does not compare them.
 
 ## Create accounts and attach a signer
 
@@ -34,15 +35,16 @@ assert_eq!(accounts.current_account(), Some(account));
 
 ## Sign an event
 
-`sign(event)` takes a `fava_primitives::Event` (built with `EventBuilder::finalize(pubkey)`, so
-`sig` is `None`) and returns an owned, sendable future yielding `Result<Event, SignError>`. Poll or
-await it within a Tokio runtime. The signer is the one attached for `event.pubkey`; the current
-account plays no part. An application that wants the current account as author reads it with
-`current_account()` when it builds the event.
+`sign(account, event)` takes an `Option<PublicKey>` and a `fava_primitives::Event` (built with
+`EventBuilder::finalize(pubkey)`, so `sig` is `None`) and returns an owned, sendable future yielding
+`Result<Event, SignError>`. Poll or await it within a Tokio runtime. The signer is the one attached
+for `account`; neither `event.pubkey` nor the current account substitutes. `None` resolves to
+`SignError::NoAccount`.
 
 The event is fixed before the future is returned: it keeps its id and every field, and the result
-differs only in `sig`. An unknown account, an unattached signer or an unavailable signer leaves
-the operation waiting, with no timeout, until attachment and availability permit signing.
+differs only in `sig`. A named account that is unknown, has no attached signer or has an
+unavailable signer leaves the operation waiting, with no timeout, until attachment and availability
+permit signing.
 
 ```rust
 # use fava_accounts::{FavaAccounts, SignError};
@@ -50,7 +52,7 @@ the operation waiting, with no timeout, until attachment and availability permit
 # use fava_primitives::{Kind, PublicKey};
 # async fn example(accounts: &FavaAccounts, author: PublicKey) -> Result<(), SignError> {
 let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap();
-let signed = accounts.sign(event).await?;
+let signed = accounts.sign(Some(author), event).await?;
 assert!(signed.sig.is_some());
 println!("{} signed {}", signed.pubkey, signed.id);
 # Ok(())
@@ -150,5 +152,6 @@ accounts.add_signer(signer);
 ## Errors
 
 `AccountError::UnknownAccount(key)` comes from removing, selecting or refreshing an unknown key.
-`SignError::Signer(SignerError)` carries a signer failure. These errors implement `Display` and
+`SignError::NoAccount` means no account was named to sign with. `SignError::Signer(SignerError)`
+carries a signer failure, including a refusal of an event another key authored. These errors implement `Display` and
 `std::error::Error`.

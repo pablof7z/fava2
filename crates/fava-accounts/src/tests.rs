@@ -76,7 +76,7 @@ async fn fixed_event_and_returned_signature_pass_through_without_reverification(
     let mut unsigned = event(alice);
     // A deliberately supplied ID proves this path passes it through instead of hashing again.
     unsigned.id = EventId::from_byte_array([7; 32]);
-    let signed = accounts.sign(unsigned.clone()).await.unwrap();
+    let signed = accounts.sign(Some(alice), unsigned.clone()).await.unwrap();
     assert_eq!(signed.id, unsigned.id);
     assert_eq!(signed.pubkey, unsigned.pubkey);
     assert_eq!(signed.created_at, unsigned.created_at);
@@ -88,7 +88,25 @@ async fn fixed_event_and_returned_signature_pass_through_without_reverification(
 }
 
 #[tokio::test]
-async fn signer_is_found_by_event_pubkey_not_current_selection() {
+async fn the_named_account_signs_regardless_of_event_pubkey_or_current_selection() {
+    let accounts = FavaAccounts::new();
+    let alice = key(1);
+    let bob = key(2);
+    let carol = key(3);
+    let alice_signer = TestSigner::new(alice, true);
+    let bob_signer = TestSigner::new(bob, true);
+    accounts.add_signer(alice_signer.clone());
+    accounts.add_signer(bob_signer.clone());
+    accounts.select_account(bob).unwrap();
+    // The event is authored by carol, who has no signer; the named account alone chooses.
+    let signed = accounts.sign(Some(alice), event(carol)).await.unwrap();
+    assert_eq!(signed.pubkey, carol);
+    assert_eq!(alice_signer.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(bob_signer.calls.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn no_account_fails_without_falling_back_to_author_or_current_account() {
     let accounts = FavaAccounts::new();
     let alice = key(1);
     let bob = key(2);
@@ -97,17 +115,19 @@ async fn signer_is_found_by_event_pubkey_not_current_selection() {
     accounts.add_signer(alice_signer.clone());
     accounts.add_signer(bob_signer.clone());
     accounts.select_account(bob).unwrap();
-    let signed = accounts.sign(event(alice)).await.unwrap();
-    assert_eq!(signed.pubkey, alice);
-    assert_eq!(alice_signer.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        accounts.sign(None, event(alice)).await,
+        Err(SignError::NoAccount)
+    );
+    assert_eq!(alice_signer.calls.load(Ordering::Relaxed), 0);
     assert_eq!(bob_signer.calls.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
-async fn unknown_author_waits_for_attachment_and_refreshed_availability() {
+async fn unknown_account_waits_for_attachment_and_refreshed_availability() {
     let accounts = FavaAccounts::new();
     let author = key(1);
-    let mut operation = Box::pin(accounts.sign(event(author)));
+    let mut operation = Box::pin(accounts.sign(Some(author), event(author)));
     pending(&mut operation).await;
     let signer = TestSigner::new(author, false);
     accounts.add_signer(signer.clone());
@@ -128,7 +148,7 @@ async fn unknown_author_waits_for_attachment_and_refreshed_availability() {
 async fn owned_future_retains_accounts_and_drop_releases_the_wait() {
     let accounts = FavaAccounts::new();
     let retained = Arc::downgrade(&accounts.inner);
-    let mut operation = Box::pin(accounts.sign(event(key(1))));
+    let mut operation = Box::pin(accounts.sign(Some(key(1)), event(key(1))));
     drop(accounts);
     assert!(retained.upgrade().is_some());
     pending(&mut operation).await;
@@ -175,11 +195,11 @@ async fn blocking_signer_does_not_block_account_changes_or_another_signing() {
         release: Mutex::new(blocked),
         finished: Mutex::new(Some(finished)),
     }));
-    let operation = tokio::spawn(accounts.sign(event(alice)));
+    let operation = tokio::spawn(accounts.sign(Some(alice), event(alice)));
     ready.await.unwrap();
     accounts.add_signer(TestSigner::new(bob, true));
     accounts.select_account(bob).unwrap();
-    let signed = tokio::time::timeout(Duration::from_secs(1), accounts.sign(event(bob)))
+    let signed = tokio::time::timeout(Duration::from_secs(1), accounts.sign(Some(bob), event(bob)))
         .await
         .unwrap()
         .unwrap();
@@ -204,7 +224,7 @@ async fn dropping_an_inflight_future_releases_accounts_while_signer_finishes() {
         release: Mutex::new(blocked),
         finished: Mutex::new(Some(finished)),
     }));
-    let operation = tokio::spawn(accounts.sign(event(author)));
+    let operation = tokio::spawn(accounts.sign(Some(author), event(author)));
     ready.await.unwrap();
     operation.abort();
     assert!(operation.await.unwrap_err().is_cancelled());
@@ -232,7 +252,7 @@ fn dropping_a_queued_signing_future_cancels_its_blocking_work() {
             blocked.recv().unwrap();
         });
         ready.await.unwrap();
-        let mut operation = Box::pin(accounts.sign(event(author)));
+        let mut operation = Box::pin(accounts.sign(Some(author), event(author)));
         pending(&mut operation).await;
         assert_eq!(signer.calls.load(Ordering::Relaxed), 0);
         drop(operation);
@@ -252,7 +272,7 @@ async fn signer_failure_returns_one_error() {
     Arc::get_mut(&mut signer).unwrap().answer = Err(SignerError::new("signer refused"));
     accounts.add_signer(signer.clone());
     assert!(matches!(
-        accounts.sign(event(author)).await,
+        accounts.sign(Some(author), event(author)).await,
         Err(SignError::Signer(_))
     ));
     assert_eq!(signer.calls.load(Ordering::Relaxed), 1);

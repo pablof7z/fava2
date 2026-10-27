@@ -555,7 +555,9 @@ The app installs its routers on `fava.routing()` after construction. A router th
 `Fava` is cloneable; clones share everything (A5).
 
 - Operations: `sign`, `publish`, `query` and `subscribe` are handle operations
-  ([fava-scope](scope.md)); fava itself has no second direct door (A8).
+  ([fava-scope](scope.md)); fava itself has no second direct door (A8). `Scoped::sign(event)`
+  forwards the scope's account to `FavaAccounts::sign`; a scope without an account fails with
+  `NoAccount` ([fava-accounts](accounts.md) A24).
 - Publication progress: scoped `publication(id)` reads the live state and
   `stop_publication(id)` cancels delivery ([fava-publications](publications.md), A21).
 - Context: fava holds the configured defaults. An app selects a handle with an explicit scope or

@@ -15,7 +15,8 @@ application that holds a local key can attach it to `FavaAccounts`. It always re
 
 - `public_key()` returns the key's x-only public key, the account identity `FavaAccounts` uses.
 - `sign(&Event)` returns the BIP-340 signature over `event.id`, with fresh auxiliary randomness. It
-  signs the id it is given and never returns `Err`.
+  signs the id it is given, without validating or recomputing it. An event whose `pubkey` differs
+  from the signer's returns `Err` with a pubkey-mismatch message.
 
 ## Using it
 
@@ -34,7 +35,7 @@ let accounts = FavaAccounts::new();
 let account = accounts.add_signer(Arc::new(LocalSigner::generate()));
 
 let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(account).unwrap();
-let signed = accounts.sign(event).await?;
+let signed = accounts.sign(Some(account), event).await?;
 assert_eq!(signed.pubkey, account);
 assert!(signed.verify().is_ok());
 # Ok(())

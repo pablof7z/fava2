@@ -77,7 +77,7 @@ impl Commands for App {
                         CommandError::new("no current account; supply --as or select an account")
                     })?;
                 let scoped = session.fava().scoped(Scope {
-                    account: account.map_or(Update::Inherit, |key| Update::set(Some(key))),
+                    account: Update::set(Some(author)),
                     sources: Sources {
                         exclusive_relays: if relays.is_empty() {
                             Update::Inherit
@@ -264,13 +264,13 @@ mod tests {
             .publish(
                 event,
                 fava::ResolvedScope::from(Scope {
+                    account: Update::set(Some(author)),
                     sources: Sources {
                         exclusive_relays: Update::set(Some(
                             [RelayUrl::parse("wss://failure.example").unwrap()].into(),
                         )),
                         ..Default::default()
                     },
-                    ..Default::default()
                 }),
             )
             .unwrap();

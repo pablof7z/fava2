@@ -33,18 +33,18 @@ impl PublicationOptions {
         if let Some(at) = self.created_at {
             builder = builder.created_at(Timestamp::from_secs(at));
         }
-        let scoped = session.fava().scoped(Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(Some(self.relays.into_iter().collect())),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
         let author = session
             .fava()
             .accounts()
             .current_account()
             .ok_or_else(|| CommandError::new("no account selected"))?;
+        let scoped = session.fava().scoped(Scope {
+            account: Update::set(Some(author)),
+            sources: Sources {
+                exclusive_relays: Update::set(Some(self.relays.into_iter().collect())),
+                ..Default::default()
+            },
+        });
         let signed = scoped
             .sign(
                 builder

@@ -1361,6 +1361,13 @@ approved outcome.
 *Adjacent*: [fava-event-builder](event-builder.md) owns the DSL and finalization into the event
 that `fava-publications` receives. Id calculation remains in `fava-primitives`.
 
+> A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-27, current conversation; exact session and UTC time unavailable. The plan, an agent's,
+which the user directed be implemented, has unsigned publication signing forward the record's scope
+account to `FavaAccounts::sign`; a scope without an account yields `NoAccount`, and neither the
+event's author nor the current account supplies one (A37, [fava-accounts](accounts.md) A24).
+
 ## Assumptions
 
 - A39. **Live progress (2026-10-24 agent API decision; implemented 2026-10-25).** `publish` continues to
@@ -1396,12 +1403,15 @@ that `fava-publications` receives. Id calculation remains in `fava-primitives`.
   hold an `Accepted`. The publication JSON format changes with no compatibility code. An app asks
   `targets` "to which relays will this publication be sent?"; the cache does not know.
 
-- A37. **Single signing operation (2026-10-25).** fava-publications awaits
-  `FavaAccounts::sign(event)` for its unsigned event (accounts A21–A22). The operation attaches a
-  signature to that same author, fields and ID, and the result replaces the retained event. The
-  author is whoever finalized the event; the scope does not change it. The scope still
-  supplies delivery destinations and the relay connection's account. No mismatch check,
-  publication rejection or alternate signing path is added.
+- A37. **Single signing operation (2026-10-25; account 2026-10-27).** fava-publications awaits
+  `FavaAccounts::sign(record.scope.account(), event)` for its unsigned event (accounts A21, A22,
+  A24). The operation attaches a signature to that same author, fields and ID, and the result
+  replaces the retained event. The author is whoever finalized the event; the scope does not change
+  it. The recorded scope supplies delivery destinations and the account that signs, which is also
+  the relay connection's account. A record whose scope names no account records
+  `SignError::NoAccount` as its signing error; the event's author and the current account never
+  stand in. No mismatch check, publication rejection or alternate signing path is added here; a
+  signer that refuses the event reports through the same signing error.
 
 - A33. **Terminal persistence reconciliation (2026-10-23).** `PublicationRecord::is_terminal()`
   exposes the complement of the existing unfinished-query predicate: stopped, or signed with
@@ -1459,7 +1469,7 @@ that `fava-publications` receives. Id calculation remains in `fava-primitives`.
   event to the single signing operation. Any signed input goes straight to fava-events acceptance
   and is never signed again; its signature is not
   checked at admission; the source trust boundary is open in A8.
-- A6. An unsigned `Event` admits whether or not its author has any signer attached yet;
+- A6. An unsigned `Event` admits whether or not its scope account's signer is attached yet (A37);
   fava-publications awaits `FavaAccounts::sign` for it, waiting until
   one answers. A publication exposes no signing state of its own: waiting shows as an absent
   signature (`sig: None`), and whether the signer is available is read from [fava-accounts](accounts.md).
@@ -1665,7 +1675,7 @@ by the scoped API as `stop_publication(id)`.
 
 ### Signing and acceptance
 
-For an unsigned event, fava-publications awaits `FavaAccounts::sign` with it and keeps waiting while its author's signer is unavailable (A6, A37). The returned signature
+For an unsigned event, fava-publications awaits `FavaAccounts::sign` with the recorded scope's account and the event, and keeps waiting while that account's signer is unavailable (A6, A37). The returned signature
 completes that same event (A7). The
 retained full record is updated in fava-publications; relay delivery and any fava-events composition consume
 that producer independently. An event already signed at admission skips signing (A5). Each

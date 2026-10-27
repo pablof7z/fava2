@@ -70,8 +70,15 @@ impl Signer for LocalSigner {
     ///
     /// # Arguments
     ///
-    /// * `event` - finalized event whose author matches the wrapped public key
+    /// * `event` - finalized event whose author matches the wrapped public key; a different
+    ///   author is refused
     fn sign(&self, event: &Event) -> Result<Signature, SignerError> {
+        if event.pubkey != self.public_key {
+            return Err(SignerError::new(format!(
+                "pubkey mismatch: signer is {}, event is authored by {}",
+                self.public_key, event.pubkey
+            )));
+        }
         let signature = SECP256K1.sign_schnorr(event.id.as_bytes(), &self.keypair);
         Ok(Signature::from_byte_array(signature.to_byte_array()))
     }

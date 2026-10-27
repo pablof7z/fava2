@@ -639,8 +639,9 @@ illustrative.
   `e2e-repl::Session` supplies `Fava` and its account owner. The requested account/signing flow
   now uses that composition: shared `/key generate` followed by `/account add-signer` creates an
   account with a local signer; no additional `/account new` command is needed. Assigning the
-  author's key to a draft is explicit. Signing uses the existing
-  `session.fava().default().sign(event)` operation, which chooses the signer by `event.pubkey`.
+  author's key to a draft is explicit. Signing uses the existing `Scoped::sign(event)` operation
+  on a scope that names the signing account; the signer is that account's, never chosen by
+  `event.pubkey` or the current account ([fava-accounts](accounts.md) A24).
   The former open local-session refactor question is removed; this design uses the existing
   shared session rather than introducing a second engine or new assembly API.
 - A39. **Builder-owned inspection (2026-10-27), proposed dependency.** `EventBuilder` currently

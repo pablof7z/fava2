@@ -780,7 +780,11 @@ impl FavaPublications {
         if record.event.sig.is_some() {
             return Some(record.event.as_ref().clone());
         }
-        let signed = match delivery.accounts.sign(record.event.as_ref().clone()).await {
+        let signed = match delivery
+            .accounts
+            .sign(record.scope.account(), record.event.as_ref().clone())
+            .await
+        {
             Ok(signed) => signed,
             Err(error) => {
                 self.update(id, |state| {
@@ -1084,11 +1088,11 @@ mod tests {
             .publish(
                 unsigned.clone(),
                 ResolvedScope::from(Scope {
+                    account: Update::set(Some(author)),
                     sources: Sources {
                         exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
                         ..Default::default()
                     },
-                    ..Default::default()
                 }),
             )
             .unwrap();
@@ -1159,13 +1163,13 @@ mod tests {
             .publish(
                 event,
                 ResolvedScope::from(Scope {
+                    account: Update::set(Some(author)),
                     sources: Sources {
                         exclusive_relays: Update::set(Some(
                             [RelayUrl::parse("wss://retry.example").unwrap()].into(),
                         )),
                         ..Default::default()
                     },
-                    ..Default::default()
                 }),
             )
             .unwrap();
@@ -1775,7 +1779,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reopens_and_signs_fixed_event_without_using_scope_or_current_author() {
+    async fn reopens_and_signs_fixed_event_with_the_recorded_scope_account_not_the_current_one() {
         let alice = TestAccount::new("alice");
         let other = TestAccount::new("bob").public_key();
         let unsigned = EventBuilder::new()
@@ -1786,7 +1790,7 @@ mod tests {
         let signed = alice.sign(unsigned.clone()).await;
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
         let scope = ResolvedScope::from(Scope {
-            account: Update::set(Some(other)),
+            account: Update::set(Some(alice.public_key())),
             sources: Sources {
                 exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
                 ..Default::default()
@@ -1872,7 +1876,87 @@ mod tests {
             publication.answers.get(&relay_url),
             Some(RelayAnswer::Accepted { message }) if message == "stored"
         ));
-        assert_eq!(*acquired_as.lock().unwrap(), vec![Some(other)]);
+        assert_eq!(*acquired_as.lock().unwrap(), vec![Some(alice.public_key())]);
+    }
+
+    /// Opens delivery over `accounts` for a publication of an unsigned event by `author` under
+    /// `account`, and returns its first signing error.
+    async fn signing_error_for(
+        accounts: FavaAccounts,
+        author: PublicKey,
+        account: Update<Option<PublicKey>>,
+    ) -> SignError {
+        let unsigned = EventBuilder::new()
+            .kind(Kind::TEXT_NOTE)
+            .content("scope account only")
+            .finalize(author)
+            .unwrap();
+        let publications = FavaPublications::open(MemoryStore::default()).unwrap();
+        publications.start_delivery(accounts, FavaRouting::new(), |_, _| {
+            panic!("an unsigned event must not send")
+        });
+        let id = publications
+            .publish(
+                Arc::new(unsigned),
+                ResolvedScope::from(Scope {
+                    account,
+                    sources: Sources {
+                        exclusive_relays: Update::set(Some(
+                            [RelayUrl::parse("wss://scope.example").unwrap()].into(),
+                        )),
+                        ..Default::default()
+                    },
+                }),
+            )
+            .unwrap();
+        let mut progress = publications.publication(id).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if let Some(error) = progress.snapshot().signing_error.clone() {
+                    return error;
+                }
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(progress.snapshot().record.event.sig.is_none());
+        publications.stop(id).unwrap();
+        error
+    }
+
+    #[tokio::test]
+    async fn a_scope_without_an_account_fails_with_no_account_despite_author_and_current_signers() {
+        let alice = TestAccount::new("alice");
+        let accounts = FavaAccounts::new();
+        accounts.add_signer(alice.signer());
+        accounts.select_account(alice.public_key()).unwrap();
+
+        let error = signing_error_for(accounts, alice.public_key(), Update::Inherit).await;
+
+        assert_eq!(error, SignError::NoAccount);
+    }
+
+    #[tokio::test]
+    async fn the_recorded_scope_account_signs_not_the_event_author_or_current_account() {
+        let alice = TestAccount::new("alice");
+        let scope_account = TestAccount::new("bob").public_key();
+        let accounts = FavaAccounts::new();
+        accounts.add_signer(alice.signer());
+        accounts.select_account(alice.public_key()).unwrap();
+        accounts.add_signer(Arc::new(RefusingSigner(scope_account)));
+
+        let error = signing_error_for(
+            accounts,
+            alice.public_key(),
+            Update::set(Some(scope_account)),
+        )
+        .await;
+
+        assert_eq!(
+            error,
+            SignError::Signer(fava_accounts::SignerError::new("signing declined by Alice"))
+        );
     }
 
     #[tokio::test]
@@ -1929,10 +2013,11 @@ mod tests {
 
     #[tokio::test]
     async fn routing_finishes_and_persists_before_an_unsigned_event_can_sign() {
+        let alice = TestAccount::new("alice").public_key();
         let unsigned = EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
             .content("route first")
-            .finalize(TestAccount::new("alice").public_key())
+            .finalize(alice)
             .unwrap();
         let relay = RelayUrl::parse("wss://route.example").unwrap();
         let routing = FavaRouting::new();
@@ -1950,7 +2035,13 @@ mod tests {
         )
         .unwrap();
         let id = publications
-            .publish(Arc::new(unsigned), ResolvedScope::default())
+            .publish(
+                Arc::new(unsigned),
+                ResolvedScope::from(Scope {
+                    account: Update::set(Some(alice)),
+                    ..Default::default()
+                }),
+            )
             .unwrap();
 
         let mut progress = publications.publication(id).unwrap();

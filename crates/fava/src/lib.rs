@@ -167,13 +167,14 @@ impl Scoped {
             }),
         }
     }
-    /// Awaits the signer of `event.pubkey` and returns the event with its signature.
+    /// Awaits the signer of this scope's account and returns the event with its signature. A
+    /// scope without an account fails with `SignError::NoAccount`.
     pub fn sign(
         &self,
         event: Event,
     ) -> impl std::future::Future<Output = Result<Event, fava_accounts::SignError>> + Send + 'static
     {
-        self.accounts.sign(event)
+        self.accounts.sign(self.scope.account(), event)
     }
     /// Starts publishing `event` to this scope's destinations: the exclusive set when supplied,
     /// otherwise `on_relays` plus routers' incremental picks.
@@ -275,10 +276,12 @@ mod tests {
         let account = TestAccount::new("alice");
         let public_key = account.public_key();
         fava.accounts().add_signer(account.signer());
-        fava.accounts().select_account(public_key).unwrap();
 
         let event = fava
-            .default()
+            .scoped(Scope {
+                account: Update::set(Some(public_key)),
+                ..Default::default()
+            })
             .sign(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)

@@ -18,6 +18,8 @@ types.
 
 2026-10-25, current conversation; exact session and UTC time unavailable. Answers the plan for the
 owned `EventBuilder`. *Adjacent* (fava-accounts): signing is one operation that takes an event.
+The 2026-10-27 plan the user directed be implemented changes which signer: the scope's account, not
+`raw_event.pubkey` ([fava-accounts](accounts.md#signing-names-its-account)).
 
 > don't call it .custom_created_at -- just .created_at(<val>)
 
@@ -74,9 +76,9 @@ contract are in [fava-event-builder](event-builder.md).
   the id and the BIP-340 signature with `secp256k1`. Verification happens once, at the input edge
   ([Boundaries](boundaries.md)); `fava-primitives` only provides it.
 - A5. **Signing.** `fava-signer-local` owns the private key, key generation and BIP-340 signing.
-  `Signer::sign` takes `&Event` and returns a `Signature`. `FavaAccounts::sign` takes an `Event`,
-  uses `event.pubkey` to find the signer and returns the signed `Event`. `Fava::sign(event)` is the
-  same operation.
+  `Signer::sign` takes `&Event` and returns a `Signature`. `FavaAccounts::sign` takes an optional
+  account and an `Event`, uses that account's signer and returns the signed `Event`
+  ([fava-accounts](accounts.md) A24). `Scoped::sign(event)` passes its scope's account to it.
 - A6. **Dependencies.** `secp256k1`, `sha2`, `serde_json`, `serde` and `url`. Hex encoding is
   hand-written. NIP-19 encoding belongs to [fava-nip19](nip19.md).
 - A7. **Difference from `nostr`: coordinates.** An `a` tag splits into at most three parts
@@ -134,7 +136,8 @@ let event = EventBuilder::new()
     .tags([])
     .created_at(Timestamp::from_secs(1_700_000_000))
     .finalize(author)?;              // sig == None
-let signed = fava.sign(event).await?; // signer found by event.pubkey
+let signed = fava.scoped(Scope { account: Update::set(Some(author)), ..Default::default() })
+    .sign(event).await?; // the scope's account signs
 fava.publish(Arc::new(signed))?;
 ```
 

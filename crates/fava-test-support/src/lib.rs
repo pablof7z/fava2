@@ -39,7 +39,10 @@ impl TestAccount {
 
     /// Signs `event`, which this account must have authored.
     pub async fn sign(&self, event: Event) -> Event {
-        self.accounts.sign(event).await.unwrap()
+        self.accounts
+            .sign(Some(self.public_key), event)
+            .await
+            .unwrap()
     }
 
     /// Signed kind-1 event at a fixed time.

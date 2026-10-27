@@ -752,6 +752,17 @@ also stops writes, is replaced by the 2026-10-12 correction quoted above.
 2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Removes
 the cache-read choice. Relay work remains independently requestable even when stored matches exist.
 
+### Signing uses the scope's account only
+
+> A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-27, current conversation; exact session and UTC time unavailable. *Adjacent* (accounts): the
+agent's plan, which the user directed be implemented, makes the scope's account the only source of
+the signing account: no account in scope fails signing with `NoAccount`, and the event's author and
+the current account never substitute. This changes, for signing, the 2026-08-17 21:24 and 2026-09-03 06:11
+"without a choice the current account is used" and the former A12 rule that signing takes the
+event's own `pubkey` ([fava-accounts](accounts.md) A24).
+
 ## Assumptions
 
 - A20. **Always-read storage (2026-10-17).** Remove the source `cache` field and its resolved
@@ -767,8 +778,7 @@ the cache-read choice. Relay work remains independently requestable even when st
   `exclusive_relays` also need "clear", so they are `Update<Option<_>>`
   (`Update::Inherit` or `Update::Set(value)`, where `Set(None)` clears).
 - A3. The root defaults are: no account override, `relays` true, empty `on_relays`, no
-  `exclusive_relays`. With no account override an operation uses the
-  current account.
+  `exclusive_relays`. A scope with no account names none, and signing under it fails (A12).
 - A4. fava-scope applies supplied values without rewriting either relay set. `on_relays` is
   additive for reads and writes. `exclusive_relays` suppresses routers, including when empty. The 2026-10-07
   answers replace the previous default-off normalization.
@@ -811,8 +821,9 @@ the cache-read choice. Relay work remains independently requestable even when st
   Each ordinary `Fava` operation copies the defaults when called. Keeping `Fava` cloneable is the
   agent's recommendation, which the user accepted ("ok", 2026-09-24 17:44).
 - A12. The scoped account publishes without changing the current account, and is the
-  required AUTH account of the relay connections a scoped read uses. Signing takes the event's own
-  `pubkey` ([fava-accounts](accounts.md) A13). It never filters results:
+  required AUTH account of the relay connections a scoped read uses. It is also the only account
+  signing uses, whatever the event's `pubkey` or the current account; a scope without one fails
+  signing with `SignError::NoAccount` ([fava-accounts](accounts.md) A24). It never filters results:
   events read over one account's connection are visible to every scope. An already signed event
   keeps its author. Visibility across accounts is the user's (2026-09-11 15:42, item 9); the user's
   earlier-repository agreement that "NIP-42 visibility is connection-scoped" (2026-08-17) does not
@@ -899,7 +910,7 @@ let bob_on_relay1 = fava.scoped(Scope {
     sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },
 });
 let note = EventBuilder::new().kind(Kind::TEXT_NOTE).content("gm").finalize(bob)?;
-let signed = bob_on_relay1.sign(note).await?; // the signer of note.pubkey, bob
+let signed = bob_on_relay1.sign(note).await?; // the scope's account, bob, signs
 bob_on_relay1.publish(Arc::new(signed))?;
 ```
 

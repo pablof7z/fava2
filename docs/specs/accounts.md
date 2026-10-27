@@ -541,6 +541,21 @@ the event and finds the signer by its `pubkey`. The design is in [fava-primitive
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
 
+### Signing names its account
+
+> A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-27, current conversation; exact session and UTC time unavailable. The plan was an agent's,
+and the user directed that it be implemented. Its signing section: `FavaAccounts::sign` takes an
+`Option<PublicKey>` account and the event; `None` returns `SignError::NoAccount`, handled once in
+fava-accounts; a named account waits for its available signer as before; selection never falls back
+to `event.pubkey` or the current account; `Scoped::sign(event)` keeps its signature and forwards the
+scope's account; unsigned publication signing forwards the record's scope account; the `Signer`
+contract requires matching public keys, `LocalSigner` compares them, and neither the REPL nor
+fava-accounts repeats the check; signing uses the supplied event ID without validating or
+recomputing it. This changes the 2026-10-25 "use the raw_event.pubkey to get the fava signer" and
+the earlier signing with the current account by default (A13, A24).
+
 ## Assumptions
 
 - A1. An account is a public key. Attaching a signer makes the signer's own public key an account;
@@ -566,8 +581,8 @@ the event and finds the signer by its `pubkey`. The design is in [fava-primitive
 - A7. Signing work is in memory and retained by its future. Dropping that future releases unfinished
   work; a blocking signer call already running may finish, with its abandoned result discarded.
   A persisted publication asks again after restart. No timeout is added.
-- A8. fava-accounts selects the signer of `event.pubkey`, waits for availability and passes the
-  fixed event to it. `Signer::sign(&Event)` returns the `Signature` over `event.id`;
+- A8. fava-accounts selects the signer of the named account (A24), waits for availability and
+  passes the fixed event to it. `Signer::sign(&Event)` returns the `Signature` over `event.id`;
   fava-accounts attaches it to a copy of the same event. The event keeps its author, fields and id;
   fava-accounts neither rebuilds it nor calculates the id again. It does not compare a returned
   event, verify the id, or verify the signature; neither does the next owner.
@@ -579,15 +594,11 @@ the event and finds the signer by its `pubkey`. The design is in [fava-primitive
 - A11. Every change produces a new revision of one complete snapshot: accounts in public-key order,
   the current key, and each account's signer availability. Signers themselves are never in it.
 - A12. Error kinds: `AccountError::{UnknownAccount}`, which implements `Display` and
-  `std::error::Error` like `SignError`; `SignError::{Signer}`. An unknown account or unavailable
-  signer leaves signing waiting instead of producing an error. `SignerError` carries the signer's
-  message.
-- A13. Signing takes an event and signs as `event.pubkey`; fava-accounts applies no current-account
-  or scope fallback. An app that wants the current account's key as author reads it with
-  `FavaAccounts::current_account()` before `EventBuilder::finalize`. Choosing or changing a current
-  account does not retarget an existing operation. (The user, 2026-10-25: "it should be
-  fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer".) This changes the
-  builder input with a current-account fallback that earlier versions had.
+  `std::error::Error` like `SignError`; `SignError::{NoAccount, Signer}`. An unknown account or
+  unavailable signer leaves signing waiting instead of producing an error. `SignerError` carries the
+  signer's message.
+- A13. Replaced by A24. The 2026-10-25 rule signed as `event.pubkey`; before it, signing had a
+  current-account fallback.
 - A14. An operation names its account by public key, in `Scope::account` (the user's 2026-07-28
   "internally it should be a pubkey" backs the key over any bech32 form). On 2026-09-17 08:07 the
   user said the scope's account "should be a signer or a session"; at 08:36 the user asked for minimal
@@ -614,9 +625,10 @@ the event and finds the signer by its `pubkey`. The design is in [fava-primitive
   the same as any other record, through the installed fava-events input callback
   ([fava-publications](publications.md) A8); [fava-subscriptions](subscriptions.md) shows it too. fava-accounts
   only produces the real signature.
-- A21. **Concrete single-operation contract (2026-10-25).** The one method is
-  `FavaAccounts::sign(event: Event) -> impl Future<Output = Result<Event, SignError>> + Send +
-  'static` with `Event` from [fava-primitives](primitives.md). `Scoped::sign(event)` forwards to it.
+- A21. **Concrete single-operation contract (2026-10-25; account parameter A24).** The one method is
+  `FavaAccounts::sign(account: Option<PublicKey>, event: Event) -> impl Future<Output =
+  Result<Event, SignError>> + Send + 'static` with `Event` from
+  [fava-primitives](primitives.md). `Scoped::sign(event)` forwards to it.
   `Signer::sign(&self, event: &Event) -> Result<Signature, SignerError>`. There is no
   `SigningInput`, no `UnsignedEvent` and no builder input; the earlier 2026-10-23 contract had them.
   It is an agent API choice following the user's 2026-10-25 ruling.
@@ -624,10 +636,19 @@ the event and finds the signer by its `pubkey`. The design is in [fava-primitive
   `None` and passes it, unchanged, to `FavaAccounts::sign`. Its author, fields and id remain
   fixed: `publish(Event { pubkey: alice, id: alice_id, sig: None })` under a Bob account scope
   stays Alice's event. The handoff preserves the event without a mismatch check or new publication
-  rejection.
+  rejection. The account that signs it is the scope's (A24), whichever key authored the event.
 - A23. **Private key API.** `LocalSigner::from_private_key_bytes([u8; 32])` takes decoded private
   key bytes and `private_key_bytes()` returns them. Text conversion belongs at the application
   input and display edges: key text is hex, while `nsec` and `npub` name Bech32 encodings.
+- A24. **Signing account (2026-10-27).** The account that signs is an argument of
+  `FavaAccounts::sign`, supplied by the scope ([fava-scope](scope.md)), never derived from the
+  event or the current account. `None` returns `SignError::NoAccount` from fava-accounts, the one
+  place it is decided. A named account waits for its attached, available signer as A4 describes.
+  The `Signer` contract is that it signs only events whose `pubkey` equals its own `public_key()`;
+  `LocalSigner::sign` compares them and returns a `SignerError` whose message reports a pubkey
+  mismatch. fava-accounts does not repeat the comparison, and neither does any caller. The signer
+  signs the supplied `event.id` without validating or recomputing it. The error text is an agent
+  choice.
 
 ## Design
 
@@ -661,8 +682,8 @@ same calls; fava2 stores nothing and chooses no storage (A3).
 
 A signer implements `Signer`: `public_key()`, `availability()` returning
 `SignerAvailability::{Available, Unavailable}`, and `sign(&Event)` returning the `Signature` over
-`event.id` or a `SignerError` (A5, A8). The signer is the app's; fava-accounts attaches it and
-never exposes it.
+`event.id` or a `SignerError` (A5, A8). A signer refuses an event authored by another key (A24).
+The signer is the app's; fava-accounts attaches it and never exposes it.
 
 Each kind of signer is its own crate. `fava-signer-local` provides `LocalSigner`, which owns an
 in-memory private key: `generate()`, `from_private_key_bytes` and BIP-340 signing (A17, A23).
@@ -673,12 +694,13 @@ No encrypting or remote signer exists yet; both are parked (A16, A17).
 Signing goes through fava-accounts only (A6):
 
 ```rust
-pub fn sign(&self, event: Event)
+pub fn sign(&self, account: Option<PublicKey>, event: Event)
     -> impl Future<Output = Result<Event, SignError>> + Send + 'static;
 ```
 
-The signer is found by `event.pubkey`; the event's author, fields and id pass through unchanged
-(A8, A13, A21). Missing attachment or availability leaves the operation waiting. Account-state
+The signer is the named account's; `None` is `SignError::NoAccount`, and neither `event.pubkey`
+nor the current account substitutes (A24). The event's author, fields and id pass through
+unchanged (A8, A21). Missing attachment or availability leaves a named account waiting. Account-state
 changes reconsider waiting work; an available signer's blocking call runs away from the caller's
 thread (A4, A5). The returned signature is attached to the fixed event, and the future resolves
 once. Future retention and cancellation are A7; error kinds are A12.
@@ -690,7 +712,7 @@ with it (A20, A22). Its persistence and delivery remain publication concerns.
 
 An operation names its account only through `Fava::scoped` with `Scope::account`
 ([fava-scope](scope.md), A14); naming none leaves it empty, and what follows is each operation's own
-rule — signing's is A13 above (the event's own `pubkey`), publication's fixed event is A22, and a
+rule — signing's is A24 above (the scope's account only), publication's fixed event is A22, and a
 read's or an AUTH challenge's are [Authentication](authentication.md)'s. A scoped account never
 changes which account is current. The account signs and answers relay authentication; a read has no
 account of its own. Publishing does not gate on whether a signer is attached or available: an
@@ -705,5 +727,6 @@ live author set is empty matches nothing ([fava-subscriptions](subscriptions.md)
 ### From `Fava`
 
 `Fava::accounts()` returns the `FavaAccounts` owner. A scoped/default handle signs through
-`FavaAccounts::sign` with an event, returning the signing future (A21).
+`FavaAccounts::sign` with its scope's account and an event, returning the signing future (A21,
+A24).
 `Fava` forwards no other account call (A18).
