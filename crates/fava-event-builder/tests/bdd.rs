@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 struct W {
     draft: EventBuilder,
     events: BTreeMap<String, Event>,
+    finalized: Option<Event>,
 }
 
 /// The public key a scenario calls `name`.
@@ -19,6 +20,7 @@ fn key(name: &str) -> PublicKey {
         "alice" => 1,
         "bob" => 2,
         "carol" => 3,
+        "dave" => 4,
         other => panic!("unknown key name {other}"),
     };
     PublicKey::from_byte_array([byte; 32])
@@ -103,6 +105,26 @@ fn tag_event(w: &mut W, name: String) {
     w.draft = std::mem::take(&mut w.draft).tag_event(named_event(&w.events, &name));
 }
 
+#[when(expr = "the draft replies to the event {word}")]
+fn reply(w: &mut W, name: String) {
+    w.draft = EventBuilder::reply(named_event(&w.events, &name));
+}
+
+#[when(expr = "the draft's content is set to {string}")]
+fn set_content(w: &mut W, content: String) {
+    w.draft = std::mem::take(&mut w.draft).content(content);
+}
+
+#[when(expr = "the draft's creation time is set to {int}")]
+fn set_created_at(w: &mut W, seconds: u64) {
+    w.draft = std::mem::take(&mut w.draft).created_at(Timestamp::from_secs(seconds));
+}
+
+#[when(expr = "the draft's kind is set to {int}")]
+fn set_kind(w: &mut W, kind: u16) {
+    w.draft = std::mem::take(&mut w.draft).kind(kind);
+}
+
 #[when("the draft appends the raw tags")]
 fn raw_tags(w: &mut W, step: &Step) {
     let tags = rows(w, step)
@@ -116,6 +138,19 @@ fn tags_are(w: &mut W, step: &Step) {
     let shown = serde_json::to_value(&w.draft).unwrap();
     let actual: Vec<Vec<String>> = serde_json::from_value(shown["tags"].clone()).unwrap();
     assert_eq!(actual, rows(w, step));
+}
+
+#[then(expr = "the draft finalized for {word} has kind {int} and content {string}")]
+fn finalized_has(w: &mut W, author: String, kind: u16, content: String) {
+    let event = w.draft.finalize(key(&author)).unwrap();
+    assert_eq!((event.kind.as_u16(), &event.content), (kind, &content));
+    w.finalized = Some(event);
+}
+
+#[then(expr = "the finalized event has the creation time {int}")]
+fn finalized_created_at(w: &mut W, seconds: u64) {
+    let event = w.finalized.as_ref().expect("finalize the draft first");
+    assert_eq!(event.created_at, Timestamp::from_secs(seconds));
 }
 
 #[tokio::main]

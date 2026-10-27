@@ -87,6 +87,59 @@ impl EventBuilder {
             .tag_pubkey(event.pubkey)
     }
 
+    /// A reply to `parent`: kind 1 with NIP-10 marked `e` tags and the `p` tags of the thread's
+    /// authors. Content and creation time stay unset and every setter still applies; a later
+    /// [`Self::kind`] replaces the kind and keeps the tags.
+    ///
+    /// The thread root comes from the parent's `e` tags: the row marked `root`, else the row marked
+    /// `reply`, else the first `e` row of the deprecated positional scheme, else the parent is the
+    /// root. A reply to the root has the single row `["e", <parent id>, "", "root", <parent
+    /// author>]`; any other reply has `["e", <root id>, <root relay hint>, "root"]` (with the root
+    /// author when the parent's row has one) and `["e", <parent id>, "", "reply", <parent
+    /// author>]`. The `p` tags are the parent's author, the root author when known, and every `p`
+    /// tag of the parent with its relay hint, each only once.
+    ///
+    /// # Panics
+    ///
+    /// For a parent that is not a kind 1 text note, whose replies are NIP-22 comments that are not
+    /// built yet.
+    pub fn reply(parent: &Event) -> Self {
+        assert!(
+            parent.kind == Kind::TEXT_NOTE,
+            "replying to kind {} needs a NIP-22 comment, which is not built yet",
+            parent.kind.as_u16()
+        );
+        let root = ThreadRoot::of(parent);
+        let mut draft = Self::new().kind(Kind::TEXT_NOTE);
+        match &root {
+            None => {
+                draft = draft.tag_unless_referenced(marked_event(parent, "root"));
+            }
+            Some(root) => {
+                let mut row = vec![root.id.clone(), root.hint.clone(), "root".to_owned()];
+                row.extend(root.author.clone());
+                draft = draft
+                    .tag_unless_referenced(Tag::custom("e", row))
+                    .tag_unless_referenced(marked_event(parent, "reply"));
+            }
+        }
+        draft = draft.tag_pubkey(parent.pubkey);
+        if let Some(author) = root.and_then(|root| root.author) {
+            draft = draft.tag_unless_referenced(Tag::custom("p", [author]));
+        }
+        for row in parent.tags.iter().filter(|row| row.kind() == "p") {
+            let Some(value) = row.content() else {
+                continue;
+            };
+            let hint = row.as_slice().get(2).filter(|hint| !hint.is_empty());
+            draft = draft.tag_unless_referenced(Tag::custom(
+                "p",
+                std::iter::once(value).chain(hint.map(String::as_str)),
+            ));
+        }
+        draft
+    }
+
     /// Appends `tag` unless a row with the same name and first value is already in the draft.
     /// The existing row stays as it is.
     fn tag_unless_referenced(self, tag: Tag) -> Self {
@@ -124,6 +177,47 @@ impl EventBuilder {
             tags,
             content: self.content.clone(),
             sig: None,
+        })
+    }
+}
+
+/// `["e", <id>, "", <marker>, <author>]`, the NIP-10 marked row for `event`.
+fn marked_event(event: &Event, marker: &str) -> Tag {
+    Tag::custom(
+        "e",
+        [
+            event.id.to_hex(),
+            String::new(),
+            marker.to_owned(),
+            event.pubkey.to_hex(),
+        ],
+    )
+}
+
+/// The root of the thread a parent belongs to, as that parent's own `e` tags name it.
+struct ThreadRoot {
+    id: String,
+    /// The relay hint of the parent's row, empty when it has none.
+    hint: String,
+    /// The author the parent's row carries; only a marked row has one.
+    author: Option<String>,
+}
+
+impl ThreadRoot {
+    /// `None` when the parent has no `e` tag: the parent is the root.
+    fn of(parent: &Event) -> Option<Self> {
+        let rows = || parent.tags.iter().filter(|row| row.kind() == "e");
+        let marked = |marker: &str| {
+            rows().find(|row| row.as_slice().get(3).map(String::as_str) == Some(marker))
+        };
+        let row = marked("root").or_else(|| marked("reply"));
+        let marked_row = row.is_some();
+        let row = row.or_else(|| rows().next())?;
+        let part = |index: usize| row.as_slice().get(index).filter(|part| !part.is_empty());
+        Some(Self {
+            id: row.content()?.to_owned(),
+            hint: part(2).cloned().unwrap_or_default(),
+            author: part(4).filter(|_| marked_row).cloned(),
         })
     }
 }

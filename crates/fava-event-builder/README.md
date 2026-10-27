@@ -85,7 +85,41 @@ assert_eq!(reaction.tags.len(), 3);
 # }
 ```
 
-On a kind 1 draft, the unmarked `e` tag reads as a reply to that event to NIP-10 readers.
+On a kind 1 draft, the unmarked `e` tag reads as a reply to that event to NIP-10 readers. To reply
+to a note, use `reply`.
+
+## Reply to a note
+
+`EventBuilder::reply(&parent)` starts a kind 1 draft with the NIP-10 tags for a reply to a kind 1
+`parent`. Content and creation time stay unset, so set the content and finalize as usual.
+
+```rust
+# use fava_event_builder::EventBuilder;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let alice = fava_primitives::PublicKey::from_byte_array([1; 32]);
+# let bob = fava_primitives::PublicKey::from_byte_array([2; 32]);
+# let carol = fava_primitives::PublicKey::from_byte_array([3; 32]);
+let root = EventBuilder::new().kind(1).content("hello").finalize(alice)?;
+let first = EventBuilder::reply(&root).content("hi alice").finalize(bob)?;
+// ["e", root.id, "", "root", alice], ["p", alice]
+let second = EventBuilder::reply(&first).content("hi both").finalize(carol)?;
+// ["e", root.id, "", "root", alice], ["e", first.id, "", "reply", bob],
+// ["p", bob], ["p", alice]
+assert_eq!(second.tags.len(), 4);
+# Ok(())
+# }
+```
+
+A reply to a thread's root has the one row `["e", <root id>, "", "root", <root author>]`. A reply to
+any other note has the root row, then `["e", <parent id>, "", "reply", <parent author>]`. The
+root is read from the parent's `e` tags: the row marked `root`, else the row marked `reply`, else
+the first `e` row (the deprecated positional scheme), else the parent is the root. A root row
+that the parent wrote keeps its relay hint, and keeps its author when it has one. The `p` tags are
+the parent's author, the root's author when known, and every `p` tag of the parent with its relay
+hint, each once. `reply` appends through the same duplicate check as `tag_pubkey`.
+
+`reply` panics for a parent that is not kind 1: the reply to another kind is a NIP-22 comment,
+which is not built yet. Setting `kind` afterwards replaces the kind and keeps the tags.
 
 ## Start from a JSON object
 

@@ -70,8 +70,9 @@ follows.
 > [all these things about event builder's tagging should be persisted as BDD of the event builder crate]
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The code
-is illustrative syntax. `tag_pubkey` and `tag_event` are built ([Design](#design), A8 to A12);
-replies and content references are not.
+is illustrative syntax. `tag_pubkey` and `tag_event` are built ([Design](#design), A8 to A12), and
+so is the reply to a kind 1 note (A13); the NIP-22 comment on any other kind and content
+references are not.
 
 ## Assumptions
 
@@ -154,6 +155,36 @@ replies and content references are not.
   and `p`, so `tag_event` writes them. Quoting an event without replying is a different request.
   The draft's author is chosen at `finalize`, so `tag_event` on an event of the same author
   `p`-tags that author as well.
+- A13. **`reply` to a kind 1 note, NIP-10 (2026-10-27).** The user wrote
+  `EventBuilder::reply(event)`, so `EventBuilder::reply(parent: &Event) -> Self` is a constructor
+  that cannot fail. For a kind 1 parent it returns a kind 1 draft with empty content and no
+  creation time; every setter still applies, and a later `kind(x)` replaces the kind and keeps
+  the tags. Source: NIP-10 at the revision of A9
+  (`https://raw.githubusercontent.com/nostr-protocol/nips/master/10.md`), which says that kind 1
+  events with `e` tags are replies to kind 1 events (L29), gives the marked form
+  `["e", <id>, <relay>, <marker>, <pubkey>]` (L31), a single `root` row for a direct reply to the
+  root (L40 to L42), `e` tags sorted from root to direct parent (L15), and the reply's `p` tags
+  as the parent's author plus all of the parent's `p` tags (L51). Rows, in order:
+  - Root, read from the parent's own `e` rows (the marker is the fourth value): the row marked
+    `root`; else the row marked `reply`; else the first `e` row (the deprecated positional scheme,
+    which NIP-10 keeps "to keep backward compatibility"); else the parent is the root.
+  - A parent that is the root: `["e", "<parent id>", "", "root", "<parent author>"]` alone.
+  - Any other parent: `["e", "<root id>", "<root hint>", "root"]` with the root author as a fifth
+    value when the parent's `root` or `reply` row carries one, then
+    `["e", "<parent id>", "", "reply", "<parent author>"]`. The root hint is the parent row's third
+    value, `""` when absent. The builder knows no relay, so it writes no other hint.
+  - `p` rows: the parent's author, the root's author when known, then each `p` row of the parent
+    with its value and its third value (the relay hint) when it is not empty, in the parent's
+    order. Each row goes through the reference check of A9, so none repeats.
+
+  Agent readings where NIP-10 is silent: the two-marker form for a reply to a reply is implied by
+  L40, not stated; a `reply` row without a `root` row, the positional scheme and a root row
+  without a pubkey are read as above because real parents are malformed or old; the positional
+  row's fourth value is not taken as an author (an unmarked NIP-01 row carries the author there,
+  A11); L23 ("authors of the `e` tags SHOULD be `p` tags") and L51 differ only when the root
+  author is not among the parent's `p` rows, and adding both satisfies both. `reply` to a parent
+  that is not kind 1 panics until the NIP-22 comment (a kind 1111 draft; NIP-10 L29 forbids a kind
+  1 reply to another kind) is built.
 
 ## Design
 
@@ -167,8 +198,8 @@ sets the author's public key, chooses the explicit creation time or the current 
 the id operation from `fava-primitives`. Failure identifies the missing `kind` and leaves the
 draft available to complete and finalize again.
 
-Semantic helpers such as `tag_pubkey` and `tag_event` skip a row the draft already references; raw
-`tag`, `tags` and `from` keep every row as written (A9 to A11).
+Semantic helpers such as `tag_pubkey`, `tag_event` and `reply` skip a row the draft already
+references; raw `tag`, `tags` and `from` keep every row as written (A9 to A13).
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.
