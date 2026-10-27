@@ -594,8 +594,8 @@ fn nip65_relay(tag: &Tag) -> Option<(RelayUrl, Marker)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_event_builder::EventBuilder;
     use fava_primitives::Event;
-    use fava_primitives::EventBuilder;
     use fava_primitives::Timestamp;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
@@ -699,11 +699,15 @@ mod tests {
     }
 
     async fn relay_list(author: &TestAccount, writes: &[&str]) -> Event {
-        let mut event = EventBuilder::new(Kind::RELAY_LIST, "").created_at(Timestamp::from_secs(1));
+        let mut event = EventBuilder::new()
+            .kind(Kind::RELAY_LIST)
+            .created_at(Timestamp::from_secs(1));
         for write in writes {
             event = event.tag(Tag::parse(["r", relay(write).as_str(), "write"]).unwrap());
         }
-        author.sign(event.finalize(author.public_key())).await
+        author
+            .sign(event.finalize(author.public_key()).unwrap())
+            .await
     }
 
     #[derive(Clone, Copy)]
@@ -730,9 +734,12 @@ mod tests {
         let author = TestAccount::new("author");
         let route = routing.route(match kind {
             RouteKind::Publication => {
-                let publication = EventBuilder::new(Kind::TEXT_NOTE, "outbox")
+                let publication = EventBuilder::new()
+                    .kind(Kind::TEXT_NOTE)
+                    .content("outbox")
                     .created_at(Timestamp::from_secs(2))
-                    .finalize(author.public_key());
+                    .finalize(author.public_key())
+                    .unwrap();
                 RouteRequest::publication(publication)
             }
             RouteKind::Read => RouteRequest::read([Filter::new()

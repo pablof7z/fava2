@@ -2,10 +2,11 @@
 
 use super::support::plain_selection;
 use crate::*;
+use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-use fava_primitives::{Coordinate, EventBuilder, Kind, PublicKey, Tag, Timestamp};
+use fava_primitives::{Coordinate, Kind, PublicKey, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::{OnceLock, mpsc};
@@ -161,10 +162,13 @@ async fn event(
     content: impl Into<String>,
     tags: Vec<Tag>,
 ) -> EventWithRelays {
-    let event = EventBuilder::new(kind, content)
+    let event = EventBuilder::new()
+        .kind(kind)
+        .content(content)
         .tags(tags)
         .created_at(Timestamp::from_secs(at))
-        .finalize(keys.public_key());
+        .finalize(keys.public_key())
+        .unwrap();
     EventWithRelays {
         event: Arc::new(keys.sign(event).await),
         relays: Default::default(),

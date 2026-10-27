@@ -366,10 +366,11 @@ fn expirations(records: &[EventWithRelays]) -> Vec<(EventId, Timestamp)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_event_builder::EventBuilder;
     use fava_event_model::CoordinateState;
     use fava_event_store::{EventStore, StoreBackend};
     use fava_event_store_sqlite::SqliteStoreBackend;
-    use fava_primitives::{Coordinate, Event, EventBuilder, Kind, PublicKey, RelayUrl, Tag};
+    use fava_primitives::{Coordinate, Event, Kind, PublicKey, RelayUrl, Tag};
     use fava_test_support::TestAccount;
     use std::sync::Mutex;
 
@@ -380,13 +381,17 @@ mod tests {
         }
     }
     async fn built(account: &TestAccount, builder: EventBuilder) -> Event {
-        account.sign(builder.finalize(account.public_key())).await
+        account
+            .sign(builder.finalize(account.public_key()).unwrap())
+            .await
     }
     async fn record(account: &TestAccount, at: u64, tags: Vec<Tag>) -> EventWithRelays {
         wrap(
             built(
                 account,
-                EventBuilder::new(Kind::METADATA, "profile")
+                EventBuilder::new()
+                    .kind(Kind::METADATA)
+                    .content("profile")
                     .tags(tags)
                     .created_at(Timestamp::from_secs(at)),
             )
@@ -396,7 +401,8 @@ mod tests {
     async fn deletion_at(account: &TestAccount, at: u64, tags: Vec<Tag>) -> Event {
         built(
             account,
-            EventBuilder::new(Kind::EVENT_DELETION, "")
+            EventBuilder::new()
+                .kind(Kind::EVENT_DELETION)
                 .tags(tags)
                 .created_at(Timestamp::from_secs(at)),
         )
@@ -732,7 +738,7 @@ mod tests {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let ephemeral = built(
             &TestAccount::new("author"),
-            EventBuilder::new(Kind::from(20001), "ephemeral"),
+            EventBuilder::new().kind(20001).content("ephemeral"),
         )
         .await;
         let record = wrap(ephemeral);
@@ -812,7 +818,9 @@ mod tests {
         events.on_change(Arc::new(move |change| output.send(change).unwrap()));
         let event = built(
             &TestAccount::new("author"),
-            EventBuilder::new(Kind::TEXT_NOTE, "ordinary"),
+            EventBuilder::new()
+                .kind(Kind::TEXT_NOTE)
+                .content("ordinary"),
         )
         .await;
         let record = wrap(event);
@@ -1102,7 +1110,7 @@ mod tests {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let ephemeral = built(
             &TestAccount::new("author"),
-            EventBuilder::new(Kind::from(20_000), ""),
+            EventBuilder::new().kind(20_000),
         )
         .await;
         let id = ephemeral.id;
@@ -1138,13 +1146,15 @@ mod tests {
     async fn a_deletion_reaches_a_live_event_the_cache_does_not_hold() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let author = TestAccount::new("author");
-        let ephemeral = built(&author, EventBuilder::new(Kind::from(20_000), "")).await;
+        let ephemeral = built(&author, EventBuilder::new().kind(20_000)).await;
         let id = ephemeral.id;
         events.accept(wrap(ephemeral));
         let _held = changes.recv().unwrap().event.unwrap().event;
         let deletion = built(
             &author,
-            EventBuilder::new(Kind::EVENT_DELETION, "").tags([Tag::event(id)]),
+            EventBuilder::new()
+                .kind(Kind::EVENT_DELETION)
+                .tags([Tag::event(id)]),
         )
         .await;
         events.accept(wrap(deletion));

@@ -1,9 +1,10 @@
 use cucumber::{World, given, then, when};
+use fava_event_builder::EventBuilder;
 use fava_event_model::{EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
-use fava_primitives::{Event, EventBuilder, EventId, Kind, Tag, Timestamp};
+use fava_primitives::{Event, EventId, Kind, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -77,10 +78,12 @@ async fn authorship(w: &mut W) {
     let second = with_relays(TestAccount::new("bob").note("event 2", 1).await);
     let deletion = alice
         .sign(
-            EventBuilder::new(Kind::EVENT_DELETION, "")
+            EventBuilder::new()
+                .kind(Kind::EVENT_DELETION)
                 .tags([Tag::event(first.id()), Tag::event(second.id())])
                 .created_at(Timestamp::from_secs(2))
-                .finalize(alice.public_key()),
+                .finalize(alice.public_key())
+                .unwrap(),
         )
         .await;
     let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(

@@ -1,5 +1,6 @@
 use super::*;
-use fava_primitives::{EventBuilder, EventId, Kind, Tag, Timestamp};
+use fava_event_builder::EventBuilder;
+use fava_primitives::{EventId, Kind, Tag, Timestamp};
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::Poll;
@@ -47,10 +48,13 @@ fn key(seed: u8) -> PublicKey {
     PublicKey::from_byte_array([seed; 32])
 }
 fn event(author: PublicKey) -> Event {
-    EventBuilder::new(Kind::TEXT_NOTE, "fixed event")
+    EventBuilder::new()
+        .kind(Kind::TEXT_NOTE)
+        .content("fixed event")
         .created_at(Timestamp::from_secs(17))
         .tag(Tag::hashtag("rust"))
         .finalize(author)
+        .unwrap()
 }
 async fn pending(future: &mut std::pin::Pin<Box<impl Future>>) {
     poll_fn(|context| {

@@ -1,8 +1,9 @@
 use super::support::{CollectedObservation, Source, TestCache, observations};
 use crate::*;
+use fava_event_builder::EventBuilder;
 use fava_event_model::CoordinateState;
 use fava_event_store::EventCache;
-use fava_primitives::{Coordinate, Event, EventBuilder, Kind, PublicKey, Tag, Timestamp};
+use fava_primitives::{Coordinate, Event, Kind, PublicKey, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::sync::mpsc;
 
@@ -19,11 +20,17 @@ fn shown_by(event: &Arc<Event>, relay: &RelayUrl) -> EventWithRelays {
     }
 }
 async fn record(keys: &TestAccount, kind: Kind, at: u64, tag: Option<&str>) -> EventWithRelays {
-    let mut builder = EventBuilder::new(kind, at.to_string()).created_at(Timestamp::from_secs(at));
+    let mut builder = EventBuilder::new()
+        .kind(kind)
+        .content(at.to_string())
+        .created_at(Timestamp::from_secs(at));
     if let Some(tag) = tag {
         builder = builder.tag(Tag::parse(["t", tag]).unwrap());
     }
-    wrap(keys.sign(builder.finalize(keys.public_key())).await)
+    wrap(
+        keys.sign(builder.finalize(keys.public_key()).unwrap())
+            .await,
+    )
 }
 fn change(record: &EventWithRelays) -> EventChange {
     EventChange {
@@ -32,10 +39,12 @@ fn change(record: &EventWithRelays) -> EventChange {
     }
 }
 async fn deletion_of(author: &TestAccount, target: EventId, at: u64) -> EventWithRelays {
-    let deletion = EventBuilder::new(Kind::EVENT_DELETION, "")
+    let deletion = EventBuilder::new()
+        .kind(Kind::EVENT_DELETION)
         .tag(Tag::event(target))
         .created_at(Timestamp::from_secs(at))
-        .finalize(author.public_key());
+        .finalize(author.public_key())
+        .unwrap();
     wrap(author.sign(deletion).await)
 }
 fn ids(observation: &CollectedObservation) -> Vec<EventId> {
@@ -213,10 +222,12 @@ async fn explicit_id_does_not_bypass_deletion() {
     let event = record(&keys, Kind::TEXT_NOTE, 1, None).await;
     source.put(event.clone());
     let view = views.observe(Filter::new().id(event.id()), None);
-    let deletion = EventBuilder::new(Kind::EVENT_DELETION, "")
+    let deletion = EventBuilder::new()
+        .kind(Kind::EVENT_DELETION)
         .tag(Tag::parse(["e", &event.id().to_hex()]).unwrap())
         .created_at(Timestamp::from_secs(2))
-        .finalize(keys.public_key());
+        .finalize(keys.public_key())
+        .unwrap();
     let deletion = keys.sign(deletion).await;
     source.put(wrap(deletion));
     assert!(ids(&view).is_empty());
@@ -267,14 +278,17 @@ async fn alternatives_are_indexed_once_and_residual_constraints_still_apply() {
         .until(Timestamp::from_secs(20));
     let constrained = views.observe(filter, None);
     let tags = views.observe(Filter::new().hashtags(["rust", "nostr"]), None);
-    let event = EventBuilder::new(Kind::METADATA, "both tags")
+    let event = EventBuilder::new()
+        .kind(Kind::METADATA)
+        .content("both tags")
         .tags([
             Tag::hashtag("nostr"),
             Tag::hashtag("rust"),
             Tag::hashtag("nostr"),
         ])
         .created_at(Timestamp::from_secs(20))
-        .finalize(bob.public_key());
+        .finalize(bob.public_key())
+        .unwrap();
     let event = bob.sign(event).await;
     let event = wrap(event);
     source.put(event.clone());

@@ -18,6 +18,7 @@ path = "src/bin/fetch_events.rs"
 test = false
 
 [dependencies]
+fava-event-builder.workspace = true
 fava.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true

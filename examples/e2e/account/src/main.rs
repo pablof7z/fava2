@@ -9,7 +9,8 @@ use e2e_repl::{
     live_author_filters, parse_public_key, subscribe_on, wait_for_events,
 };
 use fava::{FilterInput, Scope, Sources, Subscription, Update};
-use fava_primitives::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl};
+use fava_event_builder::EventBuilder;
+use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl};
 
 #[derive(Subcommand)]
 enum AccountApp {
@@ -99,7 +100,13 @@ impl Commands for AccountApp {
                 let signed = session
                     .fava()
                     .default()
-                    .sign(EventBuilder::new(Kind::from(kind), content).finalize(author))
+                    .sign(
+                        EventBuilder::new()
+                            .kind(kind)
+                            .content(content)
+                            .finalize(author)
+                            .map_err(|e| CommandError::from_error(&e))?,
+                    )
                     .await
                     .map_err(|e| CommandError::from_error(&e))?;
                 let output = event_output(&signed);

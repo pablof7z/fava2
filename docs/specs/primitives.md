@@ -46,7 +46,7 @@ move to [fava-nip19](nip19.md), replacing the earlier `npub`/`nsec` helpers here
 
 2026-10-26, current Codex conversation; exact session and UTC message time unavailable. This
 changes A2/A3's placement of `EventBuilder` here. The complete request and the new DSL/JSON
-contract are in [fava-event-builder](event-builder.md); implementation of the move is pending.
+contract are in [fava-event-builder](event-builder.md).
 
 ## Assumptions
 

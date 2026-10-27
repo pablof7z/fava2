@@ -1,9 +1,10 @@
 mod support;
 
+use fava_event_builder::EventBuilder;
 use fava_event_model::{EventChange, EventRank, EventWithRelays};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_primitives::{Event, EventBuilder, Filter, Kind, Tag, Timestamp};
+use fava_primitives::{Event, Filter, Kind, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::sync::Arc;
 use support::gated;
@@ -11,10 +12,13 @@ use support::gated;
 async fn signed(account: &TestAccount, kind: Kind, at: u64, tags: Vec<Tag>) -> EventWithRelays {
     let event = account
         .sign(
-            EventBuilder::new(kind, "x")
+            EventBuilder::new()
+                .kind(kind)
+                .content("x")
                 .tags(tags)
                 .created_at(Timestamp::from_secs(at))
-                .finalize(account.public_key()),
+                .finalize(account.public_key())
+                .unwrap(),
         )
         .await;
     EventWithRelays {

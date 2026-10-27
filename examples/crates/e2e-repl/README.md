@@ -194,13 +194,13 @@ an app's own event-reading commands render events the same way the shared comman
 
 ```rust
 use e2e_repl::Output;
-use fava_primitives::EventBuilder;
+use fava_event_builder::EventBuilder;
 use fava_signer_local::LocalSigner;
 use fava_accounts::Signer;
 use fava_primitives::Kind;
 
-let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
-    .finalize(LocalSigner::generate().public_key());
+let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello")
+    .finalize(LocalSigner::generate().public_key()).unwrap();
 let rendered = Output::record([
     ("id", event.id.into()),
     ("content", event.content.as_str().into()),

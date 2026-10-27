@@ -34,29 +34,41 @@ ownership and constructor shape. The authorized work starts with documentation.
 corrects the agent's JSON-text interpretation in A3: the caller supplies a JSON object, and
 `EventBuilder::from` does not own text parsing.
 
+The agent offered to implement the defined JSON-object contract; the user authorized it:
+
+> do it
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
   or re-export `fava-event-builder`. Both JSON input and the DSL populate one draft; finalization
   uses the canonical id operation from `fava-primitives`.
-- A2. **Rust API.** `EventBuilder::new() -> Self` starts a draft. `kind(u16)` and
+- A2. **Rust API.** `EventBuilder::new() -> Self` starts a draft. `kind(impl Into<Kind>)` and
   `content(impl Into<String>)` set fields; `created_at(Timestamp)` sets the time. Existing
   `tag(Tag)` and `tags(impl IntoIterator<Item = Tag>)` append tags in order. Setters consume and
-  return `Self`. `finalize(&self, pubkey: PublicKey) -> Result<Event, _>` borrows the draft so
-  failure leaves it editable. Error type names remain undefined at this documentation step.
-- A3. **JSON object.** `EventBuilder::from(object: serde_json::Value) -> Result<Self, _>` is an
+  return `Self`. `finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError>` borrows the
+  draft so failure leaves it editable. `BuildError::MissingKind` identifies the required field.
+- A3. **JSON object.** `EventBuilder::from(object: serde_json::Value) -> Result<Self, serde_json::Error>` is an
   inherent, fallible constructor, not the infallible `std::convert::From` trait. The caller
   supplies an already constructed object, for example with `serde_json::json!`, and owns any
   preceding text parsing. A missing `kind` is accepted in the draft; finalization reports the
-  missing required field. No extra JSON conversion API is introduced. The conversion's
-  fallibility remains an agent API assumption; validation timing for other invalid input is
-  not decided here.
+  missing required field. `serde_json::from_value` converts the existing field types during
+  construction and returns their serde errors. The object is read as a JSON map before its
+  fields are converted; `EventBuilder` has no `Deserialize` implementation or JSON text
+  constructor.
 - A4. **Event result.** Finalization returns the ordinary `fava_primitives::Event` with
   `sig == None`. Signing stays a separate operation, as previously requested.
-- A5. **Open JSON and omission details.** Defaults or requirements for omitted `content` and
-  `tags`, unknown JSON fields, and supplied `id`, `pubkey` or `sig` are not decided. The README
-  examples provide `content` and `tags`; the supplied author at finalization and freshly computed
-  id remain the requested output contract.
+- A5. **Draft defaults and JSON fields.** Empty content and no tags are the defaults for both
+  `new()` and omitted JSON fields. Kind and creation time remain unset until supplied or, for
+  creation time, chosen by finalization. Deserialization ignores other JSON fields, including
+  supplied `id`, `pubkey` and `sig`; finalization supplies the author, canonical id and `None`
+  signature. This uses the draft defaults and the existing serde field conversions.
+- A6. **Borrowed finalization.** Finalization clones the draft's content and tags. With an
+  unset creation time, each invocation chooses the current time anew; an explicit time remains
+  fixed. `fava-primitives::compute_id` is the public pure operation called by both construction
+  and `Event::compute_id`.
 
 ## Design
 
@@ -70,6 +82,5 @@ sets the author's public key, chooses the explicit creation time or the current 
 the id operation from `fava-primitives`. Failure identifies the missing `kind` and leaves the
 draft available to complete and finalize again.
 
-This step defines the contract in the README and specifications. Moving the implementation and
-updating its consumers remain pending; current code still exports `EventBuilder` from
-`fava-primitives`.
+`EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
+or re-export. Apps and protocol construction import the DSL from its owning crate.

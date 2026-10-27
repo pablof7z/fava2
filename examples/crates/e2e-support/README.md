@@ -25,12 +25,13 @@ use std::sync::Arc;
 use e2e_support::MemoryPublicationStore;
 use fava_publications::{FavaPublications, PublicationStore};
 use fava_scope::ResolvedScope;
-use fava_primitives::{EventBuilder, Kind};
+use fava_event_builder::EventBuilder;
+use fava_primitives::Kind;
 use fava_test_support::TestAccount;
 
 let store = MemoryPublicationStore::new();
-let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
-    .finalize(TestAccount::new("author").public_key());
+let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello")
+    .finalize(TestAccount::new("author").public_key()).unwrap();
 let publications = FavaPublications::open(store.clone())?;
 publications.on_event(Arc::new(|_| {}));
 let id = publications.publish(

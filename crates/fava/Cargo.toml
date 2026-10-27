@@ -22,6 +22,7 @@ fava-scope.workspace = true
 fava-subscriptions.workspace = true
 
 [dev-dependencies]
+fava-event-builder.workspace = true
 tokio.workspace = true
 fava-event-store-memory.workspace = true
 fava-event-store-sqlite.workspace = true

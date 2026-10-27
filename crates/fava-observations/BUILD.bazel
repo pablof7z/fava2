@@ -22,6 +22,7 @@ rust_test(
     name = "tests",
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
+        "//crates/fava-event-builder:lib",
         "//crates/fava-event-store:lib",
         "//crates/fava-event-store-sqlite:lib",
         "//crates/fava-test-support:lib",

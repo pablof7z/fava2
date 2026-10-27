@@ -3,7 +3,7 @@
 Nostr's core data types and the pure rules over them, in Rust: events, event ids, public keys,
 signatures, kinds, tags, timestamps, relay URLs, filters, and NIP-01 filter matching.
 
-Everything is plain values with no I/O. Building an event, parsing one from JSON, hashing it,
+Everything is plain values with no I/O. Parsing an event from JSON, hashing it,
 verifying it and testing it against a subscription filter are synchronous and local.
 
 The crate has no dependency on the external `nostr` crate.
@@ -14,7 +14,7 @@ The crate has no dependency on the external `nostr` crate.
 `sig: Option<Signature>`. It implements `Serialize` and `Deserialize` as that JSON object. `sig` is
 `None` while a locally built event waits for a signer.
 
-`EventBuilder` creates events:
+`compute_id` calculates the id from an event's fields:
 
 ```rust
 # use fava_primitives::*;
@@ -22,19 +22,17 @@ The crate has no dependency on the external `nostr` crate.
 let author = PublicKey::from_hex(
     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 )?;
-let event = EventBuilder::new(Kind::TEXT_NOTE, "hello nostr")
-    .tag(Tag::hashtag("nostr"))
-    .created_at(Timestamp::from_secs(1_700_000_000)) // defaults to now
-    .finalize(author);
-
-assert_eq!(event.id, event.compute_id());
-assert_eq!(event.sig, None);
+let id = compute_id(
+    &author,
+    &Timestamp::from_secs(1_700_000_000),
+    &Kind::TEXT_NOTE,
+    &Tags::from_list(vec![Tag::hashtag("nostr")]),
+    "hello nostr",
+);
+# assert_eq!(id.as_bytes().len(), 32);
 # Ok(())
 # }
 ```
-
-`finalize` sets `pubkey` and computes `id`. Signing is the caller's step: it finds the signer for
-`event.pubkey`, which takes the finalized `Event` and supplies the `Signature` for `sig`.
 
 The id is SHA-256 over the NIP-01 serialization `[0, pubkey, created_at, kind, tags, content]`;
 `compute_id()` recomputes it.
@@ -51,7 +49,9 @@ signature over `id`. It fails with `VerifyError::Id`, `VerifyError::Unsigned` or
 # let author = PublicKey::from_hex(
 #     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 # )?;
-# let text = serde_json::to_string(&EventBuilder::new(Kind::TEXT_NOTE, "hi").finalize(author))?;
+# let mut event: Event = serde_json::from_value(serde_json::json!({"id": "00".repeat(32), "pubkey": author, "created_at": 1, "kind": 1, "tags": [], "content": "hi", "sig": null}))?;
+# event.id = event.compute_id();
+# let text = serde_json::to_string(&event)?;
 let received: Event = serde_json::from_str(&text)?;
 let verdict = received.verify(); // Err(VerifyError::Unsigned): this event has no `sig`
 # assert_eq!(verdict, Err(VerifyError::Unsigned));
@@ -73,9 +73,7 @@ ordinary.
 # let author = PublicKey::from_hex(
 #     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 # )?;
-let article = EventBuilder::new(Kind::from(30023), "# Title\n\nBody")
-    .tag(Tag::identifier("my-article"))
-    .finalize(author);
+# let article: Event = serde_json::from_value(serde_json::json!({"id": "00".repeat(32), "pubkey": author, "created_at": 1, "kind": 30023, "tags": [["d", "my-article"]], "content": "# Title\n\nBody", "sig": null}))?;
 
 let coordinate = article.coordinate().unwrap();
 assert_eq!(coordinate.to_string(), format!("30023:{author}:my-article"));
@@ -145,7 +143,7 @@ a tag entry with no values matches nothing.
 # let author = PublicKey::from_hex(
 #     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 # )?;
-# let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author);
+# let event: Event = serde_json::from_value(serde_json::json!({"id": "00".repeat(32), "pubkey": author, "created_at": 1, "kind": 1, "tags": [], "content": "hello", "sig": null}))?;
 assert!(matches_filter(&event, &Filter::new().kind(Kind::TEXT_NOTE).author(author)));
 assert!(!matches_filter(&event, &Filter::new().kind(Kind::METADATA)));
 # Ok(())
@@ -161,9 +159,7 @@ follows the same rules as `matches_filter`.
 # let author = PublicKey::from_hex(
 #     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 # )?;
-# let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
-#     .tag(Tag::hashtag("nostr"))
-#     .finalize(author);
+# let event: Event = serde_json::from_value(serde_json::json!({"id": "00".repeat(32), "pubkey": author, "created_at": 1, "kind": 1, "tags": [["t", "nostr"]], "content": "hello", "sig": null}))?;
 # let filters = vec![Filter::new().hashtag("nostr"), Filter::new().kind(Kind::METADATA)];
 let prepared = PreparedEvent::new(&event);
 let matching: Vec<&Filter> = filters.iter().filter(|f| prepared.matches(f)).collect();

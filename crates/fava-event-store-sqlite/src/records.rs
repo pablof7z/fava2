@@ -305,9 +305,9 @@ fn hydrate(
 mod tests {
     use super::*;
     use crate::SqliteStoreBackend;
+    use fava_event_builder::EventBuilder;
     use fava_event_model::EventChange;
     use fava_event_store::StoreBackend;
-    use fava_primitives::EventBuilder;
     use fava_primitives::matches_filter;
     use fava_primitives::{SingleLetterTag, Tag, Timestamp};
     use fava_test_support::TestAccount;
@@ -348,10 +348,13 @@ mod tests {
             event: Arc::new(
                 account
                     .sign(
-                        EventBuilder::new(kind, "Unicode 🦀, quotes \" and \0")
+                        EventBuilder::new()
+                            .kind(kind)
+                            .content("Unicode 🦀, quotes \" and \0")
                             .created_at(Timestamp::from_secs(at))
                             .tags(tags)
-                            .finalize(account.public_key()),
+                            .finalize(account.public_key())
+                            .unwrap(),
                     )
                     .await,
             ),

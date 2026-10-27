@@ -8,6 +8,7 @@ rust_library(
     edition = crate_edition(),
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
+        "//crates/fava-event-builder:lib",
         "//crates/fava-accounts:lib",
         "//crates/fava-primitives:lib",
         "//crates/fava-signer-local:lib",

@@ -277,6 +277,13 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   Current Codex conversation; exact session and UTC message time unavailable.
 
+- On 2026-10-27, after the JSON-object contract was defined, the user authorized implementing
+  `fava-event-builder`:
+
+  > do it
+
+  Current Codex conversation; exact session and UTC message time unavailable.
+
 ## fava-nip19
 
 - On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all

@@ -1,8 +1,7 @@
 use crate::routing::Routing;
 use crate::selection::Generation;
-use fava_primitives::{
-    EventBuilder, EventId, Filter, Kind, PreparedEvent, SingleLetterTag, Tag, Timestamp,
-};
+use fava_event_builder::EventBuilder;
+use fava_primitives::{EventId, Filter, Kind, PreparedEvent, SingleLetterTag, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -11,10 +10,13 @@ use std::sync::Arc;
 async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields() {
     let keys = TestAccount::new("k1");
     let other = TestAccount::new("k2");
-    let event = EventBuilder::new(Kind::TEXT_NOTE, "matching")
+    let event = EventBuilder::new()
+        .kind(Kind::TEXT_NOTE)
+        .content("matching")
         .tags([Tag::hashtag("rust"), Tag::hashtag("nostr")])
         .created_at(Timestamp::from_secs(10))
-        .finalize(keys.public_key());
+        .finalize(keys.public_key())
+        .unwrap();
     let event = keys.sign(event).await;
     let mut empty_fields = Filter::new();
     empty_fields.ids = Some(BTreeSet::new());

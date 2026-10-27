@@ -1359,8 +1359,7 @@ approved outcome.
 
 2026-10-26, current Codex conversation; exact session and UTC message time unavailable.
 *Adjacent*: [fava-event-builder](event-builder.md) owns the DSL and finalization into the event
-that `fava-publications` receives. Its extraction is defined in documentation before
-implementation; id calculation remains in `fava-primitives`.
+that `fava-publications` receives. Id calculation remains in `fava-primitives`.
 
 ## Assumptions
 

@@ -7,7 +7,7 @@ rust_test(
     crate_root = "tests/read_visible.rs",
     edition = crate_edition(),
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-model:lib", "//crates/fava-primitives:lib", "//crates/fava-event-store-sqlite:lib", "//crates/fava-test-support:lib"],
+    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-event-builder:lib", "//crates/fava-event-model:lib", "//crates/fava-primitives:lib", "//crates/fava-event-store-sqlite:lib", "//crates/fava-test-support:lib"],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
 )
 
@@ -27,7 +27,7 @@ rust_test(
 rust_doc_test(
     name = "doc",
     crate = ":lib",
-    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-event-store-sqlite:lib", "//crates/fava-test-support:lib"],
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-event-builder:lib", "//crates/fava-event-store-sqlite:lib", "//crates/fava-test-support:lib"],
 )
 
 rust_library(

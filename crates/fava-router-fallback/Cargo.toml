@@ -11,6 +11,7 @@ fava-primitives.workspace = true
 fava-routing.workspace = true
 
 [dev-dependencies]
+fava-event-builder.workspace = true
 fava.workspace = true
 fava-live.workspace = true
 fava-publications-store-json.workspace = true

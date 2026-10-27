@@ -12,8 +12,9 @@ use e2e_repl::{
     collect_events, event_output, parse_public_key, tags_output, wait_until,
 };
 use fava::{Scope, Sources, Subscription, Update};
+use fava_event_builder::EventBuilder;
 use fava_follows::{follow, unfollow};
-use fava_primitives::{EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
+use fava_primitives::{EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 
 #[derive(Args)]
 struct PublicationOptions {
@@ -45,7 +46,11 @@ impl PublicationOptions {
             .current_account()
             .ok_or_else(|| CommandError::new("no account selected"))?;
         let signed = scoped
-            .sign(builder.finalize(author))
+            .sign(
+                builder
+                    .finalize(author)
+                    .map_err(|e| CommandError::from_error(&e))?,
+            )
             .await
             .map_err(|e| CommandError::from_error(&e))?;
         let output = event_output(&signed);
@@ -81,7 +86,7 @@ impl EventCommand {
             tags,
             options,
         } = self;
-        let mut builder = EventBuilder::new(Kind::from(kind), content);
+        let mut builder = EventBuilder::new().kind(kind).content(content);
         for row in tags.split(|word| word == ";") {
             if !row.is_empty() {
                 builder = builder.tag(Tag::parse(row).map_err(|e| CommandError::from_error(&e))?);
@@ -196,7 +201,7 @@ impl Follows {
     /// Keeps `edit`, shown as the event `author` would publish.
     fn keep(&mut self, author: PublicKey, edit: EventBuilder) -> Output {
         self.last_edit += 1;
-        let shown = edit.clone().finalize(author);
+        let shown = edit.finalize(author).expect("follow edit has a kind");
         let output = Output::record([
             ("edit", self.last_edit.into()),
             ("content", shown.content.as_str().into()),

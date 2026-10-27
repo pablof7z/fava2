@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fava::{FilterInput, ObservationChange, Scoped};
+use fava_event_builder::EventBuilder;
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventBuilder, EventId, Filter, Kind, PublicKey, Tag};
+use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
@@ -73,14 +74,14 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
-/// use fava_primitives::EventBuilder;
+/// use fava_event_builder::EventBuilder;
 /// use fava_test_support::TestAccount;
 /// use fava_primitives::{Kind, Tag};
 ///
 /// let alice = TestAccount::new("alice").public_key();
-/// let list: Event = EventBuilder::new(Kind::CONTACT_LIST, "")
+/// let list: Event = EventBuilder::new().kind(Kind::CONTACT_LIST)
 ///     .tag(Tag::public_key(alice))
-///     .finalize(TestAccount::new("author").public_key());
+///     .finalize(TestAccount::new("author").public_key()).unwrap();
 ///
 /// assert_eq!(followed_keys(&list), vec![alice]);
 /// ```
@@ -90,13 +91,13 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
-/// use fava_primitives::EventBuilder;
+/// use fava_event_builder::EventBuilder;
 /// use fava_test_support::TestAccount;
 /// use fava_primitives::{Kind, Tag};
 ///
-/// let note: Event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
+/// let note: Event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello")
 ///     .tag(Tag::public_key(TestAccount::new("alice").public_key()))
-///     .finalize(TestAccount::new("author").public_key());
+///     .finalize(TestAccount::new("author").public_key()).unwrap();
 ///
 /// assert!(followed_keys(&note).is_empty());
 /// ```
@@ -125,7 +126,7 @@ pub fn followed_keys(event: &Event) -> Vec<PublicKey> {
 ///
 /// let alice = TestAccount::new("alice").public_key();
 /// let author = TestAccount::new("author").public_key();
-/// let built: Event = follow(None, [alice]).finalize(author);
+/// let built: Event = follow(None, [alice]).finalize(author).unwrap();
 ///
 /// assert_eq!(followed_keys(&built), vec![alice]);
 /// ```
@@ -143,7 +144,10 @@ pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -
         .into_iter()
         .filter(|key| known.insert(*key))
         .map(Tag::public_key);
-    EventBuilder::new(Kind::CONTACT_LIST, content).tags(tags.into_iter().chain(appended))
+    EventBuilder::new()
+        .kind(Kind::CONTACT_LIST)
+        .content(content)
+        .tags(tags.into_iter().chain(appended))
 }
 
 /// Builds the kind-3 contact list removing `keys` from `base`'s readable `p` rows.
@@ -160,8 +164,8 @@ pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -
 ///
 /// let alice = TestAccount::new("alice").public_key();
 /// let author = TestAccount::new("author").public_key();
-/// let base: Event = follow(None, [alice]).finalize(author);
-/// let built: Event = unfollow(&base, [alice]).finalize(author);
+/// let base: Event = follow(None, [alice]).finalize(author).unwrap();
+/// let built: Event = unfollow(&base, [alice]).finalize(author).unwrap();
 ///
 /// assert!(followed_keys(&built).is_empty());
 /// ```
@@ -172,7 +176,10 @@ pub fn unfollow(base: &Event, keys: impl IntoIterator<Item = PublicKey>) -> Even
         .iter()
         .filter(|tag| followed_key(tag).is_none_or(|key| !removed.contains(&key)))
         .cloned();
-    EventBuilder::new(Kind::CONTACT_LIST, base.content.clone()).tags(tags)
+    EventBuilder::new()
+        .kind(Kind::CONTACT_LIST)
+        .content(base.content.clone())
+        .tags(tags)
 }
 
 /// The key named by one readable kind-3 `p` row, shared by `follows`, `followed_keys` and the
@@ -255,12 +262,14 @@ mod tests {
     }
 
     async fn list(author: &TestAccount, created_at: u64, keys: &[PublicKey]) -> Event {
-        let event = EventBuilder::new(Kind::CONTACT_LIST, "")
+        let event = EventBuilder::new()
+            .kind(Kind::CONTACT_LIST)
             .tags(keys.iter().map(|key| {
                 Tag::parse(["p".to_owned(), key.to_hex()]).expect("a public key is a p tag")
             }))
             .created_at(Timestamp::from_secs(created_at))
-            .finalize(author.public_key());
+            .finalize(author.public_key())
+            .unwrap();
         author.sign(event).await
     }
 
@@ -403,17 +412,25 @@ mod tests {
     }
 
     mod editing {
-        use fava_primitives::{Event, EventBuilder, Kind, PublicKey, Tag};
+        use fava_event_builder::EventBuilder;
+        use fava_primitives::{Event, Kind, PublicKey, Tag};
         use fava_test_support::TestAccount;
 
         use super::super::{follow, followed_keys, unfollow};
 
         fn finalize(builder: EventBuilder) -> Event {
-            builder.finalize(TestAccount::new("author").public_key())
+            builder
+                .finalize(TestAccount::new("author").public_key())
+                .unwrap()
         }
 
         fn list(tags: impl IntoIterator<Item = Tag>, content: &str) -> Event {
-            finalize(EventBuilder::new(Kind::CONTACT_LIST, content).tags(tags))
+            finalize(
+                EventBuilder::new()
+                    .kind(Kind::CONTACT_LIST)
+                    .content(content)
+                    .tags(tags),
+            )
         }
 
         fn malformed(row: &str) -> Tag {
@@ -454,8 +471,12 @@ mod tests {
         #[test]
         fn followed_keys_ignores_a_non_contact_list_kind() {
             let alice = TestAccount::new("alice").public_key();
-            let note =
-                finalize(EventBuilder::new(Kind::TEXT_NOTE, "hi").tag(Tag::public_key(alice)));
+            let note = finalize(
+                EventBuilder::new()
+                    .kind(Kind::TEXT_NOTE)
+                    .content("hi")
+                    .tag(Tag::public_key(alice)),
+            );
 
             assert!(followed_keys(&note).is_empty());
         }

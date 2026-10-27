@@ -1,4 +1,5 @@
-use fava_primitives::{EventBuilder, Kind, Timestamp};
+use fava_event_builder::EventBuilder;
+use fava_primitives::{Kind, Timestamp};
 
 use super::*;
 
@@ -25,9 +26,12 @@ fn an_invalid_secret_key_is_refused() {
 #[test]
 fn a_signed_event_verifies() {
     let signer = LocalSigner::generate();
-    let mut event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
+    let mut event = EventBuilder::new()
+        .kind(Kind::TEXT_NOTE)
+        .content("hello")
         .created_at(Timestamp::from_secs(1))
-        .finalize(signer.public_key());
+        .finalize(signer.public_key())
+        .unwrap();
 
     event.sig = Some(signer.sign(&event).unwrap());
 

@@ -19,6 +19,7 @@ LOCAL_DEPS = [
 ]
 
 DEV_DEPS = [
+    "//crates/fava-event-builder:lib",
     "//crates/fava-test-support:lib",
 ]
 

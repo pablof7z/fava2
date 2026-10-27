@@ -64,7 +64,10 @@ turned relay work off on purpose; a publish still names where it means to go eve
 is reachable.
 
 ```rust
-let event = EventBuilder::new(Kind::TEXT_NOTE, "gm").finalize(me);   // sig is None: no signer needed to accept it
+let event = fava_event_builder::EventBuilder::new()
+    .kind(Kind::TEXT_NOTE)
+    .content("gm")
+    .finalize(me)?; // sig is None: no signer needed to accept it
 let id = fava.default().publish(Arc::new(event))?;
 
 let state = fava.default().publication(id).expect("just admitted");

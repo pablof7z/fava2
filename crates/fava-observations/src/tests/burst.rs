@@ -3,9 +3,10 @@
 
 use super::support::{self, plain_selection};
 use crate::*;
+use fava_event_builder::EventBuilder;
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
-use fava_primitives::{Event, EventBuilder, Kind, Tag, Timestamp};
+use fava_primitives::{Event, Kind, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::AtomicUsize;
@@ -184,13 +185,16 @@ async fn observation_burst() {
     let mut corpus: Vec<Arc<Event>> = Vec::new();
     for index in 0..1664u64 {
         let author = &keys[index as usize % keys.len()];
-        let event = EventBuilder::new(Kind::TEXT_NOTE, index.to_string())
+        let event = EventBuilder::new()
+            .kind(Kind::TEXT_NOTE)
+            .content(index.to_string())
             .created_at(Timestamp::from_secs(index + 1))
             .tags([
                 Tag::hashtag(format!("topic-{}", index % 64)),
                 Tag::hashtag("shared"),
             ])
-            .finalize(author.public_key());
+            .finalize(author.public_key())
+            .unwrap();
         corpus.push(Arc::new(author.sign(event).await));
     }
     let stored: Vec<_> = corpus[..640]
