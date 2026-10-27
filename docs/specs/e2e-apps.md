@@ -603,6 +603,14 @@ alias, makes the account optional and adds `/event validate`. A57 records the de
 the account signs through `fava.default()`; a draft finalizes for the default scope's account
 (`Scoped::account()`, fava A22).
 
+> we should add support for this to the e2e repl like
+>
+> /account add-signer ncryptsc11...
+> Password: *****
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. A58
+records the design.
+
 ### NIP-19 REPL
 
 > use digdig read 01a1780b-0cf6-7f11-89b2-565b3818b4dd/transcript to see what I requested for the e2e repl
@@ -760,7 +768,7 @@ agent's decision (A48 to A51).
 - A15. A script checks results with `/expect` (A48); a must-fail command is captured by a binding
   (A49). There is no `dump` of variables for an outside checker, which the user sketched on
   2026-08-27. Readback names the relay explicitly and checks its observed relay fact.
-- A16. Every command fails after 30 seconds.
+- A16. Every command fails after 30 seconds, not counting time spent waiting for a password (A58).
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
   is derived from fava-accounts' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its
@@ -903,6 +911,22 @@ agent's decision (A48 to A51).
   account or event reports that it is not supported; the shell never chooses `p`, `e`, `a` or
   author tags (their rules belong to `fava-event-builder` and are deferred). Signing and
   validating are A57.
+- A58. **Encrypted `/account add-signer` (2026-10-27).** The user's `ncryptsc11...` is read as
+  the protocol's `ncryptsec1`; no misspelt alias is accepted. An argument whose first ten
+  characters are `ncryptsec1` (any letter case) asks for one `Password:` and decrypts with
+  `fava-nip49`; the 32 bytes go through the existing `LocalSigner` and account registration.
+  Hex and nsec behave as in A41. The prompt exists only at a terminal. In script mode an
+  ordinary `ncryptsec1` import fails with `a password is needed but this input cannot ask for
+  one`, and a capturing binding (`$e = /account add-signer ncryptsec1…`) receives that error and
+  the script continues; no following line is read as a password. A bound import at a terminal
+  prompts as usual. Typing is masked with `*`; Backspace erases, Enter
+  accepts, Ctrl-C or Ctrl-D cancels (`password entry cancelled`), and the text is verbatim: no
+  `$` substitution, history or completion. A wrong password reports `fava-nip49`'s message and
+  attaches nothing. The input thread owns every read, so an abandoned request cannot stop it,
+  and `crossterm` (the version `reedline` uses) does the masked read. The 30 s deadline (A16)
+  moves later by the time a command spent waiting for a password; the credit belongs to that
+  command only. Export, a password flag, environment or configuration source and retry are not
+  added.
 - A57. **`/event sign` and `/event validate` (2026-10-27).** The user: "move /sign into
   `/event sign event [account]`" and "add `/event validate event` too". `/sign` is removed with
   no alias; `EventCommands` is deleted and an app mounts `#[command(subcommand)]

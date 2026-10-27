@@ -51,14 +51,37 @@ $me = /account add-signer $bob.private_key
   `error` field.
 - **Counts.** `.count` after a list is its length: `/expect $x.pending.count == 0`.
 - **Deadline.** Every command — built-in or the app's own — is cancelled and fails naming the
-  deadline if it has not finished within 30 seconds.
+  deadline if it has not finished within 30 seconds. Time a command spends waiting for a
+  password (see Passwords) does not count, and counts for no other command.
 - **Session state.** `Session::state::<T>()` is one app-chosen `T: Default` value kept across
   lines (a live composition, an accumulator), made with `Default` the first time it's asked for.
 
 `/key generate` returns `{ private_key, public_key, nsec, npub }`. `/account add-signer` accepts
-a private key as hex or nsec and `/account new` makes a key; both return the account, which reads
-as `{ npub, pubkey }`, where `pubkey` is hex. NIP-19 encoding and decoding use `fava-nip19`;
+a private key as hex, nsec or a password-protected `ncryptsec1` string, and `/account new` makes a
+key; both return the account, which reads as `{ npub, pubkey }`, where `pubkey` is hex. NIP-19
+encoding and decoding use `fava-nip19`, `ncryptsec1` decryption uses `fava-nip49`, and
 `fava-signer-local` checks private-key validity.
+
+## Passwords
+
+An `ncryptsec1` argument (the prefix in any letter case) makes `/account add-signer` ask once for
+a password at a terminal:
+
+```text
+/account add-signer ncryptsec1qgg9947rlpvqu7…
+Password: *****
+```
+
+Each typed character shows as `*`; Backspace erases one, Enter accepts, and Ctrl-C or Ctrl-D
+cancels the command with `password entry cancelled`. The password is taken verbatim: `$`
+references are not read in it, and it never enters history or completion. The password is asked
+before the string is checked. A wrong password fails with `password is wrong or ncryptsec was
+modified`, and a malformed string fails with its own decryption message; neither attaches an
+account.
+
+A script has no terminal to ask, so an `ncryptsec1` line fails with `a password is needed but this
+input cannot ask for one`. As with any command failure, `$e = /account add-signer ncryptsec1…`
+captures it and the script goes on; the next line runs as a command, never as the password.
 
 ## References and edits
 
@@ -161,7 +184,8 @@ defaults to returning the `Fava` unchanged. See
   with hexadecimal keys and their explicitly named Bech32 encodings.
 - `AccountCommand` — backed by the session's `Fava::accounts()`: `New` generates a key, attaches
   it as a local signer and returns the account; `AddSigner { private_key }` attaches a local
-  private key as a signer and returns the account (it reads as `{ npub, pubkey }`);
+  private key (hex, nsec or `ncryptsec1`, which asks for a password) as a signer and returns the
+  account (it reads as `{ npub, pubkey }`);
   `Select { public_key }` selects a known account as the current account, which signing does not
   use, and returns `{ public_key }`. `New` and `AddSigner` select nothing.
 - `EventCommand` — `/event new`, `/event from <json-text>`, `/event sign <event> [account]` and

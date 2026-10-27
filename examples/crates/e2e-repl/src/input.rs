@@ -5,16 +5,20 @@
 //! never lands in the next command line, and fava2's own tasks keep running
 //! while a read blocks.
 
-use std::io::BufRead;
-use std::sync::mpsc;
+use std::io::{self, BufRead, Write};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use clap::Command;
+use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::terminal;
 use reedline::{
     ColumnarMenu, Completer, DefaultPrompt, DefaultPromptSegment, Emacs, KeyCode, KeyModifiers,
     MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, Span, Suggestion,
     default_emacs_keybindings,
 };
-use tokio::sync::mpsc as async_mpsc;
+use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::line::Variables;
 
@@ -31,6 +35,10 @@ pub(crate) trait Input: Send + 'static {
     fn line(&mut self, label: &str) -> Option<String>;
     /// One answer to a prompt for `name`.
     fn answer(&mut self, name: &str) -> Option<String>;
+    /// One secret answer, typed without echo; `None` when cancelled or when this input cannot ask.
+    fn password(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// A script piped to standard input: never interactive.
@@ -195,11 +203,128 @@ impl Input for Terminal {
     fn answer(&mut self, name: &str) -> Option<String> {
         self.read(name)
     }
+
+    fn password(&mut self) -> Option<String> {
+        let _raw = RawMode::enable().ok()?;
+        let mut out = io::stdout();
+        let _ = write!(out, "Password: ");
+        let _ = out.flush();
+        let mut password = String::new();
+        let entered = loop {
+            match event::read() {
+                Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
+                    let control = key.modifiers.contains(KeyModifiers::CONTROL);
+                    match key.code {
+                        KeyCode::Enter => break Some(password),
+                        KeyCode::Char('c' | 'd') if control => break None,
+                        KeyCode::Backspace => {
+                            if password.pop().is_some() {
+                                let _ = write!(out, "\x08 \x08");
+                                let _ = out.flush();
+                            }
+                        }
+                        KeyCode::Char(character) if !control => {
+                            password.push(character);
+                            let _ = write!(out, "*");
+                            let _ = out.flush();
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => break None,
+            }
+        };
+        let _ = write!(out, "\r\n");
+        let _ = out.flush();
+        entered
+    }
 }
 
+/// The terminal in raw mode until dropped, on every exit.
+struct RawMode;
+
+impl RawMode {
+    fn enable() -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        Ok(Self)
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+/// One request to the input thread, with its own reply: a request abandoned by the engine
+/// leaves the thread running.
 enum Ask {
-    Line { label: String },
-    Answer { name: String },
+    Line {
+        label: String,
+        reply: oneshot::Sender<Option<String>>,
+    },
+    Answer {
+        name: String,
+        reply: oneshot::Sender<Option<String>>,
+    },
+    Password {
+        reply: oneshot::Sender<Option<String>>,
+    },
+}
+
+async fn request(
+    asks: &mpsc::Sender<Ask>,
+    ask: impl FnOnce(oneshot::Sender<Option<String>>) -> Ask,
+) -> Option<String> {
+    let (reply, answer) = oneshot::channel();
+    asks.send(ask(reply)).ok()?;
+    answer.await.ok().flatten()
+}
+
+/// Time spent waiting for passwords, which no command deadline counts.
+#[derive(Default)]
+struct Waited {
+    completed: Duration,
+    since: Option<Instant>,
+}
+
+struct Waiting<'a>(&'a Mutex<Waited>);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let mut waited = self.0.lock().unwrap();
+        if let Some(since) = waited.since.take() {
+            waited.completed += since.elapsed();
+        }
+    }
+}
+
+/// What a command may ask of the input: whether a person is there, and a password.
+#[derive(Clone)]
+pub(crate) struct Passwords {
+    interactive: bool,
+    asks: mpsc::Sender<Ask>,
+    waited: Arc<Mutex<Waited>>,
+}
+
+impl Passwords {
+    pub(crate) fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    /// One password, or `None` when the person cancels or the input ends.
+    pub(crate) async fn password(&self) -> Option<String> {
+        self.waited.lock().unwrap().since = Some(Instant::now());
+        let _waiting = Waiting(&self.waited);
+        request(&self.asks, |reply| Ask::Password { reply }).await
+    }
+
+    /// Password waiting so far, finished and in progress.
+    pub(crate) fn waited(&self) -> Duration {
+        let waited = self.waited.lock().unwrap();
+        waited.completed + waited.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
 }
 
 /// The engine's end of an input thread.
@@ -207,7 +332,7 @@ pub(crate) struct Reader {
     interactive: bool,
     styled: bool,
     asks: mpsc::Sender<Ask>,
-    replies: async_mpsc::UnboundedReceiver<Option<String>>,
+    passwords: Passwords,
 }
 
 impl Reader {
@@ -215,23 +340,31 @@ impl Reader {
         let interactive = input.interactive();
         let styled = input.styled();
         let (asks, requests) = mpsc::channel::<Ask>();
-        let (reply, replies) = async_mpsc::unbounded_channel();
         std::thread::spawn(move || {
+            // Ends when every sender is gone.
             while let Ok(ask) = requests.recv() {
-                let text = match ask {
-                    Ask::Line { label } => input.line(&label),
-                    Ask::Answer { name } => input.answer(&name),
-                };
-                if reply.send(text).is_err() {
-                    break;
+                match ask {
+                    Ask::Line { label, reply } => {
+                        let _ = reply.send(input.line(&label));
+                    }
+                    Ask::Answer { name, reply } => {
+                        let _ = reply.send(input.answer(&name));
+                    }
+                    Ask::Password { reply } => {
+                        let _ = reply.send(input.password());
+                    }
                 }
             }
         });
         Self {
             interactive,
             styled,
+            passwords: Passwords {
+                interactive,
+                asks: asks.clone(),
+                waited: Arc::default(),
+            },
             asks,
-            replies,
         }
     }
 
@@ -243,23 +376,25 @@ impl Reader {
         self.styled
     }
 
+    /// The handle commands ask passwords through.
+    pub(crate) fn passwords(&self) -> Passwords {
+        self.passwords.clone()
+    }
+
     pub(crate) async fn line(&mut self, label: &str) -> Option<String> {
-        self.request(Ask::Line {
+        request(&self.asks, |reply| Ask::Line {
             label: label.to_owned(),
+            reply,
         })
         .await
     }
 
     pub(crate) async fn answer(&mut self, name: &str) -> Option<String> {
-        self.request(Ask::Answer {
+        request(&self.asks, |reply| Ask::Answer {
             name: name.to_owned(),
+            reply,
         })
         .await
-    }
-
-    async fn request(&mut self, ask: Ask) -> Option<String> {
-        self.asks.send(ask).ok()?;
-        self.replies.recv().await.flatten()
     }
 }
 

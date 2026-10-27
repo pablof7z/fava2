@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use crate::foundation::account_output;
-use crate::input::{Reader, Script, Terminal};
+use crate::input::{Passwords, Reader, Script, Terminal};
 use crate::line::{self, Statement, Value, Variables, Word};
 use crate::object::{self, Binding, Edit, ObjectId, ObjectRef, ObjectTable, Objects, Operand};
 use crate::output::{CommandError, Output};
@@ -20,6 +20,7 @@ use e2e_support::MemoryPublicationStore;
 use fava::Fava;
 use fava_event_store::EventCache;
 use fava_transport_websocket::WebSocketTransport;
+use tokio::time::Instant;
 
 /// No command runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -81,6 +82,8 @@ pub struct Session {
     state: States,
     /// The module that owns each object.
     objects: ObjectTable,
+    /// How a command asks for a password, once `drive` has an input to ask through.
+    passwords: Option<Passwords>,
 }
 
 impl Session {
@@ -98,7 +101,25 @@ impl Session {
             event_cache,
             state: States::default(),
             objects: ObjectTable::default(),
+            passwords: None,
         })
+    }
+
+    /// Asks the person for one password, typed without echo. It fails without asking when the
+    /// input has no person, and when the person cancels. Time spent here does not count against
+    /// the command deadline.
+    pub(crate) async fn password(&mut self) -> Result<String, CommandError> {
+        let passwords = self
+            .passwords
+            .as_ref()
+            .filter(|passwords| passwords.interactive())
+            .ok_or_else(|| {
+                CommandError::new("a password is needed but this input cannot ask for one")
+            })?;
+        passwords
+            .password()
+            .await
+            .ok_or_else(|| CommandError::new("password entry cancelled"))
     }
 
     /// The app's `Fava`.
@@ -505,7 +526,13 @@ impl<C: Commands> Repl<C> {
         let path = subcommand_path(&self.command, &argv);
         let command = Any::<C>::from_arg_matches(&matches)
             .map_err(|error| CommandError::new(error.to_string()))?;
-        let outcome = tokio::time::timeout(DEADLINE, async {
+        // Password waiting is not command time: the deadline moves by what this command waited.
+        let passwords = self.session.passwords.clone();
+        let waited = || passwords.as_ref().map_or(Duration::ZERO, Passwords::waited);
+        let baseline = waited();
+        let start = Instant::now();
+        let session = &mut self.session;
+        let mut work = Box::pin(async move {
             match command {
                 Any::Builtin(Builtin::Expect {
                     actual,
@@ -517,16 +544,28 @@ impl<C: Commands> Repl<C> {
                     Err(CommandError::new("`/inspect` reads one `$` reference"))
                 }
                 // A binding captures only the app command's own failure.
-                Any::App(command) => match command.run(&mut self.session).await {
+                Any::App(command) => match command.run(session).await {
                     Err(error) if capture => Ok(captured(&error)),
                     result => result,
                 },
             }
-        })
-        .await;
+        });
+        let mut deadline = start + DEADLINE;
+        let outcome = loop {
+            match tokio::time::timeout_at(deadline, &mut work).await {
+                Ok(result) => break Some(result),
+                Err(_) => {
+                    deadline = start + DEADLINE + waited().saturating_sub(baseline);
+                    if deadline <= Instant::now() {
+                        break None;
+                    }
+                }
+            }
+        };
+        drop(work);
         match outcome {
-            Ok(result) => self.result(result?),
-            Err(_) => Err(CommandError::new(format!(
+            Some(result) => self.result(result?),
+            None => Err(CommandError::new(format!(
                 "/{path}: did not finish within the {} s command deadline",
                 DEADLINE.as_secs()
             ))),
@@ -676,6 +715,7 @@ async fn drive<C: Commands>(
     let interactive = reader.interactive();
     let styled = reader.styled();
     let mut repl = Repl::<C>::new(session, variables);
+    repl.session.passwords = Some(reader.passwords());
     let mut number = 0;
     let mut passed = true;
     while let Some(text) = reader.line(&repl.session.prompt()).await {
@@ -719,9 +759,11 @@ async fn drive<C: Commands>(
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use crate::input::Input;
+    use fava_signer_local::LocalSigner;
 
     use super::*;
 
@@ -781,6 +823,10 @@ mod tests {
         Hang,
         /// Returns a list of two.
         List,
+        /// Asks for a password and returns it.
+        Ask,
+        /// Runs 20 s, waits for a password, then never finishes.
+        Budget,
     }
 
     impl Commands for Test {
@@ -802,6 +848,16 @@ mod tests {
                 Self::Boom => Err(CommandError::new("Boom")),
                 Self::Hang => std::future::pending().await,
                 Self::List => Ok(Output::record([("items", vec!["a", "b"].into())]).into()),
+                Self::Ask => {
+                    let password = session.password().await?;
+                    Ok(Output::record([("password", password.into())]).into())
+                }
+                Self::Budget => {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    session.password().await?;
+                    BUDGET_ANSWERED.store(true, Ordering::SeqCst);
+                    std::future::pending().await
+                }
             }
         }
     }
@@ -809,9 +865,21 @@ mod tests {
     struct TestInput {
         lines: VecDeque<String>,
         answers: VecDeque<String>,
+        passwords: VecDeque<String>,
+        /// Holds a password back until the test releases it.
+        gate: Option<Gate>,
         interactive: bool,
         asked: Arc<Mutex<Vec<String>>>,
     }
+
+    /// A password read that announces it has started and then waits to be released.
+    struct Gate {
+        entered: Arc<tokio::sync::Notify>,
+        release: std::sync::mpsc::Receiver<()>,
+    }
+
+    /// Set once `/budget` has its password.
+    static BUDGET_ANSWERED: AtomicBool = AtomicBool::new(false);
 
     impl Input for TestInput {
         fn interactive(&self) -> bool {
@@ -826,6 +894,15 @@ mod tests {
             self.asked.lock().unwrap().push(name.to_owned());
             self.answers.pop_front()
         }
+
+        fn password(&mut self) -> Option<String> {
+            self.asked.lock().unwrap().push("Password".to_owned());
+            if let Some(gate) = &self.gate {
+                gate.entered.notify_one();
+                let _ = gate.release.recv();
+            }
+            self.passwords.pop_front()
+        }
     }
 
     struct Outcome {
@@ -836,10 +913,22 @@ mod tests {
     }
 
     async fn play(interactive: bool, lines: &[&str], answers: &[&str]) -> Outcome {
+        play_with(interactive, lines, answers, &[], None).await
+    }
+
+    async fn play_with(
+        interactive: bool,
+        lines: &[&str],
+        answers: &[&str],
+        passwords: &[&str],
+        gate: Option<Gate>,
+    ) -> Outcome {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let reader = Reader::spawn(TestInput {
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             answers: answers.iter().map(|line| (*line).to_owned()).collect(),
+            passwords: passwords.iter().map(|line| (*line).to_owned()).collect(),
+            gate,
             interactive,
             asked: Arc::clone(&asked),
         });
@@ -1309,5 +1398,197 @@ mod tests {
         assert!(outcome.err.contains("$env.NAME"), "{}", outcome.err);
         let outcome = script(&["$env.X = 1"]).await;
         assert!(outcome.err.contains("cannot be edited"), "{}", outcome.err);
+    }
+
+    const KEY: [u8; 32] = [7; 32];
+
+    /// Spaces at both ends, a `$name` and quotes: none may be trimmed or interpreted.
+    const VERBATIM: &str = "  $a \"q\" 'r'  ";
+
+    fn ncryptsec() -> String {
+        ncryptsec_for("pw")
+    }
+
+    fn ncryptsec_for(password: &str) -> String {
+        fava_nip49::encrypt(KEY, password, 4, fava_nip49::KeySecurity::Untracked).unwrap()
+    }
+
+    /// A password read held until `release`, announcing through `entered` that it started.
+    fn gate() -> (
+        std::sync::mpsc::Sender<()>,
+        Arc<tokio::sync::Notify>,
+        Gate,
+    ) {
+        let (release, receiver) = std::sync::mpsc::channel();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let gate = Gate {
+            entered: Arc::clone(&entered),
+            release: receiver,
+        };
+        (release, entered, gate)
+    }
+
+    fn public_hex() -> String {
+        use fava_accounts::Signer;
+        LocalSigner::from_private_key_bytes(KEY)
+            .unwrap()
+            .public_key()
+            .to_hex()
+    }
+
+    #[tokio::test]
+    async fn an_ncryptsec_is_decrypted_with_the_password_asked_once() {
+        let add = format!("$a = /account add-signer {}", ncryptsec());
+        let check = format!("/expect $a.pubkey == {}", public_hex());
+        let outcome = play_with(true, &[&add, &check], &[], &["pw"], None).await;
+        assert!(outcome.passed && outcome.err.is_empty(), "{}", outcome.err);
+        assert_eq!(outcome.asked, vec!["Password".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_or_cancelled_password_attaches_nothing() {
+        let add = format!("/account add-signer {}", ncryptsec());
+        let select = format!("/account select {}", public_hex());
+        let outcome = play_with(true, &[&add, &select], &[], &["wrong"], None).await;
+        assert!(
+            outcome
+                .err
+                .contains("password is wrong or ncryptsec was modified"),
+            "{}",
+            outcome.err
+        );
+        assert_eq!(outcome.err.matches("error:").count(), 2, "{}", outcome.err);
+        let outcome = play_with(true, &[&add, &select], &[], &[], None).await;
+        assert!(
+            outcome.err.contains("password entry cancelled"),
+            "{}",
+            outcome.err
+        );
+        assert_eq!(outcome.err.matches("error:").count(), 2, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_script_never_asks_and_the_next_command_is_not_a_password() {
+        let add = ncryptsec();
+        let hex: String = KEY.iter().map(|byte| format!("{byte:02x}")).collect();
+        let outcome = play_with(
+            false,
+            &[
+                &format!("$e = /account add-signer {add}"),
+                "/expect $e.error == true",
+                "/expect $e.message == \"a password is needed but this input cannot ask for one\"",
+                &format!("/account add-signer {hex}"),
+            ],
+            &[],
+            &["pw"],
+            None,
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(outcome.asked.is_empty());
+        assert!(outcome.out.contains(&public_hex()), "{}", outcome.out);
+        let outcome = script(&[&format!("/account add-signer {add}")]).await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.starts_with("line 1: a password is needed"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn a_password_is_taken_verbatim() {
+        let add = format!("$b = /account add-signer {}", ncryptsec_for(VERBATIM));
+        let check = format!("/expect $b.pubkey == {}", public_hex());
+        let outcome = play_with(
+            true,
+            &["$a = /account new", &add, &check],
+            &[],
+            &[VERBATIM],
+            None,
+        )
+        .await;
+        assert!(outcome.passed && outcome.err.is_empty(), "{}", outcome.err);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_abandoned_password_request_stops_its_wait_and_leaves_the_input_running() {
+        let (release, entered, gate) = gate();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let mut reader = Reader::spawn(TestInput {
+            lines: VecDeque::from(["next".to_owned()]),
+            answers: VecDeque::new(),
+            passwords: VecDeque::from(["pw".to_owned()]),
+            gate: Some(gate),
+            interactive: true,
+            asked: Arc::clone(&asked),
+        });
+        let passwords = reader.passwords();
+        let mut request = Box::pin(passwords.password());
+        // The input thread is inside the password read, held at the gate.
+        tokio::select! {
+            _ = &mut request => panic!("the password was answered before its release"),
+            () = entered.notified() => {}
+        }
+        tokio::time::advance(Duration::from_secs(5)).await;
+        let waited = passwords.waited();
+        assert!(waited >= Duration::from_secs(5));
+        // Abandon the request, then let the read finish into the dropped receiver.
+        drop(request);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert_eq!(passwords.waited(), waited);
+        release.send(()).unwrap();
+        assert_eq!(reader.line("fava").await.as_deref(), Some("next"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_same_command_keeps_only_the_budget_it_had_left() {
+        let (release, entered, gate) = gate();
+        let started = Instant::now();
+        let driving = play_with(true, &["/budget"], &[], &["pw"], Some(gate));
+        // The command ran 20 s before it asked, so 10 s of its 30 s remain after the 25 s wait.
+        let waiting = async {
+            entered.notified().await;
+            tokio::time::sleep(Duration::from_secs(25)).await;
+            release.send(()).unwrap();
+            // Time stands still until the command has its password.
+            while !BUDGET_ANSWERED.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        };
+        let (outcome, ()) = tokio::join!(driving, waiting);
+        assert!(
+            outcome
+                .err
+                .contains("/budget: did not finish within the 30 s command deadline"),
+            "{}",
+            outcome.err
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(55) && elapsed < Duration::from_secs(56),
+            "{elapsed:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn password_waiting_does_not_spend_a_later_commands_deadline() {
+        let (release, entered, gate) = gate();
+        let driving = play_with(true, &["/ask", "/hang"], &[], &["secret"], Some(gate));
+        let waiting = async {
+            entered.notified().await;
+            tokio::time::sleep(Duration::from_secs(45)).await;
+            release.send(()).unwrap();
+        };
+        let (outcome, ()) = tokio::join!(driving, waiting);
+        assert!(
+            outcome.out.contains("{\"password\":\"secret\"}"),
+            "{}",
+            outcome.out
+        );
+        assert_eq!(
+            outcome.err.trim_end(),
+            "error: /hang: did not finish within the 30 s command deadline"
+        );
     }
 }

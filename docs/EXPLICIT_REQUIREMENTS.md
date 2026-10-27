@@ -2344,6 +2344,14 @@ writes:
 - `/account add-signer` accepts both private-key encodings and returns both public-key encodings:
   "add-signer should support both nsec and hex!" and "and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>"
   (2026-10-27, current Codex conversation; exact session and UTC message time unavailable).
+- The user asked for password-protected keys in the e2e REPL's `/account add-signer`:
+
+  > we should add support for this to the e2e repl like
+  >
+  > /account add-signer ncryptsc11...
+  > Password: *****
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
 - The key vocabulary applies consistently throughout the product:
 
   > public key is ALWAYS hex

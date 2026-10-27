@@ -8,6 +8,7 @@ LOCAL_DEPS = [
     "//crates/fava-event-model:lib",
     "//crates/fava-primitives:lib",
     "//crates/fava-nip19:lib",
+    "//crates/fava-nip49:lib",
     "//crates/fava-event-store:lib",
     "//crates/fava-event-store-memory:lib",
     "//crates/fava-live:lib",

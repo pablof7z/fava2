@@ -28,9 +28,17 @@ $note.content = "hello"
 ```
 
 `/key generate` returns hexadecimal `private_key` and `public_key`, plus their Bech32 encodings
-as `nsec` and `npub`. `/account add-signer` accepts either the private key or its nsec encoding;
-its result contains `npub` and hexadecimal `pubkey`. `/account new` makes a key and attaches it
-the same way, without `/key generate`; neither selects the account.
+as `nsec` and `npub`. `/account add-signer` accepts the private key, its nsec encoding or a
+password-protected `ncryptsec1` string; its result contains `npub` and hexadecimal `pubkey`. At a
+terminal an `ncryptsec1` key asks for its password, typed as `*`:
+
+```text
+/account add-signer ncryptsec1qgg9947rlpvqu7…
+Password: *****
+```
+
+A script cannot answer the prompt, so an `ncryptsec1` line fails there. `/account new` makes a key
+and attaches it the same way, without `/key generate`; neither selects the account.
 
 `/event new|from|sign|validate` are the shared event commands. `/event sign <event> <account>`
 finalizes a draft for the named account and signs it with that account's signer; selecting an
