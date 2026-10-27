@@ -779,8 +779,8 @@ agent's decision (A48 to A51).
   the app (the plan the user agreed to on 2026-08-30 11:52 removed it): publishing with the
   account that signed and reading the relay's copy back use the shared `/event sign`, `/publish`
   and `/read`.
-- A22. Signing requires `--kind` (2026-08-28: "no content kind
-  should be treated special").
+- A22. Signing requires a kind and treats no kind as special (2026-08-28: "no content kind
+  should be treated special"): a draft without `kind` fails to sign with `MissingKind`.
 - A23. Generated private-key material prints in full (2026-08-29, 2026-08-30); its field names
   and encodings follow A41.
 - A24. An app keeps state that outlives a line (a live composition, say) with
