@@ -5,7 +5,7 @@ use std::fmt::{self, Write as _};
 use fava_nip19::{Nip19, decode};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl, Tags};
 
-/// A public key as a person types it: `npub1...` or 64-character hex.
+/// A public key as 64-character hex, or its npub encoding.
 pub fn parse_public_key(text: &str) -> Result<PublicKey, CommandError> {
     if text
         .get(..5)
@@ -13,14 +13,14 @@ pub fn parse_public_key(text: &str) -> Result<PublicKey, CommandError> {
     {
         match decode(text).map_err(|error| CommandError::from_error(&error))? {
             Nip19::Npub(key) => Ok(key),
-            _ => Err(CommandError::new("expected an npub public key")),
+            _ => Err(CommandError::new("expected an npub encoding")),
         }
     } else {
         PublicKey::from_hex(text).map_err(|error| CommandError::from_error(&error))
     }
 }
 
-/// A private key as a person types it: 64-character hex or `nsec1...`.
+/// A private key as 64-character hex, or its nsec encoding.
 pub fn parse_private_key(text: &str) -> Result<[u8; 32], CommandError> {
     if text
         .get(..5)
@@ -28,7 +28,7 @@ pub fn parse_private_key(text: &str) -> Result<[u8; 32], CommandError> {
     {
         match decode(text).map_err(|error| CommandError::from_error(&error))? {
             Nip19::Nsec(private_key) => Ok(private_key),
-            _ => Err(CommandError::new("expected an nsec private key")),
+            _ => Err(CommandError::new("expected an nsec encoding")),
         }
     } else {
         if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
