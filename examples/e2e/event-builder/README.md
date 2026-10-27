@@ -74,7 +74,7 @@ $v = /event validate $event1
 `$event.field = <JSON or $reference>` replaces one field and `$event.field << <JSON or $reference>`
 appends one item to a list. Everything after `=` or `<<` is one JSON value (`1`, `"hello world"`,
 `[["t","nostr"]]`, `null`) or one `$` reference. A quoted `"$alice"` is the text `$alice`, not a
-reference.
+reference; a string interpolates `${alice.npub}`, and `\$` is a literal `$`.
 
 An assignment prints the value assigned, not the edited event, and `$k = $event.kind = 1` binds
 that value:
@@ -107,7 +107,11 @@ To expect a failure, bind it: a failed command or edit binds `{ error, message }
 goes on.
 
 ```text
-$draft = /event from "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
+$draft = /event from {
+  "content": "hello world",
+  "created_at": 10000,
+  "tags": [["hello"]]
+}
 $e = /event sign $draft $alice
 /expect $e.error == true
 /expect $e.message == MissingKind
@@ -115,10 +119,11 @@ $draft.kind = 1
 /event sign $draft $alice
 ```
 
-`/event from <json-text>` parses the text and gives the object to `EventBuilder::from`; a draft
+`/event from <json>` gives the object to `EventBuilder::from`; a draft
 without a kind is accepted and signing it fails with `MissingKind`, leaving the draft as it was.
-At a terminal, `/event from` asks for the JSON; type it with ordinary quotes. In a script, put it
-in one quoted word and escape the inner quotes, as above. A signing error or timeout keeps the
+The object is an ordinary argument: a `{` or `[` left open continues on the next line, at a
+terminal and in a script. Strings inside it interpolate `${reference}`. At a terminal,
+`/event from` with no argument asks for the JSON; type it with ordinary quotes. A signing error or timeout keeps the
 finalized event, with its time and `id`, so signing again signs the same event.
 
 ## Commands
@@ -141,7 +146,7 @@ The app defines none of these. It mounts the shared `e2e-repl` commands, which d
 `/event publish`, pending consolidation. `/help` prints the tree, and the line
 forms (`$name = /command`, `$name.field = value`, `$name.field << value`).
 
-Scripts: `objects.txt` is the flow above with checks, `editing.txt` covers JSON import,
-correcting a missing kind, nulls, replacement, ordered appends and failed edits, and
+Scripts: `objects.txt` is the flow above with checks, `editing.txt` covers JSON import over several lines,
+correcting a missing kind, nulls, replacement, ordered appends, interpolation, line continuation and failed edits, and
 `tampering.txt` edits a signed event and validates it after each edit. The Cargo and Bazel tests run each script against the
 real binary.

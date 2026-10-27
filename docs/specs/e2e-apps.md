@@ -493,8 +493,6 @@ The user decided these; master does not do them.
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. The runnable apps cover part of the current public surface
   ([Public API coverage](#public-api-coverage)).
-- The REPL's input grammar parsed with `winnow`, with string interpolation (2026-10-27,
-  [Input language](#input-language), A11). Master still splits words by hand (A58).
 
 > "relay facts" is another stupid fucking bullshit term
 
@@ -665,7 +663,7 @@ reports that `/event from {` does not continue. The second rejects an agent's pr
 the word splitter treat a word starting with `{` or `[` as JSON. The third describes the package
 the user wanted. The fourth abandons an agent's embedding of Nushell's REPL. The fifth accepts an agent's proposal to write the current syntax as
 a formal grammar parsed with `winnow`, the parser itself reporting unfinished input so the
-terminal continues the line. A11 is the grammar; A58 its delivery.
+terminal continues the line. A11 is the grammar.
 
 > yes, whatever is the easiest way to do robust, non-hacky interpolation -- if there's a crate for interpolation that we should consider, we can
 
@@ -785,7 +783,7 @@ A11.
   scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is
   `e2e_repl::wait_until` over a `Live`; the library adds no wait combinator (`live-values.md` A12),
   and each app uses it when it becomes a REPL instead of a local wait helper.
-- A11. **Input grammar (2026-10-27), decided, not yet built.** Every statement the REPL reads, at
+- A11. **Input grammar (2026-10-27), built.** Every statement the REPL reads, at
   a terminal or from a script, is this grammar, parsed by `winnow`. `/` is ordered choice, `[ x ]`
   optional, `{ x }` zero or more, `{ x }-` one or more, and `( not a, b )` any character but
   those, `&x` and `!x` a lookahead that consumes nothing (`x` must, or must not, follow), and
@@ -1048,34 +1046,6 @@ A11.
   unbound validation that fails ends a script like any failing command. A draft is not an event:
   `a draft is not an event; /event sign finalizes it`. `/account select` sets the current
   account only and is not "for scoped signing".
-- A58. **Input grammar delivery.** One change to `e2e-repl`:
-  - `line.rs`: a `winnow` parser for A11 replaces `parse`, `token`, `statement`, `edit`,
-    `split`, `valid_name`, `valid_segment` and the text matching in `reference_path`. `Word` and
-    its `quoted` flag are deleted: an argument is text, a reference `Path` or a JSON value, and a
-    read and an edit's reference carry a `Path`. A parsed string is a list of text and `Path`
-    parts, inside a JSON value too, so a container or edit value holds its interpolations
-    until the statement runs. Parsing returns a statement, nothing (blank or comment),
-    unfinished, or an error; only the `string` and `container` rules, outside an `interp`, and
-    `ws` after a `\` report running out of input as unfinished. `Path`, `walk` and `Variables` stay.
-  - `input.rs`: the terminal's line editor gets a validator that asks the parser whether the text
-    is unfinished; the script input joins lines while it is. The completer is unchanged.
-  - `run.rs`: the executor matches the parsed argument instead of re-reading words, resolves a
-    string's interpolations through `walk`, rendering a non-text value with `Output::render`,
-    and only then serializes a container; a prompt answer and `/inspect`'s asked reference go
-    through the grammar's `reference`. The `/help` line forms add a JSON argument and
-    interpolation, and drop the quoted-word escape rule.
-  - The `e2e-repl` and `event-builder` READMEs describe the grammar's behaviour;
-    `editing.txt`'s escaped `/event from "{\"content\":…}"` becomes a multi-line
-    `/event from {`, and the scripts cover an unclosed string and container, a trailing `\`, an
-    interpolated text, number and object, and `\${`.
-  - `winnow` joins the workspace dependencies at its then-current release.
-  - What changes for today's input: `\n` and the other JSON escapes in a quoted string are
-    decoded (today only `\"` and `\\` are, and `\n` stays two characters); an unknown escape is
-    an error; `${` in a quoted string interpolates; a word cannot end in `\` at the end of a
-    line; a word starting with `{` or `[` must be JSON; a container argument reaches the
-    command re-serialized compactly, with object keys in `serde_json`'s sorted order; some error
-    messages become the parser's. No checked script relies on the old behaviour.
-  This entry is removed when the change lands.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
