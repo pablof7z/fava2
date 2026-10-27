@@ -8,6 +8,7 @@ rust_library(
     edition = crate_edition(),
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + ["//crates/fava-primitives:lib"],
+    proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml", "README.md"],
     visibility = ["//visibility:public"],
 )

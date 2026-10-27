@@ -4,9 +4,13 @@
 use std::fmt;
 
 use fava_primitives::{Event, Kind, PublicKey, Tag, Tags, Timestamp, compute_id};
+use serde::Serialize;
 
 /// Editable event fields, completed for an author by [`Self::finalize`].
-#[derive(Clone, Debug, Default)]
+///
+/// A draft serializes as `{ kind, content, tags, created_at }`; an unset kind and creation time are
+/// `null`. Serialization is output only: JSON input goes through [`Self::from`].
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct EventBuilder {
     kind: Option<Kind>,
     content: String,

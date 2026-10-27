@@ -40,6 +40,15 @@ The agent offered to implement the defined JSON-object contract; the user author
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
 
+> A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The plan
+was an agent's; the user directed that it be implemented. For this crate it asks for output-only
+`Serialize` showing `kind`, `content`, `tags` and `created_at`, always present, with an absent
+kind and creation time as `null`, and no new setters. The e2e REPL's edits go through
+`EventBuilder::from` and this serialization ([E2E apps](e2e-apps.md) A56). Semantic tagging of
+accounts and events (`p`, `e`, `a`, author tags) belongs to this crate and is deferred.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -69,6 +78,13 @@ The agent offered to implement the defined JSON-object contract; the user author
   unset creation time, each invocation chooses the current time anew; an explicit time remains
   fixed. `fava-primitives::compute_id` is the public pure operation called by both construction
   and `Event::compute_id`.
+- A7. **Output-only serialization (2026-10-27).** `EventBuilder` implements `serde::Serialize`
+  and nothing else of serde. It serializes as `{ kind, content, tags, created_at }`, the four
+  fields in that order, all always present; an unset kind and creation time are `null`, and tags
+  keep their order. It has no `Deserialize` and no JSON text constructor: input stays
+  `EventBuilder::from` (A3), which reads the serialized form back into the same draft. A caller
+  that inspects a draft or edits it as JSON uses this serialization instead of a second copy of
+  the fields; no setters were added for it.
 
 ## Design
 
@@ -84,3 +100,6 @@ draft available to complete and finalize again.
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.
+
+A draft can be shown: its `Serialize` output is the four editable fields (A7). Showing a draft
+and rebuilding it through `EventBuilder::from` are the whole of the crate's JSON surface.

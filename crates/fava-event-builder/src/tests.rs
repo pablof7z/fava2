@@ -66,3 +66,34 @@ fn dsl_finalization_preserves_explicit_time_and_ordered_tags() {
     );
     assert_eq!(event.id, event.compute_id());
 }
+
+#[test]
+fn an_empty_draft_serializes_its_four_fields_with_nulls() {
+    assert_eq!(
+        serde_json::to_value(EventBuilder::new()).unwrap(),
+        json!({ "kind": null, "content": "", "tags": [], "created_at": null })
+    );
+}
+
+#[test]
+fn a_populated_draft_serializes_and_reloads_to_the_same_event() {
+    let builder = EventBuilder::new()
+        .kind(1)
+        .content("hello world")
+        .tag(Tag::hashtag("nostr"))
+        .created_at(Timestamp::from_secs(10000));
+    let value = serde_json::to_value(&builder).unwrap();
+    assert_eq!(
+        value,
+        json!({
+            "kind": 1,
+            "content": "hello world",
+            "tags": [["t", "nostr"]],
+            "created_at": 10000
+        })
+    );
+    assert_eq!(
+        EventBuilder::from(value).unwrap().finalize(author()),
+        builder.finalize(author())
+    );
+}

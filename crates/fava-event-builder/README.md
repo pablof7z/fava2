@@ -72,3 +72,25 @@ DSL edits as a new draft.
 draft available for correction, as above.
 
 An unset creation time is chosen afresh for each call to `finalize`; an explicit time stays fixed.
+
+## Inspect a draft
+
+`EventBuilder` implements `serde::Serialize` for output only. A draft serializes as
+`{ kind, content, tags, created_at }`; all four fields always appear, and an unset `kind` or
+`created_at` is `null`. JSON input still goes through `EventBuilder::from`, so a serialized draft
+passed back to `from` rebuilds the same draft.
+
+```rust
+# use fava_event_builder::EventBuilder;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let draft = EventBuilder::new().content("hello world");
+let shown = serde_json::to_value(&draft)?;
+assert_eq!(
+    shown,
+    serde_json::json!({ "kind": null, "content": "hello world", "tags": [], "created_at": null })
+);
+let same = EventBuilder::from(shown)?;
+# let _ = same;
+# Ok(())
+# }
+```
