@@ -1,0 +1,157 @@
+Feature: Replying to an event that is not a text note
+  EventBuilder::reply(&parent) for a parent that is not kind 1 is a kind 1111 NIP-22 comment. The
+  uppercase tags name the root scope and the lowercase tags name the parent. When the parent is a
+  comment with an E, A or I tag, its E, A, I, K and P tags are the root scope, copied as written in
+  its order. Any other parent is the root: A for a replaceable or addressable event, else E, then K
+  and P. The parent group is a (replaceable or addressable only), e, k and p. Uppercase and
+  lowercase names are different references. Each table line is one tag as a JSON array.
+
+  Scenario: A comment on an addressable article uses the coordinate for the root and the parent
+    Given the event article of kind 30023 by alice with the tags
+      | ["d", "post"] |
+    When the draft replies to the event article
+    Then the draft's tags are
+      | ["A", "30023:{alice}:post"]               |
+      | ["K", "30023"]                            |
+      | ["P", "{alice}"]                          |
+      | ["a", "30023:{alice}:post"]               |
+      | ["e", "{article.id}", "", "{alice}"]      |
+      | ["k", "30023"]                            |
+      | ["p", "{alice}"]                          |
+    And the draft finalized for bob has kind 1111 and content ""
+
+  Scenario: A comment on a replaceable event has an empty d identifier in its coordinates
+    Given the event relays of kind 10002 by alice
+    When the draft replies to the event relays
+    Then the draft's tags are
+      | ["A", "10002:{alice}:"]                |
+      | ["K", "10002"]                         |
+      | ["P", "{alice}"]                       |
+      | ["a", "10002:{alice}:"]                |
+      | ["e", "{relays.id}", "", "{alice}"]    |
+      | ["k", "10002"]                         |
+      | ["p", "{alice}"]                       |
+
+  Scenario: A comment on a regular event uses E for the root and no coordinate
+    Given the event file of kind 1063 by alice
+    When the draft replies to the event file
+    Then the draft's tags are
+      | ["E", "{file.id}", "", "{alice}"] |
+      | ["K", "1063"]                     |
+      | ["P", "{alice}"]                  |
+      | ["e", "{file.id}", "", "{alice}"] |
+      | ["k", "1063"]                     |
+      | ["p", "{alice}"]                  |
+
+  Scenario: A comment on an ephemeral event has no coordinate
+    Given the event ping of kind 20001 by alice
+    When the draft replies to the event ping
+    Then the draft's tags are
+      | ["E", "{ping.id}", "", "{alice}"] |
+      | ["K", "20001"]                    |
+      | ["P", "{alice}"]                  |
+      | ["e", "{ping.id}", "", "{alice}"] |
+      | ["k", "20001"]                    |
+      | ["p", "{alice}"]                  |
+
+  Scenario: A reply to a comment copies the root tags as written and tags the comment as the parent
+    Given the event article of kind 30023 by alice with the tags
+      | ["d", "post"] |
+    And the event first of kind 1111 by bob with the tags
+      | ["P", "{alice}", "wss://alice.example"]                     |
+      | ["A", "30023:{alice}:post", "wss://relay.example"]          |
+      | ["K", "30023"]                                              |
+      | ["a", "30023:{alice}:post", "wss://relay.example"]          |
+      | ["e", "{article.id}", "wss://relay.example", "{alice}"]     |
+      | ["k", "30023"]                                              |
+      | ["p", "{alice}", "wss://alice.example"]                     |
+      | ["p", "{carol}"]                                            |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["P", "{alice}", "wss://alice.example"]            |
+      | ["A", "30023:{alice}:post", "wss://relay.example"] |
+      | ["K", "30023"]                                     |
+      | ["e", "{first.id}", "", "{bob}"]                   |
+      | ["k", "1111"]                                      |
+      | ["p", "{bob}"]                                     |
+    And the draft finalized for carol has kind 1111 and content ""
+
+  Scenario: A reply to a comment by the root's author tags that author once in each scope
+    Given the event article of kind 30023 by alice with the tags
+      | ["d", "post"] |
+    And the event first of kind 1111 by alice with the tags
+      | ["A", "30023:{alice}:post"]          |
+      | ["K", "30023"]                       |
+      | ["P", "{alice}"]                     |
+      | ["a", "30023:{alice}:post"]          |
+      | ["e", "{article.id}", "", "{alice}"] |
+      | ["k", "30023"]                       |
+      | ["p", "{alice}"]                     |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["A", "30023:{alice}:post"]          |
+      | ["K", "30023"]                       |
+      | ["P", "{alice}"]                     |
+      | ["e", "{first.id}", "", "{alice}"]   |
+      | ["k", "1111"]                        |
+      | ["p", "{alice}"]                     |
+
+  Scenario: A reply to a comment on an external identifier copies its scope and adds no P
+    Given the event first of kind 1111 by bob with the tags
+      | ["I", "https://example.com/post"] |
+      | ["K", "web"]                      |
+      | ["i", "https://example.com/post"] |
+      | ["k", "web"]                      |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["I", "https://example.com/post"] |
+      | ["K", "web"]                      |
+      | ["e", "{first.id}", "", "{bob}"]  |
+      | ["k", "1111"]                     |
+      | ["p", "{bob}"]                    |
+
+  Scenario: A comment without root tags is an ordinary parent and becomes the root
+    Given the event note of kind 1 by dave
+    And the event first of kind 1111 by bob with the tags
+      | ["e", "{note.id}", "", "{dave}"] |
+      | ["k", "1"]                       |
+      | ["p", "{dave}"]                  |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["E", "{first.id}", "", "{bob}"] |
+      | ["K", "1111"]                    |
+      | ["P", "{bob}"]                   |
+      | ["e", "{first.id}", "", "{bob}"] |
+      | ["k", "1111"]                    |
+      | ["p", "{bob}"]                   |
+
+  Scenario: Root tags on a parent that is not a comment are not copied
+    Given the event file of kind 1063 by alice with the tags
+      | ["p", "{bob}"]                          |
+      | ["E", "{carol}", "", "{bob}"]           |
+      | ["K", "1"]                              |
+      | ["P", "{bob}"]                          |
+    When the draft replies to the event file
+    Then the draft's tags are
+      | ["E", "{file.id}", "", "{alice}"] |
+      | ["K", "1063"]                     |
+      | ["P", "{alice}"]                  |
+      | ["e", "{file.id}", "", "{alice}"] |
+      | ["k", "1063"]                     |
+      | ["p", "{alice}"]                  |
+
+  Scenario: A kind 1 parent still gets a note with NIP-10 tags
+    Given the event note of kind 1 by alice
+    When the draft replies to the event note
+    Then the draft's tags are
+      | ["e", "{note.id}", "", "root", "{alice}"] |
+      | ["p", "{alice}"]                          |
+    And the draft finalized for bob has kind 1 and content ""
+
+  Scenario: A comment stays a draft whose content and creation time are set afterwards
+    Given the event file of kind 1063 by alice
+    When the draft replies to the event file
+    And the draft's content is set to "nice file"
+    And the draft's creation time is set to 5000
+    Then the draft finalized for bob has kind 1111 and content "nice file"
+    And the finalized event has the creation time 5000

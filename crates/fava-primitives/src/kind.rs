@@ -19,6 +19,8 @@ impl Kind {
     pub const CONTACT_LIST: Self = Self(3);
     /// Kind 5: event deletion request.
     pub const EVENT_DELETION: Self = Self(5);
+    /// Kind 1111: comment (NIP-22).
+    pub const COMMENT: Self = Self(1111);
     /// Kind 10002: relay list metadata.
     pub const RELAY_LIST: Self = Self(10002);
 

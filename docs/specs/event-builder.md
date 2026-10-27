@@ -71,7 +71,7 @@ follows.
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The code
 is illustrative syntax. `tag_pubkey` and `tag_event` are built ([Design](#design), A8 to A12), and
-so is the reply to a kind 1 note (A13); the NIP-22 comment on any other kind and content
+so is the reply to a kind 1 note (A13) and the NIP-22 comment on any other kind (A14); content
 references are not.
 
 ## Assumptions
@@ -182,9 +182,35 @@ references are not.
   without a pubkey are read as above because real parents are malformed or old; the positional
   row's fourth value is not taken as an author (an unmarked NIP-01 row carries the author there,
   A11); L23 ("authors of the `e` tags SHOULD be `p` tags") and L51 differ only when the root
-  author is not among the parent's `p` rows, and adding both satisfies both. `reply` to a parent
-  that is not kind 1 panics until the NIP-22 comment (a kind 1111 draft; NIP-10 L29 forbids a kind
-  1 reply to another kind) is built.
+  author is not among the parent's `p` rows, and adding both satisfies both. A parent that is not
+  kind 1 is A14.
+- A14. **`reply` to any other event, NIP-22 (2026-10-27).** The user wrote "support for nip22 when
+  the base event is a non-kind-1". For a parent whose kind is not 1, `EventBuilder::reply` returns
+  a kind 1111 draft (NIP-10: "Kind 1 replies MUST NOT be used to reply to other kinds, use
+  NIP-22"), empty content, no creation time, every setter applying as in A13. Source: NIP-22 at
+  the revision of A9 (`https://raw.githubusercontent.com/nostr-protocol/nips/master/22.md`):
+  uppercase tags name the root scope and lowercase tags the parent, `K`/`k` are required, `P`/`p`
+  carry the authors of nostr events, and "when the parent event is replaceable or addressable,
+  also include an `e` tag referencing its id". Rows, in order, each through the reference check of
+  A9 (uppercase and lowercase names are different references, so `E` and `e` never collide):
+  - Root scope. A parent of kind 1111 with at least one `E`, `A` or `I` row passes on its `E`,
+    `A`, `I`, `K` and `P` rows verbatim (hints included) in the parent's order, repairing nothing:
+    a comment on an external identifier has an `I` and no `P`, and none is added. Any other parent
+    is the root: `["A", "<kind>:<pubkey>:<d>"]` when it is replaceable or addressable, else
+    `["E", "<id>", "", "<author>"]`; then `["K", "<parent kind>"]` and `["P", "<author>"]`.
+  - Parent, always the event replied to: `["a", "<kind>:<pubkey>:<d>"]` when it is replaceable or
+    addressable, then `["e", "<id>", "", "<author>"]`; then `["k", "<parent kind>"]` and
+    `["p", "<author>"]`. The relay slot is `""` for the reason in A11.
+
+  Agent readings where NIP-22 is silent: (1) a replaceable or addressable root is named by `A`
+  alone, as in the NIP's article example, without an `E` beside it; (2) the root scope comes
+  before the parent group, as in every example; (3) the parent's own lowercase `p` rows are not
+  copied, because NIP-22 has no equivalent of the NIP-10 rule that a reply carries the parent's
+  `p` tags (only the authors and `q` mentions are `p`-tagged); (4) a kind 1111 parent with no
+  `E`, `A` or `I` row is an ordinary parent and becomes the root, since it names no root to
+  continue; (5) a comment to a kind 1 parent is never produced: NIP-22 does not say, and the user's
+  "nip-10 reply for kind:1" rule sends kind 1 to A13; (6) the `e` row is NIP-01's, with the
+  author as the fourth value, as in A11.
 
 ## Design
 
@@ -199,7 +225,7 @@ the id operation from `fava-primitives`. Failure identifies the missing `kind` a
 draft available to complete and finalize again.
 
 Semantic helpers such as `tag_pubkey`, `tag_event` and `reply` skip a row the draft already
-references; raw `tag`, `tags` and `from` keep every row as written (A9 to A13).
+references; raw `tag`, `tags` and `from` keep every row as written (A9 to A14).
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.

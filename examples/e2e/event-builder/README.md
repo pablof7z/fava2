@@ -129,8 +129,8 @@ nothing. `scripts/tagging.txt` runs this flow, and its test checks the rows from
 `/event reply $note` calls `EventBuilder::reply` with a signed event and returns a new draft with the
 reply's kind and tags; set the content and sign it like any draft. The app chooses nothing: for a
 kind 1 note `fava-event-builder` writes the NIP-10 marked `e` rows and the `p` rows of the thread's
-authors. A draft cannot be replied to (sign it first), and replying to an event of another kind than
-1 is not built yet.
+authors; for any other kind it writes a kind 1111 NIP-22 comment with the root scope in uppercase
+tags and the parent in lowercase tags. A draft cannot be replied to (sign it first).
 
 ```text
 $note = /event from {"kind": 1, "content": "hello"}
@@ -146,6 +146,12 @@ $second.content = "hi both"
 is `[["e", "<note id>", "", "root", "<alice>"], ["e", "<first id>", "", "reply", "<bob>"],
 ["p", "<bob>"], ["p", "<alice>"]]`. `scripts/reply.txt` runs this flow, and its test checks the rows
 from outside.
+
+Replying to a kind 30023 article gives `$comment.tags` of `[["A", "30023:<alice>:post"], ["K", "30023"],
+["P", "<alice>"], ["a", "30023:<alice>:post"], ["e", "<article id>", "", "<alice>"], ["k", "30023"],
+["p", "<alice>"]]`; replying to that comment keeps its `A`, `K` and `P` rows and adds
+`["e", "<comment id>", "", "<bob>"]`, `["k", "1111"]` and `["p", "<bob>"]`. `scripts/comment.txt`
+runs this flow, and its test checks the rows from outside.
 
 To expect a failure, bind it: a failed command or edit binds `{ error, message }` and the script
 goes on.
@@ -193,6 +199,6 @@ forms (`$name = /command`, `$name.field = value`, `$name.field << value`).
 
 Scripts: `objects.txt` is the flow above with checks, `editing.txt` covers JSON import over several lines,
 correcting a missing kind, nulls, replacement, ordered appends, interpolation, line continuation and failed edits,
-`tagging.txt` appends accounts and events to a draft, `reply.txt` replies to a note and to that reply, and
+`tagging.txt` appends accounts and events to a draft, `reply.txt` replies to a note and to that reply, `comment.txt` comments on a kind 30023 article and replies to that comment, and
 `tampering.txt` edits a signed event and validates it after each edit. The Cargo and Bazel tests run each script against the
 real binary.

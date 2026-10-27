@@ -271,6 +271,65 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
     assert_eq!(second.content, "hi both");
 }
 
+/// `/event reply` to a kind 30023 article yields the NIP-22 rows `EventBuilder::reply` chooses, and
+/// so does a reply to that comment, which keeps the comment's root scope; the signed comments verify.
+pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str) {
+    let run = checked_in(binary, "comment.txt", script);
+    let account = |line: &str| {
+        result_after(&run.stdout, line)["pubkey"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (alice, bob) = (
+        account("$alice = /account new"),
+        account("$bob = /account new"),
+    );
+    let id = |line: &str| {
+        result_after(&run.stdout, line)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let article = id("/event sign $article $alice");
+    let comment = id("/event sign $comment $bob");
+    let coordinate = format!("30023:{alice}:post");
+
+    let draft = result_after(&run.stdout, "$commentDraft = /inspect $comment");
+    assert_eq!(draft["kind"], 1111);
+    assert_eq!(
+        draft["tags"],
+        serde_json::json!([
+            ["A", coordinate],
+            ["K", "30023"],
+            ["P", alice],
+            ["a", coordinate],
+            ["e", article, "", alice],
+            ["k", "30023"],
+            ["p", alice]
+        ])
+    );
+    let draft = result_after(&run.stdout, "$answerDraft = /inspect $answer");
+    assert_eq!(draft["kind"], 1111);
+    assert_eq!(
+        draft["tags"],
+        serde_json::json!([
+            ["A", coordinate],
+            ["K", "30023"],
+            ["P", alice],
+            ["e", comment, "", bob],
+            ["k", "1111"],
+            ["p", bob]
+        ])
+    );
+    let commented = event(result_after(&run.stdout, "/event sign $comment $bob"));
+    assert_eq!(commented.verify(), Ok(()));
+    assert_eq!(commented.content, "nice article");
+    let answer = event(result_after(&run.stdout, "/event validate $answer"));
+    assert_eq!(answer.verify(), Ok(()));
+    assert_eq!(answer.content, "thanks");
+}
+
 /// An assignment prints what was assigned, not the edited event, and a binding keeps that value.
 pub fn an_assignment_prints_what_was_assigned(binary: &Path) {
     let first = run(binary, "$e = /event new\n$e.kind = 1\n");

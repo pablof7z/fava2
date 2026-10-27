@@ -40,6 +40,11 @@ fn replying_to_events_yields_nip10_tags() {
 }
 
 #[test]
+fn replying_to_other_kinds_yields_nip22_comments() {
+    scenarios::replying_to_other_kinds_yields_nip22_comments(&binary(), &script("comment.txt"));
+}
+
+#[test]
 fn edited_events_are_detectably_invalid() {
     scenarios::edited_events_are_detectably_invalid(&binary(), &script("tampering.txt"));
 }

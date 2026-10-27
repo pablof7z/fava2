@@ -91,7 +91,7 @@ to a note, use `reply`.
 ## Reply to a note
 
 `EventBuilder::reply(&parent)` starts a kind 1 draft with the NIP-10 tags for a reply to a kind 1
-`parent`. Content and creation time stay unset, so set the content and finalize as usual.
+`parent` (any other kind: [below](#reply-to-any-other-event)). Content and creation time stay unset, so set the content and finalize as usual.
 
 ```rust
 # use fava_event_builder::EventBuilder;
@@ -118,8 +118,44 @@ that the parent wrote keeps its relay hint, and keeps its author when it has one
 the parent's author, the root's author when known, and every `p` tag of the parent with its relay
 hint, each once. `reply` appends through the same duplicate check as `tag_pubkey`.
 
-`reply` panics for a parent that is not kind 1: the reply to another kind is a NIP-22 comment,
-which is not built yet. Setting `kind` afterwards replaces the kind and keeps the tags.
+Setting `kind` afterwards replaces the kind and keeps the tags.
+
+## Reply to any other event
+
+For a parent that is not kind 1, `reply` starts a kind 1111 NIP-22 comment: NIP-10 forbids a kind 1
+reply to another kind. The uppercase tags name the root scope and the lowercase tags name the
+parent.
+
+```rust
+# use fava_event_builder::EventBuilder;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let alice = fava_primitives::PublicKey::from_byte_array([1; 32]);
+# let bob = fava_primitives::PublicKey::from_byte_array([2; 32]);
+# let carol = fava_primitives::PublicKey::from_byte_array([3; 32]);
+let article = EventBuilder::new()
+    .kind(30023)
+    .tag(fava_primitives::Tag::identifier("my-article"))
+    .finalize(alice)?;
+let comment = EventBuilder::reply(&article).content("nice").finalize(bob)?;
+// ["A", "30023:<alice>:my-article"], ["K", "30023"], ["P", alice],
+// ["a", "30023:<alice>:my-article"], ["e", article.id, "", alice], ["k", "30023"], ["p", alice]
+assert_eq!(comment.kind.as_u16(), 1111);
+assert_eq!(comment.tags.len(), 7);
+let answer = EventBuilder::reply(&comment).content("agreed").finalize(carol)?;
+// ["A", ...], ["K", "30023"], ["P", alice] as the comment wrote them,
+// then ["e", comment.id, "", bob], ["k", "1111"], ["p", bob]
+assert_eq!(answer.tags.len(), 6);
+# Ok(())
+# }
+```
+
+A parent that is the root has `["A", "<kind>:<pubkey>:<d>"]` when it is replaceable or addressable,
+else `["E", "<id>", "", "<author>"]`, then `["K", "<kind>"]` and `["P", "<author>"]`. The parent
+group is `["a", ...]` (replaceable or addressable only), `["e", "<id>", "", "<author>"]`,
+`["k", "<kind>"]` and `["p", "<author>"]`. When the parent is a kind 1111 comment with an `E`, `A`
+or `I` tag, its `E`, `A`, `I`, `K` and `P` tags are the root scope, copied as written and in its
+order, so a comment on an external identifier gets no `P`. The parent's own lowercase `p` tags are
+not copied. A comment with no root tag is an ordinary parent and becomes the root.
 
 ## Start from a JSON object
 

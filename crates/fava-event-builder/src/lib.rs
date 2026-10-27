@@ -87,9 +87,11 @@ impl EventBuilder {
             .tag_pubkey(event.pubkey)
     }
 
-    /// A reply to `parent`: kind 1 with NIP-10 marked `e` tags and the `p` tags of the thread's
-    /// authors. Content and creation time stay unset and every setter still applies; a later
-    /// [`Self::kind`] replaces the kind and keeps the tags.
+    /// A reply to `parent`, tagged for its kind. A kind 1 parent gets a kind 1 note with NIP-10
+    /// tags; any other parent gets a kind 1111 NIP-22 comment. Content and creation time stay unset
+    /// and every setter still applies; a later [`Self::kind`] replaces the kind and keeps the tags.
+    ///
+    /// # Kind 1 parent: NIP-10
     ///
     /// The thread root comes from the parent's `e` tags: the row marked `root`, else the row marked
     /// `reply`, else the first `e` row of the deprecated positional scheme, else the parent is the
@@ -99,16 +101,25 @@ impl EventBuilder {
     /// author>]`. The `p` tags are the parent's author, the root author when known, and every `p`
     /// tag of the parent with its relay hint, each only once.
     ///
-    /// # Panics
+    /// # Any other parent: NIP-22
     ///
-    /// For a parent that is not a kind 1 text note, whose replies are NIP-22 comments that are not
-    /// built yet.
+    /// The root scope comes first, in uppercase. A parent that is a comment with an `E`, `A` or `I`
+    /// row passes on its `E`, `A`, `I`, `K` and `P` rows exactly as written, in its order. Any other
+    /// parent is the root: `["A", <coordinate>]` when it is replaceable or addressable, else `["E",
+    /// <id>, "", <author>]`, then `["K", <parent kind>]` and `["P", <author>]`. The parent follows,
+    /// in lowercase: `["a", <coordinate>]` when it is replaceable or addressable, `["e", <id>, "",
+    /// <author>]`, `["k", <parent kind>]` and `["p", <author>]`. The parent's own `p` rows are not
+    /// copied.
     pub fn reply(parent: &Event) -> Self {
-        assert!(
-            parent.kind == Kind::TEXT_NOTE,
-            "replying to kind {} needs a NIP-22 comment, which is not built yet",
-            parent.kind.as_u16()
-        );
+        if parent.kind == Kind::TEXT_NOTE {
+            Self::reply_to_note(parent)
+        } else {
+            Self::comment_on(parent)
+        }
+    }
+
+    /// The NIP-10 reply to a kind 1 `parent`.
+    fn reply_to_note(parent: &Event) -> Self {
         let root = ThreadRoot::of(parent);
         let mut draft = Self::new().kind(Kind::TEXT_NOTE);
         match &root {
@@ -138,6 +149,47 @@ impl EventBuilder {
             ));
         }
         draft
+    }
+
+    /// The NIP-22 comment on a `parent` that is not a kind 1 note.
+    fn comment_on(parent: &Event) -> Self {
+        let author = parent.pubkey.to_hex();
+        let kind = parent.kind.to_string();
+        let coordinate = parent.coordinate();
+        let continues_comment = parent.kind == Kind::COMMENT
+            && parent
+                .tags
+                .iter()
+                .any(|row| matches!(row.kind(), "E" | "A" | "I"));
+        let mut draft = Self::new().kind(Kind::COMMENT);
+        if continues_comment {
+            draft = draft.tags(
+                parent
+                    .tags
+                    .iter()
+                    .filter(|row| matches!(row.kind(), "E" | "A" | "I" | "K" | "P"))
+                    .cloned(),
+            );
+        } else {
+            let root = match &coordinate {
+                Some(coordinate) => Tag::custom("A", [coordinate.to_string()]),
+                None => Tag::custom("E", [parent.id.to_hex(), String::new(), author.clone()]),
+            };
+            draft = draft
+                .tag_unless_referenced(root)
+                .tag_unless_referenced(Tag::custom("K", [kind.clone()]))
+                .tag_unless_referenced(Tag::custom("P", [author.clone()]));
+        }
+        if let Some(coordinate) = &coordinate {
+            draft = draft.tag_unless_referenced(Tag::coordinate(coordinate, None));
+        }
+        draft
+            .tag_unless_referenced(Tag::custom(
+                "e",
+                [parent.id.to_hex(), String::new(), author.clone()],
+            ))
+            .tag_unless_referenced(Tag::custom("k", [kind]))
+            .tag_unless_referenced(Tag::custom("p", [author]))
     }
 
     /// Appends `tag` unless a row with the same name and first value is already in the draft.
