@@ -10,8 +10,8 @@ use std::sync::mpsc;
 
 use clap::Command;
 use reedline::{
-    ColumnarMenu, Completer, DefaultPrompt, DefaultPromptSegment, Emacs, KeyCode, KeyModifiers,
-    MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, Span, Suggestion,
+    ColumnarMenu, Completer, CompletionResult, DefaultPrompt, DefaultPromptSegment, Emacs, KeyCode,
+    KeyModifiers, MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, Span, Suggestion,
     default_emacs_keybindings,
 };
 use tokio::sync::mpsc as async_mpsc;
@@ -67,7 +67,13 @@ struct TreeCompleter {
 }
 
 impl Completer for TreeCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion> {
+    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+        CompletionResult::fresh(self.suggestions(line, pos))
+    }
+}
+
+impl TreeCompleter {
+    fn suggestions(&self, line: &str, pos: usize) -> Vec<Suggestion> {
         let before = line.get(..pos).unwrap_or(line);
         let start = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
         let word = &before[start..];
@@ -293,7 +299,7 @@ mod tests {
 
     fn values(line: &str) -> Vec<String> {
         tree()
-            .complete(line, line.len())
+            .suggestions(line, line.len())
             .into_iter()
             .map(|suggestion| suggestion.value)
             .collect()

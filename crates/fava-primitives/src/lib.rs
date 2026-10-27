@@ -85,8 +85,7 @@ impl Event {
         let signature = self.sig.ok_or(VerifyError::Unsigned)?;
         let public_key = self.pubkey.xonly().map_err(|_| VerifyError::Signature)?;
         let signature = secp256k1::schnorr::Signature::from_byte_array(signature.to_bytes());
-        secp256k1::global::SECP256K1
-            .verify_schnorr(&signature, self.id.as_bytes(), &public_key)
+        secp256k1::schnorr::verify(&signature, self.id.as_bytes(), &public_key)
             .map_err(|_| VerifyError::Signature)
     }
 }

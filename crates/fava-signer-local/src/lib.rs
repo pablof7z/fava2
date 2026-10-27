@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_primitives::{Event, PublicKey, Signature};
-use secp256k1::rand::rngs::OsRng;
-use secp256k1::{Keypair, SECP256K1, SecretKey};
+use secp256k1::{Keypair, SecretKey};
 
 /// Signer backed by an in-process Nostr private key.
 ///
@@ -31,25 +30,25 @@ impl std::fmt::Debug for LocalSigner {
 impl LocalSigner {
     /// Generates a new random key.
     pub fn generate() -> Self {
-        Self::from_keypair(Keypair::new(SECP256K1, &mut OsRng))
+        Self::from_keypair(Keypair::new(&mut secp256k1::rand::rng()))
     }
 
     /// Wraps the private key `bytes`, or `None` when they are not a valid secp256k1 private key.
     pub fn from_private_key_bytes(bytes: [u8; 32]) -> Option<Self> {
-        SecretKey::from_byte_array(&bytes).ok().map(|private_key| {
-            Self::from_keypair(Keypair::from_secret_key(SECP256K1, &private_key))
-        })
+        SecretKey::from_secret_bytes(bytes)
+            .ok()
+            .map(|private_key| Self::from_keypair(Keypair::from_secret_key(&private_key)))
     }
 
     /// The private key bytes, for an application that shows or stores it.
     pub fn private_key_bytes(&self) -> [u8; 32] {
-        self.keypair.secret_bytes()
+        self.keypair.to_secret_bytes()
     }
 
     fn from_keypair(keypair: Keypair) -> Self {
         let (x_only, _) = keypair.x_only_public_key();
         Self {
-            public_key: PublicKey::from_byte_array(x_only.serialize()),
+            public_key: PublicKey::from_byte_array(x_only.to_byte_array()),
             keypair: Arc::new(keypair),
         }
     }
@@ -79,7 +78,7 @@ impl Signer for LocalSigner {
                 self.public_key, event.pubkey
             )));
         }
-        let signature = SECP256K1.sign_schnorr(event.id.as_bytes(), &self.keypair);
+        let signature = secp256k1::schnorr::sign(event.id.as_bytes(), &self.keypair);
         Ok(Signature::from_byte_array(signature.to_byte_array()))
     }
 }

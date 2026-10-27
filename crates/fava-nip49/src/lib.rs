@@ -4,7 +4,7 @@ use std::fmt;
 
 use bech32::{Bech32, Hrp, primitives::decode::CheckedHrpstring};
 use chacha20poly1305::{
-    KeyInit, XChaCha20Poly1305,
+    Key, KeyInit, XChaCha20Poly1305, XNonce,
     aead::{Aead, Payload},
 };
 use unicode_normalization::UnicodeNormalization;
@@ -90,9 +90,11 @@ pub fn decrypt(ncryptsec: &str, password: &str) -> Result<[u8; 32], Error> {
     let ciphertext = &payload[3 + SALT_LEN + NONCE_LEN..];
 
     let key = derive_key(password, salt, log_n)?;
-    let plaintext = XChaCha20Poly1305::new(&key.into())
+    let plaintext = XChaCha20Poly1305::new(&Key::from(key))
         .decrypt(
-            nonce.into(),
+            &XNonce::from(
+                <[u8; NONCE_LEN]>::try_from(nonce).expect("nonce slice is NONCE_LEN bytes"),
+            ),
             Payload {
                 msg: ciphertext,
                 aad: &[security],
@@ -114,9 +116,9 @@ fn encrypt_with(
 ) -> Result<String, Error> {
     let security = key_security as u8;
     let key = derive_key(password, &salt, log_n)?;
-    let ciphertext = XChaCha20Poly1305::new(&key.into())
+    let ciphertext = XChaCha20Poly1305::new(&Key::from(key))
         .encrypt(
-            (&nonce).into(),
+            &XNonce::from(nonce),
             Payload {
                 msg: &private_key,
                 aad: &[security],
@@ -135,7 +137,7 @@ fn encrypt_with(
 }
 
 fn derive_key(password: &str, salt: &[u8], log_n: u8) -> Result<[u8; KEY_LEN], Error> {
-    let params = scrypt::Params::new(log_n, SCRYPT_R, SCRYPT_P, KEY_LEN)
+    let params = scrypt::Params::new(log_n, SCRYPT_R, SCRYPT_P)
         .map_err(|_| Error("scrypt parameters are invalid"))?;
     let password: String = password.nfkc().collect();
     let mut key = [0u8; KEY_LEN];

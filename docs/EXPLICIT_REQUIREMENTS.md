@@ -2694,6 +2694,9 @@ writes:
   and Primal relays (2026-09-11).
 - "I want the core crates (fava, subsc, publications, observ..., etc, etc) to have this stuff"
   (2026-10-18, current conversation). `fava-subscriptions` ("subsc") is named explicitly.
+- "I want the latest rust and the latest of all my dependencies" (2026-10-27, current
+  conversation). The repository builds on the latest stable Rust and every dependency is on its
+  latest release, with no `=` pins that only freeze old versions.
 
 ## Miscellaneous
 

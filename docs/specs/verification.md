@@ -571,6 +571,11 @@ a completed result.
 named explicitly. See A24–A26 below and [fava-subscriptions](subscriptions.md) A34 and
 [fava-observations](observations.md) A8 for how this pilot was carried out.
 
+> I want the latest rust and the latest of all my dependencies
+
+2026-10-27, current conversation. The toolchain, the Cargo dependencies and the Bazel modules are
+kept on their latest releases. See the Build section.
+
 ### Event terminology
 
 > agents keep referring to events as "event bodies"... I absolutely hate it; where the fuck is this "body" word coming from; I want to fucking obliterate it
@@ -855,8 +860,10 @@ fava2 is verified locally, by agents, with the repository's own tools. There is 
 Cargo and Bazel both build the whole workspace. `Cargo.toml`/`Cargo.lock` carry dependency
 metadata; Bazel (9.2.0 through Bazelisk, `rules_rust` with Crate Universe) builds the same crates and
 the fixture binaries; its tests are the targets under `//crates/...` and `//examples/...` (A20).
-The Rust toolchain is pinned to 1.90 (`rust-toolchain.toml`); the Verse relay fixture
-builds with its own 1.91 toolchain. `tools/cargow` and `tools/bazelw` run Cargo and Bazel with
+The Rust toolchain is the latest stable, 1.99.1 (`rust-toolchain.toml`, repeated in
+`MODULE.bazel`); the ordinary relay fixture builds with the same toolchain. Cargo dependencies are
+semver ranges at their latest releases, not `=` pins, except `nostr-rs-relay`, which stays at the
+version `nostr-rs-relay-post-bind.patch` applies to. `tools/cargow` and `tools/bazelw` run Cargo and Bazel with
 temporary files under the checkout's `tmp/`; `tools/bazelw` also gives each checkout its own Bazel
 output root there and shares the disk cache from `.bazelrc` (A17). Those two scripts are all of `tools/`.
 

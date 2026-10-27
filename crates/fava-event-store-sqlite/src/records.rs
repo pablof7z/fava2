@@ -587,7 +587,8 @@ mod tests {
             .connection
             .lock()
             .unwrap()
-            .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count_selects));
+            .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count_selects))
+            .unwrap();
         SELECTS.with(|count| count.set(0));
         let selected = backend.read(&filters).unwrap();
         let mut expected = vec![first, second];
@@ -626,7 +627,8 @@ mod tests {
             .connection
             .lock()
             .unwrap()
-            .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count_selects));
+            .trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count_selects))
+            .unwrap();
         SELECTS.with(|count| count.set(0));
         assert_eq!(
             ids(&backend
@@ -694,10 +696,15 @@ mod tests {
             updated
         });
         READ_HANDOFF.with(|handoff| *handoff.borrow_mut() = Some((ready, done)));
-        backend.connection.lock().unwrap().trace_v2(
-            TraceEventCodes::SQLITE_TRACE_PROFILE,
-            Some(update_associations_after_candidates),
-        );
+        backend
+            .connection
+            .lock()
+            .unwrap()
+            .trace_v2(
+                TraceEventCodes::SQLITE_TRACE_PROFILE,
+                Some(update_associations_after_candidates),
+            )
+            .unwrap();
         let selected = backend.read(&[Filter::new().id(original.id())]).unwrap();
         assert_eq!(selected, [original]);
         let updated = task.join().unwrap();
