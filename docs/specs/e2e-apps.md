@@ -922,7 +922,7 @@ agent's decision (A48 to A51).
   `scoped(Scope { account })`; omitted: `fava.default()`) and a draft finalizes for
   `Scoped::account()` of that same handle ([fava](fava.md) A22), so the finalizing account and the
   signing account cannot differ. There is no fallback to the event's author or to the current
-  account, which signing ignores (A24). A finished event with no scope account fails with
+  account, which signing ignores ([fava-accounts](accounts.md) A24). A finished event with no scope account fails with
   `SignError::NoAccount` from `fava-accounts`, shown as `NoAccount`, and stays as it was; the REPL
   has no account check of its own. A draft with no resolved account fails before finalizing and
   stays as it was: `no account to finalize the draft: /event sign <event> <account>`. No REPL
