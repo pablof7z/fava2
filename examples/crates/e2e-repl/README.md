@@ -103,8 +103,8 @@ handling its own variants directly, then calls `run::<App>()` from `main`. `Comm
 returns a `Binding`: what that line should print and (if the line was `$x = ...`) bind. An
 ordinary result is `output.into()`, a snapshot; an object is an `ObjectRef` (see Objects).
 The shared modules define `/event new|from`, `/sign`, `/account` and `/inspect`, so an app mounts
-them instead of defining its own. The `account`, `replaceable-update` and
-`relay-query-routing-explorer` apps still define their own `/sign` and `/event publish`, pending
+them instead of defining its own. The `account` app still defines its own `/sign` and `/publish`,
+and `replaceable-update` and `relay-query-routing-explorer` their own `/event publish`, pending
 consolidation into the shared modules.
 
 ```rust

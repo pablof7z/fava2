@@ -106,9 +106,9 @@ finalized event, with its time and `id`, so signing again signs the same event.
 | `/expect <a> == <b>` | Fails unless the comparison holds; `!=` also works. |
 
 The app defines none of these. It mounts the shared `e2e-repl` commands, which define
-`/event new|from`, `/sign`, `/account` and `/inspect`. The `account`, `replaceable-update` and
-`relay-query-routing-explorer` apps still define their own `/sign` and `/event publish`, pending
-consolidation. `/help` prints the tree, and the line
+`/event new|from`, `/sign`, `/account` and `/inspect`. The `account` app still defines its own
+`/sign` and `/publish`, and `replaceable-update` and `relay-query-routing-explorer` their own
+`/event publish`, pending consolidation. `/help` prints the tree, and the line
 forms (`$name = /command`, `$name.field = value`, `$name.field << value`).
 
 Scripts: `objects.txt` is the flow above with checks, `editing.txt` covers JSON import,

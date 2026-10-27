@@ -804,8 +804,8 @@ agent's decision (A48 to A51).
 - A32. The shared REPL owns line parsing, variables, references and edits (A53, A54), output,
   key generation, signer attachment, account creation and selection, event objects and signing
   (A56), `/inspect` and default relay scope. Apps own their session setup and any state of
-  their own; `account`, `replaceable-update` and `relay-query-routing-explorer` also still own
-  their `/sign` and `/event publish` until consolidated (A52). It also exposes helpers for exact-relay subscriptions,
+  their own; `account` also still owns `/sign` and `/publish`, and `replaceable-update` and
+  `relay-query-routing-explorer` their `/event publish`, until consolidated (A52). It also exposes helpers for exact-relay subscriptions,
   live author filters and signal-driven waits for records/relay EOSE. Event construction,
   publication and retained app handles use current public scoped operations directly.
 - A33. The desired AUTH example scenarios are delayed decision, decline, rejection and stale
@@ -836,7 +836,7 @@ agent's decision (A48 to A51).
   /event means and another defining it in a differetn way". Every command module lives in shared
   `e2e-repl`; an app lists the modules it mounts and supplies only its session setup (routers,
   event cache). The target is that apps define no commands, so no app gives a command name its
-  own meaning. Not every app mounts every module. The `/event` and `/sign` of `account`, `replaceable-update` and
+  own meaning. Not every app mounts every module. The `/sign` and `/publish` of `account` and the `/event publish` of `replaceable-update` and
   `relay-query-routing-explorer` predate this and are still app-owned; consolidating them into
   the shared modules is separate work.
 - A53. **References and snapshots (2026-10-27).** A variable holds a `Binding`: an `Output`
