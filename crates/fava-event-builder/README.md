@@ -74,12 +74,13 @@ let article = EventBuilder::new()
     .kind(30023)
     .tag(fava_primitives::Tag::identifier("my-article"))
     .finalize(alice)?;
-let comment = EventBuilder::new()
-    .kind(1)
+let reaction = EventBuilder::new()
+    .kind(7)
+    .content("+")
     .tag_event(&article) // a, e and alice's p
     .tag_event(&article) // nothing new
     .finalize(bob)?;
-assert_eq!(comment.tags.len(), 3);
+assert_eq!(reaction.tags.len(), 3);
 # Ok(())
 # }
 ```

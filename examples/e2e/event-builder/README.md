@@ -120,7 +120,7 @@ $reply.tags << $bob
 ```
 
 `$reply.tags` is now `[["e", "<note id>", "", "<alice>"], ["p", "<alice>"], ["p", "<bob>"]]`.
-A draft cannot be tagged (sign it first), only a draft takes an account or an event, and an
+A draft cannot be appended as the tagged event (sign it first), only a draft takes an account or an event, and an
 account or an event can only be appended to `tags`; each of those is an error that changes
 nothing. `scripts/tagging.txt` runs this flow, and its test checks the rows from outside.
 
