@@ -433,10 +433,9 @@ async fn corpus(keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) -> Corpus {
 #[tokio::test]
 #[ignore = "file-backed full ingestion release measurement; run alone"]
 async fn sqlite_ingestion() {
-    assert!(
-        !cfg!(debug_assertions),
-        "run this diagnostic in release mode"
-    );
+    if cfg!(debug_assertions) {
+        panic!("run this diagnostic in release mode");
+    }
     let keys: Vec<_> = (1..=32)
         .map(|value| TestAccount::new(&format!("k{value}")))
         .collect();

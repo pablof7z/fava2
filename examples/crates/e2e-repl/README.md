@@ -16,9 +16,16 @@ $me = /account add-signer $bob.private_key
 ## Behaviour
 
 - **Lines.** `/command words`, `$name = /command words`, the edits `$object.field = <value>` and
-  `$object.field << <value>` (see References and edits), `#` comments, blank lines. A word in
-  double quotes keeps its spaces (`\"` and `\\` escape, and nothing else does) and is never
-  resolved: a quoted `"$x"` is the literal text `$x`. `$` is special only at the very start of a
+  `$object.field << <value>` (see References and edits), `#` comments, blank lines. A `winnow`
+  parser reads each statement (`docs/specs/e2e-apps.md`, A11). A string in double quotes keeps its
+  spaces and line breaks and decodes JSON's escapes plus `\$`; any other escape is an error. It
+  interpolates `${name.field}`: text as it is, anything else as one line of JSON; a bare `$`
+  inside it is text, so `"$x"` is the literal text `$x`. A `{` or `[` argument is a JSON object
+  or array, whose strings interpolate too, and reaches the command as compact JSON with its keys
+  sorted. An argument ends at whitespace, so `"a"b` and `{}x` are errors. A string, object or
+  array left open, or a trailing `\`, continues on the next line: the terminal's validator asks
+  the parser, and a script joins lines while it is unfinished. An error points at the line the
+  statement starts on. `$` is special only at the very start of a
   whole unquoted word: `$name(.field|.N)*` reads a bound variable, `$env.NAME` reads an
   environment variable (erroring if it isn't set; `$env` itself can never be the target of a `=`
   binding). A `$` anywhere else in an unquoted word (`a$l`, `-$l`, a reference with a malformed
@@ -69,7 +76,7 @@ own state in the `Session`. Binding a reference binds the object, not a copy.
 ```text
 $alice = /account new            # a reference to the account
 $event1 = /event new             # a reference to an event
-$event1.kind = 1                 # prints the event's new state
+$event1.kind = 1                 # prints 1, the value assigned
 $before = /inspect $event1       # a snapshot
 $event1.content = "changed"
 /expect $before.content == ""    # the snapshot is frozen
@@ -86,9 +93,15 @@ $same = $event1                  # an alias of the same event
   `$alice`. A reference to a snapshot supplies its value as JSON. A reference to an account or
   object reaches the module typed, and the module decides what it means or refuses it. The
   object's module rejects an edit that does not fit its fields and changes nothing.
+- **Edit results.** A successful assignment yields the value assigned: `$x.kind = 1` prints `1`,
+  and `$k = $x.kind = 1` binds the snapshot `1`. When the operand is a reference to an account or
+  object, the result is that reference. An operand a snapshot cannot hold (a negative or
+  fractional number) fails the assignment before the module sees it, and `$e = $x.field = -1`
+  captures that failure like a module's rejection. Appending yields the edited
+  object, printed in its current state.
 - **References as arguments.** Plain command words resolve references to text: an account becomes
   its hexadecimal public key, an object an encoding only `parse_object` accepts, so a typed word
-  never names an object. A quoted word stays literal text. In an interactive prompt a reply that
+  never names an object. A quoted string is text, never a reference. In an interactive prompt a reply that
   is a whole reference is read like a typed one; any other reply, JSON included, stays one
   argument.
 - **Lifetime.** Objects live until the session ends. Rebinding a variable changes only that
@@ -219,7 +232,7 @@ fn new_counter(session: &mut Session) -> Binding {
 }
 ```
 
-An edit that returns an error changes nothing, and `$e = $counter.count = "x"` captures it.
+An edit that returns an error changes nothing, and `$e = $counter.count = "x"` captures it. A successful `$counter.count = 2` yields `2`.
 `Edit::Append` and `Operand::Object` reach the module the same way.
 
 ## Read helpers

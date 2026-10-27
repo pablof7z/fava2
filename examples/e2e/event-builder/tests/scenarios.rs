@@ -154,6 +154,37 @@ pub fn edited_events_are_detectably_invalid(binary: &Path, script: &str) {
     assert_eq!(forged.verify(), Err(VerifyError::Signature));
 }
 
+/// An assignment prints what was assigned, not the edited event, and a binding keeps that value.
+pub fn an_assignment_prints_what_was_assigned(binary: &Path) {
+    let first = run(binary, "$e = /event new\n$e.kind = 1\n");
+    assert_eq!(first.status, Some(0), "{}", first.stderr);
+    assert!(first.stderr.is_empty(), "{}", first.stderr);
+    let lines: Vec<&str> = first.stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "{}", first.stdout);
+    assert_eq!(&lines[2..], ["> $e.kind = 1", "1"]);
+
+    let run = run(
+        binary,
+        concat!(
+            "$e = /event new\n$k = $e.content = \"first\"\n$e.content = \"later\"\n",
+            "/expect $k == first\n/expect $e.content == later\n",
+            "$t = $e.tags << [\"a\"]\n/expect $t.tags.0.0 == a\n"
+        ),
+    );
+    assert_eq!(run.status, Some(0), "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout
+            .contains("> $k = $e.content = \"first\"\n\"first\"\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("> $e.content = \"later\"\n\"later\"\n"),
+        "{}",
+        run.stdout
+    );
+}
+
 /// Help shows the new forms and `/sign` no longer exists.
 pub fn help_shows_event_sign_and_validate(binary: &Path) {
     let event = run(binary, "/event --help\n");

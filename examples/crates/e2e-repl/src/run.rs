@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use crate::foundation::account_output;
 use crate::input::{Reader, Script, Terminal};
-use crate::line::{self, Statement, Value, Variables, Word};
+use crate::line::{
+    self, Argument, Json, Parsed, Part, Path, Statement, Template, Value, Variables,
+};
 use crate::object::{self, Binding, Edit, ObjectId, ObjectRef, ObjectTable, Objects, Operand};
 use crate::output::{CommandError, Output};
 use clap::error::ErrorKind;
@@ -206,10 +208,12 @@ const LINES: &str = "Lines:
   /command arguments                   runs a command
   $name = /command arguments           binds its result; an object result binds the object
   $name, $name.field.0, $list.count    prints a value; an object's fields are read now
-  $name.field = <JSON or $reference>   replaces one field of an object
+  /command {\"json\": [1]} \"text\"        an object, an array or a string is one argument
+  $name.field = <JSON or $reference>   replaces one field of an object; its result is the value
   $name.field << <JSON or $reference>  appends one item to an object's list field
   $e = <command or edit>               binds { error, message } if the command or edit fails
-  \"text\"                               one literal argument; a `$` inside is not read";
+  \"hi ${name.field}\"                   a string interpolates `${reference}`; `\\$` is a literal `$`
+  An open string, object or array, or a trailing `\\`, continues on the next line.";
 
 /// The clap command tree of an app: the built-ins and its own commands.
 fn command_tree<C: Commands>() -> Command {
@@ -242,21 +246,22 @@ impl<C: Commands> Repl<C> {
     }
 
     async fn line(&mut self, text: &str, reader: &mut Reader) -> Result<Reply, CommandError> {
-        let Some(parsed) = line::parse(text)? else {
-            return Ok(Reply::Silent);
+        let parsed = match line::parse(text)? {
+            Parsed::Nothing => return Ok(Reply::Silent),
+            Parsed::Unfinished => {
+                return Err(CommandError::new(
+                    "the input ends inside a string or container, or after a trailing `\\`",
+                ));
+            }
+            Parsed::Line(line) => line,
         };
         // A binding captures the failure of the command or edit it binds.
         let capture = parsed.binding.is_some();
         let reply = match parsed.statement {
-            Statement::Read(word) => match self.read(&word)? {
-                Some(value) => self.result(value)?,
-                None => {
-                    return Err(CommandError::new(format!(
-                        "`{}` is not a command or a variable",
-                        word.text
-                    )));
-                }
-            },
+            Statement::Read(path) => {
+                let value = self.read(&path)?;
+                self.result(value)?
+            }
             Statement::Edit {
                 target,
                 field,
@@ -279,21 +284,16 @@ impl<C: Commands> Repl<C> {
         Ok(Reply::Result { value, shown })
     }
 
-    /// What a reference word names now: a snapshot, or an object when the word names a whole
-    /// object. `None` for ordinary text.
-    fn read(&mut self, word: &Word) -> Result<Option<Binding>, CommandError> {
-        let Some(path) = line::reference_path(word) else {
-            return Ok(None);
-        };
+    /// What a reference names now: a snapshot, or an object when it names a whole object.
+    fn read(&mut self, path: &Path) -> Result<Binding, CommandError> {
         if path.name == "env" {
             let [variable] = path.fields.as_slice() else {
                 return Err(CommandError::new(format!(
-                    "`{}`: `$env` is read as `$env.NAME`",
-                    word.text
+                    "`{path}`: `$env` is read as `$env.NAME`"
                 )));
             };
             return std::env::var(variable)
-                .map(|value| Some(Output::Text(value).into()))
+                .map(|value| Output::Text(value).into())
                 .map_err(|_| {
                     CommandError::new(format!("environment variable `{variable}` is not set"))
                 });
@@ -303,10 +303,52 @@ impl<C: Commands> Repl<C> {
             .get(&path.name)
             .ok_or_else(|| CommandError::new(format!("`${}` is not bound", path.name)))?;
         if path.fields.is_empty() {
-            return Ok(Some(binding));
+            return Ok(binding);
         }
         let current = self.show(&binding)?;
-        Ok(Some(line::walk(current, &path)?.into()))
+        Ok(line::walk(current, path)?.into())
+    }
+
+    /// A string's text with each interpolation replaced by its value: text as it is, anything
+    /// else as one line of JSON.
+    fn text_of(&mut self, template: &Template) -> Result<String, CommandError> {
+        let mut text = String::new();
+        for part in &template.0 {
+            match part {
+                Part::Text(part) => text.push_str(part),
+                Part::Reference(path) => {
+                    let binding = self.read(path)?;
+                    match self.show(&binding)? {
+                        Output::Text(value) => text.push_str(&value),
+                        value => text.push_str(&value.render()),
+                    }
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    /// A JSON value with its strings interpolated.
+    fn json_of(&mut self, json: &Json) -> Result<serde_json::Value, CommandError> {
+        Ok(match json {
+            Json::Null => serde_json::Value::Null,
+            Json::Bool(value) => serde_json::Value::Bool(*value),
+            Json::Number(number) => serde_json::Value::Number(number.clone()),
+            Json::String(template) => serde_json::Value::String(self.text_of(template)?),
+            Json::Array(items) => serde_json::Value::Array(
+                items
+                    .iter()
+                    .map(|item| self.json_of(item))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Json::Object(members) => {
+                let mut object = serde_json::Map::new();
+                for (key, value) in members {
+                    object.insert(self.text_of(key)?, self.json_of(value)?);
+                }
+                serde_json::Value::Object(object)
+            }
+        })
     }
 
     /// What a value shows now: a snapshot as it is, an object in its current state.
@@ -318,11 +360,17 @@ impl<C: Commands> Repl<C> {
         }
     }
 
-    /// One clap argument: a reference word's value, or the word's own text.
-    fn argument(&mut self, word: &Word) -> Result<String, CommandError> {
-        match self.read(word)? {
-            Some(value) => Self::argument_text(&word.text, value),
-            None => Ok(word.text.clone()),
+    /// One clap argument: a word's text, a string's text, a container's compact JSON or a
+    /// reference's value.
+    fn argument(&mut self, argument: &Argument) -> Result<String, CommandError> {
+        match argument {
+            Argument::Text(text) => Ok(text.clone()),
+            Argument::String(template) => self.text_of(template),
+            Argument::Json(json) => Ok(self.json_of(json)?.to_string()),
+            Argument::Reference(path) => {
+                let value = self.read(path)?;
+                Self::argument_text(&path.to_string(), value)
+            }
         }
     }
 
@@ -371,73 +419,83 @@ impl<C: Commands> Repl<C> {
             Some(Binding::Reference(object @ ObjectRef::App(id))) => (object, id),
         };
         let operand = match value {
-            Value::Json(json) => Operand::Value(json),
-            Value::Reference(word) => match self.read(&word)? {
-                Some(Binding::Reference(reference)) => Operand::Object(reference),
-                Some(Binding::Output(output)) => Operand::Value(output.to_json()),
-                None => {
-                    return Err(CommandError::new(format!(
-                        "`{}` is not one JSON value or one complete reference",
-                        word.text
-                    )));
-                }
+            Value::Json(json) => Operand::Value(self.json_of(&json)?),
+            Value::Reference(path) => match self.read(&path)? {
+                Binding::Reference(reference) => Operand::Object(reference),
+                Binding::Output(output) => Operand::Value(output.to_json()),
             },
+        };
+        // An assignment yields what was assigned. It is made before the edit, so an operand
+        // an `Output` cannot hold fails the line with the object unchanged.
+        let assigned = if append {
+            Ok(object.into())
+        } else {
+            Self::assigned(&operand)
         };
         let edit = if append {
             Edit::Append(operand)
         } else {
             Edit::Assign(operand)
         };
-        match self.session.edit_object(id, field, edit) {
+        let outcome = assigned.and_then(|result| {
+            self.session.edit_object(id, field, edit)?;
+            Ok(result)
+        });
+        match outcome {
             Err(error) if capture => self.result(captured(&error)),
             Err(error) => Err(error),
-            Ok(()) => self.result(object.into()),
+            Ok(result) => self.result(result),
+        }
+    }
+
+    /// What an assignment yields: the value as a snapshot, or the object the operand refers to.
+    fn assigned(operand: &Operand) -> Result<Binding, CommandError> {
+        match operand {
+            Operand::Value(json) => Ok(Output::from_json(json.clone())?.into()),
+            Operand::Object(reference) => Ok((*reference).into()),
         }
     }
 
     async fn command(
         &mut self,
         name: String,
-        arguments: Vec<Word>,
+        arguments: Vec<Argument>,
         capture: bool,
         reader: &mut Reader,
     ) -> Result<Reply, CommandError> {
         // `/inspect` reads a reference whole, so its argument is not flattened to text first.
-        if name == "inspect" && !arguments.iter().any(|word| word.text.starts_with('-')) {
+        let flag =
+            |argument: &Argument| matches!(argument, Argument::Text(text) if text.starts_with('-'));
+        if name == "inspect" && !arguments.iter().any(flag) {
             return self.inspect(&arguments, reader).await;
         }
         let mut argv = vec![name];
-        for word in &arguments {
-            argv.push(self.argument(word)?);
+        for argument in &arguments {
+            argv.push(self.argument(argument)?);
         }
         self.dispatch(argv, capture, reader).await
     }
 
     async fn inspect(
         &mut self,
-        arguments: &[Word],
+        arguments: &[Argument],
         reader: &mut Reader,
     ) -> Result<Reply, CommandError> {
-        let asked;
-        let word = match arguments {
-            [word] => word,
+        let not_a_reference = || CommandError::new("/inspect reads one `$` reference");
+        let path = match arguments {
+            [Argument::Reference(path)] => path.clone(),
+            [_] => return Err(not_a_reference()),
             [] if reader.interactive() => {
                 let answer = reader
                     .answer("reference")
                     .await
                     .ok_or_else(|| CommandError::new("/inspect: missing reference"))?;
-                asked = Word {
-                    text: answer.trim().to_owned(),
-                    quoted: false,
-                };
-                &asked
+                line::reference(answer.trim()).ok_or_else(not_a_reference)?
             }
             [] => return Err(CommandError::new("/inspect: missing reference")),
-            _ => return Err(CommandError::new("/inspect reads one `$` reference")),
+            _ => return Err(not_a_reference()),
         };
-        let Some(value) = self.read(word)? else {
-            return Err(CommandError::new("/inspect reads one `$` reference"));
-        };
+        let value = self.read(&path)?;
         let shown = self.show(&value)?;
         Ok(Reply::Result {
             value: shown.clone().into(),
@@ -489,12 +547,11 @@ impl<C: Commands> Repl<C> {
                         }
                         // An answer that is a reference is read like one typed in a line; any
                         // other answer stays one argument, verbatim.
-                        let reference = Word {
-                            text: answer.trim().to_owned(),
-                            quoted: false,
-                        };
-                        argv.push(match self.read(&reference)? {
-                            Some(value) => Self::argument_text(&reference.text, value)?,
+                        argv.push(match line::reference(answer.trim()) {
+                            Some(path) => {
+                                let value = self.read(&path)?;
+                                Self::argument_text(&path.to_string(), value)?
+                            }
                             None => answer,
                         });
                     }
@@ -679,10 +736,14 @@ async fn drive<C: Commands>(
     let mut number = 0;
     let mut passed = true;
     while let Some(text) = reader.line(&repl.session.prompt()).await {
-        number += 1;
+        // A statement may span lines; an error points at the line it starts on.
+        let start = number + 1;
+        number += text.split('\n').count();
         let is_command = !text.trim().is_empty() && !text.trim_start().starts_with('#');
         if !interactive && is_command {
-            let _ = writeln!(out, "> {text}");
+            for line in text.split('\n') {
+                let _ = writeln!(out, "> {line}");
+            }
         }
         match repl.line(&text, &mut reader).await {
             Ok(Reply::Silent) => {}
@@ -702,7 +763,7 @@ async fn drive<C: Commands>(
                 let _ = writeln!(err, "error: {error}");
             }
             Err(error) => {
-                let _ = writeln!(err, "line {number}: {error}");
+                let _ = writeln!(err, "line {start}: {error}");
                 passed = false;
             }
         }
@@ -747,6 +808,8 @@ mod tests {
                     .as_array_mut()
                     .ok_or_else(|| CommandError::new("not a list"))?
                     .push(value),
+                // Test objects link to each other by assignment, to try a reference result.
+                Edit::Assign(Operand::Object(ObjectRef::App(_))) => *slot = "linked".into(),
                 Edit::Assign(Operand::Object(object)) | Edit::Append(Operand::Object(object)) => {
                     return Err(CommandError::new(format!("cannot take {object:?}")));
                 }
@@ -876,6 +939,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_string_interpolates_text_numbers_and_records() {
+        let outcome = script(&[
+            "$a = /say hello",
+            "$n = /keep 7",
+            "/say \"x ${a.text} ${n} ${a} \\${a.text} $a\"",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome
+                .out
+                .ends_with("{\"text\":\"x hello 7 {\\\"text\\\":\\\"hello\\\"} ${a.text} $a\"}\n"),
+            "{}",
+            outcome.out
+        );
+        let outcome = script(&["/say \"${nobody}\""]).await;
+        assert!(
+            outcome.err.contains("`$nobody` is not bound"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn a_container_argument_reaches_the_command_as_compact_json() {
+        let outcome = script(&[
+            "$a = /say hello",
+            "/say {\"b\": [1,\n 2], \"a\": \"${a.text}\"}",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome
+                .out
+                .ends_with("{\"text\":\"{\\\"a\\\":\\\"hello\\\",\\\"b\\\":[1,2]}\"}\n"),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_points_at_the_line_a_statement_starts_on() {
+        let outcome = script(&["# comment", "/say \"one\ntwo ${nobody}\""]).await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.starts_with("line 2: "), "{}", outcome.err);
+        assert!(outcome.out.contains("> /say \"one\n> two ${nobody}\"\n"));
+        let outcome = script(&["/say ok", "/say \"never closed"]).await;
+        assert!(outcome.err.starts_with("line 2: "), "{}", outcome.err);
+        let outcome = script(&["/say \"a\nb\"", "/say \"${nobody}\""]).await;
+        assert!(outcome.err.starts_with("line 3: "), "{}", outcome.err);
+    }
+
+    #[tokio::test]
     async fn a_line_of_one_reference_prints_the_value() {
         let outcome = script(&["$a = /say hello", "$a", "$a.text", "$env.NOT_SET_E2E"]).await;
         assert_eq!(
@@ -890,7 +1006,7 @@ mod tests {
             outcome.err
         );
         let outcome = script(&["$5"]).await;
-        assert!(outcome.err.contains("not a command"), "{}", outcome.err);
+        assert!(outcome.err.contains("expected"), "{}", outcome.err);
     }
 
     #[tokio::test]
@@ -1073,7 +1189,7 @@ mod tests {
         assert_eq!(
             outcome.out,
             "> $r = /make\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
-             > $r.name = \"second\"\n{\"list\":[],\"name\":\"second\",\"number\":1}\n\
+             > $r.name = \"second\"\n\"second\"\n\
              > $r.list << 5\n{\"list\":[5],\"name\":\"second\",\"number\":1}\n\
              > $r.list << [6, \"x\"]\n{\"list\":[5,[6,\"x\"]],\"name\":\"second\",\"number\":1}\n\
              > /expect $r.list.1.1 == x\n\"x\"\n\
@@ -1117,7 +1233,7 @@ mod tests {
             "/expect $f.message == \"not a list\"",
             "/expect $r.number == 1",
             "$ok = $r.number = 2",
-            "/expect $ok.number == 2",
+            "/expect $ok == 2",
             "/expect $r.number == 2",
         ])
         .await;
@@ -1129,6 +1245,93 @@ mod tests {
             "{}",
             outcome.err
         );
+        assert!(!outcome.out.contains("after"));
+    }
+
+    #[tokio::test]
+    async fn an_assignment_prints_and_binds_what_was_assigned() {
+        let outcome = script(&[
+            "$r = /make",
+            "$r.number = 7",
+            "$r.list = [1, \"a\"]",
+            "$x = $r.number = 8",
+            "$r.number = 9",
+            "/expect $x == 8",
+            "/expect $r.number == 9",
+            "$name = $r.name = \"second\"",
+            "/expect $name == second",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(
+            outcome.out,
+            "> $r = /make\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
+             > $r.number = 7\n7\n\
+             > $r.list = [1, \"a\"]\n[1,\"a\"]\n\
+             > $x = $r.number = 8\n8\n\
+             > $r.number = 9\n9\n\
+             > /expect $x == 8\n\"8\"\n\
+             > /expect $r.number == 9\n\"9\"\n\
+             > $name = $r.name = \"second\"\n\"second\"\n\
+             > /expect $name == second\n\"second\"\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_assigned_object_reference_is_the_result() {
+        let outcome = script(&[
+            "$r = /make",
+            "$s = /make",
+            "$link = $r.name = $s",
+            "$s.number = 5",
+            "/expect $link.number == 5",
+            "/expect $r.name == linked",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn an_append_still_yields_the_object() {
+        let outcome = script(&[
+            "$r = /make",
+            "$same = $r.list << 5",
+            "$r.list << 6",
+            "/expect $same.list.count == 2",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains(
+                "> $same = $r.list << 5\n{\"list\":[5],\"name\":\"first\",\"number\":1}\n"
+            ),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_assignment_changes_nothing() {
+        for line in [
+            "$f = $r.number = -1",
+            "$f = $r.number = 1.5",
+            "$f = $r.list = [1, 2.5]",
+            "$f = $r.nope = 1",
+        ] {
+            let outcome = script(&[
+                "$r = /make",
+                line,
+                "/expect $f.error == true",
+                "$after = /inspect $r",
+                "/expect $after.number == 1",
+                "/expect $after.list.count == 0",
+            ])
+            .await;
+            assert!(outcome.passed, "{line}: {}", outcome.err);
+        }
+        let outcome = script(&["$r = /make", "$r.number = 1.5", "/say after"]).await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.contains("1.5"), "{}", outcome.err);
         assert!(!outcome.out.contains("after"));
     }
 

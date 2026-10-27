@@ -3,7 +3,11 @@ $alice = /account new
 $bob = /account new
 
 # A draft from JSON text; a missing kind is reported and the draft stays as it was.
-$draft = /event from "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
+$draft = /event from {
+  "content": "hello world",
+  "created_at": 10000,
+  "tags": [["hello"]]
+}
 /expect $draft.kind == null
 /expect $draft.created_at == 10000
 /expect $draft.tags.0.0 == hello
@@ -91,6 +95,24 @@ $draft.content = $alice.npub
 /expect $draft.content == $alice.npub
 $draft.content = "two  spaces"
 /expect $draft.content == "two  spaces"
+
+# A string interpolates ${reference}: text as it is, a number or an object as one line of JSON.
+# \$ is a literal $.
+$draft.content = "kind ${draft.kind}, tags ${draft.tags}"
+/expect $draft.content == "kind 1, tags [[\"only\"]]"
+$draft.content = "\${draft.kind}"
+/expect $draft.content == "\${draft.kind}"
+
+# A string may break lines, and a trailing \ continues any statement.
+$draft.content = "first
+second"
+/expect $draft.content == "first\nsecond"
+$draft.tags << \
+  ["long", "row"]
+/expect $draft.tags.count == 2
+$f = $draft.tags << ["bad",
+  1]
+/expect $f.error == true
 
 # Signing finalizes the draft for the account and keeps the explicit creation time.
 /event sign $draft $alice
