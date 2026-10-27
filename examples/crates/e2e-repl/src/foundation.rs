@@ -66,8 +66,9 @@ pub enum AccountCommand {
     /// Generates a private key, attaches it as a local signer and returns the account, which
     /// reads as `{ npub, pubkey }`. It selects nothing.
     New,
-    /// Attaches a local private key (hex or nsec) as a signer and returns the account, which
-    /// reads as `{ npub, pubkey }`.
+    /// Attaches a local private key (hex, nsec or a password-protected ncryptsec1, which asks
+    /// for its `Password:`) as a signer and returns the account, which reads as
+    /// `{ npub, pubkey }`.
     #[command(name = "add-signer")]
     AddSigner { private_key: String },
     /// Selects a known account as the current account: `{ public_key }`. Signing does not use it.
@@ -82,7 +83,20 @@ impl AccountCommand {
         match self {
             Self::New => Ok(attach(session, LocalSigner::generate())),
             Self::AddSigner { private_key } => {
-                let private_key = parse_private_key(&private_key)?;
+                let encrypted = private_key
+                    .get(..10)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ncryptsec1"));
+                let private_key = if encrypted {
+                    let password = session.password().await?;
+                    tokio::task::spawn_blocking(move || {
+                        fava_nip49::decrypt(&private_key, &password)
+                    })
+                    .await
+                    .map_err(|error| CommandError::from_error(&error))?
+                    .map_err(|error| CommandError::new(error.to_string()))?
+                } else {
+                    parse_private_key(&private_key)?
+                };
                 let signer = LocalSigner::from_private_key_bytes(private_key)
                     .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
                 Ok(attach(session, signer))

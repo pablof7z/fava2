@@ -622,6 +622,14 @@ alias, makes the account optional and adds `/event validate`. A57 records the de
 the account signs through `fava.default()`; a draft finalizes for the default scope's account
 (`Scoped::account()`, fava A22).
 
+> we should add support for this to the e2e repl like
+>
+> /account add-signer ncryptsc11...
+> Password: *****
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. A60
+records the design.
+
 ### NIP-19 REPL
 
 > use digdig read 01a1780b-0cf6-7f11-89b2-565b3818b4dd/transcript to see what I requested for the e2e repl
@@ -863,7 +871,7 @@ A11.
 - A15. A script checks results with `/expect` (A48); a must-fail command is captured by a binding
   (A49). There is no `dump` of variables for an outside checker, which the user sketched on
   2026-08-27. Readback names the relay explicitly and checks its observed relay fact.
-- A16. Every command fails after 30 seconds.
+- A16. Every command fails after 30 seconds, not counting time spent waiting for a password (A60).
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
   is derived from fava-accounts' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its
@@ -1009,7 +1017,7 @@ A11.
   object only if that succeeds. So draft `kind` and `created_at` accept `null`, a completed
   event's `id`, `pubkey` and `sig` are editable with `sig` nullable, untouched fields keep their
   bytes, and editing verifies nothing, recomputes no id and clears no signature. Appending an
-  account or an event to a draft's `tags` calls the builder (A60); the shell never chooses `p`,
+  account or an event to a draft's `tags` calls the builder (A61); the shell never chooses `p`,
   `e`, `a` or author tags. Signing and validating are A57.
 - A57. **`/event sign` and `/event validate` (2026-10-27).** The user: "move /sign into
   `/event sign event [account]`" and "add `/event validate event` too". `/sign` is removed with
@@ -1054,7 +1062,23 @@ A11.
   content as text; rendering a non-text value as its JSON follows `jq`'s string interpolation.
   The trailing `\` is the shell's and Python's line continuation, kept because commands with
   many flags are long lines that no bracket continues.
-- A60. **Tagging a draft by reference (2026-10-27).** `$draft.tags << $account` calls the
+- A60. **Encrypted `/account add-signer` (2026-10-27).** The user's `ncryptsc11...` is read as
+  the protocol's `ncryptsec1`; no misspelt alias is accepted. An argument whose first ten
+  characters are `ncryptsec1` (any letter case) asks for one `Password:` and decrypts with
+  `fava-nip49`; the 32 bytes go through the existing `LocalSigner` and account registration.
+  Hex and nsec behave as in A41. The prompt exists only at a terminal. In script mode an
+  ordinary `ncryptsec1` import fails with `a password is needed but this input cannot ask for
+  one`, and a capturing binding (`$e = /account add-signer ncryptsec1…`) receives that error and
+  the script continues; no following line is read as a password. A bound import at a terminal
+  prompts as usual. Typing is masked with `*`; Backspace erases, Enter accepts, Ctrl-C or Ctrl-D
+  cancels (`password entry cancelled`). The password is read outside the line grammar (A59): it
+  is verbatim, with no `$` or `${}` interpolation, JSON, continuation, history or completion. A
+  wrong password reports `fava-nip49`'s message and attaches nothing. The input thread owns every
+  read, so an abandoned request cannot stop it, and `crossterm` (the version `reedline` uses)
+  does the masked read. The 30 s deadline (A16) moves later by the time a command spent waiting
+  for a password; the credit belongs to that command only. Export, a password flag, environment
+  or configuration source and retry are not added.
+- A61. **Tagging a draft by reference (2026-10-27).** `$draft.tags << $account` calls the
   draft's `EventBuilder::tag_pubkey` and `$draft.tags << $event`, where `$event` is a finished
   event of the same event objects, calls `EventBuilder::tag_event`
   ([fava-event-builder](event-builder.md) A10, A11). The shell maps an operand to one builder call
@@ -1066,13 +1090,13 @@ A11.
   event's `tags` take rows`), and appending a draft (`a draft is not an event; /event sign
   finalizes it`). An object of another module is `no such event`. `scripts/tagging.txt` runs the
   flow through the real binary.
-- A61. **`/event reply` (2026-10-27).** Shared `/event reply <event>` takes a finished event of any
+- A62. **`/event reply` (2026-10-27).** Shared `/event reply <event>` takes a finished event of any
   kind from the same event objects, calls `EventBuilder::reply(&event)`
   ([fava-event-builder](event-builder.md) A13 for kind 1, A14 for every other kind) and returns the new draft object, in the shape of `/event new`; the command shape is the
   agent's decision, from the user's `EventBuilder::reply(event)`. The shell chooses no kind, `e`
   or `p` row: `fava-event-builder` does. The draft is edited and signed like any other
   (`$reply.content = "hi"`, `/event sign $reply $bob`). A draft as the parent fails with `a draft is
-  not an event; /event sign finalizes it`, as in A60. `scripts/reply.txt` runs a reply and a
+  not an event; /event sign finalizes it`, as in A61. `scripts/reply.txt` runs a reply and a
   reply to that reply through the real binary; `scripts/comment.txt` runs a comment on a kind
   30023 article and a reply to that comment.
 
