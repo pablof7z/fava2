@@ -28,12 +28,13 @@ if let Nip19::Nprofile { public_key: author, relays } = decode(&shared)? {
 ## Supported values
 
 Every NIP-19 encoding is supported in both directions. Keys and event ids use `PublicKey` and
-`EventId` from `fava-primitives`.
+`EventId` from `fava-primitives`. Public and private key text is hex; `npub` and `nsec` name their
+Bech32 encodings. Decoded values contain key bytes rather than encoded strings.
 
 | `Nip19` variant | Value |
 | --- | --- |
-| `Npub` | Public key |
-| `Nsec` | Secret key bytes (`[u8; 32]`) |
+| `Npub` | Decoded public key (`npub` is its Bech32 encoding) |
+| `Nsec` | Decoded private key bytes (`[u8; 32]`; `nsec` is their Bech32 encoding) |
 | `Note` | Event id |
 | `Nprofile` | Public key and relay hints |
 | `Nevent` | Event id, relay hints, optional author and kind |

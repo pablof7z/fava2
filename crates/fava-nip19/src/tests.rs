@@ -30,10 +30,11 @@ fn tlv(fields: &[(u8, &[u8])]) -> Vec<u8> {
 #[test]
 fn nip19_published_vectors_encode_and_decode() {
     // https://github.com/nostr-protocol/nips/blob/master/19.md
-    let secret =
-        PublicKey::from_hex("67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa")
-            .unwrap()
-            .to_bytes();
+    let private_key = [
+        0x67, 0xde, 0xa2, 0xed, 0x01, 0x80, 0x72, 0xd6, 0x75, 0xf5, 0x41, 0x5e, 0xcf, 0xae, 0xd7,
+        0xd2, 0x59, 0x75, 0x55, 0xe2, 0x02, 0xd8, 0x5b, 0x3d, 0x65, 0xea, 0x4e, 0x58, 0xd2, 0xd9,
+        0x2f, 0xfa,
+    ];
     let profile = Nip19::Nprofile {
         public_key: PublicKey::from_hex(
             "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
@@ -43,7 +44,7 @@ fn nip19_published_vectors_encode_and_decode() {
     };
     for (encoded, expected) in [
         (NPUB, Nip19::Npub(public_key())),
-        (NSEC, Nip19::Nsec(secret)),
+        (NSEC, Nip19::Nsec(private_key)),
         (NPROFILE, profile),
     ] {
         assert_eq!(decode(encoded).unwrap(), expected);

@@ -48,10 +48,18 @@ move to [fava-nip19](nip19.md), replacing the earlier `npub`/`nsec` helpers here
 changes A2/A3's placement of `EventBuilder` here. The complete request and the new DSL/JSON
 contract are in [fava-event-builder](event-builder.md).
 
+> public key is ALWAYS hex
+> secret key is ALWAYS hex (and should be called "private key", not "secret")
+>
+> nsec => bech32 private key
+> npub => bech32 public key
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
-  policy and no secret key, and contains no signing code. It depends on no fava crate.
+  policy and no private key, and contains no signing code. It depends on no fava crate.
 - A2. **Types.** `Event`, `EventId`, `PublicKey`, `Signature`, `Kind` (a `u16` with named
   constants; `Kind::from(n)` makes any kind), `Tag`, `Tags`, `SingleLetterTag`, `Timestamp`,
   `Coordinate`, `Filter` with its matching and `RelayUrl` (wraps `url::Url`).
@@ -65,7 +73,7 @@ contract are in [fava-event-builder](event-builder.md).
   `[0, pubkey, created_at, kind, tags, content]` written with `serde_json`. `Event::verify` checks
   the id and the BIP-340 signature with `secp256k1`. Verification happens once, at the input edge
   ([Boundaries](boundaries.md)); `fava-primitives` only provides it.
-- A5. **Signing.** `fava-signer-local` owns the secret key, key generation and BIP-340 signing.
+- A5. **Signing.** `fava-signer-local` owns the private key, key generation and BIP-340 signing.
   `Signer::sign` takes `&Event` and returns a `Signature`. `FavaAccounts::sign` takes an `Event`,
   uses `event.pubkey` to find the signer and returns the signed `Event`. `Fava::sign(event)` is the
   same operation.
@@ -77,6 +85,7 @@ contract are in [fava-event-builder](event-builder.md).
 - A9. **Difference from `nostr`: hex only.** `p` tags, `Tags::public_keys`, `PublicKey`'s
   `FromStr` and the NIP-11 `self` field take hex public keys only. An app that accepts `npub` as
   input converts it through `fava-nip19` before it reaches core operations.
+  `PublicKey` stores 32 bytes; its text, including `Display` and JSON serialization, is hex.
 - A10. **Relay URLs.** `RelayUrl` accepts `ws` and `wss` only. `wss://a` equals `wss://a/` and
   keeps the spelling it was parsed from.
 - A11. **Tags.** `Tag::hashtag` lowercases its value. An empty tag array does not parse. NIP-65
@@ -129,5 +138,5 @@ let signed = fava.sign(event).await?; // signer found by event.pubkey
 fava.publish(Arc::new(signed))?;
 ```
 
-Signing is the only way a signature is made. The secret key lives in one `fava-signer-local`
+Signing is the only way a signature is made. The private key lives in one `fava-signer-local`
 signer, which `FavaAccounts` holds (A5). Tests take the same path (A14).
