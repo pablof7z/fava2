@@ -24,7 +24,7 @@ println!("{} by {}", event.id, event.pubkey);
 # }
 ```
 
-`new()` starts with empty content and no tags. `kind` takes a number or a `fava_primitives::Kind`.
+`new()` starts with empty content and no tags. `kind` takes a number or a `Kind`.
 `content` sets the content string, `tag` appends one tag, `tags` appends several in order, and
 `created_at(Timestamp)` sets an explicit creation time. All return the builder for chaining.
 
@@ -39,7 +39,7 @@ from text the user wrote, and returns a draft that accepts the same edits.
 
 ```rust
 # use fava_event_builder::EventBuilder;
-# use fava_primitives::{PublicKey, Tag, Timestamp};
+# use fava_primitives::PublicKey;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let author = PublicKey::from_byte_array([1; 32]);
 let draft = EventBuilder::from(serde_json::json!({
@@ -47,10 +47,10 @@ let draft = EventBuilder::from(serde_json::json!({
     "content": "hello world",
     "tags": [["t", "nostr"]]
 }))?
-.tag(Tag::expiration(Timestamp::from_secs(2_000_000_000)));
+.content("edited");
 
 let event = draft.finalize(author)?;
-assert_eq!(event.tags.hashtags().next(), Some("nostr"));
+assert_eq!(event.content, "edited");
 # Ok(())
 # }
 ```

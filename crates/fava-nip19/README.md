@@ -48,7 +48,7 @@ assert!(link.starts_with("naddr1"));
 
 ## Values
 
-Keys and event ids are `PublicKey` and `EventId` from `fava-primitives`. A decoded `Nip19` holds
+Keys and event ids are `PublicKey` and `EventId`. A decoded `Nip19` holds
 key bytes, not encoded strings.
 
 | `Nip19` variant | Value |

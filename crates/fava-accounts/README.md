@@ -6,9 +6,8 @@ the named account has an available signer.
 
 - Many accounts, one optional current account, each with at most one signer.
 - Signers are application-supplied through the `Signer` trait.
-- Signing waits for a signer that is not yet attached or not yet available, then proceeds. The
-  signer's blocking call runs on Tokio's blocking pool, so a slow signer leaves other operations
-  free.
+- Signing waits for a signer that is not yet attached or not yet available, then proceeds. A
+  slow signer leaves other operations free.
 - Account state is a complete snapshot you read at any time and re-read after each change.
 
 State is in memory only; the application persists what it needs and re-adds it on startup.
@@ -43,7 +42,7 @@ assert_eq!(accounts.current_account(), Some(account));
 
 ## Sign an event
 
-`sign(account, event)` takes an `Option<PublicKey>` and a finalized `fava_primitives::Event`. It
+`sign(account, event)` takes an `Option<PublicKey>` and a finalized `Event`. It
 returns an owned, `Send + 'static` future of `Result<Event, SignError>`;
 await it within a Tokio runtime.
 
@@ -98,7 +97,7 @@ accounts.refresh_signer_availability(account)?;
 `public_key()`, the signer's last reported `signer_availability()` (`None` without a signer), and
 `can_sign()`.
 
-`live()` returns a `fava_live::Live<AccountsSnapshot>` view that starts at the current state.
+`live()` returns a view of the snapshot that starts at the current state.
 `changed().await` completes when the state has changed since the view last woke; several changes
 before you read give one wake, so re-read `snapshot()` for the latest state rather than expecting
 one wake per change. A common loop reads once, then re-reads on each wake:
