@@ -1,89 +1,113 @@
 # event-builder
 
-A REPL for assembling unsigned Nostr events with `fava-event-builder`. Start a draft with fields
-or a JSON object, edit it, then finalize for an author's public key and inspect the event.
+A REPL for building, inspecting and signing named Nostr events. Keep several drafts, edit their
+fields through `fava-event-builder`, assign an author and inspect the signed result.
 
-This README proposes the interface. The REPL is not implemented yet.
+This README proposes the interface. The REPL and draft-inspection API are not implemented yet.
 
-## Build and inspect an event
-
-One draft stays current across commands. `/builder new` starts a new draft; field commands edit
-it. `/builder finalize` returns the event and keeps the draft available.
+## Create and inspect a draft
 
 ```text
-$key = /key generate
-/builder new
-/builder kind 1000
-/builder content "hello world"
-/builder tag hello
-/builder tags "[[\"t\",\"nostr\"],[\"client\",\"event-builder\"]]"
-/builder created-at 10000
-$event = /builder finalize $key.public_key_hex
-/expect $event.author $key.public_key
-/expect $event.kind 1000
-/expect $event.created_at 10000
-/expect $event.content "hello world"
-/expect $event.tags.0.0 hello
-/expect $event.tags.1.1 nostr
-$again = /builder finalize $key.public_key_hex
-/expect $again.id $event.id
+/builder new event1
+/inspect event1
 ```
 
-Finalization supplies the author, uses the explicit creation time or the current time, and asks
-`fava-primitives` to calculate the id. With a fixed timestamp, the same draft and author produce
-the same id, as the last check shows.
+The new draft's current JSON is:
 
-The result has `id`, `author`, `kind`, `created_at`, `content` and `tags`. IDs are full hexadecimal
-strings; authors are `npub` strings. `$event` retains this result for later checks.
+```json
+{
+  "id": null,
+  "pubkey": null,
+  "created_at": null,
+  "kind": null,
+  "tags": [],
+  "content": "",
+  "sig": null
+}
+```
+
+Names identify objects in the session. `/inspect` reads the named object's current fields;
+`$name = /inspect event1` also captures that result for later checks.
+
+## Edit, choose an author and sign
+
+Continue with `event1`:
+
+```text
+/set event1 --kind 1000 --content "hello world" --created-at 10000
+/builder tag event1 hello
+/builder tags event1 "[[\"t\",\"nostr\"],[\"client\",\"event-builder\"]]"
+$alice = /key generate
+/account add-signer $alice.secret_key
+/set event1 --pubkey $alice.public_key_hex
+/sign event1
+$signed = /inspect event1
+/expect $signed.pubkey $alice.public_key_hex
+/expect $signed.kind 1000
+/expect $signed.created_at 10000
+/expect $signed.content "hello world"
+/expect $signed.tags.0.0 hello
+/expect $signed.tags.1.1 nostr
+```
+
+The shared key and account commands create an account with an attached local signer. Assigning
+its public key makes it this draft's author. `/sign` finalizes the draft and asks that author's
+signer to sign the event; `/inspect event1` then shows the resulting event, including its id and
+signature. `id`, `pubkey` and `sig` use the event's hexadecimal JSON representation.
+
+Finalization uses the explicit creation time or the current time and asks `fava-primitives` to
+calculate the id. `/builder finalize <name>` exposes the unsigned event when you want to inspect
+it before signing.
 
 ## Import JSON and complete it
 
-`/builder from` starts a draft from a JSON object. The REPL parses the text and passes the
-resulting object to `EventBuilder::from`.
+The REPL parses JSON text and passes the object to `EventBuilder::from`. This session also shows
+that a missing-kind failure leaves the draft available for correction:
 
 ```text
-$key = /key generate
-/builder from "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
-/expect-failure /builder finalize $key.public_key_hex
-/builder kind 1
-$event = /builder finalize $key.public_key_hex
-/expect $event.kind 1
-/expect $event.created_at 10000
-/expect $event.author $key.public_key
-/expect $event.content "hello world"
-/expect $event.tags.0.0 hello
+$alice = /key generate
+/account add-signer $alice.secret_key
+/builder from event2 "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
+/set event2 --pubkey $alice.public_key_hex
+/expect-failure /builder finalize event2
+/set event2 --kind 1
+$unsigned = /builder finalize event2
+/expect $unsigned.sig null
+/sign event2
+$signed = /inspect event2
+/expect $signed.id $unsigned.id
+/expect $signed.pubkey $alice.public_key_hex
+/expect $signed.created_at 10000
+/expect $signed.tags.0.0 hello
 ```
 
-The first finalization reports the missing required `kind`. Setting it completes the same
-draft; the supplied timestamp and tag survive.
+At a terminal, `/builder from event2` prompts for the missing JSON argument. Enter the object
+directly at that prompt, with ordinary JSON quotes. The escaped form above keeps the whole
+object in one argument when replaying commands as a script.
 
-At a terminal, run `/builder from` without its argument to be prompted for JSON. Enter the
-object directly at that prompt, with ordinary JSON quotes. The escaped form above keeps the
-whole object in one argument when replaying commands as a script.
-
-## Edit the draft
+## Commands
 
 | Command | Effect |
 | --- | --- |
-| `/builder new` | Starts a new draft. |
-| `/builder from <json>` | Starts a new draft from a JSON object. |
-| `/builder kind <number>` | Sets the kind. |
-| `/builder content <text>` | Sets the content. Quote text containing spaces. |
-| `/builder tag <name> [value...]` | Appends one tag row. |
-| `/builder tags <json>` | Appends a JSON array of tag rows, in order. |
-| `/builder created-at <seconds>` | Sets the Unix creation timestamp. |
-| `/builder finalize <public-key>` | Finalizes for a hexadecimal public key. |
+| `/builder new <name>` | Creates a named draft. |
+| `/builder from <name> <json>` | Creates a named draft from a JSON object. |
+| `/inspect <name>` | Returns the current draft or event as JSON. |
+| `/set <name> [--kind <number>] [--content <text>] [--created-at <seconds>] [--pubkey <hex>]` | Edits draft fields or assigns its author. |
+| `/builder tag <name> <tag-name> [value...]` | Appends one tag row. |
+| `/builder tags <name> <json>` | Appends a JSON array of tag rows, in order. |
+| `/builder finalize <name>` | Completes the draft as an unsigned event and returns it. |
+| `/sign <name>` | Finalizes a draft if needed, signs the event and keeps the signed result under the same name. |
 
-## How the REPL uses the crate
+## How the REPL uses the crates
 
-Commands keep an `EventBuilder` as session state and call its public methods. JSON parsing is
-the REPL's input work; finalization belongs to `fava-event-builder`:
+Each name refers to a draft and its optional author, or to the completed `Event`. Field commands
+edit the builder; inspection derives those fields from the builder's proposed public JSON view.
+The REPL supplies the author's public key to `finalize` and uses the shared account owner for
+signing, just as the existing account REPL does:
 
 ```rust
-let object: serde_json::Value = serde_json::from_str(json_text)?;
-let builder = EventBuilder::from(object)?;
-let builder = builder.kind(1);
-let event = builder.finalize(pubkey)?;
+let event = builder.finalize(author)?;
+let signed = session.fava().default().sign(event).await?;
 ```
 
 ## Run interactively or replay commands
@@ -95,6 +119,7 @@ cargo run -p fava2-event-builder
 cargo run -p fava2-event-builder < commands.txt
 ```
 
-Save either session above as `commands.txt` to replay it. The shared `e2e-repl` engine supplies
-editing, completion, `/help`, variables and assertions. Script input uses the same commands and
-stops at the first unexpected failure with a nonzero exit status.
+Save the create/inspect and edit/sign commands together, or the complete JSON session, as
+`commands.txt` to replay it. The shared `e2e-repl` engine supplies editing, completion, `/help`,
+variables, account commands and assertions. Script input uses the same commands and stops at the
+first unexpected failure with a nonzero exit status.

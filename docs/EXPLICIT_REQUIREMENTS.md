@@ -2304,6 +2304,34 @@ writes:
   "I want to make an e2e repl for it as well -- let's design the examples/e2e/event-builder README -- $prime-context $write-readme"
   (2026-10-27, Codex session `01a1780b-0cf6-7f11-89b2-565b3818b4dd`; exact UTC message time
   unavailable).
+- The user then described named, inspectable and editable event drafts, assigning an account's
+  public key, signing the named event, and inspecting it again. The spellings are illustrative:
+
+  > the way I imagine it would be something like:
+  >
+  > > /builder new => event1
+  > > /inspect event1 /// proints the current json of event1, since it's empty it would look something kinda like
+  > {
+  >    created_at: null,
+  >    pubkey: null,
+  >    kind: null,
+  >    tags: [],
+  >    sig: null,
+  >    ...
+  > }
+  > > event1.kind = 1 //// just a suggestion, whatever is $cohesive with how e2e repls are supposed to work, could also be instead something like `/set event1 kind=1 created_at=99999999`
+  >
+  > we would need account commands so I can do something like:
+  >
+  > > /account new => $alice
+  > > /set event1.pubkey = $alice.pubkey
+  > > /sign event1
+  > > /inspect event1
+  >
+  > these are just ideas; you don't need to follow this shapes
+
+  2026-10-27, Codex session `01a1780b-0cf6-7f11-89b2-565b3818b4dd`; exact UTC message time
+  unavailable.
 - An e2e app is a real app the agent itself runs to validate things end to end; one that is never
   run has no point (2026-08-16, about NMP's single consumer test app). An agent then said it does
   run the app; the user answered that that app's UI did not matter as long as it is actually run.

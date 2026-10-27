@@ -508,28 +508,75 @@ The wording correction and illustrative event shape are recorded in
 unavailable. This authorizes designing the event-builder REPL's README. Its proposed command
 language and state model below are agent choices, not additional quoted requirements.
 
+> the way I imagine it would be something like:
+>
+> > /builder new => event1
+> > /inspect event1 /// proints the current json of event1, since it's empty it would look something kinda like
+> {
+>    created_at: null,
+>    pubkey: null,
+>    kind: null,
+>    tags: [],
+>    sig: null,
+>    ...
+> }
+> > event1.kind = 1 //// just a suggestion, whatever is $cohesive with how e2e repls are supposed to work, could also be instead something like `/set event1 kind=1 created_at=99999999`
+>
+> we would need account commands so I can do something like:
+>
+> > /account new => $alice
+> > /set event1.pubkey = $alice.pubkey
+> > /sign event1
+> > /inspect event1
+>
+> these are just ideas; you don't need to follow this shapes
+
+2026-10-27, Codex session `01a1780b-0cf6-7f11-89b2-565b3818b4dd`; exact UTC message time
+unavailable. This replaces the agent's one-current-draft interpretation with named objects that
+can be inspected, edited, assigned an author and signed. The examples explicitly leave command
+spellings and mechanisms open.
+
 ## Assumptions
 
 - A37. **Proposed event-builder REPL (2026-10-27), design only.** The consumer README is
   [`examples/e2e/event-builder/README.md`](../../examples/e2e/event-builder/README.md). It proposes
-  package `fava2-event-builder` and one current `EventBuilder` per session. `/builder new` and
-  `from` begin a draft; `kind`, `content`, `created-at`, `tag` and `tags` call the corresponding
-  public DSL methods. `tag` accepts one row of strings; `tags` accepts JSON text containing an
-  array of rows. The REPL owns text parsing and passes an object to `EventBuilder::from`.
-  `/builder finalize <public-key>` accepts a hexadecimal public key, returns the existing
-  `e2e-repl::event_output` shape, and preserves the draft for further edits or finalization.
-  Shared `/key generate`, variables, assertions, prompts and replay complete the proposed
-  flows. This app exercises local event construction; relay fixtures, accounts, signing and
-  publishing are outside this proposed app's area. Existing all-app network assumptions A3/A4
-  describe the implemented networked apps; applying their fixture launcher to this local app
-  is not part of A37.
-- A38. **Open local REPL assembly (2026-10-27).** The shared `e2e-repl::Session` currently
-  constructs `Fava`, event cache, publication store and websocket transport for every app;
-  `Commands::configure` runs after their construction. The proposed event-builder commands
-  require none of that composition. Reusing the engine's grammar, app state and output without
-  mandatory network-owner assembly needs a design decision before the REPL is implemented.
-  This documentation change does not choose a new session API or authorize a shared-engine
-  refactor. The builder crate's implementation is independent of that open REPL decision.
+  package `fava2-event-builder` and named objects kept in session state. Each holds either
+  `EventBuilder` with an optional author, or the completed `Event`; there is no second editable
+  copy of builder fields. `/builder new <name>` and `from <name> <json>` create drafts.
+  `/set <name>` uses clap flags for kind, content, creation time and public key instead of adding
+  an assignment grammar. Kind, content, creation time, `tag` and `tags` call public DSL methods;
+  the optional author belongs to the REPL's named draft and is passed to `finalize`.
+  `tag` accepts one row of strings; `tags` accepts JSON text containing an array of rows.
+  The REPL owns text parsing and passes an object to `EventBuilder::from`.
+  `/builder finalize <name>` stores and returns the unsigned `Event`; missing-kind failure leaves
+  the draft editable. `/sign <name>` finalizes a draft if needed, delegates signing and stores
+  the returned signed `Event` under the same name. Inspection reads the named object's current
+  state, not a previously returned output value. Native event JSON uses `pubkey` and includes
+  `sig`, with hexadecimal IDs, keys and signatures. Shared variables, assertions, prompts and
+  replay complete the proposed flows. The app covers construction and directly related
+  account/signing operations; its proposed commands do not publish or ask a relay. Existing
+  all-app relay-fixture assumptions A3/A4 describe the implemented networked apps; extending
+  their launcher to this app is not part of A37.
+- A38. **Shared account and signing composition (2026-10-27), proposed.** The existing
+  `e2e-repl::Session` supplies `Fava` and its account owner. The requested account/signing flow
+  now uses that composition: shared `/key generate` followed by `/account add-signer` creates an
+  account with a local signer; no additional `/account new` command is needed. Assigning the
+  author's key to a draft is explicit. Signing uses the existing
+  `session.fava().default().sign(event)` operation, which chooses the signer by `event.pubkey`.
+  The former open local-session refactor question is removed; this design uses the existing
+  shared session rather than introducing a second engine or new assembly API.
+- A39. **Builder-owned inspection (2026-10-27), proposed dependency.** `EventBuilder` currently
+  has no public inspection or serialization capability. The proposed output-only `Serialize`
+  implementation exposes the builder's kind, content, tags and optional creation time as JSON.
+  The REPL combines that derived view with its optional author and null id/signature for a draft;
+  a completed event uses its existing serialization. The REPL must not maintain a parallel
+  editable JSON object to inspect private builder fields. This is a future public API need,
+  not an implementation change or a second deserialization path in this documentation slice.
+- A40. **Open named-object transitions (2026-10-27).** Editing or reopening a completed/signed
+  object, duplicate-name behavior and the exact named-state transition when signing fails are
+  not decided. The README defines editing before completion and the successful signing flow.
+  Once a finalized `Event` exists, signing operates on that event and does not recompute its
+  timestamp or id; a retry must not silently re-finalize it.
 
 - A36. **Finish the current example surface (2026-10-18).** Keep the four meaningful REPLs supported
   by current owners: account, replaceable-update, publication-progress and the query/routing
@@ -676,7 +723,7 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 
 ### The apps
 
-The proposed local `event-builder` REPL is defined in A37 and its consumer README; it is not one
+The proposed `event-builder` REPL is defined in A37 and its consumer README; it is not one
 of the implemented apps listed below.
 
 | App (`examples/e2e/`) | What it proves |
