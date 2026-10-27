@@ -295,6 +295,28 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   Current Codex conversation; exact session and UTC time unavailable.
 
+## fava-nip49
+
+- On 2026-10-27, the user asked how an app would use NIP-49 password-encrypted private keys with
+  a local signer:
+
+  > so an app would do what like
+  >
+  > let signer = LocalSigner::new(FavaNip49::decode("ncryptsec1....", "mypassword"))
+  >
+  > and then
+  >
+  > FavaNip49::encode(signer.private_key, "mypassword")
+  >
+  > something like that?
+
+  The code is the user's illustration of the workflow, not settled names. An agent proposed a
+  separate complete `fava-nip49` crate with ordinary signer composition; the user answered:
+
+  > implement
+
+  Current Codex conversation; exact session and UTC time unavailable.
+
 ## fava-live
 
 - Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds

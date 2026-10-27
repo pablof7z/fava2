@@ -10,6 +10,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [fava-primitives](primitives.md): Nostr's values (events, ids, keys, signatures, kinds, tags, filters, relay URLs) that every crate shares.
 - [fava-event-builder](event-builder.md): the event-construction DSL, JSON drafts and finalization.
 - [fava-nip19](nip19.md): encoding and decoding every NIP-19 key, id and shareable reference.
+- [fava-nip49](nip49.md): password encryption and decryption of private keys as `ncryptsec`.
 - [fava-live](live-values.md): `Live<T>`, the changed-then-reread signal, and derived values.
 - [fava-accounts](accounts.md): known accounts, the current account, signers, and signing.
 - [Authentication](authentication.md): NIP-42 AUTH, the app's policy, and connection identity per account.

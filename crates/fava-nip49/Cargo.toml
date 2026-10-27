@@ -1,0 +1,17 @@
+[package]
+name = "fava-nip49"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "NIP-49 encryption and decryption of Nostr private keys with a password"
+
+[dependencies]
+bech32.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+scrypt.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+fava-signer-local.workspace = true
