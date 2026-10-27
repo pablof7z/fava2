@@ -18,6 +18,13 @@ the placement and incomplete `npub`/`nsec` support after asking about `nevent`, 
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
 
+> use digdig read 01a1780b-0cf6-7f11-89b2-565b3818b4dd/transcript to see what I requested for the e2e repl
+>
+> I want the same for nip19 support using fava-nip19 crate with commands like /encode $event1 [note1|nevent1|naddr1] or /encode $bob [npub|nprofile] or /decode naddr1.... /decode nevent1.... etc etc
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. Adjacent
+([End-to-end apps](e2e-apps.md)): the proposed NIP-19 REPL delegates its codecs to `fava-nip19`.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-nip19` owns every NIP-19 codec. It depends only on `fava-primitives` for
@@ -40,6 +47,9 @@ the placement and incomplete `npub`/`nsec` support after asking about `nevent`, 
 - A5. **Key representation.** Public and private key text is hex. `npub` and `nsec` name their
   Bech32 encodings. `Nip19` contains the decoded bytes; decoding does not leave encoded strings
   in key fields.
+- A6. **Proposed consumer.** The NIP-19 REPL design is specified in
+  [End-to-end apps](e2e-apps.md) A42–A47. It uses the existing codec API; no event projection,
+  shared object state or command language is added to `fava-nip19`.
 
 ## Design
 

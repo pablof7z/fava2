@@ -2300,6 +2300,13 @@ writes:
 
 ## End-to-end apps
 
+- The user requested the same named-object REPL workflow for NIP-19 support:
+
+  > use digdig read 01a1780b-0cf6-7f11-89b2-565b3818b4dd/transcript to see what I requested for the e2e repl
+  >
+  > I want the same for nip19 support using fava-nip19 crate with commands like /encode $event1 [note1|nevent1|naddr1] or /encode $bob [npub|nprofile] or /decode naddr1.... /decode nevent1.... etc etc
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
 - `/account add-signer` accepts both private-key encodings and returns both public-key encodings:
   "add-signer should support both nsec and hex!" and "and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>"
   (2026-10-27, current Codex conversation; exact session and UTC message time unavailable).

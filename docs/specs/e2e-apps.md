@@ -552,7 +552,62 @@ spellings and mechanisms open.
 This corrects the earlier REPL presentation that returned npub under `public_key` and nsec under
 `secret_key`; the earlier requests to print disposable private-key material remain in force.
 
+### NIP-19 REPL
+
+> use digdig read 01a1780b-0cf6-7f11-89b2-565b3818b4dd/transcript to see what I requested for the e2e repl
+>
+> I want the same for nip19 support using fava-nip19 crate with commands like /encode $event1 [note1|nevent1|naddr1] or /encode $bob [npub|nprofile] or /decode naddr1.... /decode nevent1.... etc etc
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
+referenced transcript's latest request is an Opus-reviewed plan for a shared named-event/account
+workflow. This extends that design request to a NIP-19 REPL; the command spellings above are
+illustrative.
+
 ## Assumptions
+
+- A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
+  [`examples/e2e/nip19/README.md`](../../examples/e2e/nip19/README.md). The app mounts shared
+  account, event and signing commands and owns only NIP-19 input projections and result records.
+  Shared `e2e-repl` owns named object state, references, field edits and bindings. This requires
+  the latest shared-reference design requested in the event-builder transcript; the earlier
+  proposed spellings in A37/A38 do not constrain it. Current variables hold `Output` snapshots
+  and resolve only scalars, so neither the proposed NIP-19 app nor whole-object commands are
+  implemented. No second object registry or variable language is introduced by this proposal.
+- A43. **Proposed codec commands.** `/encode <value> <format> [--relay <hint>...]` returns a
+  scalar string. `/decode <text>` returns an ordinary `Output::Record` containing `prefix` and
+  format-specific fields. Formats are the canonical bare prefixes `npub`, `nsec`, `note`,
+  `nprofile`, `nevent`, `naddr` and deprecated `nrelay`, without aliases ending in `1`. Both
+  commands delegate to `fava-nip19`. The existing result binding, scalar field access, rendering
+  and assertion paths serve decoded records; no typed NIP-19 variable or inspection operation
+  is added.
+- A44. **Proposed object projections.** Whole event inputs resolve to their current stored
+  `Event`, not to an event rebuilt from displayed output. `note` uses its stored id; `nevent`
+  uses its stored id, public key and kind; `naddr` uses `Event::coordinate()` and fails if none
+  exists. A draft is an input error. Deliberately edited completed events retain their stored
+  fields; encoding does not finalize, sign, rehash, verify or repair them. Neither codec command
+  fetches or publishes. Account/public-key
+  references supply the public key for `npub`/`nprofile`. The shared-reference design owns how
+  these objects are realized and resolved; this proposal defines no account-new result shape.
+- A45. **Proposed scalar inputs and metadata.** Public-key formats accept key hex or
+  `npub`/`nprofile`; event-id formats accept id hex or `note`/`nevent`; `naddr` accepts an encoded
+  address or `Coordinate::from_str` text. `nsec` accepts private-key hex or `nsec` from explicit
+  key data, including `/key generate`, without account private-key export. `nrelay` accepts raw
+  relay text or encoded `nrelay`. Conversion stays within these identity families and retains
+  metadata the destination format represents. Only `nprofile`, `nevent` and `naddr` take
+  repeated `--relay` hints: supplied hints replace carried hints, and omission preserves them
+  or starts empty. Relay hints remain raw strings in order, including duplicates; they are
+  never inferred from routing or account state.
+- A46. **Proposed decoded records.** In addition to `prefix`, `npub` yields `public_key`;
+  `nsec` yields `private_key`; `note` yields `id`; `nprofile` yields `public_key` and `relays`;
+  `nevent` yields `id`, `relays`, `author` and `kind`; `naddr` yields `identifier`, `public_key`,
+  `kind` and `relays`; `nrelay` yields `relay`. Keys and ids render as lowercase hex; reference
+  kinds preserve `u32` through `Output::Number(u64)`. Absent `nevent` author/kind render as
+  `null`. These records are snapshots, not synthesized events or live object bindings.
+- A47. **Proposed delivery sequence.** Converge the shared reference contract with this command
+  design, then land the shared named-event/account workflow as a bounded change. Add a thin
+  real account/event-to-encode-to-decode vertical, then complete all seven formats, command
+  errors, help/completion and scripted replay/assertions. Codec projections can be developed
+  independently, but scalar-only coverage does not complete the requested whole-object flow.
 
 - A41. **Key input and output (2026-10-27).** Shared `e2e-repl` renders public keys as
   lowercase hex. `/key generate` returns `private_key` and `public_key` as 64-character hex,
@@ -746,8 +801,9 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 
 ### The apps
 
-The proposed `event-builder` REPL is defined in A37 and its consumer README; it is not one
-of the implemented apps listed below.
+The proposed `event-builder` REPL is defined in A37 and its consumer README. The proposed
+`nip19` REPL is defined in A42–A47 and its consumer README. Neither is one of the implemented
+apps listed below.
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
