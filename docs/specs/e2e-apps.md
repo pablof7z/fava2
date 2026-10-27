@@ -769,7 +769,9 @@ A11.
 - A11. **Input grammar (2026-10-27), decided, not yet built.** Every statement the REPL reads, at
   a terminal or from a script, is this grammar, parsed by `winnow`. `/` is ordered choice, `[ x ]`
   optional, `{ x }` zero or more, `{ x }-` one or more, and `( not a, b )` any character but
-  those, `&x` a lookahead that consumes nothing, and `end` the end of the statement; `ws` is one or more spaces or tabs, and a statement may have `ws` before and after it.
+  those, `&x` and `!x` a lookahead that consumes nothing (`x` must, or must not, follow), and
+  `end` the end of the statement; `ws` is one or more spaces, tabs, or `\` followed by a line
+  break, and a statement may have `ws` before and after it.
 
   ```text
   statement  = comment / [ binding ] ( edit / command / read )
@@ -786,7 +788,7 @@ A11.
   field      = { letter / digit / "_" }-
   json       = string / container / number / "true" / "false" / "null"
   container  = object / array                       ; RFC 8259, with `string` as its strings
-  string     = '"' { escape / interp / ( any character but '"' and "\" ) } '"'
+  string     = '"' { escape / interp / !"${" ( any character but '"' and "\" ) } '"'
   interp     = "${" path "}"
   escape     = "\" ( '"' / "\" / "/" / "$" / "b" / "f" / "n" / "r" / "t" / "u" 4 hex digits )
   number     = RFC 8259 number
@@ -802,23 +804,20 @@ A11.
   are JSON's plus `\$`, a literal `$`: `\n` is a line break, and any other backslash sequence is
   an error.
 
-  A string interpolates `${path}`, the braced form of the reference `$path`, as in a shell:
-  `"hi from ${alice.npub}"`, `"${env.HOME}/keys"`. A `$` not followed by `{` is text, `${`
-  always opens an interpolation (`"${ x}"` is an error), and `\${` writes a literal `${`. When
-  the statement runs, each interpolation is resolved as its reference would be (an object reads its current state) and replaced by the value's text if it is text,
-  otherwise by the value as one line of JSON, as a script prints it (A14). The result is the
-  string's text and never a reference, wherever the string stands: an argument, a container's
-  key or value, or an edit's value. A name that is not bound fails the statement like any
-  reference.
+  A string interpolates `${path}`, the braced form of the reference `$path`, as a JavaScript
+  template literal does: `"hi from ${alice.npub}"`, `"${env.HOME}/keys"`. A `$` not followed by
+  `{` is text, so `"${ x}"` is an error. When the statement runs, each interpolation is resolved
+  as its reference would be and replaced by the value's text if it is text, otherwise by the
+  value as one line of JSON, as a script prints it (A14). The result is text, never a reference.
 
-  Input that ends before a `string` or `container` it opened is closed is unfinished, not wrong;
-  so every `"`, `{`, `[` and `${` continues. At a terminal, Enter then starts a new line of the
-  same statement (the line editor's validator asks the parser). In a script the next line joins
-  the statement after a line break; a script ending inside one fails with
-  `line N: … is never closed` (A12). An unclosed `"` therefore takes the following lines into the
-  string up to the next `"`. Nothing else continues a line, a trailing `\` included: the values
-  that span lines, strings and containers, already continue. A prompt answer (A13) does not
-  continue. So this continues at a terminal and works in a script:
+  Input that ends inside a `string` or `container`, or right after a `\` outside a string, is
+  unfinished, not wrong; so every `"`, `{` and `[`, and a trailing `\`, continue. Input that ends
+  inside an `interp` is an error, since no line break can finish a path. At a terminal, Enter on
+  unfinished input starts a new line of the same statement (the line editor's validator asks the
+  parser). In a script the next line joins the statement after a line break; a script ending
+  inside one fails with `line N: … is never closed` (A12). An unclosed `"` therefore takes the
+  following lines into the string up to the next `"`. A prompt answer (A13) does not continue.
+  So this continues at a terminal and works in a script:
 
   ```text
   $draft = /event from {
@@ -1028,8 +1027,8 @@ A11.
     read and an edit's reference carry a `Path`. A parsed string is a list of text and `Path`
     parts, inside a JSON value too, so a container or edit value holds its interpolations
     until the statement runs. Parsing returns a statement, nothing (blank or comment),
-    unfinished, or an error; only the `string` and `container` rules report running out of input
-    as unfinished. `Path`, `walk` and `Variables` stay.
+    unfinished, or an error; only the `string` and `container` rules, outside an `interp`, and
+    `ws` after a `\` report running out of input as unfinished. `Path`, `walk` and `Variables` stay.
   - `input.rs`: the terminal's line editor gets a validator that asks the parser whether the text
     is unfinished; the script input joins lines while it is. The completer is unchanged.
   - `run.rs`: the executor matches the parsed argument instead of re-reading words, resolves a
@@ -1039,23 +1038,25 @@ A11.
     interpolation, and drop the quoted-word escape rule.
   - The `e2e-repl` and `event-builder` READMEs describe the grammar's behaviour;
     `editing.txt`'s escaped `/event from "{\"content\":…}"` becomes a multi-line
-    `/event from {`, and the scripts cover an unclosed string and container, an interpolated
-    text, number and object, and `\${`.
+    `/event from {`, and the scripts cover an unclosed string and container, a trailing `\`, an
+    interpolated text, number and object, and `\${`.
   - `winnow` joins the workspace dependencies at its then-current release.
   - What changes for today's input: `\n` and the other JSON escapes in a quoted string are
     decoded (today only `\"` and `\\` are, and `\n` stays two characters); an unknown escape is
-    an error; `${` in a quoted string interpolates; a word starting with `{` or `[` must be JSON; a container argument reaches the
+    an error; `${` in a quoted string interpolates; a word cannot end in `\` at the end of a
+    line; a word starting with `{` or `[` must be JSON; a container argument reaches the
     command re-serialized compactly, with object keys in `serde_json`'s sorted order; some error
     messages become the parser's. No checked script relies on the old behaviour.
   This entry is removed when the change lands.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
-  substitute flat names from a map into finished text. Used here, one would re-read a string
-  after the parser had decoded it, with a second escape syntax, and could not take a path such
-  as `alice.npub.0` through objects.
+  substitute names from a map into finished text. Used here, one would re-read a string after
+  the parser had decoded it, with a second escape syntax that would expand a decoded `\$` again.
   The `winnow` parser already reads strings and references, so `interp` is one rule in it. The
-  `${path}` spelling and `\$` follow the shell; rendering a non-text value as its JSON follows
-  `jq`'s string interpolation.
+  braced-only `${path}` follows JavaScript template literals, which keeps a bare `$` in event
+  content as text; rendering a non-text value as its JSON follows `jq`'s string interpolation.
+  The trailing `\` is the shell's and Python's line continuation, kept because commands with
+  many flags are long lines that no bracket continues.
 
 ## Design
 
@@ -1103,8 +1104,8 @@ $event1.kind = 1
 ```
 
 Its input language is one grammar (A11): JSON objects and arrays are arguments, a quoted string
-interpolates `${name.field}`, and an unclosed string or container continues the statement onto
-the next line. The engine owns parsing, prompting,
+interpolates `${name.field}`, and an unclosed string or container, or a trailing `\`, continues
+the statement onto the next line. The engine owns parsing, prompting,
 JSON output, references and edits, and bounded
 signal-driven waits. Each app mounts the shared command modules it needs (key, account, event)
 beside its own clap command enum and calls `e2e_repl::run`.
