@@ -493,6 +493,9 @@ The user decided these; master does not do them.
 - A public API no app uses is included "in the right e2e app, not to delete it" (2026-09-12).
   Firm. The runnable apps cover part of the current public surface
   ([Public API coverage](#public-api-coverage)).
+- The REPL's input is one formal grammar parsed with `winnow`, continuing an unfinished `{`, `[`
+  or `"` (2026-10-27, [Input language](#input-language)). Master still splits words by hand
+  (A11, A58).
 
 > "relay facts" is another stupid fucking bullshit term
 
@@ -627,6 +630,27 @@ sentence asks to replace `/expect-failure` with a negated `/expect`; the second 
 capturing a failure in a variable; the third hands the design to the agent. The spellings are the
 agent's decision (A48 to A51).
 
+### Input language
+
+> so the repl line splitter is just doing some arbitrary mtching but for example if I do `/event from {` it doesn't recognize that I opened a `{` and didnt close it? is this hand rolled? shouldnt we be using something more professsioan and well supported to interprtet the repl's input? research and advice
+
+> no, this sounds like adding more hacks...
+
+> … complete, with help, with string interpolation, with variables, with assignments, with multi-line inputs when an unfinished { [ " or such character shows up
+
+> nah, ok, I don't want this; I dont want to keep this nu-cli fork.... it's too much to ask, let's abandon this experiment
+
+> yes, both
+
+2026-10-27, current conversation; exact session and UTC message times unavailable. The first
+reports that `/event from {"created_at": 1}` breaks on spaces and that `/event from {` does not
+continue. The second rejects an agent's proposal to make the word splitter treat a word starting
+with `{` or `[` as JSON. The third describes the package the user wanted. The fourth abandons
+an embedded Nushell REPL; a survey found no other package giving those features without
+imposing its own language. The fifth accepts an agent's proposal to write the current syntax as
+a formal grammar parsed with `winnow`, the parser itself reporting unfinished input so the
+terminal continues the line. A11 is the grammar; A58 its delivery; A59 what it leaves open.
+
 ## Assumptions
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
@@ -730,22 +754,65 @@ agent's decision (A48 to A51).
 - A10. One example-only engine crate, `examples/crates/e2e-repl`, holds the REPL and the
   plumbing every app shares; each app holds only its own commands; `e2e-support` stays the fixture
   owner. It uses `clap` (arguments and help), `reedline` (line editing, session history) and
-  its terminal backend `crossterm`, which the engine does not call itself. The user asked for "a proper and good repl crate" and floated shared crates as an
+  its terminal backend `crossterm`, which the engine does not call itself, and `winnow` for the
+  input grammar (A11). The user asked for "a proper and good repl crate" and floated shared crates as an
   idea; the one-crate split and the crate choices are the agent's. The user's words for the
   scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is
   `e2e_repl::wait_until` over a `Live`; the library adds no wait combinator (`live-values.md` A12),
   and each app uses it when it becomes a REPL instead of a local wait helper.
-- A11. The line grammar is `/command words`; `$name = /command words` binds the command's whole
-  result; `$name.field.N` reads into it; `$env.NAME` reads the environment; `"…"` keeps spaces;
-  `#` starts a comment. The user offered `=> $variable` (2026-08-27) and then both
-  `=> [variable]` and `bobPubkey = /command` (2026-09-09) as ideas; the engine takes
-  `$name = /command`. One executor serves three statements: `/command words`,
-  `$object.field = <JSON or $reference>` and `$object.field << <JSON or $reference>` (A54), each
-  optionally bound with `$name = `. The edit forms parse the untouched right-hand side as one
-  value, not words.
+- A11. **Input grammar (2026-10-27), decided, not yet built.** Everything the REPL reads, at a
+  terminal or from a script, is this grammar, parsed by `winnow`. `/` is ordered choice, `[ x ]`
+  optional, `{ x }` zero or more, `{ x }-` one or more, and `( not a, b )` any character but
+  those; `ws` is one or more spaces or tabs, and a statement may have `ws` before and after it.
+
+  ```text
+  statement  = comment / [ binding ] ( edit / command / read )
+  comment    = "#" { any character up to the end of the line }
+  binding    = "$" name ws "=" ws                   ; name is not "env"
+  edit       = "$" name "." field ws ( "=" / "<<" ) ws ( reference / json )
+  command    = "/" { not ws }- { ws argument }
+  read       = reference
+  argument   = string / container / reference / word
+  reference  = "$" name { "." field }               ; only as a whole argument
+  word       = ( not ws, '"', "{", "[" ) { not ws }
+  name       = letter { letter / digit / "_" }
+  field      = { letter / digit / "_" }-
+  json       = string / container / number / "true" / "false" / "null"
+  container  = object / array                       ; RFC 8259, with `string` as its strings
+  string     = '"' { escape / ( any character but '"' and "\" ) } '"'
+  escape     = "\" ( '"' / "\" / "/" / "b" / "f" / "n" / "r" / "t" / "u" 4 hex digits )
+  number     = RFC 8259 number
+  ```
+
+  A blank line does nothing. An argument ends at `ws` or the end of the statement, so `"a"b` and
+  `{}x` are errors. A `$` word that is not a whole `reference` (`a$l`, `$5`, `$l.`) is a `word`.
+  The parse result carries the meaning, so nothing after parsing re-reads text: a `string` is its
+  decoded text and never a reference, a `word` its verbatim text, a `reference` the path A53
+  resolves (`$env.NAME` reads the environment), a `container` argument reaches the command as its
+  compact JSON text, and an edit's `json` reaches the object's module as a JSON value (A54).
+  Unlike RFC 8259, a `string` may contain line breaks, inside a container too. A string's escapes
+  are JSON's: `\n` is a line break, and any other backslash sequence is an error.
+
+  Input that ends inside a `string` or `container` is unfinished, not wrong. At a terminal, Enter
+  then starts a new line of the same statement (the line editor's validator asks the parser). In
+  a script the next line joins the statement after a line break; a script ending inside one
+  fails with `line N: … is never closed` (A12). A prompt
+  answer (A13) is one line and is not parsed. So this continues at a terminal and works in a
+  script:
+
+  ```text
+  $draft = /event from {
+    "content": "hello world",
+    "created_at": 10000
+  }
+  ```
+
+  The user offered `=> $variable` (2026-08-27) and then both `=> [variable]` and
+  `bobPubkey = /command` (2026-09-09) as ideas; the grammar takes `$name = `. One executor runs
+  the three statement forms, each optionally bound.
 - A12. Terminal input runs interactively; any other input runs as a script, echoing each line as
-  `> line`, stopping at the first failing line with `line N: message` on standard error and exit
-  status 1, else exit 0. No pty is involved.
+  `> line`, stopping at the first failing statement with `line N: message` (N its first line) on
+  standard error and exit status 1, else exit 0. No pty is involved.
 - A13. A missing required argument is prompted for interactively and fails the line in a script.
   A reply that is one whole `$` reference is read like a typed one and still fills one argument;
   any other reply, JSON included, is that argument verbatim (A53).
@@ -869,16 +936,13 @@ agent's decision (A48 to A51).
   live until the session ends: no clone, delete, collection or capacity mechanism. As a clap
   argument a reference is passed as text: an account as its hexadecimal public key, an app object
   in a private encoding (a character nobody types, then the id) that only the shared `parse_object`
-  value parser accepts, so no handle syntax is public. A quoted word is always literal text, and a
-  prompt answer that is a whole reference is read like a typed one while any other answer stays
-  one verbatim argument. `/account new` makes a `LocalSigner`, registers it with `fava-accounts`
+  value parser accepts, so no handle syntax is public. `/account new` makes a `LocalSigner`, registers it with `fava-accounts`
   and returns the account; `/account add-signer` returns the same kind; neither selects an
   account or changes the default scope. An account reads as `{ npub, pubkey }`.
 - A54. **Edits (2026-10-27).** `$object.field = <value>` replaces one top-level field and
-  `$object.field << <value>` appends one item to a list field. The right-hand side is not split
-  into words: one JSON value, or one complete unquoted `$` reference (a snapshot's value is used
-  as JSON; an object stays a typed `Operand::Object` for the module to refuse or interpret). A
-  quoted `"$x"` is the JSON string `$x`. An edit names exactly one field of an object; `$env` and
+  `$object.field << <value>` appends one item to a list field. The value is one reference or one
+  JSON value (A11); a referenced snapshot's value is used as JSON, and an object stays a typed
+  `Operand::Object` for the module to refuse or interpret. An edit names exactly one field of an object; `$env` and
   non-objects cannot be edited. Edits go through the same executor as commands: `$e = <edit>`
   binds `{ error: true, message }` and the script continues when the object's module rejects the
   edit, exactly as A49 does for a command's own `run`; errors before the edit reaches its module
@@ -937,6 +1001,25 @@ agent's decision (A48 to A51).
   unbound validation that fails ends a script like any failing command. A draft is not an event:
   `a draft is not an event; /event sign finalizes it`. `/account select` sets the current
   account only and is not "for scoped signing".
+- A58. **Input grammar delivery.** One change to `e2e-repl`:
+  - `line.rs`: a `winnow` parser for A11 replaces `parse`, `token`, `statement`, `edit`,
+    `split`, `valid_name`, `valid_segment` and the text matching in `reference_path`. `Word` and
+    its `quoted` flag are deleted: an argument is text, a reference `Path` or a JSON value, and a
+    read and an edit's reference carry a `Path`. Parsing returns a statement, nothing (blank or
+    comment), unfinished, or an error. `Path`, `walk` and `Variables` stay.
+  - `input.rs`: the terminal's line editor gets a validator that asks the parser whether the text
+    is unfinished; the script input joins lines while it is. The completer is unchanged.
+  - `run.rs`: the executor matches the parsed argument instead of re-reading words; a prompt
+    answer and `/inspect`'s asked reference go through the grammar's `reference`. The `/help`
+    line forms add a JSON argument and drop the quoted-word escape rule.
+  - The `e2e-repl` and `event-builder` READMEs describe the grammar's behaviour;
+    `editing.txt`'s escaped `/event from "{\"content\":…}"` becomes a multi-line
+    `/event from {`, and the scripts cover an unclosed string and container.
+  - `winnow` joins the workspace dependencies at its then-current release.
+- A59. **Open: string interpolation.** The user wants a REPL "with string interpolation"
+  (2026-10-27); A11 has none, and a `$` inside a string is text. Its syntax and meaning are
+  undecided. Only `{`, `[` and `"` continue a line; the user's "or such character" names no
+  other. Completion (A14), `/help`, variables and assignments (A11, A53, A54) exist.
 
 ## Design
 
@@ -983,7 +1066,9 @@ $event1.kind = 1
 /event validate $event1
 ```
 
-The engine owns parsing, prompting, JSON output, references and edits, and bounded
+Its input language is one grammar (A11): JSON objects and arrays are arguments, and an unclosed
+`{`, `[` or `"` continues the statement onto the next line. The engine owns parsing, prompting,
+JSON output, references and edits, and bounded
 signal-driven waits. Each app mounts the shared command modules it needs (key, account, event)
 beside its own clap command enum and calls `e2e_repl::run`.
 Session construction creates fava within Tokio, using a required event cache and the normal

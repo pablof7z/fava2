@@ -2552,6 +2552,21 @@ writes:
   defining it in a differetn way". Asked whether every command should live in shared `e2e-repl`
   with apps only choosing which to mount, the user answered "ok, that makes sense I think"
   (e2e-apps A52).
+- The REPL's input language (2026-10-27, current conversation; exact session and UTC message
+  times unavailable), in order:
+
+  > so the repl line splitter is just doing some arbitrary mtching but for example if I do `/event from {` it doesn't recognize that I opened a `{` and didnt close it? is this hand rolled? shouldnt we be using something more professsioan and well supported to interprtet the repl's input? research and advice
+
+  An agent proposed letting the splitter treat a word starting with `{` or `[` as JSON through
+  `serde_json`; the user rejected it: "no, this sounds like adding more hacks...". The user
+  wanted a package that gives a REPL "complete, with help, with string interpolation, with
+  variables, with assignments, with multi-line inputs when an unfinished { [ " or such character
+  shows up". An agent embedded Nushell's REPL; the user abandoned it: "nah, ok, I don't want
+  this; I dont want to keep this nu-cli fork.... it's too much to ask, let's abandon this
+  experiment". An agent then proposed writing the current syntax as a formal grammar parsed with
+  `winnow`, with the parser reporting unfinished input so the terminal continues the line; the
+  user answered "yes, both". String interpolation is wanted and not yet decided (e2e-apps A11,
+  A59).
 
 ## Verification
 
