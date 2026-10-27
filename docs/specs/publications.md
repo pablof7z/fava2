@@ -369,8 +369,9 @@ message's delta-publishing part is under
 > again - this is all just pseudocode, I'm just making a few points
 
 2026-08-19 21:01, Pi session `01a0198b-ac01-7fa8-97ba-e365c60af4b0`. *Predecessor.* One way to
-publish; the code is pseudocode. Tagging from a target event exists on master (A22); replacing
-`{}` in content with a mention does not.
+publish; the code is pseudocode. Tagging from a target event and from a public key and replying
+are `fava-event-builder` methods (A8: `tag_event`, `tag_pubkey`, `reply`), and writing mentions
+into content is its `content!` macro (A15).
 
 > … 2. let write = fava.by(my_public_key).publish(edit)?; => the `.by(my_public_key)` is OBVIOUSLY completely unnecessary, right???? …
 
@@ -1600,7 +1601,7 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
   source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target whose `sig` is
   `Some` (`ConstructionError::UnsignedTarget`). It is a free function, not a method of a fava
-  builder type. No mention substitution in content exists.
+  builder type. Mention substitution in content is `fava-event-builder`'s `content!` (A15).
 
   Superseded on 2026-10-27, when the user said “add support on event builder to tag events and
   pubkeys”: event and pubkey tagging and reply builders are methods of `EventBuilder` in

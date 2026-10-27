@@ -3,7 +3,9 @@ Feature: Replying to an event that is not a text note
   uppercase tags name the root scope and the lowercase tags name the parent. When the parent is a
   comment with a readable E, A or I tag, its readable E, A, I, K and P tags are the root scope, in its
   order: E needs an event id, A a coordinate and P a public key, written in canonical form, and I
-  and K need a non-empty value; later values are kept as written and unreadable tags are skipped.
+  and K need a non-empty value. An E tag keeps its id and hint and, when its fourth value is a
+  public key, that author in canonical form; nothing after it is kept. The later values of the
+  other tags are kept as written, and unreadable tags are skipped.
   Any other parent is the root: A for a replaceable or addressable event, else E, then K
   and P. The parent group is a (replaceable or addressable only), e, k and p. Uppercase and
   lowercase names are different references. Each table line is one tag as a JSON array.

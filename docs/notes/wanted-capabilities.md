@@ -1468,7 +1468,7 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 | Lists | adapt | saved-group implementation absent; bookmarks: none | one crate per list concept, no NIP-51 crate; encrypted items parked |
 | Mutes and blocks | adapt | none | mute list and blocked relays; blocked relays never connected |
 | Reactions | yes | none | builder; counting deferred (2026-10-22) |
-| Threads and replies | yes | `fava-publications` `reply` and `repost` builders; reading: live query | NIP-10 or NIP-22 chosen from the target |
+| Threads and replies | yes | `fava-event-builder` `reply`; the repost builder stays open; reading: live query | NIP-10 or NIP-22 chosen from the target |
 | Feeds | adapt | generic live observations; query/routing explorer | full composed feed remains unimplemented |
 | Articles and content rendering | adapt | none | typed builder idea; rendering out of scope |
 | Direct messages | parked | none | own routing crate; "no marmot" (2026-07-11) |

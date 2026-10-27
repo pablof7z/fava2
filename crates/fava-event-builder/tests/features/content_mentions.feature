@@ -45,6 +45,14 @@ Feature: Mentions in content
     And the draft's tags are
       | ["p", "{alice}", "wss://alice.example"] |
 
+  Scenario: Tags follow the order of the arguments, not the order of the placeholders in the text
+    Given an empty draft
+    When the draft's content is "{1} then {0}" with "alice, bob"
+    Then the draft's content, with each nostr: URI decoded, is "nprofile(bob) then nprofile(alice)"
+    And the draft's tags are
+      | ["p", "{alice}"] |
+      | ["p", "{bob}"]   |
+
   Scenario: Doubled braces are literal braces
     Given an empty draft
     When the draft's content is "{{literal}} {}" with "alice"

@@ -236,6 +236,7 @@ fn set_mentions(w: &mut W, template: String, names: String) {
             m(2)
         ),
         "{} and {}" => content!("{} and {}", m(0), m(1)),
+        "{1} then {0}" => content!("{1} then {0}", m(0), m(1)),
         "see {}" => content!("see {}", m(0)),
         "{{literal}} {}" => content!("{{literal}} {}", m(0)),
         other => panic!("no step writes the template {other:?}"),

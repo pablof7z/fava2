@@ -159,9 +159,9 @@ group is `["a", ...]` (replaceable or addressable only), `["e", "<id>", "", "<au
 `E`, `A` or `I` tag, its readable `E`, `A`, `I`, `K` and `P` tags are the root scope, in its order,
 so a comment on an external identifier gets no `P`. `E` needs an event id, `A` a coordinate and `P`
 a public key, and they are written in canonical form; `I` and `K` need a non-empty value (`K` can be
-an external type such as `web`); later values are kept as written, except an `E` tag's author, which
-is written in canonical form when it is a public key and dropped otherwise; a tag that cannot be
-read is skipped. The parent's own lowercase `p` tags are not copied. A comment with no readable root tag is
+an external type such as `web`); an `E` tag keeps its id and hint and, when its fourth value is a
+public key, that author in canonical form, and nothing after it is kept; the later values of the
+other tags are kept as written; a tag that cannot be read is skipped. The parent's own lowercase `p` tags are not copied. A comment with no readable root tag is
 an ordinary parent and becomes the root.
 
 ## Mention keys and events in content

@@ -250,8 +250,9 @@ impl EventBuilder {
     /// The root scope comes first, in uppercase. A parent that is a comment with a readable `E`, `A`
     /// or `I` row passes on its readable `E`, `A`, `I`, `K` and `P` rows in its order: `E` needs an
     /// event id, `A` a coordinate and `P` a public key and are written in canonical form, `I` and
-    /// `K` need a non-empty value, and later values are kept as written. Any other
-    /// parent is the root: `["A", <coordinate>]` when it is replaceable or addressable, else `["E",
+    /// `K` need a non-empty value. An `E` row keeps its id and hint and, when its fourth value is a
+    /// public key, that author in canonical form; nothing after it is kept. The later values of
+    /// the other rows are kept as written. Any other parent is the root: `["A", <coordinate>]` when it is replaceable or addressable, else `["E",
     /// <id>, "", <author>]`, then `["K", <parent kind>]` and `["P", <author>]`. The parent follows,
     /// in lowercase: `["a", <coordinate>]` when it is replaceable or addressable, `["e", <id>, "",
     /// <author>]`, `["k", <parent kind>]` and `["p", <author>]`. The parent's own `p` rows are not
@@ -395,8 +396,9 @@ fn marked_event(event: &Event, marker: &str) -> Tag {
 /// A parent's NIP-22 root-scope row as this draft writes it, `None` when the row is not one or its
 /// first value cannot be read: `E` an event id, `A` a coordinate and `P` a public key, written in
 /// canonical form; `I` and `K` any non-empty value as written (`K` can be an external type such
-/// as `web`). Later values stay as written, except an `E` row's author (its fourth value), which is
-/// kept in canonical form only when it is a public key and otherwise dropped with what follows it.
+/// as `web`). An `E` row keeps its id and hint and, when its fourth value is a public key, that
+/// author in canonical form; nothing after it is kept. The later values of the other rows stay as
+/// written.
 fn root_scope_row(row: &Tag) -> Option<Tag> {
     let value = row.content()?;
     let canonical = match row.kind() {

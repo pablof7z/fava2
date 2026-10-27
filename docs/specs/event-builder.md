@@ -223,12 +223,11 @@ agent's.
     `P` rows in the parent's order. A row is readable when its first value is: `E` an event id
     (`EventId`), `A` a coordinate (`Coordinate`) and `P` a public key (`PublicKey`), each written
     in canonical form (lowercase hex); `I` and `K` any non-empty value as written, because `K` can
-    be an external type such as `web` (NIP-73). Later values (hints) stay as written, except an
-    `E` row's author slot (its fourth value): it is written in canonical form when it is a public
-    key (`PublicKey::from_hex`) and dropped, with any values after it, when it is not, as the
-    NIP-10 path does. A row that is not readable is skipped. The parent continues a thread only when
+    be an external type such as `web` (NIP-73). An `E` row keeps its id and hint and, when its
+    fourth value is a public key (`PublicKey::from_hex`), that author in canonical form; nothing
+    after it is kept, as on the NIP-10 path. The later values of the other rows stay as written. A row that is not readable is skipped. The parent continues a thread only when
     one of these rows is an `E`, `A` or `I`. The copied rows go through the reference check of
-    A9, so an uppercase `P` and a lowercase one of the same key become one row, the first. A
+    A9, so a `P` row with the key in uppercase hex and one in lowercase become one row, the first. A
     comment on an external identifier has an `I` and no `P`, and none is added. Any other parent
     is the root: `["A", "<kind>:<pubkey>:<d>"]` when it is replaceable or addressable, else
     `["E", "<id>", "", "<author>"]`; then `["K", "<parent kind>"]` and `["P", "<author>"]`.
