@@ -16,3 +16,6 @@ build:clippy --@rules_rust//rust/settings:clippy_flags=-Dwarnings
 
 build:fmt-check --aspects=@rules_rust//rust:defs.bzl%rustfmt_aspect
 build:fmt-check --output_groups=+rustfmt_checks
+
+# No Android targets: keep the SDK repository empty instead of reading shell ANDROID_HOME.
+common --repo_env=ANDROID_HOME=
