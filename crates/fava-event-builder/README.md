@@ -1,9 +1,9 @@
 # fava-event-builder
 
-A Rust DSL for assembling Nostr events from fields or JSON objects. Edit the draft through
-`EventBuilder`, then finalize for an author's public key to receive a `fava_primitives::Event`.
-`fava-event-builder` owns the DSL and finalization; `fava-primitives` owns the event type and its
-canonical id calculation.
+Assemble a Nostr event in Rust from chained calls or from a JSON object, then finalize it for an
+author. `finalize` fills in the author's public key, the creation time and the event id, and returns
+an unsigned `Event`. Drafts can be edited between
+finalizations and shown as JSON.
 
 ## Build an event
 
@@ -11,86 +11,69 @@ canonical id calculation.
 use fava_event_builder::EventBuilder;
 # use fava_primitives::{PublicKey, Tag};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let pubkey = PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")?;
+# let author = PublicKey::from_byte_array([1; 32]);
 
-let builder = EventBuilder::new()
+let event = EventBuilder::new()
     .kind(1000)
     .content("hello world")
-    .tag(Tag::hashtag("nostr"));
+    .tag(Tag::hashtag("nostr"))
+    .finalize(author)?;
 
-let event = builder.finalize(pubkey)?;
-# assert_eq!(event.kind.as_u16(), 1000);
+println!("{} by {}", event.id, event.pubkey);
 # Ok(())
 # }
 ```
 
-`new()` starts a draft with empty content and no tags. `kind` accepts a kind number or a
-`fava_primitives::Kind`; `content` sets the content string. `tag` appends a tag, and `tags`
-appends several in order. `created_at(Timestamp::from_secs(seconds))` sets an explicit creation
-time. These methods return the builder for chaining.
+`new()` starts with empty content and no tags. `kind` takes a number or a `fava_primitives::Kind`.
+`content` sets the content string, `tag` appends one tag, `tags` appends several in order, and
+`created_at(Timestamp)` sets an explicit creation time. All return the builder for chaining.
 
-`finalize(pubkey)` sets the author, uses the supplied `created_at` or the current time, and asks
-`fava-primitives` to calculate the id from the completed fields. It returns an event with
-`sig == None`, ready for the caller's separate signing step.
+`finalize(&self, author)` borrows the draft and returns `Result<Event, BuildError>`. The event
+carries the given author, the explicit `created_at` or else the current time, and the id of the
+completed fields. An unset creation time is chosen afresh on each call; an explicit one stays fixed.
 
 ## Start from a JSON object
 
-`EventBuilder::from` receives an already constructed `serde_json::Value` object and converts its
-fields into an editable draft. `serde_json::json!` builds such an object directly:
+`EventBuilder::from` takes a `serde_json::Value` object, such as one built with `json!` or parsed
+from text the user wrote, and returns a draft that accepts the same edits.
 
 ```rust
 # use fava_event_builder::EventBuilder;
-# use fava_primitives::PublicKey;
+# use fava_primitives::{PublicKey, Tag, Timestamp};
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-# let pubkey = PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")?;
-let builder = EventBuilder::from(serde_json::json!({
+# let author = PublicKey::from_byte_array([1; 32]);
+let draft = EventBuilder::from(serde_json::json!({
+    "kind": 1,
     "content": "hello world",
-    "created_at": 10000,
-    "tags": [["hello"]]
-}))?;
+    "tags": [["t", "nostr"]]
+}))?
+.tag(Tag::expiration(Timestamp::from_secs(2_000_000_000)));
 
-let error = builder.finalize(pubkey).unwrap_err();
-println!("{error}"); // identifies the missing required `kind`
-
-let builder = builder.kind(1);
-let event = builder.finalize(pubkey)?;
-
-assert_eq!(event.created_at.as_secs(), 10000);
-assert_eq!(event.pubkey, pubkey);
+let event = draft.finalize(author)?;
+assert_eq!(event.tags.hashtags().next(), Some("nostr"));
 # Ok(())
 # }
 ```
 
-When input arrives as text, the caller parses it into a JSON value before passing the object to
-`from`. This constructor returns a `Result`. A missing `kind` is allowed in the draft and
-reported as `BuildError::MissingKind` when it is finalized. Field conversion uses the existing
-serde implementations; omitted content and tags use the empty defaults.
-Other JSON fields are ignored. The JSON fields populate the same draft, which accepts the same
-DSL edits as a new draft.
+- Recognized fields are `kind`, `content`, `tags` and `created_at`; a field of the wrong type is an
+  error. Omitted `content` and `tags` take the empty defaults; other fields, including `id`,
+  `pubkey` and `sig`, are ignored.
+- A draft may lack `kind`. `finalize` then fails with `BuildError::MissingKind`; the draft stays
+  available, so set the kind and finalize again.
 
-`finalize` borrows the builder and returns a `Result<Event, _>`. A failed attempt leaves the
-draft available for correction, as above.
+## Show a draft
 
-An unset creation time is chosen afresh for each call to `finalize`; an explicit time stays fixed.
-
-## Inspect a draft
-
-`EventBuilder` implements `serde::Serialize` for output only. A draft serializes as
-`{ kind, content, tags, created_at }`; all four fields always appear, and an unset `kind` or
-`created_at` is `null`. JSON input still goes through `EventBuilder::from`, so a serialized draft
-passed back to `from` rebuilds the same draft.
+A draft implements `serde::Serialize` as `{ kind, content, tags, created_at }`. All four fields
+appear, with an unset `kind` or `created_at` as `null`. Passing that value to `EventBuilder::from`
+rebuilds the same draft, so a draft can be shown as JSON, edited, and loaded back.
 
 ```rust
 # use fava_event_builder::EventBuilder;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
-let draft = EventBuilder::new().content("hello world");
-let shown = serde_json::to_value(&draft)?;
-assert_eq!(
-    shown,
-    serde_json::json!({ "kind": null, "content": "hello world", "tags": [], "created_at": null })
-);
-let same = EventBuilder::from(shown)?;
-# let _ = same;
+let shown = serde_json::to_value(EventBuilder::new().content("hello world"))?;
+// { "kind": null, "content": "hello world", "tags": [], "created_at": null }
+let draft = EventBuilder::from(shown)?;
+# let _ = draft;
 # Ok(())
 # }
 ```
