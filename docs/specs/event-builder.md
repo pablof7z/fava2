@@ -113,8 +113,8 @@ request is not.
   to tag events and pubkeys". Event and pubkey tagging and reply builders live in
   `fava-event-builder`, as methods on `EventBuilder`. This supersedes their placement in
   [publications](publications.md) A22 and leaves [boundaries](boundaries.md) A8 (which asks where
-  such builders live) partly answered (repost and group tag-value builders stay open). The scenarios in
-  `crates/fava-event-builder/tests/features/` are the executable specification.
+  such builders live) partly answered (repost and the group `h` builder stay open). The scenarios
+  in `crates/fava-event-builder/tests/features/` are the executable specification.
 - A9. **Reference identity and verbatim raw rows (2026-10-27).** A row's *reference* is its tag
   name plus its first value, the part NIP-01 indexes
   (`https://raw.githubusercontent.com/nostr-protocol/nips/master/01.md`, nostr-protocol/nips

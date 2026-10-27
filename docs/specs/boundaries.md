@@ -1305,8 +1305,8 @@ owns Bech32 conversion; `fava-signer-local` owns private-key signing.
   (2026-06-30) and for construction, signing and publishing as three separate things (2026-06-28);
   they did not say where the builders live in fava2. On 2026-10-27 the user asked to "add support
   on event builder to tag events and pubkeys", so event and pubkey tagging and reply builders live
-  in `fava-event-builder` ([event-builder](event-builder.md) A8); repost and the `TagValue` and
-  group `h` tag-value builders remain open.
+  in `fava-event-builder` ([event-builder](event-builder.md) A8); repost and the group `h`
+  `TagValue` builder remain open.
 - A9. Open: whether `fava-subscriptions` may keep its own reduction of accepted events and
   retained publications, including its own replaceable-winner and deletion rules, or whether that
   reduction belongs beside the event store's. The user agreed to one event level (2026-09-19, see

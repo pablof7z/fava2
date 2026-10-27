@@ -1594,8 +1594,8 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   record only with matching retained destination intent or actual relay provenance
   ([fava-scope](scope.md) A6, the 2026-09-30 correction). fava-publications does not depend on the event
   cache keeping an event (see Unsourced).
-- A22. Open: whether `repost` lives in `fava-publications`
-  ([boundaries](boundaries.md) A8). It returns an ordinary `fava_event_builder::EventBuilder`.
+- A22. Open: whether `repost` and the group `h` `TagValue` builder (`tag_value(group)`,
+  [protocols](protocols.md) A13) live in `fava-publications` ([boundaries](boundaries.md) A8). It returns an ordinary `fava_event_builder::EventBuilder`.
   `repost(&RepostTarget)` builds a kind-6 repost of a kind-1 target and kind 16 otherwise, and needs
   a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
   source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target whose `sig` is
