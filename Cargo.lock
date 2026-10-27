@@ -688,6 +688,7 @@ name = "fava-event-builder"
 version = "0.1.0"
 dependencies = [
  "fava-primitives",
+ "serde",
  "serde_json",
 ]
 
@@ -986,6 +987,16 @@ dependencies = [
  "fava-event-builder",
  "fava-live",
  "fava-primitives",
+]
+
+[[package]]
+name = "fava2-event-builder"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "e2e-repl",
+ "fava-primitives",
+ "serde_json",
 ]
 
 [[package]]

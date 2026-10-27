@@ -1,0 +1,87 @@
+# Importing JSON, correcting a draft and editing it field by field.
+$alice = /account new
+$bob = /account new
+
+# A draft from JSON text; a missing kind is reported and the draft stays as it was.
+$draft = /event from "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
+/expect $draft.kind == null
+/expect $draft.created_at == 10000
+/expect $draft.tags.0.0 == hello
+$e = /sign $draft $alice
+/expect $e.error == true
+/expect $e.message == MissingKind
+/expect $draft.kind == null
+/expect $draft.created_at == 10000
+$draft.kind = 1
+/expect $draft.kind == 1
+
+# A reference reads the current state; an inspection is frozen when it is made.
+$before = /inspect $draft
+$draft.content = "changed"
+/expect $before.content == "hello world"
+/expect $draft.content == changed
+$alias = $draft
+$alias.kind = 7
+/expect $draft.kind == 7
+$alias = /event new
+/expect $draft.kind == 7
+/expect $alias.kind == null
+$draft.kind = 1
+
+# Draft kind and creation time accept null.
+$draft.created_at = null
+/expect $draft.created_at == null
+$draft.kind = null
+/expect $draft.kind == null
+$draft.kind = 1
+$draft.created_at = 10000
+
+# Assignment replaces and append keeps order, one row at a time.
+$draft.tags = []
+$draft.tags << ["a", "1"]
+$draft.tags << ["b", "2", "x"]
+/expect $draft.tags.count == 2
+/expect $draft.tags.0.0 == a
+/expect $draft.tags.1.0 == b
+/expect $draft.tags.1.2 == x
+$draft.tags = [["only"]]
+/expect $draft.tags.count == 1
+
+# A conversion that fails changes nothing and is captured like a failing command.
+$snapshot = /inspect $draft
+$f = $draft.kind = "one"
+/expect $f.error == true
+$f = $draft.tags << "row"
+/expect $f.error == true
+$f = $draft.content << "more"
+/expect $f.message == "`content` is not a list"
+$f = $draft.id = "00"
+/expect $f.message == "a draft has no field `id`"
+$f = $draft.nope = 1
+/expect $f.error == true
+$f = $draft.created_at = -1
+/expect $f.error == true
+$f = $draft.tags << $alice
+/expect $f.message == "assigning or appending an account or an event is not supported yet"
+$f = $draft.tags << $draft
+/expect $f.error == true
+$f = $draft.content = $bob
+/expect $f.error == true
+/expect $draft.kind == 1
+/expect $draft.content == changed
+/expect $draft.created_at == 10000
+/expect $draft.tags.count == 1
+/expect $draft.tags.0.0 == only
+
+# Quoting: a quoted reference is literal text; an unquoted one is read.
+$draft.content = "$alice"
+/expect $draft.content == "$alice"
+$draft.content = $alice.npub
+/expect $draft.content == $alice.npub
+$draft.content = "two  spaces"
+/expect $draft.content == "two  spaces"
+
+# Signing finalizes the draft for the account and keeps the explicit creation time.
+/sign $draft $alice
+/expect $draft.pubkey == $alice.pubkey
+/expect $draft.created_at == 10000

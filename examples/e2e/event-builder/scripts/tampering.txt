@@ -1,0 +1,51 @@
+# Editing a signed event changes only the field assigned. Its id and signature stay as they were,
+# so the event no longer verifies, and signing again does not repair the id.
+$alice = /account new
+$bob = /account new
+$note = /event new
+$note.kind = 1
+$note.content = "original"
+$note.tags = [["t", "nostr"]]
+/sign $note $alice
+$signed = /inspect $note
+
+$note.content = "edited"
+/expect $note.id == $signed.id
+/expect $note.sig == $signed.sig
+/expect $note.pubkey == $signed.pubkey
+/expect $note.created_at == $signed.created_at
+/expect $signed.content == original
+/inspect $note
+
+$note.content = "original"
+$note.tags << ["client", "repl"]
+/expect $note.id == $signed.id
+/expect $note.sig == $signed.sig
+/inspect $note
+
+$note.tags = [["t", "nostr"]]
+$note.id = "0000000000000000000000000000000000000000000000000000000000000000"
+/expect $note.sig == $signed.sig
+/inspect $note
+
+# Signing again signs the id as it stands; it is not recomputed.
+$note.id = $signed.id
+$note.content = "edited"
+/sign $note $alice
+/expect $note.id == $signed.id
+/expect $note.content == edited
+/inspect $note
+
+# Signing selects the supplied account only. The signer, not the shell, rejects an event
+# that names another author.
+$m = /sign $note $bob
+/expect $m.error == true
+/expect $note.id == $signed.id
+/expect $note.pubkey == $alice.pubkey
+
+# A signature is an editable field too.
+$note.sig = null
+/expect $note.sig == null
+$f = $note.sig = "00"
+/expect $f.error == true
+/expect $note.sig == null

@@ -1,127 +1,115 @@
 # event-builder
 
-A REPL for building, inspecting and signing named Nostr events. Keep several drafts, edit their
-fields through `fava-event-builder`, assign an author and inspect the signed result.
+A REPL for building, editing, signing and inspecting Nostr events. Keep several events and
+accounts at once, edit event fields by assignment, sign each event as the account you choose, and
+look at the result. Drafts use `fava-event-builder`; signing goes through the account owner
+`fava-accounts`. The app needs no relay and publishes nothing.
 
-This README proposes the interface. The REPL and draft-inspection API are not implemented yet.
+Run it with `cargo run -p fava2-event-builder`, or replay a script:
 
-## Create and inspect a draft
-
-```text
-/builder new event1
-/inspect event1
+```sh
+cargo run -p fava2-event-builder < examples/e2e/event-builder/scripts/objects.txt
 ```
 
-The new draft's current JSON is:
+## Build, sign and inspect two events
+
+```text
+$alice = /account new
+$bob = /account new
+
+$event1 = /event new
+$event2 = /event new
+
+$event1.kind = 1
+$event1.content = "hello world"
+$event1.tags = [["t", "nostr"]]
+$event1.tags << ["client", "repl"]
+
+$event2.kind = 1
+
+/sign $event1 $alice
+/sign $event2 $bob
+/inspect $event1
+```
+
+`/account new` makes a key, attaches it as a local signer and returns the account; it selects
+nothing. `/event new` returns an empty draft. A draft shows its four editable fields:
 
 ```json
-{
-  "id": null,
-  "pubkey": null,
-  "created_at": null,
-  "kind": null,
-  "tags": [],
-  "content": "",
-  "sig": null
-}
+{"content":"","created_at":null,"kind":null,"tags":[]}
 ```
 
-Names identify objects in the session. `/inspect` reads the named object's current fields;
-`$name = /inspect event1` also captures that result for later checks.
+A variable that holds an account or an event holds a reference, not a copy: `$event1`, `$event1.kind`
+and `$event1.tags.0.1` always read the event's current state, and `$alice.pubkey` reads the account.
+`/inspect $event1` prints a frozen copy; `$before = /inspect $event1` keeps it, and later edits do
+not change it.
 
-## Edit, choose an author and sign
+`/sign $event $account` finalizes a draft with the account's public key, signs it with that
+account's signer alone, and returns the event, which now shows `id`, `pubkey` and `sig`. A
+finished event is signed as it stands. The two events above are independent; `$event1` is
+signed by `$alice` and `$event2` by `$bob`. Their results verify with `Event::verify`, which
+`scripts/objects.txt`'s test does from outside the app.
 
-Continue with `event1`:
+## Edit
+
+`$event.field = <JSON or $reference>` replaces one field and `$event.field << <JSON or $reference>`
+appends one item to a list. Everything after `=` or `<<` is one JSON value (`1`, `"hello world"`,
+`[["t","nostr"]]`, `null`) or one `$` reference. A quoted `"$alice"` is the text `$alice`, not a
+reference.
+
+A draft has `kind`, `content`, `tags` and `created_at`; `kind` and `created_at` accept `null`.
+A finished event has `id`, `pubkey`, `created_at`, `kind`, `tags`, `content` and `sig`, and every
+one is editable. An edit changes only the field you assign. A signed event keeps its `id` and
+`sig`, even when the edit makes it invalid, and signing it again signs the `id` it has:
 
 ```text
-/set event1 --kind 1000 --content "hello world" --created-at 10000
-/builder tag event1 hello
-/builder tags event1 "[[\"t\",\"nostr\"],[\"client\",\"event-builder\"]]"
-$alice = /key generate
-/account add-signer $alice.private_key
-/set event1 --pubkey $alice.public_key
-/sign event1
-$signed = /inspect event1
-/expect $signed.pubkey == $alice.public_key
-/expect $signed.kind == 1000
-/expect $signed.created_at == 10000
-/expect $signed.content == "hello world"
-/expect $signed.tags.0.0 == hello
-/expect $signed.tags.1.1 == nostr
+/sign $event1 $alice
+$event1.content = "edited"
+/inspect $event1
 ```
 
-The shared key and account commands create an account with an attached local signer. Assigning
-its public key makes it this draft's author. `/sign` finalizes the draft and asks that author's
-signer to sign the event; `/inspect event1` then shows the resulting event, including its id and
-signature. `id`, `pubkey` and `sig` use the event's hexadecimal JSON representation.
+The inspection shows the new content with the old `id` and `sig`; `Event::verify` reports the
+`id` does not match, and `scripts/tampering.txt` checks that. An edit that cannot become a valid
+draft or event, such as `$event1.kind = "one"`, leaves the event as it was. Appending an
+account or an event (`$event1.tags << $bob`) reports that it is not supported yet; choosing
+`p`, `e` or `a` tags belongs to `fava-event-builder` and is not built.
 
-Finalization uses the explicit creation time or the current time and asks `fava-primitives` to
-calculate the id. `/builder finalize <name>` exposes the unsigned event when you want to inspect
-it before signing.
-
-## Import JSON and complete it
-
-The REPL parses JSON text and passes the object to `EventBuilder::from`. This session also shows
-that a missing-kind failure leaves the draft available for correction:
+To expect a failure, bind it: a failed command or edit binds `{ error, message }` and the script
+goes on.
 
 ```text
-$alice = /key generate
-/account add-signer $alice.private_key
-/builder from event2 "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
-/set event2 --pubkey $alice.public_key
-$e = /builder finalize event2
+$draft = /event from "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
+$e = /sign $draft $alice
 /expect $e.error == true
 /expect $e.message == MissingKind
-/set event2 --kind 1
-$unsigned = /builder finalize event2
-/expect $unsigned.sig == null
-/sign event2
-$signed = /inspect event2
-/expect $signed.id == $unsigned.id
-/expect $signed.pubkey == $alice.public_key
-/expect $signed.created_at == 10000
-/expect $signed.tags.0.0 == hello
+$draft.kind = 1
+/sign $draft $alice
 ```
 
-At a terminal, `/builder from event2` prompts for the missing JSON argument. Enter the object
-directly at that prompt, with ordinary JSON quotes. The escaped form above keeps the whole
-object in one argument when replaying commands as a script.
+`/event from <json-text>` parses the text and gives the object to `EventBuilder::from`; a draft
+without a kind is accepted and signing it fails with `MissingKind`, leaving the draft as it was.
+At a terminal, `/event from` asks for the JSON; type it with ordinary quotes. In a script, put it
+in one quoted word and escape the inner quotes, as above. A signing error or timeout keeps the
+finalized event, with its time and `id`, so signing again signs the same event.
 
 ## Commands
 
 | Command | Effect |
 | --- | --- |
-| `/builder new <name>` | Creates a named draft. |
-| `/builder from <name> <json>` | Creates a named draft from a JSON object. |
-| `/inspect <name>` | Returns the current draft or event as JSON. |
-| `/set <name> [--kind <number>] [--content <text>] [--created-at <seconds>] [--pubkey <hex>]` | Edits draft fields or assigns its author. |
-| `/builder tag <name> <tag-name> [value...]` | Appends one tag row. |
-| `/builder tags <name> <json>` | Appends a JSON array of tag rows, in order. |
-| `/builder finalize <name>` | Completes the draft as an unsigned event and returns it. |
-| `/sign <name>` | Finalizes a draft if needed, signs the event and keeps the signed result under the same name. |
+| `/event new` | Makes an empty draft and returns it. |
+| `/event from <json-text>` | Makes a draft from a JSON object's text. |
+| `/sign <event> <account>` | Signs an event as an account; finalizes a draft first. |
+| `/inspect <reference>` | Prints a frozen copy of an event or account. |
+| `/account new` | Makes an account with a local signer. |
+| `/account add-signer <private-key>`, `/account select <public-key>` | Account commands shared with the other apps. |
+| `/key generate` | A disposable key pair. |
+| `/expect <a> == <b>` | Fails unless the comparison holds; `!=` also works. |
 
-## How the REPL uses the crates
+The app defines none of these. It mounts the shared `e2e-repl` commands, so `/event`, `/sign`
+and `/inspect` mean the same in every app that has them. `/help` prints the tree, and the line
+forms (`$name = /command`, `$name.field = value`, `$name.field << value`).
 
-Each name refers to a draft and its optional author, or to the completed `Event`. Field commands
-edit the builder; inspection derives those fields from the builder's proposed public JSON view.
-The REPL supplies the author's public key to `finalize` and uses the shared account owner for
-signing, just as the existing account REPL does:
-
-```rust
-let event = builder.finalize(author)?;
-let signed = session.fava().default().sign(event).await?;
-```
-
-## Run interactively or replay commands
-
-The proposed package is `fava2-event-builder`:
-
-```sh
-cargo run -p fava2-event-builder
-cargo run -p fava2-event-builder < commands.txt
-```
-
-Save the create/inspect and edit/sign commands together, or the complete JSON session, as
-`commands.txt` to replay it. The shared `e2e-repl` engine supplies editing, completion, `/help`,
-variables, account commands and assertions. Script input uses the same commands and stops at the
-first unexpected failure with a nonzero exit status.
+Scripts: `objects.txt` is the flow above with checks, `editing.txt` covers JSON import,
+correcting a missing kind, nulls, replacement, ordered appends and failed edits, and
+`tampering.txt` edits a signed event. The Cargo and Bazel tests run each script against the
+real binary.

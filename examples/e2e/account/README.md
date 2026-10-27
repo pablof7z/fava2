@@ -25,7 +25,8 @@ $signed = /sign "hello" --kind 1
 
 `/key generate` returns hexadecimal `private_key` and `public_key`, plus their Bech32 encodings
 as `nsec` and `npub`. `/account add-signer` accepts either the private key or its nsec encoding;
-its result contains `npub` and hexadecimal `pubkey`.
+its result contains `npub` and hexadecimal `pubkey`. `/account new` makes a key and attaches it
+the same way, without `/key generate`; neither selects the account.
 
 `/sign --as <pubkey>` overrides the account for that operation without selecting it. Signing
 does not enter event storage. `/publish` retains the same signed event through

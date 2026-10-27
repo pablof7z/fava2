@@ -3,8 +3,10 @@
 An interactive REPL for turning accounts, events and explicit values into NIP-19 strings, and
 decoding those strings into readable fields. It uses `fava-nip19` for all seven encodings.
 
-**Design only:** the app and its required shared named-object commands are not implemented.
-All sessions below describe the proposed interface.
+**Design only:** the app is not implemented. The shared commands it mounts exist in `e2e-repl`
+(`/account new`, `/event new`, `$event1.kind = …`, `/sign`, `/inspect`; see the
+[event-builder](../event-builder/README.md)); `/encode` and `/decode` do not. All sessions below
+describe the proposed interface.
 
 Commands read the named object's fields or parse the supplied text, then call `fava-nip19`.
 Encoding returns a string; decoding displays a record whose fields you can bind and check.

@@ -1,0 +1,26 @@
+# Two accounts and two events coexist; each is signed by the account it names.
+$alice = /account new
+$bob = /account new
+
+$event1 = /event new
+$event2 = /event new
+
+$event1.kind = 1
+$event1.content = "hello world"
+$event1.tags = [["t", "nostr"]]
+$event1.tags << ["client", "repl"]
+
+$event2.kind = 1
+
+/sign $event1 $alice
+/sign $event2 $bob
+/inspect $event1
+/inspect $event2
+
+/expect $event1.pubkey == $alice.pubkey
+/expect $event2.pubkey == $bob.pubkey
+/expect $event1.pubkey != $event2.pubkey
+/expect $event1.content == "hello world"
+/expect $event1.tags.count == 2
+/expect $event2.content == ""
+/expect $event2.tags.count == 0
