@@ -15,7 +15,8 @@ $me = /account add-signer $bob.private_key
 
 ## Behaviour
 
-- **Lines.** `/command words`, `$name = /command words`, `#` comments, blank lines. A word in
+- **Lines.** `/command words`, `$name = /command words`, the edits `$object.field = <value>` and
+  `$object.field << <value>` (see References and edits), `#` comments, blank lines. A word in
   double quotes keeps its spaces (`\"` and `\\` escape, and nothing else does) and is never
   resolved: a quoted `"$x"` is the literal text `$x`. `$` is special only at the very start of a
   whole unquoted word: `$name(.field|.N)*` reads a bound variable, `$env.NAME` reads an
@@ -39,13 +40,15 @@ $me = /account add-signer $bob.private_key
   are indented and coloured and errors are printed in red.
 - **Built-ins**, mounted beside an app's own commands: `/expect <actual> == <expected>` and
   `/expect <actual> != <expected>` fail unless the comparison holds and otherwise return the actual
-  value; `/help` (clap's own) prints
-  the command tree at the current position.
+  value; `/inspect $reference` prints a frozen copy of what a reference shows now; `/help` (clap's
+  own) prints the command tree at the current position and the line forms.
 - **Expected failures.** `$e = /command` binds `{ error: true, message }` and the script goes on
   when the app command's own `run` fails; check it with `/expect $e.error == true` and
-  `/expect $e.message == "<exact message>"`. Failures before `run` (unknown command, bad or
-  missing arguments, an unbound `$ref`, the deadline) end the script, as does `$e = /expect ...`.
-  A success has no `error` field.
+  `/expect $e.message == "<exact message>"`. An edit is captured the same way,
+  `$e = $event.kind = "one"`, when the object's module rejects it. Failures before the command or
+  edit reaches its owner (unknown command, bad or missing arguments, an unbound `$ref`, a
+  grammar error, the deadline) end the script, as does `$e = /expect ...`. A success has no
+  `error` field.
 - **Counts.** `.count` after a list is its length: `/expect $x.pending.count == 0`.
 - **Deadline.** Every command — built-in or the app's own — is cancelled and fails naming the
   deadline if it has not finished within 30 seconds.
@@ -53,20 +56,60 @@ $me = /account add-signer $bob.private_key
   lines (a live composition, an accumulator), made with `Default` the first time it's asked for.
 
 `/key generate` returns `{ private_key, public_key, nsec, npub }`. `/account add-signer` accepts
-a private key as hex or nsec and returns `{ npub, pubkey }`, where `pubkey` is hex.
-NIP-19 encoding and decoding use `fava-nip19`; `fava-signer-local` checks private-key validity.
+a private key as hex or nsec and `/account new` makes a key; both return the account, which reads
+as `{ npub, pubkey }`, where `pubkey` is hex. NIP-19 encoding and decoding use `fava-nip19`;
+`fava-signer-local` checks private-key validity.
+
+## References and edits
+
+A command returns a `Binding`: an `Output` snapshot that never changes, or a reference to an
+object. An account is an object owned by `fava-accounts`; any other object lives in a module's
+own state in the `Session`. Binding a reference binds the object, not a copy.
+
+```text
+$alice = /account new            # a reference to the account
+$event1 = /event new             # a reference to an event
+$event1.kind = 1                 # prints the event's new state
+$before = /inspect $event1       # a snapshot
+$event1.content = "changed"
+/expect $before.content == ""    # the snapshot is frozen
+/expect $event1.content == changed   # the reference reads the current state
+$same = $event1                  # an alias of the same event
+```
+
+- **Reading.** `$x`, `$x.field` and `$x.field.N` print or compare an object's current state.
+  A line of one reference to an object prints that state. `/inspect $x` copies it.
+- **Assigning and appending.** `$x.field = <value>` replaces one top-level field of an object and
+  `$x.field << <value>` appends one item to its list. Everything after the operator is one JSON
+  value or one complete `$` reference, not words: `$x.content = "two  spaces"`,
+  `$x.tags << ["client", "repl"]`, `$x.kind = null`. A quoted `"$alice"` is the JSON string
+  `$alice`. A reference to a snapshot supplies its value as JSON. A reference to an account or
+  object reaches the module typed, and the module decides what it means or refuses it. The
+  object's module rejects an edit that does not fit its fields and changes nothing.
+- **References as arguments.** Plain command words resolve references to text: an account becomes
+  its hexadecimal public key, an object an encoding only `parse_object` accepts, so a typed word
+  never names an object. A quoted word stays literal text. In an interactive prompt a reply that
+  is a whole reference is read like a typed one; any other reply, JSON included, stays one
+  argument.
+- **Lifetime.** Objects live until the session ends. Rebinding a variable changes only that
+  binding.
 
 ## Building an app
 
 An app defines one `#[derive(Subcommand)]` enum whose variants are the shared commands it mounts
-(any of `KeyCommand`, `AccountCommand`, `ScopeCommand`) plus its own, implements `Commands::run` by
-delegating each shared variant to that command's own `run(session)` and handling its own variants
-directly, then calls `run::<App>()` from `main`. `Commands::run` returns whatever that line should
-print and (if the line was `$x = ...`) bind.
+(any of `KeyCommand`, `AccountCommand`, `EventCommands`, `ScopeCommand`) plus its own, implements
+`Commands::run` by delegating each shared variant to that command's own `run(session)` and
+handling its own variants directly, then calls `run::<App>()` from `main`. `Commands::run`
+returns a `Binding`: what that line should print and (if the line was `$x = ...`) bind. An
+ordinary result is `output.into()`, a snapshot; an object is an `ObjectRef` (see Objects).
+Commands mean one thing in every app, so an app does not define a command a shared module
+already provides; it only chooses which modules to mount.
 
 ```rust
 use clap::Subcommand;
-use e2e_repl::{AccountCommand, CommandError, Commands, KeyCommand, Output, Session};
+use e2e_repl::{
+    AccountCommand, Binding, CommandError, Commands, EventCommands, KeyCommand, Session,
+};
 
 #[derive(Subcommand)]
 enum App {
@@ -74,16 +117,19 @@ enum App {
     Key(KeyCommand),
     #[command(subcommand)]
     Account(AccountCommand),
+    #[command(flatten)]
+    Events(EventCommands),
     /// Returns its argument unchanged.
     Echo { text: String },
 }
 
 impl Commands for App {
-    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+    async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await,
+            Self::Key(command) => command.run(session).await.map(Binding::from),
             Self::Account(command) => command.run(session).await,
-            Self::Echo { text } => Ok(text.into()),
+            Self::Events(command) => command.run(session).await,
+            Self::Echo { text } => Ok(e2e_repl::Output::from(text).into()),
         }
     }
 }
@@ -111,11 +157,63 @@ defaults to returning the `Fava` unchanged. See
 
 - `KeyCommand::Generate` — a disposable key pair: `{ private_key, public_key, nsec, npub }`,
   with hexadecimal keys and their explicitly named Bech32 encodings.
-- `AccountCommand` — backed by the session's `Fava::accounts()`: `AddSigner { private_key }`
-  attaches a local private key as a signer and returns `{ npub, pubkey }`; `Select { public_key }`
-  selects a known account for scoped signing and returns `{ public_key }`.
+- `AccountCommand` — backed by the session's `Fava::accounts()`: `New` generates a key, attaches
+  it as a local signer and returns the account; `AddSigner { private_key }` attaches a local
+  private key as a signer and returns the account (it reads as `{ npub, pubkey }`);
+  `Select { public_key }` selects a known account for scoped signing and returns
+  `{ public_key }`. `New` and `AddSigner` select nothing.
+- `EventCommands` — `/event new`, `/event from <json-text>` and `/sign <event> <account>`. Events
+  are objects (see Objects). Signing finalizes a draft for the account, stores the finalized
+  event, signs through a scope that selects only that account, and replaces the stored event on
+  success; an error or the deadline leaves the finalized event for a retry. The signer, not the
+  REPL, rejects an event authored by another key.
 - `ScopeCommand::Apply { relays }` — `/scope apply --relay URL...` adds relays that later
   operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
+
+## Objects
+
+A shared module that owns objects keeps them in a state type in the `Session` and implements
+`Objects` for it. `Session::new_object::<T>()` returns an `ObjectId` and records that `T` owns
+it; the engine then routes `$` reads, `/inspect` and edits of `ObjectRef::App(id)` to `T::inspect`
+and `T::edit`. A mounting app writes no routing. A command takes an object argument with
+`#[arg(value_parser = parse_object)] event: ObjectId`.
+
+```rust
+use std::collections::BTreeMap;
+
+use e2e_repl::{
+    CommandError, Edit, ObjectId, ObjectRef, Objects, Operand, Output, Session, Binding,
+};
+
+#[derive(Default)]
+struct Counters(BTreeMap<ObjectId, u64>);
+
+impl Objects for Counters {
+    fn inspect(&self, object: ObjectId) -> Result<Output, CommandError> {
+        Ok(Output::record([("count", self.0[&object].into())]))
+    }
+
+    fn edit(&mut self, object: ObjectId, field: &str, edit: Edit) -> Result<(), CommandError> {
+        match (field, edit) {
+            ("count", Edit::Assign(Operand::Value(value))) => {
+                let count = value.as_u64().ok_or_else(|| CommandError::new("not a number"))?;
+                self.0.insert(object, count);
+                Ok(())
+            }
+            _ => Err(CommandError::new("only `count` can be assigned a number")),
+        }
+    }
+}
+
+fn new_counter(session: &mut Session) -> Binding {
+    let object = session.new_object::<Counters>();
+    session.state::<Counters>().0.insert(object, 0);
+    ObjectRef::App(object).into()
+}
+```
+
+An edit that returns an error changes nothing, and `$e = $counter.count = "x"` captures it.
+`Edit::Append` and `Operand::Object` reach the module the same way.
 
 ## Read helpers
 
@@ -245,7 +343,7 @@ keeps one per session, reachable only through `Session::state::<T>()`.
 fn run<C: Commands>() -> ExitCode
 
 trait Commands: Subcommand + Send + 'static {
-    fn run(self, session: &mut Session) -> impl Future<Output = Result<Output, CommandError>> + Send;
+    fn run(self, session: &mut Session) -> impl Future<Output = Result<Binding, CommandError>> + Send;
     fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> { .. }               // default: unchanged
     fn event_cache() -> Result<Arc<dyn EventCache>, Box<dyn Error>> { .. } // default: memory LRU
 }
@@ -254,7 +352,19 @@ impl Session {
     fn fava(&self) -> &Fava
     fn event_cache(&self) -> &Arc<dyn EventCache>
     fn state<T: Default + Send + Sync + 'static>(&mut self) -> &mut T
+    fn new_object<T: Objects>(&mut self) -> ObjectId
 }
+
+enum Binding { Output(Output), Reference(ObjectRef) }   // From<Output>, From<ObjectRef>
+enum ObjectRef { Account(PublicKey), App(ObjectId) }
+struct ObjectId(..);                                    // Copy, Ord; made by Session::new_object
+enum Edit { Assign(Operand), Append(Operand) }
+enum Operand { Value(serde_json::Value), Object(ObjectRef) }
+trait Objects: Default + Send + Sync + 'static {
+    fn inspect(&self, object: ObjectId) -> Result<Output, CommandError>;
+    fn edit(&mut self, object: ObjectId, field: &str, edit: Edit) -> Result<(), CommandError>;
+}
+fn parse_object(text: &str) -> Result<ObjectId, CommandError>   // clap value_parser of an object argument
 
 struct States(..);
 impl States {
@@ -264,8 +374,12 @@ impl States {
 enum KeyCommand { Generate }
 impl KeyCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
 
-enum AccountCommand { AddSigner { private_key: String }, Select { public_key: PublicKey } }
-impl AccountCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
+enum AccountCommand { New, AddSigner { private_key: String }, Select { public_key: PublicKey } }
+impl AccountCommand { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
+
+enum EventCommands { Event(EventCommand), Sign { event: ObjectId, account: PublicKey } }
+enum EventCommand { New, From { json: String } }
+impl EventCommands { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
 
 enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }
 impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
@@ -288,6 +402,8 @@ enum Output { Null, Bool(bool), Number(u64), Text(String), List(Vec<Output>), Re
 impl Output {
     fn record<const N: usize>(fields: [(&str, Output); N]) -> Self
     fn render(&self) -> String
+    fn to_json(&self) -> serde_json::Value
+    fn from_json(value: serde_json::Value) -> Result<Output, CommandError>   // whole non-negative numbers only
     // From<bool|u64|u16|&str|String|PublicKey|EventId|&RelayUrl> and From<Option<T>|Vec<T>> where T: Into<Output>
 }
 fn event_output(event: &fava_primitives::Event) -> Output

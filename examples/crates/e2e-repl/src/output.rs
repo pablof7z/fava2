@@ -73,6 +73,49 @@ impl Output {
         )
     }
 
+    /// The JSON value this output renders as. Record fields come out in the order `serde_json`
+    /// keeps them: alphabetical.
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::Null => serde_json::Value::Null,
+            Self::Bool(value) => (*value).into(),
+            Self::Number(value) => (*value).into(),
+            Self::Text(text) => text.as_str().into(),
+            Self::List(items) => items.iter().map(Self::to_json).collect(),
+            Self::Record(fields) => fields
+                .iter()
+                .map(|(name, value)| (name.clone(), value.to_json()))
+                .collect(),
+        }
+    }
+
+    /// An output from a JSON value. An output holds whole non-negative numbers only, so any other
+    /// number fails.
+    pub fn from_json(value: serde_json::Value) -> Result<Self, CommandError> {
+        Ok(match value {
+            serde_json::Value::Null => Self::Null,
+            serde_json::Value::Bool(value) => Self::Bool(value),
+            serde_json::Value::Number(number) => {
+                Self::Number(number.as_u64().ok_or_else(|| {
+                    CommandError::new(format!("{number} is not a whole non-negative number"))
+                })?)
+            }
+            serde_json::Value::String(text) => Self::Text(text),
+            serde_json::Value::Array(items) => Self::List(
+                items
+                    .into_iter()
+                    .map(Self::from_json)
+                    .collect::<Result<_, _>>()?,
+            ),
+            serde_json::Value::Object(fields) => Self::Record(
+                fields
+                    .into_iter()
+                    .map(|(name, value)| Ok((name, Self::from_json(value)?)))
+                    .collect::<Result<_, CommandError>>()?,
+            ),
+        })
+    }
+
     /// Renders one JSON value.
     pub fn render(&self) -> String {
         let mut text = String::new();
@@ -374,6 +417,16 @@ mod tests {
         ))
         .unwrap();
         assert!(parse_private_key(&npub).is_err());
+    }
+
+    #[test]
+    fn json_round_trips_through_an_output() {
+        let value = serde_json::json!({ "a": [1, "x", null, true], "b": { "c": 0 } });
+        let output = Output::from_json(value.clone()).unwrap();
+        assert_eq!(output.to_json(), value);
+        assert_eq!(output.render(), r#"{"a":[1,"x",null,true],"b":{"c":0}}"#);
+        assert!(Output::from_json(serde_json::json!(-1)).is_err());
+        assert!(Output::from_json(serde_json::json!([1.5])).is_err());
     }
 
     #[test]

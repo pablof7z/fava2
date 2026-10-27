@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use e2e_repl::{
-    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, event_output,
+    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, event_output,
     live_author_filters, parse_public_key, subscribe_on, wait_for_events,
 };
 use fava::{FilterInput, Scope, Sources, Subscription, Update};
@@ -64,9 +64,9 @@ struct State {
 }
 
 impl Commands for AccountApp {
-    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+    async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await,
+            Self::Key(command) => command.run(session).await.map(Binding::from),
             Self::Account(command) => command.run(session).await,
             Self::Status => {
                 let accounts = session.fava().accounts().snapshot();
@@ -87,7 +87,8 @@ impl Commands for AccountApp {
                                 .collect(),
                         ),
                     ),
-                ]))
+                ])
+                .into())
             }
             Self::Sign {
                 content,
@@ -114,7 +115,7 @@ impl Commands for AccountApp {
                     .map_err(|e| CommandError::from_error(&e))?;
                 let output = event_output(&signed);
                 session.state::<State>().signed.insert(signed.id, signed);
-                Ok(output)
+                Ok(output.into())
             }
             Self::Publish { event, relays } => {
                 let signed = session
@@ -137,7 +138,8 @@ impl Commands for AccountApp {
                 Ok(Output::record([
                     ("event_id", event.into()),
                     ("publication", id.to_string().into()),
-                ]))
+                ])
+                .into())
             }
             Self::Read { event, relay } => {
                 let (subscription, mut records) =
@@ -151,7 +153,7 @@ impl Commands for AccountApp {
                     .iter()
                     .find(|record| record.id == event)
                     .unwrap();
-                Ok(event_output(record))
+                Ok(event_output(record).into())
             }
             Self::Follow { kind, relay } => {
                 let authors = session
@@ -164,7 +166,7 @@ impl Commands for AccountApp {
                 let state = session.state::<State>();
                 state.next += 1;
                 state.watches.insert(state.next, collection);
-                Ok(Output::record([("watch", state.next.into())]))
+                Ok(Output::record([("watch", state.next.into())]).into())
             }
             Self::Changed { watch, event } => {
                 let (subscription, records) = session
@@ -176,7 +178,7 @@ impl Commands for AccountApp {
                     records.len() == 1 && records[0].id == event
                 })
                 .await?;
-                Ok(event_output(&level.value()[0]))
+                Ok(event_output(&level.value()[0]).into())
             }
         }
     }

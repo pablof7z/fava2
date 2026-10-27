@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
-    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, collect_events,
+    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, collect_events,
     live_author_filters, parse_private_key, parse_public_key, subscribe_on, wait_for_events,
     wait_until,
 };
@@ -132,15 +132,15 @@ impl EventCommand {
 }
 
 impl Commands for ExplorerApp {
-    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+    async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await,
+            Self::Key(command) => command.run(session).await.map(Binding::from),
             Self::Account(command) => command.run(session).await,
-            Self::Event(command) => command.run(session).await,
-            Self::Relay(command) => command.run(session).await,
-            Self::Seed(seed) => seed.run().await,
-            Self::Query(command) => command.run(session).await,
-            Self::Route(command) => command.run(session).await,
+            Self::Event(command) => command.run(session).await.map(Binding::from),
+            Self::Relay(command) => command.run(session).await.map(Binding::from),
+            Self::Seed(seed) => seed.run().await.map(Binding::from),
+            Self::Query(command) => command.run(session).await.map(Binding::from),
+            Self::Route(command) => command.run(session).await.map(Binding::from),
         }
     }
 

@@ -1,8 +1,9 @@
-//! One command line: words, the binding form and `$` references.
+//! One line: words, the binding form, edits and `$` references.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::object::Binding;
 use crate::output::{CommandError, Output};
 
 /// One word of a line, and whether it was written in double quotes.
@@ -13,47 +14,96 @@ pub(crate) struct Word {
 }
 
 /// A line that is not blank and not a comment.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Command {
-    /// The `$name` a result binds to, without the `$`.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Line {
+    /// The `$name` the result binds to, without the `$`.
     pub(crate) binding: Option<String>,
-    /// The command words, the first still carrying its `/`; or the one `$`
-    /// reference of a line that only inspects a value.
-    pub(crate) words: Vec<Word>,
+    pub(crate) statement: Statement,
+}
+
+/// What a line does.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Statement {
+    /// `/name arguments`.
+    Command { name: String, arguments: Vec<Word> },
+    /// One `$` reference, whose value is printed.
+    Read(Word),
+    /// `$target.field = value` or `$target.field << value`.
+    Edit {
+        target: String,
+        field: String,
+        append: bool,
+        value: Value,
+    },
+}
+
+/// The right-hand side of an edit, untouched by word splitting.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Value {
+    /// One JSON value.
+    Json(serde_json::Value),
+    /// One complete `$` reference.
+    Reference(Word),
 }
 
 /// Reads one line: `None` for a blank line or a `#` comment.
-pub(crate) fn parse(line: &str) -> Result<Option<Command>, CommandError> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
+pub(crate) fn parse(line: &str) -> Result<Option<Line>, CommandError> {
+    let text = line.trim();
+    if text.is_empty() || text.starts_with('#') {
         return Ok(None);
     }
-    let mut words = split(trimmed)?;
-    let mut binding = None;
-    if words.len() >= 2
-        && !words[1].quoted
-        && words[1].text == "="
-        && !words[0].quoted
-        && let Some(name) = words[0].text.strip_prefix('$')
+    let (first, rest) = token(text);
+    let (operator, after) = token(rest);
+    if let Some(name) = first.strip_prefix('$')
+        && !name.contains('.')
+        && operator == "="
     {
         if !valid_name(name) {
             return Err(CommandError::new(format!(
-                "`{}` is not a variable name",
-                words[0].text
+                "`{first}` is not a variable name"
             )));
         }
         if name == "env" {
             return Err(CommandError::new("`$env` cannot be bound"));
         }
-        binding = Some(name.to_owned());
-        words.drain(..2);
+        if after.is_empty() {
+            return Err(CommandError::new("no command after `=`"));
+        }
+        return Ok(Some(Line {
+            binding: Some(name.to_owned()),
+            statement: statement(after)?,
+        }));
     }
+    Ok(Some(Line {
+        binding: None,
+        statement: statement(text)?,
+    }))
+}
+
+/// The first whitespace-delimited token and the rest, without its leading whitespace.
+fn token(text: &str) -> (&str, &str) {
+    match text.split_once([' ', '\t']) {
+        Some((first, rest)) => (first, rest.trim_start()),
+        None => (text, ""),
+    }
+}
+
+fn statement(text: &str) -> Result<Statement, CommandError> {
+    let (first, rest) = token(text);
+    let (operator, value) = token(rest);
+    if first.starts_with('$') && matches!(operator, "=" | "<<") {
+        return edit(first, operator, value);
+    }
+    let mut words = split(text)?;
     match words.first() {
         Some(first) if !first.quoted && first.text.starts_with('/') && first.text.len() > 1 => {
-            Ok(Some(Command { binding, words }))
+            Ok(Statement::Command {
+                name: words.remove(0).text[1..].to_owned(),
+                arguments: words,
+            })
         }
         Some(first) if words.len() == 1 && !first.quoted && first.text.starts_with('$') => {
-            Ok(Some(Command { binding, words }))
+            Ok(Statement::Read(words.remove(0)))
         }
         Some(first) => Err(CommandError::new(format!(
             "`{}` is not a command: a command starts with `/`",
@@ -61,6 +111,52 @@ pub(crate) fn parse(line: &str) -> Result<Option<Command>, CommandError> {
         ))),
         None => Err(CommandError::new("no command after `=`")),
     }
+}
+
+fn edit(target: &str, operator: &str, value: &str) -> Result<Statement, CommandError> {
+    let reference = target.trim_start_matches('$');
+    let Some((name, field)) = reference.split_once('.') else {
+        return Err(CommandError::new(
+            "an edit names one field: `$name.field = value`",
+        ));
+    };
+    if field.contains('.') {
+        return Err(CommandError::new(
+            "an edit changes one top-level field, such as `$name.field`",
+        ));
+    }
+    if !valid_name(name) || !valid_segment(field) {
+        return Err(CommandError::new(format!(
+            "`{target}` is not an object field"
+        )));
+    }
+    if name == "env" {
+        return Err(CommandError::new("`$env` cannot be edited"));
+    }
+    if value.is_empty() {
+        return Err(CommandError::new(format!(
+            "missing a value after `{operator}`"
+        )));
+    }
+    let not_a_value = || {
+        CommandError::new(format!(
+            "`{value}` is not one JSON value or one complete reference"
+        ))
+    };
+    let value = if value.starts_with('$') {
+        match split(value).ok().as_deref() {
+            Some([word]) if reference_path(word).is_some() => Value::Reference(word.clone()),
+            _ => return Err(not_a_value()),
+        }
+    } else {
+        Value::Json(serde_json::from_str(value).map_err(|_| not_a_value())?)
+    };
+    Ok(Statement::Edit {
+        target: name.to_owned(),
+        field: field.to_owned(),
+        append: operator == "<<",
+        value,
+    })
 }
 
 /// Splits on spaces. `"…"` is one literal word with `\"` and `\\` escapes.
@@ -127,118 +223,87 @@ fn valid_segment(segment: &str) -> bool {
             .all(|next| next.is_ascii_alphanumeric() || next == '_')
 }
 
+/// The `$name(.field|.N)*` a whole unquoted word names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Path {
+    pub(crate) name: String,
+    pub(crate) fields: Vec<String>,
+}
+
+/// The reference a whole word names; `None` for ordinary text (quoted, no leading `$`, an invalid
+/// name or an invalid segment).
+pub(crate) fn reference_path(word: &Word) -> Option<Path> {
+    if word.quoted {
+        return None;
+    }
+    let mut segments = word.text.strip_prefix('$')?.split('.');
+    let name = segments.next().unwrap_or_default();
+    let fields: Vec<&str> = segments.collect();
+    (valid_name(name) && fields.iter().all(|segment| valid_segment(segment))).then(|| Path {
+        name: name.to_owned(),
+        fields: fields.into_iter().map(str::to_owned).collect(),
+    })
+}
+
+/// Follows the path's fields, positions and `.count` from `value`, which is what `$name` holds.
+pub(crate) fn walk(value: Output, path: &Path) -> Result<Output, CommandError> {
+    let mut value = value;
+    let mut walked = format!("${}", path.name);
+    for segment in &path.fields {
+        value = match value {
+            Output::Record(fields) => fields
+                .into_iter()
+                .find(|(field, _)| field == segment)
+                .map(|(_, field)| field)
+                .ok_or_else(|| CommandError::new(format!("`{walked}` has no field `{segment}`")))?,
+            Output::List(items) if segment == "count" => Output::Number(items.len() as u64),
+            Output::List(mut items) => {
+                let position: usize = segment.parse().map_err(|_| {
+                    CommandError::new(format!(
+                        "`{walked}` is a list: `{segment}` is not a position"
+                    ))
+                })?;
+                if position >= items.len() {
+                    return Err(CommandError::new(format!(
+                        "`{walked}.{segment}` is past the end: the list has {} items",
+                        items.len()
+                    )));
+                }
+                items.swap_remove(position)
+            }
+            _ => {
+                return Err(CommandError::new(format!(
+                    "`{walked}` is not a record or a list, so it has no `{segment}`"
+                )));
+            }
+        };
+        walked = format!("{walked}.{segment}");
+    }
+    Ok(value)
+}
+
 /// The variables a session has bound. Clones share one set: the engine binds
-/// and resolves, the terminal's completer reads.
+/// and reads, the terminal's completer reads.
 #[derive(Clone, Default)]
-pub(crate) struct Variables(Arc<Mutex<BTreeMap<String, Output>>>);
+pub(crate) struct Variables(Arc<Mutex<BTreeMap<String, Binding>>>);
 
 impl Variables {
-    fn bound(&self) -> MutexGuard<'_, BTreeMap<String, Output>> {
+    fn bound(&self) -> MutexGuard<'_, BTreeMap<String, Binding>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn bind(&self, name: String, value: Output) {
+    pub(crate) fn bind(&self, name: String, value: Binding) {
         self.bound().insert(name, value);
     }
 
-    /// Replaces a whole unquoted reference by the scalar it names.
-    pub(crate) fn resolve(
-        &self,
-        word: &Word,
-        env: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<String, CommandError> {
-        match self.reference(word, env)? {
-            None => Ok(word.text.clone()),
-            Some(Output::Null) => Ok("null".to_owned()),
-            Some(Output::Bool(value)) => Ok(value.to_string()),
-            Some(Output::Number(value)) => Ok(value.to_string()),
-            Some(Output::Text(text)) => Ok(text),
-            Some(Output::Record(_)) => {
-                Err(CommandError::new(format!("`{}` is a record", word.text)))
-            }
-            Some(Output::List(_)) => Err(CommandError::new(format!("`{}` is a list", word.text))),
-        }
-    }
-
-    /// The value a whole unquoted `$` reference names, or `None` when the word
-    /// is ordinary text.
-    pub(crate) fn reference(
-        &self,
-        word: &Word,
-        env: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<Option<Output>, CommandError> {
-        if word.quoted {
-            return Ok(None);
-        }
-        let Some(reference) = word.text.strip_prefix('$') else {
-            return Ok(None);
-        };
-        let mut segments = reference.split('.');
-        let name = segments.next().unwrap_or_default();
-        let path: Vec<&str> = segments.collect();
-        if !valid_name(name) || !path.iter().all(|segment| valid_segment(segment)) {
-            return Ok(None);
-        }
-        if name == "env" {
-            let [variable] = path.as_slice() else {
-                return Err(CommandError::new(format!(
-                    "`{}`: `$env` is read as `$env.NAME`",
-                    word.text
-                )));
-            };
-            return env(variable)
-                .map(|value| Some(Output::Text(value)))
-                .ok_or_else(|| {
-                    CommandError::new(format!("environment variable `{variable}` is not set"))
-                });
-        }
-        let bound = self.bound();
-        let mut value = bound
-            .get(name)
-            .ok_or_else(|| CommandError::new(format!("`${name}` is not bound")))?;
-        let mut walked = format!("${name}");
-        let mut counted;
-        for segment in path {
-            value = match value {
-                Output::Record(fields) => fields
-                    .iter()
-                    .find(|(field, _)| field == segment)
-                    .map(|(_, field)| field)
-                    .ok_or_else(|| {
-                        CommandError::new(format!("`{walked}` has no field `{segment}`"))
-                    })?,
-                Output::List(items) if segment == "count" => {
-                    counted = Output::Number(items.len() as u64);
-                    &counted
-                }
-                Output::List(items) => {
-                    let position: usize = segment.parse().map_err(|_| {
-                        CommandError::new(format!(
-                            "`{walked}` is a list: `{segment}` is not a position"
-                        ))
-                    })?;
-                    items.get(position).ok_or_else(|| {
-                        CommandError::new(format!(
-                            "`{walked}.{segment}` is past the end: the list has {} items",
-                            items.len()
-                        ))
-                    })?
-                }
-                _ => {
-                    return Err(CommandError::new(format!(
-                        "`{walked}` is not a record or a list, so it has no `{segment}`"
-                    )));
-                }
-            };
-            walked = format!("{walked}.{segment}");
-        }
-        Ok(Some(value.clone()))
+    pub(crate) fn get(&self, name: &str) -> Option<Binding> {
+        self.bound().get(name).cloned()
     }
 
     /// The references that extend the partial `$` word: bound names, or the
-    /// fields and positions of the record or list the word reaches. A record
-    /// or list ends in `.` so the next Tab goes deeper; the flag is true for a
-    /// scalar, which is complete.
+    /// fields and positions of the snapshot the word reaches. A record or list
+    /// ends in `.` so the next Tab goes deeper; the flag is true for a scalar
+    /// or an object, which is complete. Fields of an object are not completed.
     pub(crate) fn complete(&self, word: &str) -> Vec<(String, bool)> {
         let Some(reference) = word.strip_prefix('$') else {
             return Vec::new();
@@ -248,13 +313,17 @@ impl Variables {
             return bound
                 .iter()
                 .filter(|(name, _)| name.starts_with(reference))
-                .map(|(name, value)| completion(format!("${name}"), value))
+                .map(|(name, value)| match value {
+                    Binding::Output(value) => completion(format!("${name}"), value),
+                    Binding::Reference(_) => (format!("${name}"), true),
+                })
                 .collect();
         };
         let mut segments = parent.split('.');
-        let Some(mut value) = segments.next().and_then(|name| bound.get(name)) else {
+        let Some(Binding::Output(first)) = segments.next().and_then(|name| bound.get(name)) else {
             return Vec::new();
         };
+        let mut value = first;
         for segment in segments {
             let next = match value {
                 Output::Record(fields) => fields
@@ -296,7 +365,10 @@ fn completion(reference: String, value: &Output) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::object::ObjectRef;
 
     fn texts(line: &str) -> Vec<(String, bool)> {
         split(line)
@@ -306,18 +378,30 @@ mod tests {
             .collect()
     }
 
-    fn unset(_: &str) -> Option<String> {
-        None
+    fn word(text: &str) -> Word {
+        Word {
+            text: text.to_owned(),
+            quoted: false,
+        }
     }
 
+    /// What an argument `$` word reads from snapshots, as the engine does for a snapshot.
     fn resolve(variables: &Variables, text: &str) -> Result<String, CommandError> {
-        variables.resolve(
-            &Word {
-                text: text.to_owned(),
-                quoted: false,
-            },
-            &unset,
-        )
+        let word = word(text);
+        let Some(path) = reference_path(&word) else {
+            return Ok(word.text);
+        };
+        let Some(Binding::Output(value)) = variables.get(&path.name) else {
+            return Err(CommandError::new(format!("`${}` is not bound", path.name)));
+        };
+        match walk(value, &path)? {
+            Output::Null => Ok("null".to_owned()),
+            Output::Bool(value) => Ok(value.to_string()),
+            Output::Number(value) => Ok(value.to_string()),
+            Output::Text(text) => Ok(text),
+            Output::Record(_) => Err(CommandError::new(format!("`{text}` is a record"))),
+            Output::List(_) => Err(CommandError::new(format!("`{text}` is a list"))),
+        }
     }
 
     fn variables() -> Variables {
@@ -336,10 +420,27 @@ mod tests {
                 ("count", 3u64.into()),
                 ("on", true.into()),
                 ("none", Output::Null),
-            ]),
+            ])
+            .into(),
         );
-        variables.bind("Bob_2".into(), "mixed".into());
+        variables.bind("Bob_2".into(), Output::from("mixed").into());
         variables
+    }
+
+    fn line(text: &str) -> Line {
+        parse(text).unwrap().unwrap()
+    }
+
+    fn edit_of(text: &str) -> (String, String, bool, Value) {
+        match line(text).statement {
+            Statement::Edit {
+                target,
+                field,
+                append,
+                value,
+            } => (target, field, append, value),
+            other => panic!("not an edit: {other:?}"),
+        }
     }
 
     #[test]
@@ -378,11 +479,14 @@ mod tests {
 
     #[test]
     fn a_line_binds_or_not() {
-        let bound = parse("$bob = /key generate").unwrap().unwrap();
+        let bound = line("$bob = /key generate");
         assert_eq!(bound.binding.as_deref(), Some("bob"));
-        assert_eq!(bound.words.len(), 2);
-        assert_eq!(bound.words[0].text, "/key");
-        assert_eq!(parse("/key generate").unwrap().unwrap().binding, None);
+        let Statement::Command { name, arguments } = bound.statement else {
+            panic!("not a command");
+        };
+        assert_eq!(name, "key");
+        assert_eq!(arguments, vec![word("generate")]);
+        assert_eq!(line("/key generate").binding, None);
     }
 
     #[test]
@@ -395,6 +499,97 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_line_is_a_read() {
+        assert_eq!(
+            line("$l.accounts").statement,
+            Statement::Read(word("$l.accounts"))
+        );
+        assert_eq!(line("$copy = $l").statement, Statement::Read(word("$l")));
+        assert_eq!(line("$copy = $l").binding.as_deref(), Some("copy"));
+        assert!(parse("$l extra").is_err());
+        assert!(parse("\"$l\"").is_err());
+        assert!(parse("\"$l\" = /key generate").is_err());
+    }
+
+    #[test]
+    fn an_edit_takes_the_untouched_remainder_as_one_json_value() {
+        assert_eq!(
+            edit_of(r#"$e.content = "hello  world""#),
+            (
+                "e".into(),
+                "content".into(),
+                false,
+                Value::Json(json!("hello  world"))
+            )
+        );
+        assert_eq!(
+            edit_of(r#"$e.tags << ["client",  "repl"]"#),
+            (
+                "e".into(),
+                "tags".into(),
+                true,
+                Value::Json(json!(["client", "repl"]))
+            )
+        );
+        assert_eq!(edit_of("$e.kind = null").3, Value::Json(json!(null)));
+        assert_eq!(edit_of("$e.kind = 1").3, Value::Json(json!(1)));
+        assert_eq!(edit_of("$e.tags = []").3, Value::Json(json!([])));
+    }
+
+    #[test]
+    fn an_edit_takes_one_complete_reference() {
+        assert_eq!(
+            edit_of("$e.content = $alice.npub").3,
+            Value::Reference(word("$alice.npub"))
+        );
+        // A quoted reference is the JSON string.
+        assert_eq!(
+            edit_of(r#"$e.content = "$alice""#).3,
+            Value::Json(json!("$alice"))
+        );
+        for text in [
+            "$e.content = $alice $bob",
+            "$e.content = $alice.",
+            "$e.content = $5",
+            "$e.content = $alice \"x\"",
+            "$e.content = {broken",
+            "$e.content = hello",
+            "$e.content = 1 2",
+        ] {
+            let error = parse(text).unwrap_err();
+            assert!(
+                error
+                    .message()
+                    .contains("is not one JSON value or one complete reference"),
+                "{text}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_may_be_bound_for_error_capture() {
+        let bound = line("$f = $e.kind = \"one\"");
+        assert_eq!(bound.binding.as_deref(), Some("f"));
+        assert!(matches!(bound.statement, Statement::Edit { .. }));
+    }
+
+    #[test]
+    fn an_edit_names_one_top_level_field_and_needs_a_value() {
+        for (text, message) in [
+            ("$e << 1", "an edit names one field"),
+            ("$x = $e = 1", "an edit names one field"),
+            ("$e.a.b = 1", "one top-level field"),
+            ("$env.HOME = 1", "`$env` cannot be edited"),
+            ("$e.kind =", "missing a value after `=`"),
+            ("$e.tags <<", "missing a value after `<<`"),
+            ("$1.kind = 1", "is not an object field"),
+        ] {
+            let error = parse(text).unwrap_err();
+            assert!(error.message().contains(message), "{text}: {error}");
+        }
+    }
+
+    #[test]
     fn reading_a_field_and_a_list_item() {
         let variables = variables();
         assert_eq!(
@@ -404,6 +599,7 @@ mod tests {
         assert_eq!(resolve(&variables, "$l.count").unwrap(), "3");
         assert_eq!(resolve(&variables, "$l.on").unwrap(), "true");
         assert_eq!(resolve(&variables, "$l.none").unwrap(), "null");
+        assert_eq!(resolve(&variables, "$l.accounts.count").unwrap(), "1");
     }
 
     #[test]
@@ -442,34 +638,34 @@ mod tests {
     }
 
     #[test]
-    fn a_quoted_reference_is_literal_text() {
-        let word = Word {
+    fn a_quoted_reference_is_not_a_reference() {
+        let quoted = Word {
             text: "$l.note".into(),
             quoted: true,
         };
-        assert_eq!(variables().resolve(&word, &unset).unwrap(), "$l.note");
-    }
-
-    #[test]
-    fn a_reference_line_names_the_value_whole() {
-        let variables = variables();
-        let reference = |text: &str| {
-            let line = parse(text).unwrap().unwrap();
-            variables.reference(&line.words[0], &unset).unwrap()
-        };
-        assert!(matches!(reference("$l.accounts"), Some(Output::List(_))));
-        assert!(matches!(reference("$l.count"), Some(Output::Number(3))));
-        assert!(parse("$l extra").is_err());
-        assert!(parse("\"$l\"").is_err());
+        assert_eq!(reference_path(&quoted), None);
     }
 
     #[test]
     fn a_partial_reference_completes_names_fields_and_positions() {
         let variables = variables();
+        variables.bind(
+            "event1".into(),
+            Binding::Reference(ObjectRef::Account(
+                fava_primitives::PublicKey::from_hex(&"ab".repeat(32)).unwrap(),
+            )),
+        );
         let found = |word: &str| -> Vec<(String, bool)> { variables.complete(word) };
         let pair = |text: &str, scalar: bool| (text.to_owned(), scalar);
         assert_eq!(found("$B"), [pair("$Bob_2", true)]);
-        assert_eq!(found("$"), [pair("$Bob_2", true), pair("$l.", false)]);
+        assert_eq!(
+            found("$"),
+            [
+                pair("$Bob_2", true),
+                pair("$event1", true),
+                pair("$l.", false)
+            ]
+        );
         assert_eq!(
             found("$l.n"),
             [pair("$l.note", true), pair("$l.none", true)]
@@ -482,27 +678,12 @@ mod tests {
         );
         assert!(found("$l.count.").is_empty());
         assert!(found("$nobody.").is_empty());
+        assert!(found("$event1.").is_empty());
         assert!(found("plain").is_empty());
     }
 
     #[test]
     fn a_mixed_case_name_binds_and_reads() {
         assert_eq!(resolve(&variables(), "$Bob_2").unwrap(), "mixed");
-    }
-
-    #[test]
-    fn environment_values_are_read_by_name() {
-        let env = |name: &str| (name == "FAVA_X").then(|| "ws://relay".to_owned());
-        let word = |text: &str| Word {
-            text: text.into(),
-            quoted: false,
-        };
-        let variables = variables();
-        assert_eq!(
-            variables.resolve(&word("$env.FAVA_X"), &env).unwrap(),
-            "ws://relay"
-        );
-        let error = variables.resolve(&word("$env.NOT_SET"), &env).unwrap_err();
-        assert!(error.message().contains("NOT_SET"), "{error}");
     }
 }

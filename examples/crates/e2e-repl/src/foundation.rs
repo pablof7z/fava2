@@ -13,7 +13,10 @@ use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use crate::{CommandError, Output, Session, collect_events, parse_private_key, parse_public_key};
+use crate::{
+    Binding, CommandError, ObjectRef, Output, Session, collect_events, parse_private_key,
+    parse_public_key,
+};
 
 /// `/key`, shared by each REPL that needs disposable test identities.
 #[derive(Subcommand)]
@@ -60,7 +63,11 @@ impl KeyCommand {
 /// `/account`, backed by the fava-accounts owner assembled by fava.
 #[derive(Subcommand)]
 pub enum AccountCommand {
-    /// Attaches a local private key (hex or nsec) as a signer: `{ npub, pubkey }`.
+    /// Generates a private key, attaches it as a local signer and returns the account, which
+    /// reads as `{ npub, pubkey }`. It selects nothing.
+    New,
+    /// Attaches a local private key (hex or nsec) as a signer and returns the account, which
+    /// reads as `{ npub, pubkey }`.
     #[command(name = "add-signer")]
     AddSigner { private_key: String },
     /// Selects a known account for scoped signing: `{ public_key }`.
@@ -71,22 +78,14 @@ pub enum AccountCommand {
 }
 
 impl AccountCommand {
-    pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+    pub async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
+            Self::New => Ok(attach(session, LocalSigner::generate())),
             Self::AddSigner { private_key } => {
                 let private_key = parse_private_key(&private_key)?;
                 let signer = LocalSigner::from_private_key_bytes(private_key)
                     .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
-                let public_key = session.fava().accounts().add_signer(Arc::new(signer));
-                Ok(Output::record([
-                    (
-                        "npub",
-                        encode(&Nip19::Npub(public_key))
-                            .expect("a 32-byte public key always encodes")
-                            .into(),
-                    ),
-                    ("pubkey", public_key.into()),
-                ]))
+                Ok(attach(session, signer))
             }
             Self::Select { public_key } => {
                 session
@@ -94,10 +93,28 @@ impl AccountCommand {
                     .accounts()
                     .select_account(public_key)
                     .map_err(|error| CommandError::from_error(&error))?;
-                Ok(Output::record([("public_key", public_key.into())]))
+                Ok(Output::record([("public_key", public_key.into())]).into())
             }
         }
     }
+}
+
+fn attach(session: &Session, signer: LocalSigner) -> Binding {
+    let public_key = session.fava().accounts().add_signer(Arc::new(signer));
+    ObjectRef::Account(public_key).into()
+}
+
+/// An account as it reads: `{ npub, pubkey }`.
+pub(crate) fn account_output(public_key: PublicKey) -> Output {
+    Output::record([
+        (
+            "npub",
+            encode(&Nip19::Npub(public_key))
+                .expect("a 32-byte public key always encodes")
+                .into(),
+        ),
+        ("pubkey", public_key.into()),
+    ])
 }
 
 /// `/scope`, the shared additive default operation scope.

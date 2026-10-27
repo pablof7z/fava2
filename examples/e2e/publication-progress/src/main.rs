@@ -1,7 +1,7 @@
 //! Live publication signing, routing and exact relay answers.
 use clap::Subcommand;
 use e2e_repl::{
-    AccountCommand, CommandError, Commands, KeyCommand, Output, Session, parse_public_key,
+    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, parse_public_key,
 };
 use fava::{Fava, Scope, Sources, Update};
 use fava_event_builder::EventBuilder;
@@ -61,9 +61,9 @@ impl Commands for App {
             .install(Routers::new().with(Fallback::new(relays)));
         Ok(fava)
     }
-    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+    async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await,
+            Self::Key(command) => command.run(session).await.map(Binding::from),
             Self::Account(command) => command.run(session).await,
             Self::Publication(PublicationCommand::Publish {
                 content,
@@ -101,7 +101,7 @@ impl Commands for App {
                 let progress = scoped.publication(id).expect("admitted publication exists");
                 let output = snapshot(number, &progress.snapshot());
                 kept.publications.insert(number, (id, progress));
-                Ok(output)
+                Ok(output.into())
             }
             Self::Publication(PublicationCommand::Show { publication }) => {
                 let (_, progress) = session
@@ -109,7 +109,7 @@ impl Commands for App {
                     .publications
                     .get(&publication)
                     .ok_or_else(|| CommandError::new(format!("no publication {publication}")))?;
-                Ok(snapshot(publication, &progress.snapshot()))
+                Ok(snapshot(publication, &progress.snapshot()).into())
             }
             Self::Publication(PublicationCommand::Wait { publication }) => {
                 let (_, progress) = session
@@ -118,7 +118,7 @@ impl Commands for App {
                     .get_mut(&publication)
                     .ok_or_else(|| CommandError::new(format!("no publication {publication}")))?;
                 wait_for_change(progress).await?;
-                Ok(snapshot(publication, &progress.snapshot()))
+                Ok(snapshot(publication, &progress.snapshot()).into())
             }
             Self::Publication(PublicationCommand::Stop { publication }) => {
                 let id = session
@@ -131,10 +131,7 @@ impl Commands for App {
                 scoped
                     .stop_publication(id)
                     .map_err(|error| CommandError::from_error(&error))?;
-                Ok(snapshot(
-                    publication,
-                    &scoped.publication(id).unwrap().snapshot(),
-                ))
+                Ok(snapshot(publication, &scoped.publication(id).unwrap().snapshot()).into())
             }
         }
     }

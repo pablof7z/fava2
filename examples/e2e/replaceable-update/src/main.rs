@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
-    AccountCommand, CommandError, Commands, KeyCommand, Output, ScopeCommand, Session,
+    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, ScopeCommand, Session,
     collect_events, event_output, parse_public_key, tags_output, wait_until,
 };
 use fava::{Scope, Sources, Subscription, Update};
@@ -116,13 +116,13 @@ enum UpdateApp {
 }
 
 impl Commands for UpdateApp {
-    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
+    async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Key(command) => command.run(session).await,
+            Self::Key(command) => command.run(session).await.map(Binding::from),
             Self::Account(command) => command.run(session).await,
-            Self::Event(command) => command.run(session).await,
-            Self::Scope(command) => command.run(session).await,
-            Self::Follow(command) => command.run(session).await,
+            Self::Event(command) => command.run(session).await.map(Binding::from),
+            Self::Scope(command) => command.run(session).await.map(Binding::from),
+            Self::Follow(command) => command.run(session).await.map(Binding::from),
         }
     }
 }

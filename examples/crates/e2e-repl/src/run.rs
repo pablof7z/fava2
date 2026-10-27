@@ -6,12 +6,13 @@ use std::error::Error;
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
 use std::marker::PhantomData;
-use std::pin::Pin;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use crate::foundation::account_output;
 use crate::input::{Reader, Script, Terminal};
-use crate::line::{self, Variables, Word};
+use crate::line::{self, Statement, Value, Variables, Word};
+use crate::object::{self, Binding, Edit, ObjectId, ObjectRef, ObjectTable, Objects, Operand};
 use crate::output::{CommandError, Output};
 use clap::error::ErrorKind;
 use clap::{Command, FromArgMatches, Subcommand};
@@ -25,11 +26,13 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 /// An app's own commands: one clap `Subcommand` enum for the whole vertical.
 pub trait Commands: Subcommand + Send + 'static {
-    /// Runs the command; its whole result is rendered and bound by the engine.
+    /// Runs the command; its whole result is rendered and bound by the engine. An ordinary
+    /// result is an [`Output`] snapshot (`.into()`); an object result is a reference, printed as
+    /// its current state while the binding keeps the object.
     fn run(
         self,
         session: &mut Session,
-    ) -> impl Future<Output = Result<Output, CommandError>> + Send;
+    ) -> impl Future<Output = Result<Binding, CommandError>> + Send;
 
     /// Completes the session's `Fava` while it is built. Apps needing their own
     /// setup do it here; the default keeps the assembled `Fava` unchanged.
@@ -76,6 +79,8 @@ pub struct Session {
     event_cache: std::sync::Arc<dyn EventCache>,
     /// One value per type, made on first use.
     state: States,
+    /// The module that owns each object.
+    objects: ObjectTable,
 }
 
 impl Session {
@@ -92,6 +97,7 @@ impl Session {
             fava,
             event_cache,
             state: States::default(),
+            objects: ObjectTable::default(),
         })
     }
 
@@ -110,6 +116,26 @@ impl Session {
     /// session ends.
     pub fn state<T: Default + Send + Sync + 'static>(&mut self) -> &mut T {
         self.state.get()
+    }
+
+    /// A new object owned by the module whose state is `T`. The module keeps the object in its
+    /// state under the returned id; `$` reads and edits of the object reach `T`'s [`Objects`].
+    /// Objects live until the session ends.
+    pub fn new_object<T: Objects>(&mut self) -> ObjectId {
+        self.objects.create::<T>()
+    }
+
+    fn inspect_object(&mut self, object: ObjectId) -> Result<Output, CommandError> {
+        self.objects.inspect(object)?(self, object)
+    }
+
+    fn edit_object(
+        &mut self,
+        object: ObjectId,
+        field: &str,
+        edit: Edit,
+    ) -> Result<(), CommandError> {
+        self.objects.edit(object)?(self, object, field, edit)
     }
 
     /// The terminal prompt: the current account, shortened, or `fava`.
@@ -143,6 +169,12 @@ enum Builtin {
         /// The value compared with.
         expected: String,
     },
+    /// Prints a frozen copy of what a `$` reference shows now, such as `/inspect $event1`. Bind
+    /// it to keep the copy: later edits do not change it.
+    Inspect {
+        /// A `$` reference.
+        reference: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -159,7 +191,8 @@ enum Reply {
     Silent,
     /// Help text, printed as it is.
     Help(String),
-    Result(Output),
+    /// A result: `value` is what a binding keeps, `shown` what is printed.
+    Result { value: Binding, shown: Output },
 }
 
 struct Repl<C> {
@@ -169,7 +202,14 @@ struct Repl<C> {
     app: PhantomData<fn() -> C>,
 }
 
-type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+const LINES: &str = "Lines:
+  /command arguments                   runs a command
+  $name = /command arguments           binds its result; an object result binds the object
+  $name, $name.field.0, $list.count    prints a value; an object's fields are read now
+  $name.field = <JSON or $reference>   replaces one field of an object
+  $name.field << <JSON or $reference>  appends one item to an object's list field
+  $e = <command or edit>               binds { error, message } if the command or edit fails
+  \"text\"                               one literal argument; a `$` inside is not read";
 
 /// The clap command tree of an app: the built-ins and its own commands.
 fn command_tree<C: Commands>() -> Command {
@@ -179,10 +219,16 @@ fn command_tree<C: Commands>() -> Command {
             .subcommand_required(true)
             .disable_version_flag(true)
             .about("One command per line, starting with `/`.")
-            .override_usage("/<command> [arguments]"),
+            .override_usage("/<command> [arguments]")
+            .after_help(LINES),
     );
     command.build();
     command
+}
+
+/// What a binding keeps when a command or an edit fails.
+fn captured(error: &CommandError) -> Binding {
+    Output::record([("error", true.into()), ("message", error.message().into())]).into()
 }
 
 impl<C: Commands> Repl<C> {
@@ -199,53 +245,203 @@ impl<C: Commands> Repl<C> {
         let Some(parsed) = line::parse(text)? else {
             return Ok(Reply::Silent);
         };
+        // A binding captures the failure of the command or edit it binds.
         let capture = parsed.binding.is_some();
-        let reply = self.words(parsed.words, capture, reader).await?;
-        if let (Some(name), Reply::Result(output)) = (parsed.binding, &reply) {
-            self.variables.bind(name, output.clone());
+        let reply = match parsed.statement {
+            Statement::Read(word) => match self.read(&word)? {
+                Some(value) => self.result(value)?,
+                None => {
+                    return Err(CommandError::new(format!(
+                        "`{}` is not a command or a variable",
+                        word.text
+                    )));
+                }
+            },
+            Statement::Edit {
+                target,
+                field,
+                append,
+                value,
+            } => self.edit(&target, &field, append, value, capture)?,
+            Statement::Command { name, arguments } => {
+                self.command(name, arguments, capture, reader).await?
+            }
+        };
+        if let (Some(name), Reply::Result { value, .. }) = (parsed.binding, &reply) {
+            self.variables.bind(name, value.clone());
         }
         Ok(reply)
     }
 
-    fn words<'a>(
-        &'a mut self,
-        words: Vec<Word>,
-        capture: bool,
-        reader: &'a mut Reader,
-    ) -> Pending<'a, Result<Reply, CommandError>> {
-        Box::pin(async move {
-            // A line of one reference prints the value it names.
-            if let [word] = words.as_slice()
-                && !word.text.starts_with('/')
-            {
-                return match self
-                    .variables
-                    .reference(word, &|name| std::env::var(name).ok())?
-                {
-                    Some(value) => Ok(Reply::Result(value)),
-                    None => Err(CommandError::new(format!(
-                        "`{}` is not a command or a variable",
-                        word.text
-                    ))),
-                };
-            }
-            let Some(name) = words
-                .first()
-                .filter(|word| !word.quoted)
-                .and_then(|word| word.text.strip_prefix('/'))
-                .filter(|name| !name.is_empty())
-            else {
-                return Err(CommandError::new("a command starts with `/`"));
+    /// A result whose printed form is the value's current state.
+    fn result(&mut self, value: Binding) -> Result<Reply, CommandError> {
+        let shown = self.show(&value)?;
+        Ok(Reply::Result { value, shown })
+    }
+
+    /// What a reference word names now: a snapshot, or an object when the word names a whole
+    /// object. `None` for ordinary text.
+    fn read(&mut self, word: &Word) -> Result<Option<Binding>, CommandError> {
+        let Some(path) = line::reference_path(word) else {
+            return Ok(None);
+        };
+        if path.name == "env" {
+            let [variable] = path.fields.as_slice() else {
+                return Err(CommandError::new(format!(
+                    "`{}`: `$env` is read as `$env.NAME`",
+                    word.text
+                )));
             };
-            let name = name.to_owned();
-            let mut argv = vec![name];
-            for word in &words[1..] {
-                argv.push(
-                    self.variables
-                        .resolve(word, &|name| std::env::var(name).ok())?,
-                );
+            return std::env::var(variable)
+                .map(|value| Some(Output::Text(value).into()))
+                .map_err(|_| {
+                    CommandError::new(format!("environment variable `{variable}` is not set"))
+                });
+        }
+        let binding = self
+            .variables
+            .get(&path.name)
+            .ok_or_else(|| CommandError::new(format!("`${}` is not bound", path.name)))?;
+        if path.fields.is_empty() {
+            return Ok(Some(binding));
+        }
+        let current = self.show(&binding)?;
+        Ok(Some(line::walk(current, &path)?.into()))
+    }
+
+    /// What a value shows now: a snapshot as it is, an object in its current state.
+    fn show(&mut self, value: &Binding) -> Result<Output, CommandError> {
+        match value {
+            Binding::Output(output) => Ok(output.clone()),
+            Binding::Reference(ObjectRef::Account(public_key)) => Ok(account_output(*public_key)),
+            Binding::Reference(ObjectRef::App(object)) => self.session.inspect_object(*object),
+        }
+    }
+
+    /// One clap argument: a reference word's value, or the word's own text.
+    fn argument(&mut self, word: &Word) -> Result<String, CommandError> {
+        match self.read(word)? {
+            Some(value) => Self::argument_text(&word.text, value),
+            None => Ok(word.text.clone()),
+        }
+    }
+
+    /// A value as one clap argument: a scalar as its text, an account as its public key, an
+    /// object in the engine's private encoding.
+    fn argument_text(name: &str, value: Binding) -> Result<String, CommandError> {
+        match value {
+            Binding::Reference(ObjectRef::Account(public_key)) => Ok(public_key.to_hex()),
+            Binding::Reference(ObjectRef::App(object)) => Ok(object::encode(object)),
+            Binding::Output(Output::Null) => Ok("null".to_owned()),
+            Binding::Output(Output::Bool(value)) => Ok(value.to_string()),
+            Binding::Output(Output::Number(value)) => Ok(value.to_string()),
+            Binding::Output(Output::Text(text)) => Ok(text),
+            Binding::Output(Output::Record(_)) => {
+                Err(CommandError::new(format!("`{name}` is a record")))
             }
-            self.dispatch(argv, capture, reader).await
+            Binding::Output(Output::List(_)) => {
+                Err(CommandError::new(format!("`{name}` is a list")))
+            }
+        }
+    }
+
+    /// `$target.field = value` or `<<`: the object's module applies it.
+    fn edit(
+        &mut self,
+        target: &str,
+        field: &str,
+        append: bool,
+        value: Value,
+        capture: bool,
+    ) -> Result<Reply, CommandError> {
+        let (object, id) = match self.variables.get(target) {
+            None => {
+                return Err(CommandError::new(format!("`${target}` is not bound")));
+            }
+            Some(Binding::Output(_)) => {
+                return Err(CommandError::new(format!(
+                    "`${target}` holds a result; only an object's fields can be edited"
+                )));
+            }
+            Some(Binding::Reference(ObjectRef::Account(_))) => {
+                return Err(CommandError::new(format!(
+                    "`${target}` is an account; accounts have no editable fields"
+                )));
+            }
+            Some(Binding::Reference(object @ ObjectRef::App(id))) => (object, id),
+        };
+        let operand = match value {
+            Value::Json(json) => Operand::Value(json),
+            Value::Reference(word) => match self.read(&word)? {
+                Some(Binding::Reference(reference)) => Operand::Object(reference),
+                Some(Binding::Output(output)) => Operand::Value(output.to_json()),
+                None => {
+                    return Err(CommandError::new(format!(
+                        "`{}` is not one JSON value or one complete reference",
+                        word.text
+                    )));
+                }
+            },
+        };
+        let edit = if append {
+            Edit::Append(operand)
+        } else {
+            Edit::Assign(operand)
+        };
+        match self.session.edit_object(id, field, edit) {
+            Err(error) if capture => self.result(captured(&error)),
+            Err(error) => Err(error),
+            Ok(()) => self.result(object.into()),
+        }
+    }
+
+    async fn command(
+        &mut self,
+        name: String,
+        arguments: Vec<Word>,
+        capture: bool,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        // `/inspect` reads a reference whole, so its argument is not flattened to text first.
+        if name == "inspect" && !arguments.iter().any(|word| word.text.starts_with('-')) {
+            return self.inspect(&arguments, reader).await;
+        }
+        let mut argv = vec![name];
+        for word in &arguments {
+            argv.push(self.argument(word)?);
+        }
+        self.dispatch(argv, capture, reader).await
+    }
+
+    async fn inspect(
+        &mut self,
+        arguments: &[Word],
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        let asked;
+        let word = match arguments {
+            [word] => word,
+            [] if reader.interactive() => {
+                let answer = reader
+                    .answer("reference")
+                    .await
+                    .ok_or_else(|| CommandError::new("/inspect: missing reference"))?;
+                asked = Word {
+                    text: answer.trim().to_owned(),
+                    quoted: false,
+                };
+                &asked
+            }
+            [] => return Err(CommandError::new("/inspect: missing reference")),
+            _ => return Err(CommandError::new("/inspect reads one `$` reference")),
+        };
+        let Some(value) = self.read(word)? else {
+            return Err(CommandError::new("/inspect reads one `$` reference"));
+        };
+        let shown = self.show(&value)?;
+        Ok(Reply::Result {
+            value: shown.clone().into(),
+            shown,
         })
     }
 
@@ -291,7 +487,16 @@ impl<C: Commands> Repl<C> {
                         if item.option {
                             argv.push(format!("--{}", item.name));
                         }
-                        argv.push(answer);
+                        // An answer that is a reference is read like one typed in a line; any
+                        // other answer stays one argument, verbatim.
+                        let reference = Word {
+                            text: answer.trim().to_owned(),
+                            quoted: false,
+                        };
+                        argv.push(match self.read(&reference)? {
+                            Some(value) => Self::argument_text(&reference.text, value)?,
+                            None => answer,
+                        });
                     }
                 }
                 _ => return Err(clap_error(&error)),
@@ -306,20 +511,21 @@ impl<C: Commands> Repl<C> {
                     actual,
                     operator,
                     expected,
-                }) => Self::expect(actual, &operator, &expected),
+                }) => Self::expect(actual, &operator, &expected).map(Binding::from),
+                // `/inspect` with a reference never gets here.
+                Any::Builtin(Builtin::Inspect { .. }) => {
+                    Err(CommandError::new("`/inspect` reads one `$` reference"))
+                }
                 // A binding captures only the app command's own failure.
                 Any::App(command) => match command.run(&mut self.session).await {
-                    Err(error) if capture => Ok(Output::record([
-                        ("error", true.into()),
-                        ("message", error.message().into()),
-                    ])),
+                    Err(error) if capture => Ok(captured(&error)),
                     result => result,
                 },
             }
         })
         .await;
         match outcome {
-            Ok(result) => result.map(Reply::Result),
+            Ok(result) => self.result(result?),
             Err(_) => Err(CommandError::new(format!(
                 "/{path}: did not finish within the {} s command deadline",
                 DEADLINE.as_secs()
@@ -413,7 +619,7 @@ fn missing(command: &Command, words: &[String]) -> (String, Vec<Missing>) {
 
 /// clap's message without its usage block.
 fn clap_error(error: &clap::Error) -> CommandError {
-    let text = error.to_string();
+    let text = error.to_string().replace(object::OBJECT, "object #");
     let first = text.split("\n\n").next().unwrap_or(&text);
     CommandError::new(first.trim().trim_start_matches("error: ").to_owned())
 }
@@ -483,11 +689,11 @@ async fn drive<C: Commands>(
             Ok(Reply::Help(help)) => {
                 let _ = writeln!(out, "{}", help.trim_end());
             }
-            Ok(Reply::Result(output)) if styled => {
-                let _ = writeln!(out, "{}", output.render_styled());
+            Ok(Reply::Result { shown, .. }) if styled => {
+                let _ = writeln!(out, "{}", shown.render_styled());
             }
-            Ok(Reply::Result(output)) => {
-                let _ = writeln!(out, "{}", output.render());
+            Ok(Reply::Result { shown, .. }) => {
+                let _ = writeln!(out, "{}", shown.render());
             }
             Err(error) if styled => {
                 let _ = writeln!(err, "\x1b[1;31merror:\x1b[0m \x1b[31m{error}\x1b[0m");
@@ -519,8 +725,47 @@ mod tests {
 
     use super::*;
 
+    use crate::{AccountCommand, parse_object};
+
+    /// The test module's objects: JSON records edited field by field.
+    #[derive(Default)]
+    struct Records(std::collections::BTreeMap<ObjectId, serde_json::Value>);
+
+    impl Objects for Records {
+        fn inspect(&self, object: ObjectId) -> Result<Output, CommandError> {
+            Output::from_json(self.0[&object].clone())
+        }
+
+        fn edit(&mut self, object: ObjectId, field: &str, edit: Edit) -> Result<(), CommandError> {
+            let record = self.0.get_mut(&object).unwrap();
+            let slot = record
+                .get_mut(field)
+                .ok_or_else(|| CommandError::new(format!("no field `{field}`")))?;
+            match edit {
+                Edit::Assign(Operand::Value(value)) => *slot = value,
+                Edit::Append(Operand::Value(value)) => slot
+                    .as_array_mut()
+                    .ok_or_else(|| CommandError::new("not a list"))?
+                    .push(value),
+                Edit::Assign(Operand::Object(object)) | Edit::Append(Operand::Object(object)) => {
+                    return Err(CommandError::new(format!("cannot take {object:?}")));
+                }
+            }
+            Ok(())
+        }
+    }
+
     #[derive(Subcommand)]
     enum Test {
+        /// Makes a record object with a name, a list and a number.
+        Make,
+        /// Returns the same object.
+        Same {
+            #[arg(value_parser = parse_object)]
+            record: ObjectId,
+        },
+        #[command(subcommand)]
+        Account(AccountCommand),
         /// Returns its text.
         Say { text: String },
         /// Needs an option.
@@ -539,14 +784,24 @@ mod tests {
     }
 
     impl Commands for Test {
-        async fn run(self, _session: &mut Session) -> Result<Output, CommandError> {
+        async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
             match self {
-                Self::Say { text } => Ok(Output::record([("text", text.into())])),
-                Self::Label { label } => Ok(Output::record([("label", label.into())])),
-                Self::Keep { value } => Ok(value.into()),
+                Self::Make => {
+                    let object = session.new_object::<Records>();
+                    session.state::<Records>().0.insert(
+                        object,
+                        serde_json::json!({ "name": "first", "list": [], "number": 1 }),
+                    );
+                    Ok(ObjectRef::App(object).into())
+                }
+                Self::Same { record } => Ok(ObjectRef::App(record).into()),
+                Self::Account(command) => command.run(session).await,
+                Self::Say { text } => Ok(Output::record([("text", text.into())]).into()),
+                Self::Label { label } => Ok(Output::record([("label", label.into())]).into()),
+                Self::Keep { value } => Ok(Output::from(value).into()),
                 Self::Boom => Err(CommandError::new("Boom")),
                 Self::Hang => std::future::pending().await,
-                Self::List => Ok(Output::record([("items", vec!["a", "b"].into())])),
+                Self::List => Ok(Output::record([("items", vec!["a", "b"].into())]).into()),
             }
         }
     }
@@ -673,7 +928,11 @@ mod tests {
         ] {
             let outcome = script(&[line, "/say after"]).await;
             assert!(!outcome.passed, "{line}");
-            assert!(outcome.err.starts_with("line 1:"), "{line}: {}", outcome.err);
+            assert!(
+                outcome.err.starts_with("line 1:"),
+                "{line}: {}",
+                outcome.err
+            );
             assert!(!outcome.out.contains("after"), "{line}");
         }
     }
@@ -762,7 +1021,11 @@ mod tests {
         ] {
             let outcome = script(&["$a = /say hi", "$l = /list", line]).await;
             assert!(!outcome.passed, "{line}");
-            assert!(outcome.err.starts_with("line 3:"), "{line}: {}", outcome.err);
+            assert!(
+                outcome.err.starts_with("line 3:"),
+                "{line}: {}",
+                outcome.err
+            );
         }
     }
 
@@ -792,5 +1055,259 @@ mod tests {
         assert_eq!(*session.state::<String>(), "");
         assert_eq!(*session.state::<Vec<u8>>(), vec![7]);
         session.finish().await;
+    }
+
+    #[tokio::test]
+    async fn an_object_prints_its_current_state_and_edits_replace_and_append() {
+        let outcome = script(&[
+            "$r = /make",
+            "$r.name = \"second\"",
+            "$r.list << 5",
+            "$r.list << [6, \"x\"]",
+            "/expect $r.list.1.1 == x",
+            "/expect $r.list.count == 2",
+            "$r",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(
+            outcome.out,
+            "> $r = /make\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
+             > $r.name = \"second\"\n{\"list\":[],\"name\":\"second\",\"number\":1}\n\
+             > $r.list << 5\n{\"list\":[5],\"name\":\"second\",\"number\":1}\n\
+             > $r.list << [6, \"x\"]\n{\"list\":[5,[6,\"x\"]],\"name\":\"second\",\"number\":1}\n\
+             > /expect $r.list.1.1 == x\n\"x\"\n\
+             > /expect $r.list.count == 2\n\"2\"\n\
+             > $r\n{\"list\":[5,[6,\"x\"]],\"name\":\"second\",\"number\":1}\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reference_sees_the_current_state_and_an_inspection_stays_frozen() {
+        let outcome = script(&[
+            "$r = /make",
+            "$before = /inspect $r",
+            "$name = $r.name",
+            "$r.name = \"changed\"",
+            "/expect $before.name == first",
+            "/expect $name == first",
+            "/expect $r.name == changed",
+            "$alias = $r",
+            "$alias.number = 7",
+            "/expect $r.number == 7",
+            "$alias = /make",
+            "/expect $r.number == 7",
+            "/expect $alias.number == 1",
+            "$same = /same $r",
+            "$same.number = 9",
+            "/expect $r.number == 9",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn an_edit_can_be_captured_and_leaves_the_object_alone() {
+        let outcome = script(&[
+            "$r = /make",
+            "$f = $r.nope = 1",
+            "/expect $f.error == true",
+            "/expect $f.message == \"no field `nope`\"",
+            "$f = $r.number << 1",
+            "/expect $f.message == \"not a list\"",
+            "/expect $r.number == 1",
+            "$ok = $r.number = 2",
+            "/expect $ok.number == 2",
+            "/expect $r.number == 2",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["$r = /make", "$r.nope = 1", "/say after"]).await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.starts_with("line 2: no field"),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.out.contains("after"));
+    }
+
+    #[tokio::test]
+    async fn errors_before_the_edit_reaches_its_module_are_never_captured() {
+        for line in [
+            "$f = $nobody.x = 1",
+            "$f = $s.name = 1",
+            "$f = $a.x = 1",
+            "$f = $r.x = $nobody",
+            "$f = $r.x = hello",
+            "$f = $r.x.y = 1",
+        ] {
+            let outcome = script(&[
+                "$r = /make",
+                "$s = /inspect $r",
+                "$a = /account new",
+                line,
+                "/say after",
+            ])
+            .await;
+            assert!(!outcome.passed, "{line}");
+            assert!(
+                outcome.err.starts_with("line 4:"),
+                "{line}: {}",
+                outcome.err
+            );
+            assert!(!outcome.out.contains("after"), "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn operands_keep_their_types_until_the_module() {
+        let outcome = script(&[
+            "$r = /make",
+            "$a = /account new",
+            "$f = $r.name = $a",
+            "/expect $f.error == true",
+            "$r.name = $a.npub",
+            "$r.list << $a.pubkey",
+            "$r.number = $a.pubkey",
+            "$r.name = \"$a\"",
+            "/expect $r.name == \"$a\"",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["$r = /make", "$a = /account new", "$f = $r.name = $a"]).await;
+        assert!(outcome.out.contains("\"error\":true"));
+        assert!(
+            outcome.out.contains("cannot take Account("),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn references_become_arguments_and_quoted_references_stay_text() {
+        let outcome = script(&[
+            "$r = /make",
+            "$a = /account new",
+            "/say $a",
+            "/say \"$a\"",
+            "/account select $r",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        let lines: Vec<&str> = outcome.out.lines().collect();
+        assert_eq!(
+            lines[5].len(),
+            "{\"text\":\"\"}".len() + 64,
+            "{}",
+            outcome.out
+        );
+        assert_eq!(lines[7], "{\"text\":\"$a\"}");
+        assert!(outcome.err.contains("object #1"), "{}", outcome.err);
+        assert!(!outcome.err.contains('\u{E000}'), "{}", outcome.err);
+        let outcome = script(&["$a = /account new", "/same $a"]).await;
+        assert!(
+            outcome.err.contains("expected an object reference"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["/same typed"]).await;
+        assert!(!outcome.passed);
+    }
+
+    #[tokio::test]
+    async fn a_new_account_selects_nothing() {
+        let mut session = Session::new::<Test>().unwrap();
+        let Binding::Reference(ObjectRef::Account(first)) =
+            AccountCommand::New.run(&mut session).await.unwrap()
+        else {
+            panic!("an account is returned by reference");
+        };
+        let Binding::Reference(ObjectRef::Account(second)) =
+            AccountCommand::New.run(&mut session).await.unwrap()
+        else {
+            panic!("an account is returned by reference");
+        };
+        assert_ne!(first, second);
+        assert_eq!(session.fava().accounts().current_account(), None);
+        assert!(
+            session
+                .fava()
+                .accounts()
+                .snapshot()
+                .account(first)
+                .is_some()
+        );
+        session.finish().await;
+    }
+
+    #[tokio::test]
+    async fn inspect_copies_one_reference() {
+        let outcome = script(&["$a = /account new", "/inspect $a", "/inspect $env.PATH"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        for (lines, message) in [
+            (vec!["/inspect"], "/inspect: missing reference"),
+            (vec!["/inspect hello"], "/inspect reads one `$` reference"),
+            (
+                vec!["$r = /make", "/inspect $r $r"],
+                "reads one `$` reference",
+            ),
+            (vec!["/inspect --nope"], "unexpected argument"),
+        ] {
+            let outcome = script(&lines).await;
+            assert!(!outcome.passed, "{lines:?}");
+            assert!(outcome.err.contains(message), "{lines:?}: {}", outcome.err);
+        }
+        let outcome = script(&["/inspect --help"]).await;
+        assert!(
+            outcome.passed && outcome.out.contains("frozen copy"),
+            "{}",
+            outcome.out
+        );
+        let outcome = play(true, &["$r = /make", "/inspect"], &["$r"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.asked, vec!["reference".to_owned()]);
+        assert!(
+            outcome
+                .out
+                .ends_with("{\"list\":[],\"name\":\"first\",\"number\":1}\n")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prompt_answer_is_one_argument_that_may_be_a_reference() {
+        let outcome = play(
+            true,
+            &["$r = /make", "/say", "/same", "/say"],
+            &["{\"a\": 1, \"b\": [2]}", "$r", "$r.name"],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let lines: Vec<&str> = outcome.out.lines().collect();
+        assert_eq!(lines[1], "{\"text\":\"{\\\"a\\\": 1, \\\"b\\\": [2]}\"}");
+        assert_eq!(lines[2], "{\"list\":[],\"name\":\"first\",\"number\":1}");
+        assert_eq!(lines[3], "{\"text\":\"first\"}");
+    }
+
+    #[tokio::test]
+    async fn help_lists_the_line_forms_and_inspect() {
+        let outcome = script(&["/help"]).await;
+        for text in [
+            "inspect",
+            "$name.field = <JSON or $reference>",
+            "$name.field << ",
+        ] {
+            assert!(outcome.out.contains(text), "{text}: {}", outcome.out);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_environment_is_read_by_name() {
+        let outcome = script(&["/expect $env.PATH != x", "$env.NOT_SET_E2E_X"]).await;
+        assert!(outcome.err.contains("NOT_SET_E2E_X"), "{}", outcome.err);
+        let outcome = script(&["$env"]).await;
+        assert!(outcome.err.contains("$env.NAME"), "{}", outcome.err);
+        let outcome = script(&["$env.X = 1"]).await;
+        assert!(outcome.err.contains("cannot be edited"), "{}", outcome.err);
     }
 }

@@ -86,8 +86,12 @@ impl Completer for TreeCompleter {
         }
         let mut done: &[&str] = &before[..start].split_whitespace().collect::<Vec<_>>();
         // A binding `$name =` leads the command.
-        if done.len() >= 2 && done[0].starts_with('$') && done[1] == "=" {
+        if done.len() >= 2 && done[0].starts_with('$') && !done[0].contains('.') && done[1] == "=" {
             done = &done[2..];
+        }
+        // After `$name.field =` or `<<` only a `$` reference is completed.
+        if done.len() >= 2 && done[0].starts_with('$') && matches!(done[1], "=" | "<<") {
+            return Vec::new();
         }
         let span = Span::new(start, pos);
         let suggestion = |value: String, about: Option<String>| Suggestion {
@@ -270,9 +274,9 @@ mod tests {
         let variables = Variables::default();
         variables.bind(
             "alice".into(),
-            Output::record([("public_key", "ab".into()), ("tags", Output::List(vec![]))]),
+            Output::record([("public_key", "ab".into()), ("tags", Output::List(vec![]))]).into(),
         );
-        variables.bind("al2".into(), "x".into());
+        variables.bind("al2".into(), Output::from("x").into());
         let mut root = Command::new("").no_binary_name(true).subcommand(
             Command::new("account")
                 .about("Accounts.")
@@ -310,6 +314,15 @@ mod tests {
         assert_eq!(values("/account sign $alice.pu"), ["$alice.public_key"]);
         assert_eq!(values("$bob = /account sign $al2"), ["$al2"]);
         assert_eq!(values("$b"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_edit_completes_only_its_reference() {
+        assert_eq!(values("$alice.tags = $al"), ["$al2", "$alice."]);
+        assert_eq!(values("$alice.tags << $al2"), ["$al2"]);
+        assert_eq!(values("$alice.tags = "), Vec::<String>::new());
+        assert_eq!(values("$alice.tags = /ac"), Vec::<String>::new());
+        assert_eq!(values("$al2 = /ac"), ["/account"]);
     }
 
     #[test]
