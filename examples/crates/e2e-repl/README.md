@@ -115,7 +115,7 @@ An app defines one `#[derive(Subcommand)]` enum whose variants are the shared co
 handling its own variants directly, then calls `run::<App>()` from `main`. `Commands::run`
 returns a `Binding`: what that line should print and (if the line was `$x = ...`) bind. An
 ordinary result is `output.into()`, a snapshot; an object is an `ObjectRef` (see Objects).
-The shared modules define `/event new|from|sign|validate`, `/account` and `/inspect`, so an app mounts
+The shared modules define `/event new|from|reply|sign|validate`, `/account` and `/inspect`, so an app mounts
 them instead of defining its own. The `account` app still defines its own `/publish` (which takes
 an event object), and `replaceable-update` and `relay-query-routing-explorer` their own `/event publish`, pending
 consolidation into the shared modules.
@@ -177,7 +177,7 @@ defaults to returning the `Fava` unchanged. See
   private key as a signer and returns the account (it reads as `{ npub, pubkey }`);
   `Select { public_key }` selects a known account as the current account, which signing does not
   use, and returns `{ public_key }`. `New` and `AddSigner` select nothing.
-- `EventCommand` — `/event new`, `/event from <json-text>`, `/event sign <event> [account]` and
+- `EventCommand` — `/event new`, `/event from <json-text>`, `/event reply <event>`, `/event sign <event> [account]` and
   `/event validate <event>`. Events are objects (see Objects). Signing with an account finalizes a
   draft for it, stores the finalized event, signs through a scope that selects only that account,
   and replaces the stored event on success; an error or the deadline leaves the finalized event
@@ -190,7 +190,9 @@ defaults to returning the `Fava` unchanged. See
   to a draft's `tags` (`$draft.tags << $alice`) calls `EventBuilder::tag_pubkey` and appending a
   finished event (`$draft.tags << $note`) calls `EventBuilder::tag_event`; the builder chooses the
   rows and skips those the draft already has. Any other account or event operand is an error that
-  changes nothing.
+  changes nothing. `/event reply <event>` calls `EventBuilder::reply` with a finished event and
+  returns a new draft object holding the reply's kind and tags; a draft as the parent fails with
+  `a draft is not an event; /event sign finalizes it`.
 - `ScopeCommand::Apply { relays }` — `/scope apply --relay URL...` adds relays that later
   operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
 

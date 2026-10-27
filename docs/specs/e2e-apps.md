@@ -1066,6 +1066,14 @@ A11.
   event's `tags` take rows`), and appending a draft (`a draft is not an event; /event sign
   finalizes it`). An object of another module is `no such event`. `scripts/tagging.txt` runs the
   flow through the real binary.
+- A61. **`/event reply` (2026-10-27).** Shared `/event reply <event>` takes a finished event of the
+  same event objects, calls `EventBuilder::reply(&event)` ([fava-event-builder](event-builder.md)
+  A13) and returns the new draft object, in the shape of `/event new`; the command shape is the
+  agent's decision, from the user's `EventBuilder::reply(event)`. The shell chooses no kind, `e`
+  or `p` row: `fava-event-builder` does. The draft is edited and signed like any other
+  (`$reply.content = "hi"`, `/event sign $reply $bob`). A draft as the parent fails with `a draft is
+  not an event; /event sign finalizes it`, as in A60. `scripts/reply.txt` runs a reply and a
+  reply to that reply through the real binary.
 
 ## Design
 

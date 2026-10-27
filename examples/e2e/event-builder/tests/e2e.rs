@@ -31,6 +31,11 @@ fn appending_accounts_and_events_tags_the_draft() {
 }
 
 #[test]
+fn replying_to_events_yields_nip10_tags() {
+    scenarios::replying_to_events_yields_nip10_tags(&binary(), &script("reply.txt"));
+}
+
+#[test]
 fn edited_events_are_detectably_invalid() {
     scenarios::edited_events_are_detectably_invalid(&binary(), &script("tampering.txt"));
 }

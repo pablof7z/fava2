@@ -224,6 +224,53 @@ pub fn appending_accounts_and_events_tags_the_draft(binary: &Path, script: &str)
     );
 }
 
+/// `/event reply` yields the NIP-10 rows `EventBuilder::reply` chooses, for a reply to a note and
+/// for a reply to that reply, and the signed reply verifies.
+pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
+    let run = checked_in(binary, "reply.txt", script);
+    let account = |line: &str| {
+        result_after(&run.stdout, line)["pubkey"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (alice, bob, carol) = (
+        account("$alice = /account new"),
+        account("$bob = /account new"),
+        account("$carol = /account new"),
+    );
+    let id = |line: &str| {
+        result_after(&run.stdout, line)["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let note = id("/event sign $note $alice");
+    let first = id("/event sign $first $bob");
+
+    let draft = result_after(&run.stdout, "$firstDraft = /inspect $first");
+    assert_eq!(draft["kind"], 1);
+    assert_eq!(
+        draft["tags"],
+        serde_json::json!([["e", note, "", "root", alice], ["p", alice], ["p", carol]])
+    );
+    let draft = result_after(&run.stdout, "$secondDraft = /inspect $second");
+    assert_eq!(draft["kind"], 1);
+    assert_eq!(
+        draft["tags"],
+        serde_json::json!([
+            ["e", note, "", "root", alice],
+            ["e", first, "", "reply", bob],
+            ["p", bob],
+            ["p", alice],
+            ["p", carol]
+        ])
+    );
+    let second = event(result_after(&run.stdout, "/event validate $second"));
+    assert_eq!(second.verify(), Ok(()));
+    assert_eq!(second.content, "hi both");
+}
+
 /// An assignment prints what was assigned, not the edited event, and a binding keeps that value.
 pub fn an_assignment_prints_what_was_assigned(binary: &Path) {
     let first = run(binary, "$e = /event new\n$e.kind = 1\n");

@@ -124,6 +124,29 @@ A draft cannot be appended as the tagged event (sign it first), only a draft tak
 account or an event can only be appended to `tags`; each of those is an error that changes
 nothing. `scripts/tagging.txt` runs this flow, and its test checks the rows from outside.
 
+### Reply to an event
+
+`/event reply $note` calls `EventBuilder::reply` with a signed event and returns a new draft with the
+reply's kind and tags; set the content and sign it like any draft. The app chooses nothing: for a
+kind 1 note `fava-event-builder` writes the NIP-10 marked `e` rows and the `p` rows of the thread's
+authors. A draft cannot be replied to (sign it first), and replying to an event of another kind than
+1 is not built yet.
+
+```text
+$note = /event from {"kind": 1, "content": "hello"}
+/event sign $note $alice
+$first = /event reply $note
+$first.content = "hi alice"
+/event sign $first $bob
+$second = /event reply $first
+$second.content = "hi both"
+```
+
+`$first.tags` is `[["e", "<note id>", "", "root", "<alice>"], ["p", "<alice>"]]` and `$second.tags`
+is `[["e", "<note id>", "", "root", "<alice>"], ["e", "<first id>", "", "reply", "<bob>"],
+["p", "<bob>"], ["p", "<alice>"]]`. `scripts/reply.txt` runs this flow, and its test checks the rows
+from outside.
+
 To expect a failure, bind it: a failed command or edit binds `{ error, message }` and the script
 goes on.
 
@@ -153,6 +176,7 @@ finalized event, with its time and `id`, so signing again signs the same event.
 | --- | --- |
 | `/event new` | Makes an empty draft and returns it. |
 | `/event from <json-text>` | Makes a draft from a JSON object's text. |
+| `/event reply <event>` | Makes a draft that replies to a finished event, with the tags `EventBuilder::reply` chooses. |
 | `/event sign <event> [account]` | Signs an event as an account; finalizes a draft first. Without an account `fava.default()` signs, and its account finalizes a draft; it has none here, so omitting fails. |
 | `/event validate <event>` | Verifies a finished event's id and signature; returns it unchanged or fails with `Id`, `Unsigned` or `Signature`. |
 | `/inspect <reference>` | Prints a frozen copy of an event or account. |
@@ -162,12 +186,13 @@ finalized event, with its time and `id`, so signing again signs the same event.
 | `/expect <a> == <b>` | Fails unless the comparison holds; `!=` also works. |
 
 The app defines none of these. It mounts the shared `e2e-repl` commands, which define
-`/event new|from|sign|validate`, `/account` and `/inspect`. The `account` app mounts the same
+`/event new|from|reply|sign|validate`, `/account` and `/inspect`. The `account` app mounts the same
 `/event` and defines its own `/publish`, and `replaceable-update` and `relay-query-routing-explorer` their own
 `/event publish`, pending consolidation. `/help` prints the tree, and the line
 forms (`$name = /command`, `$name.field = value`, `$name.field << value`).
 
 Scripts: `objects.txt` is the flow above with checks, `editing.txt` covers JSON import over several lines,
-correcting a missing kind, nulls, replacement, ordered appends, interpolation, line continuation and failed edits, and
+correcting a missing kind, nulls, replacement, ordered appends, interpolation, line continuation and failed edits,
+`tagging.txt` appends accounts and events to a draft, `reply.txt` replies to a note and to that reply, and
 `tampering.txt` edits a signed event and validates it after each edit. The Cargo and Bazel tests run each script against the
 real binary.

@@ -6,7 +6,8 @@
 //! rebuilt from it by its owner's own deserialization. The edit verifies nothing, so an edited
 //! signed event keeps its old id and signature and no longer verifies; `/event validate` says so.
 //! The one exception is an account or a finished event appended to a draft's `tags`: that is a
-//! call to the draft's `tag_pubkey` or `tag_event`, which choose the rows.
+//! call to the draft's `tag_pubkey` or `tag_event`, which choose the rows. `/event reply` is a call
+//! to `EventBuilder::reply` and returns the draft it makes.
 
 use std::collections::BTreeMap;
 
@@ -29,6 +30,13 @@ pub enum EventCommand {
     From {
         /// A JSON object with any of `kind`, `content`, `tags` and `created_at`.
         json: String,
+    },
+    /// Makes a draft that replies to a finished event and returns it. `EventBuilder::reply` chooses
+    /// the kind and tags; set the content and sign the draft as usual.
+    Reply {
+        /// The finished event to reply to, such as `$note`.
+        #[arg(value_parser = parse_object)]
+        event: ObjectId,
     },
     /// Signs an event and returns it. A draft is finalized for the account first; a finished event
     /// is signed as it stands. Without an account, the default scope's account signs.
@@ -59,6 +67,10 @@ impl EventCommand {
                 let draft = EventBuilder::from(value)
                     .map_err(|error| CommandError::new(error.to_string()))?;
                 Ok(new_draft(session, draft))
+            }
+            Self::Reply { event } => {
+                let parent = stored_event(session, event)?;
+                Ok(new_draft(session, EventBuilder::reply(&parent)))
             }
             Self::Sign { event, account } => sign(session, event, account).await,
             Self::Validate { event } => validate(session, event),
