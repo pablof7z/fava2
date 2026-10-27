@@ -771,7 +771,7 @@ same command grammar, variables and assertions:
 ```text
 $bob = /key generate
 $known = /account add-signer $bob.private_key
-/expect $known.public_key $bob.public_key
+/expect $known.pubkey $bob.public_key
 ```
 
 The engine owns parsing, prompting, JSON output and bounded signal-driven waits. Each app mounts
