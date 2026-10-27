@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, Session, collect_events,
-    live_author_filters, parse_public_key, parse_secret_key, subscribe_on, wait_for_events,
+    live_author_filters, parse_private_key, parse_public_key, subscribe_on, wait_for_events,
     wait_until,
 };
 use e2e_support::MemoryPublicationStore;
@@ -325,7 +325,7 @@ impl RelayCommand {
     }
 }
 
-/// `/seed`: an event signed with a secret key and published to one relay by a `Fava` of its
+/// `/seed`: an event signed with a private key and published to one relay by a `Fava` of its
 /// own, which shares no cache with the session. The session's `Fava` saves every event it
 /// publishes, so a routed read whose point is a cold cache needs the data put there by another
 /// client.
@@ -336,9 +336,9 @@ struct Seed {
     /// The event kind.
     #[arg(long)]
     kind: u16,
-    /// The author's secret key, as `nsec1...`.
-    #[arg(long, value_parser = parse_secret_key)]
-    secret_key: [u8; 32],
+    /// The author's private key, as hex or `nsec1...`.
+    #[arg(long, value_parser = parse_private_key)]
+    private_key: [u8; 32],
     /// The relay to publish to.
     #[arg(long)]
     relay: RelayUrl,
@@ -378,8 +378,8 @@ impl Seed {
             if let Some(seconds) = self.created_at {
                 builder = builder.created_at(Timestamp::from_secs(seconds));
             }
-            let signer = LocalSigner::from_secret_bytes(self.secret_key)
-                .ok_or_else(|| CommandError::new("not a valid secp256k1 secret key"))?;
+            let signer = LocalSigner::from_private_key_bytes(self.private_key)
+                .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
             let author = seeder.accounts().add_signer(Arc::new(signer));
             let scoped = seeder.scoped(Scope {
                 sources: Sources {
@@ -743,7 +743,7 @@ mod tests {
         let seed = Seed {
             content: "ephemeral".into(),
             kind: 20001,
-            secret_key: LocalSigner::generate().secret_bytes(),
+            private_key: LocalSigner::generate().private_key_bytes(),
             relay: RelayUrl::parse("wss://relay.example").unwrap(),
             created_at: None,
             tags: Vec::new(),

@@ -8,8 +8,9 @@ rendering. Nothing in fava2 depends on this crate: an app opts in by giving it o
 ```text
 # a comment
 $bob = /key generate
-$me = /account add-signer $bob.secret_key
-/expect $me.public_key $bob.public_key
+$me = /account add-signer $bob.private_key
+/expect $me.pubkey $bob.public_key
+/expect $me.npub $bob.npub
 ```
 
 ## Behaviour
@@ -29,7 +30,8 @@ $me = /account add-signer $bob.secret_key
   command line is echoed as `> line` before it runs, a missing argument fails the line immediately,
   and the run stops at the first failure with `line N: message` on stderr and exit status 1.
 - **Results.** A script's result is one JSON value on one line on stdout: public keys render as
-  `npub`, event ids as 64-character lowercase hex. A failure names the fava2 error's `Debug` form
+  64-character lowercase hex, as do private keys and event ids. Fields named `npub` and `nsec`
+  contain Bech32 public and private keys. A failure names the fava2 error's `Debug` form
   (`CommandError::from_error`) unless the command built its own message. At a terminal only, results
   are indented and coloured and errors are printed in red.
 - **Built-ins**, mounted beside an app's own commands: `/expect <actual> <expected>` fails unless
@@ -40,6 +42,10 @@ $me = /account add-signer $bob.secret_key
   deadline if it has not finished within 30 seconds.
 - **Session state.** `Session::state::<T>()` is one app-chosen `T: Default` value kept across
   lines (a live composition, an accumulator), made with `Default` the first time it's asked for.
+
+`/key generate` returns `{ private_key, public_key, nsec, npub }`. `/account add-signer` accepts
+a private key as hex or nsec and returns `{ npub, pubkey }`, where `pubkey` is hex.
+NIP-19 encoding and decoding use `fava-nip19`; `fava-signer-local` checks private-key validity.
 
 ## Building an app
 
@@ -94,10 +100,10 @@ defaults to returning the `Fava` unchanged. See
 
 ## Shared commands
 
-- `KeyCommand::Generate` — a disposable key pair: `{ secret_key, public_key, public_key_hex }`,
-  secret key as bech32 `nsec`.
-- `AccountCommand` — backed by the session's `Fava::accounts()`: `AddSigner { secret_key }`
-  attaches a local secret key as a signer and returns `{ public_key }`; `Select { public_key }`
+- `KeyCommand::Generate` — a disposable key pair: `{ private_key, public_key, nsec, npub }`,
+  with hexadecimal keys and their explicitly named Bech32 encodings.
+- `AccountCommand` — backed by the session's `Fava::accounts()`: `AddSigner { private_key }`
+  attaches a local private key as a signer and returns `{ npub, pubkey }`; `Select { public_key }`
   selects a known account for scoped signing and returns `{ public_key }`.
 - `ScopeCommand::Apply { relays }` — `/scope apply --relay URL...` adds relays that later
   operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
@@ -181,8 +187,8 @@ async fn read_for_author(
 It derives `Debug`, `Clone`, `PartialEq` and `Eq`, so a test can build an expected `Output` and
 compare it directly instead of rendering both sides to text. `Output::record([(name, value), ...])`
 builds a `Record` from fixed fields; `From` is implemented for `bool`, `u64`, `u16`, `&str`,
-`String`, `fava-primitives`'s `PublicKey` (renders as bech32 `npub`) and `EventId` (renders as lowercase
-hex), `&RelayUrl`, and `Option<T>`/`Vec<T>` over anything that is itself `Into<Output>`.
+`String`, `fava-primitives`'s `PublicKey` and `EventId` (both render as lowercase hex), `&RelayUrl`,
+and `Option<T>`/`Vec<T>` over anything that is itself `Into<Output>`.
 `CommandError` is the one error type every command returns: `CommandError::new(message)` for a
 message the command wrote itself, `CommandError::from_error(&e)` to name a fava2 error by its
 `Debug` form (what `/expect`-driven scripts actually match on). It implements `Display` (its
@@ -249,7 +255,7 @@ impl States {
 enum KeyCommand { Generate }
 impl KeyCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
 
-enum AccountCommand { AddSigner { secret_key: String }, Select { public_key: PublicKey } }
+enum AccountCommand { AddSigner { private_key: String }, Select { public_key: PublicKey } }
 impl AccountCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
 
 enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }

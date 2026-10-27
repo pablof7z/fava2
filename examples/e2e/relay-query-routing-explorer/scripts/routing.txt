@@ -9,16 +9,16 @@ $empty = /key generate
 # Seed through another client, so the session's cache knows neither the notes nor the relay list
 # and only what the routed reads fetch reaches it: a note on the ordinary relay, that author's
 # relay list on the indexer, and another author's note on the fallback with no list anywhere.
-$ordinary_note = /seed "routing ordinary" --kind 1 --secret-key $ordinary.secret_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000001
-$empty_note = /seed "routing empty discovery" --kind 1 --secret-key $empty.secret_key --relay $env.FAVA_E2E_FALLBACK_URL --created-at 1700000002
-/seed "" --kind 10002 --secret-key $ordinary.secret_key --relay $env.FAVA_E2E_INDEXER_URL --created-at 1700000003 --tags r $env.FAVA_E2E_RELAY_URL write
+$ordinary_note = /seed "routing ordinary" --kind 1 --private-key $ordinary.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000001
+$empty_note = /seed "routing empty discovery" --kind 1 --private-key $empty.private_key --relay $env.FAVA_E2E_FALLBACK_URL --created-at 1700000002
+/seed "" --kind 10002 --private-key $ordinary.private_key --relay $env.FAVA_E2E_INDEXER_URL --created-at 1700000003 --tags r $env.FAVA_E2E_RELAY_URL write
 
 # With an accepted relay list on the indexer: the route opens asking the fallback alone, since
 # fava-router-outbox knows no list yet and fava-router-fallback does not wait for discovery.
 # Then fava-router-outbox adds the listed relay and the fallback stays, because routes only grow.
 # The note was seen on the ordinary
 # relay only.
-$first = /route open $ordinary.public_key_hex
+$first = /route open $ordinary.public_key
 /expect $first.asked_count 1
 /expect $first.asked.0 $env.FAVA_E2E_FALLBACK_URL
 $ordinary_read = /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --asked $env.FAVA_E2E_RELAY_URL --event $ordinary_note.event_id
@@ -27,7 +27,7 @@ $ordinary_read = /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --a
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
 # by anyone else.
-$second = /route open $empty.public_key_hex
+$second = /route open $empty.public_key
 /expect $second.asked_count 1
 /expect $second.asked.0 $env.FAVA_E2E_FALLBACK_URL
 $empty_read = /route wait $second.route --asked $env.FAVA_E2E_FALLBACK_URL --event $empty_note.event_id

@@ -16,12 +16,16 @@ run against that fixture, using `$env.FAVA_E2E_RELAY_URL`.
 
 ```text
 $alice = /key generate
-/account add-signer $alice.secret_key
+/account add-signer $alice.private_key
 /account select $alice.public_key
 $signed = /sign "hello" --kind 1
 /publish $signed.id --relay $env.FAVA_E2E_RELAY_URL
 /read $signed.id --relay $env.FAVA_E2E_RELAY_URL
 ```
+
+`/key generate` returns hexadecimal `private_key` and `public_key`, plus their Bech32 encodings
+as `nsec` and `npub`. `/account add-signer` accepts either the private key or its nsec encoding;
+its result contains `npub` and hexadecimal `pubkey`.
 
 `/sign --as <pubkey>` overrides the account for that operation without selecting it. Signing
 does not enter event storage. `/publish` retains the same signed event through

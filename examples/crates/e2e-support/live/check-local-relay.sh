@@ -5,9 +5,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 
 if [[ "${1:-}" == "--probe" ]]; then
   url="${2:?local relay URL required}"
-  secret="$(nak key generate 2>/dev/null | head -n 1)"
-  event="$(nak --sec "$secret" event -c "fava2 isolated relay check $(date +%s%N)")"
-  unset secret
+  private_key="$(nak key generate 2>/dev/null | head -n 1)"
+  event="$(nak --sec "$private_key" event -c "fava2 isolated relay check $(date +%s%N)")"
+  unset private_key
   event_id="$(printf '%s\n' "$event" | jq -er .id)"
   printf '%s\n' "$event" | nak event "$url" >/dev/null
   unset event

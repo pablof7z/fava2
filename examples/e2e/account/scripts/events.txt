@@ -1,8 +1,8 @@
 # Two published events and one retained read whose author follows account selection.
 $alice = /key generate
 $bob = /key generate
-/account add-signer $alice.secret_key
-/account add-signer $bob.secret_key
+/account add-signer $alice.private_key
+/account add-signer $bob.private_key
 /account select $alice.public_key
 $a = /sign "from alice" --kind 1
 $b = /sign "from bob" --kind 1 --as $bob.public_key

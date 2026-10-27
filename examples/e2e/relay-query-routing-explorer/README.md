@@ -21,7 +21,7 @@ published to it.
 
 ```text
 > $me = /key generate
-> /account add-signer $me.secret_key
+> /account add-signer $me.private_key
 > $note = /event publish "hello" --kind 1 --as $me.public_key --relay $env.FAVA_E2E_RELAY_URL
 > /relay sent $env.FAVA_E2E_RELAY_URL --id $note.event_id --limit 1
 {"relay":"ws://127.0.0.1:…","count":1,"events":[{"id":"…","created_at":…,"occurrence_count":1,"occurrences":["ws://127.0.0.1:…"]}]}
@@ -32,11 +32,11 @@ list does not exclude an event from the result. A live query keeps its notes rig
 its authors change:
 
 ```text
-> $q = /query open --relay $env.FAVA_E2E_RELAY_URL --direct $a.public_key_hex --live $a.public_key_hex --viewer $v.public_key_hex
+> $q = /query open --relay $env.FAVA_E2E_RELAY_URL --direct $a.public_key --live $a.public_key --viewer $v.public_key
 > /query wait $q.query --event $a_note.event_id --event $b_note.event_id    # $v follows $b
-> /event publish "" --kind 3 --as $v.public_key --relay … --tags p $c.public_key_hex   # replaces the list
+> /event publish "" --kind 3 --as $v.public_key --relay … --tags p $c.public_key   # replaces the list
 > /query wait $q.query --event $a_note.event_id --event $c_note.event_id
-> /query author $q.query $b.public_key_hex                                  # the settable key
+> /query author $q.query $b.public_key                                  # the settable key
 > /query wait $q.query --event $a_note.event_id --event $b_note.event_id --event $c_note.event_id
 ```
 
@@ -45,7 +45,7 @@ covers the author meanwhile, so the route opens on the fallback alone and then g
 author's write relay; routes only grow:
 
 ```text
-> $first = /route open $author.public_key_hex
+> $first = /route open $author.public_key
 {"route":1,"asked_count":1,"asked":["<fallback>"]}
 > /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --asked $env.FAVA_E2E_RELAY_URL --event $note.event_id
 ```

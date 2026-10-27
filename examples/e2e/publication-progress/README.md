@@ -17,7 +17,7 @@ examples/e2e/publication-progress/run.sh
 $alice = /key generate
 $sent = /publication publish "hello" --kind 1 --as $alice.public_key --relay $env.FAVA_E2E_ACCEPT_URL
 /publication show $sent.publication
-/account add-signer $alice.secret_key
+/account add-signer $alice.private_key
 /publication wait $sent.publication
 ```
 

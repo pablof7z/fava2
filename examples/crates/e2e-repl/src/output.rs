@@ -2,7 +2,7 @@
 
 use std::fmt::{self, Write as _};
 
-use fava_nip19::{Nip19, decode, encode};
+use fava_nip19::{Nip19, decode};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl, Tags};
 
 /// A public key as a person types it: `npub1...` or 64-character hex.
@@ -20,11 +20,28 @@ pub fn parse_public_key(text: &str) -> Result<PublicKey, CommandError> {
     }
 }
 
-/// A secret key as a person types it: `nsec1...`.
-pub fn parse_secret_key(text: &str) -> Result<[u8; 32], CommandError> {
-    match decode(text).map_err(|error| CommandError::from_error(&error))? {
-        Nip19::Nsec(secret) => Ok(secret),
-        _ => Err(CommandError::new("expected an nsec secret key")),
+/// A private key as a person types it: 64-character hex or `nsec1...`.
+pub fn parse_private_key(text: &str) -> Result<[u8; 32], CommandError> {
+    if text
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("nsec1"))
+    {
+        match decode(text).map_err(|error| CommandError::from_error(&error))? {
+            Nip19::Nsec(private_key) => Ok(private_key),
+            _ => Err(CommandError::new("expected an nsec private key")),
+        }
+    } else {
+        if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(CommandError::new(
+                "expected an nsec or 64-character hexadecimal private key",
+            ));
+        }
+        let mut private_key = [0; 32];
+        for (index, byte) in private_key.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                .expect("the input contains exactly 64 ASCII hex digits");
+        }
+        Ok(private_key)
     }
 }
 
@@ -188,7 +205,7 @@ impl From<String> for Output {
 
 impl From<PublicKey> for Output {
     fn from(key: PublicKey) -> Self {
-        Self::Text(encode(&Nip19::Npub(key)).expect("a 32-byte public key always encodes"))
+        Self::Text(key.to_hex())
     }
 }
 
@@ -275,6 +292,7 @@ impl std::error::Error for CommandError {}
 
 #[cfg(test)]
 mod tests {
+    use fava_nip19::encode;
     use fava_test_support::TestAccount;
 
     use super::*;
@@ -325,7 +343,37 @@ mod tests {
         let npub = encode(&Nip19::Npub(key)).unwrap();
         assert_eq!(parse_public_key(&npub).unwrap(), key);
         assert_eq!(parse_public_key(&key.to_hex()).unwrap(), key);
-        assert_eq!(Output::from(key), Output::Text(npub));
+        assert_eq!(Output::from(key), Output::Text(key.to_hex()));
+    }
+
+    #[test]
+    fn a_private_key_given_as_hex_and_nsec_is_one_key() {
+        let private_key = [0xab; 32];
+        let nsec = encode(&Nip19::Nsec(private_key)).unwrap();
+        assert_eq!(parse_private_key(&nsec).unwrap(), private_key);
+        assert_eq!(
+            parse_private_key(&nsec.to_uppercase()).unwrap(),
+            private_key
+        );
+        assert_eq!(parse_private_key(&"ab".repeat(32)).unwrap(), private_key);
+        assert_eq!(parse_private_key(&"AB".repeat(32)).unwrap(), private_key);
+    }
+
+    #[test]
+    fn private_key_input_requires_nsec_or_exactly_64_hex_digits() {
+        for input in [
+            "ab".repeat(31),
+            "ab".repeat(33),
+            "+1".repeat(32),
+            "é".repeat(32),
+        ] {
+            assert!(parse_private_key(&input).is_err());
+        }
+        let npub = encode(&Nip19::Npub(
+            TestAccount::new("wrong-key-type").public_key(),
+        ))
+        .unwrap();
+        assert!(parse_private_key(&npub).is_err());
     }
 
     #[test]

@@ -13,12 +13,12 @@ use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 
-use crate::{CommandError, Output, Session, collect_events, parse_public_key, parse_secret_key};
+use crate::{CommandError, Output, Session, collect_events, parse_private_key, parse_public_key};
 
 /// `/key`, shared by each REPL that needs disposable test identities.
 #[derive(Subcommand)]
 pub enum KeyCommand {
-    /// Generates a key pair: `{ secret_key, public_key, public_key_hex }`.
+    /// Generates a key pair: `{ private_key, public_key, nsec, npub }`.
     Generate,
 }
 
@@ -28,15 +28,29 @@ impl KeyCommand {
             Self::Generate => {
                 let signer = LocalSigner::generate();
                 let public_key = signer.public_key();
+                let private_key = signer.private_key_bytes();
                 Ok(Output::record([
                     (
-                        "secret_key",
-                        encode(&Nip19::Nsec(signer.secret_bytes()))
-                            .expect("a 32-byte secret key always encodes")
+                        "private_key",
+                        private_key
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect::<String>()
                             .into(),
                     ),
                     ("public_key", public_key.into()),
-                    ("public_key_hex", public_key.to_hex().into()),
+                    (
+                        "nsec",
+                        encode(&Nip19::Nsec(private_key))
+                            .expect("a 32-byte private key always encodes")
+                            .into(),
+                    ),
+                    (
+                        "npub",
+                        encode(&Nip19::Npub(public_key))
+                            .expect("a 32-byte public key always encodes")
+                            .into(),
+                    ),
                 ]))
             }
         }
@@ -46,9 +60,9 @@ impl KeyCommand {
 /// `/account`, backed by the fava-accounts owner assembled by fava.
 #[derive(Subcommand)]
 pub enum AccountCommand {
-    /// Attaches this local secret key as a signer: `{ public_key }`.
+    /// Attaches a local private key (hex or nsec) as a signer: `{ npub, pubkey }`.
     #[command(name = "add-signer")]
-    AddSigner { secret_key: String },
+    AddSigner { private_key: String },
     /// Selects a known account for scoped signing: `{ public_key }`.
     Select {
         #[arg(value_parser = parse_public_key)]
@@ -59,12 +73,20 @@ pub enum AccountCommand {
 impl AccountCommand {
     pub async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
         match self {
-            Self::AddSigner { secret_key } => {
-                let secret = parse_secret_key(&secret_key)?;
-                let signer = LocalSigner::from_secret_bytes(secret)
-                    .ok_or_else(|| CommandError::new("not a valid secp256k1 secret key"))?;
+            Self::AddSigner { private_key } => {
+                let private_key = parse_private_key(&private_key)?;
+                let signer = LocalSigner::from_private_key_bytes(private_key)
+                    .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
                 let public_key = session.fava().accounts().add_signer(Arc::new(signer));
-                Ok(Output::record([("public_key", public_key.into())]))
+                Ok(Output::record([
+                    (
+                        "npub",
+                        encode(&Nip19::Npub(public_key))
+                            .expect("a 32-byte public key always encodes")
+                            .into(),
+                    ),
+                    ("pubkey", public_key.into()),
+                ]))
             }
             Self::Select { public_key } => {
                 session
