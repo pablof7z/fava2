@@ -2459,7 +2459,7 @@ writes:
   and make `/expect` accept some kind of `not` argument? like `/expect not $alice = $bob`", then
   proposed "`$variable = ` (empty assignment) starts an empty block ... capturing whatever like if
   it throws an error", adding "I don't want some super complex machine ... you tell me what we
-  should do". The agent chose the spellings (e2e-apps A37 to A40).
+  should do". The agent chose the spellings (e2e-apps A48 to A51).
 
 ## Verification
 

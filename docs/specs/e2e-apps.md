@@ -574,7 +574,7 @@ illustrative.
 2026-10-27, current conversation; exact session and UTC message time unavailable. The first
 sentence asks to replace `/expect-failure` with a negated `/expect`; the second is an idea for
 capturing a failure in a variable; the third hands the design to the agent. The spellings are the
-agent's decision (A37 to A40).
+agent's decision (A48 to A51).
 
 ## Assumptions
 
@@ -726,8 +726,8 @@ agent's decision (A37 to A40).
   Tab completes command names and flags from the clap command tree, and the prompt shows the
   current account (shortened hexadecimal public key, or `fava` with none). The user approved a polished REPL with colours
   on 2026-08-28.
-- A15. A script checks results with `/expect` (A37); a must-fail command is captured by a binding
-  (A38). There is no `dump` of variables for an outside checker, which the user sketched on
+- A15. A script checks results with `/expect` (A48); a must-fail command is captured by a binding
+  (A49). There is no `dump` of variables for an outside checker, which the user sketched on
   2026-08-27. Readback names the relay explicitly and checks its observed relay fact.
 - A16. Every command fails after 30 seconds.
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
@@ -800,16 +800,16 @@ agent's decision (A37 to A40).
   readback, and a live author request that follows current-account switches. It preserves the
   distinction between signing, admission and relay observation. The former AUTH, direct-accept
   and cache-off commands are removed rather than adapted through obsolete APIs.
-- A37. `/expect <a> == <b>` and `/expect <a> != <b>` compare the two resolved texts; the operator
+- A48. `/expect <a> == <b>` and `/expect <a> != <b>` compare the two resolved texts; the operator
   is required. Resolving a missing variable, field or index is an error, never a pass.
-- A38. `$x = <command>` binds `{error: true, message}` and continues the script when the app
+- A49. `$x = <command>` binds `{error: true, message}` and continues the script when the app
   command's own `run` returns an error. Errors raised before `run` (unknown command, parse or clap
   errors, missing arguments, an unbound `$ref`, the 30 s deadline) end the script, and
   `$x = /expect ...` never captures. A failing line without `$x =` ends the script. Successes carry
   no `error` field.
-- A39. `.count` after a list yields its length, so `/expect $x.pending.count == 0` checks that a
+- A50. `.count` after a list yields its length, so `/expect $x.pending.count == 0` checks that a
   list ends. Commands do not return hand-made count fields.
-- A40. `/expect-failure` is removed. A must-fail case is `$e = <command>` followed by
+- A51. `/expect-failure` is removed. A must-fail case is `$e = <command>` followed by
   `/expect $e.error == true` and `/expect $e.message == "<exact message>"`.
 
 ## Design
