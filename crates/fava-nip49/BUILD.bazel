@@ -1,0 +1,25 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+
+rust_library(
+    name = "lib",
+    crate_name = "fava_nip49",
+    srcs = glob(["src/**/*.rs"]),
+    edition = crate_edition(),
+    aliases = aliases(),
+    deps = all_crate_deps(normal = True),
+    compile_data = ["Cargo.toml", "README.md"],
+    visibility = ["//visibility:public"],
+)
+
+rust_doc_test(
+    name = "doc",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-signer-local:lib"],
+)
+
+rust_test(
+    name = "tests",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-signer-local:lib"],
+)
