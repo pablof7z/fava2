@@ -1,13 +1,16 @@
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
 use fava_event_builder::EventBuilder;
-use fava_primitives::{PublicKey, Tag};
+use fava_primitives::{Event, PublicKey, Tag, Timestamp};
+use std::collections::BTreeMap;
 
-/// The draft under test. Named keys in step arguments and table cells (`alice`, `{alice}`) are
-/// deterministic public keys.
+/// The draft under test and the named events it can tag. Named keys in step arguments and table
+/// cells (`alice`, `{alice}`) are deterministic public keys; `{note.id}` is the id of the event
+/// named `note`.
 #[derive(Debug, Default, World)]
 struct W {
     draft: EventBuilder,
+    events: BTreeMap<String, Event>,
 }
 
 /// The public key a scenario calls `name`.
@@ -21,28 +24,46 @@ fn key(name: &str) -> PublicKey {
     PublicKey::from_byte_array([byte; 32])
 }
 
-/// Replaces each `{name}` in `text` with that key's hex.
-fn resolve(text: &str) -> String {
+/// Replaces each `{alice}` in `text` with that key's hex and each `{note.id}` with the id of the
+/// event named `note`.
+fn resolve(text: &str, events: &BTreeMap<String, Event>) -> String {
     let mut resolved = String::new();
     let mut rest = text;
     while let Some(start) = rest.find('{') {
         let end = start + rest[start..].find('}').expect("unclosed {");
         resolved.push_str(&rest[..start]);
-        resolved.push_str(&key(&rest[start + 1..end]).to_hex());
+        let name = &rest[start + 1..end];
+        match name.split_once('.') {
+            Some((event, "id")) => resolved.push_str(&named_event(events, event).id.to_hex()),
+            Some(_) => panic!("unknown field in {{{name}}}"),
+            None => resolved.push_str(&key(name).to_hex()),
+        }
         rest = &rest[end + 1..];
     }
     resolved.push_str(rest);
     resolved
 }
 
-/// The rows of the step's table, with named values resolved.
-fn rows(step: &Step) -> Vec<Vec<String>> {
+fn named_event<'a>(events: &'a BTreeMap<String, Event>, name: &str) -> &'a Event {
+    events
+        .get(name)
+        .unwrap_or_else(|| panic!("no event named {name}"))
+}
+
+/// The tags of the step's table, one JSON array per line (Gherkin tables cannot have rows of
+/// different widths), with named values resolved.
+fn rows(w: &W, step: &Step) -> Vec<Vec<String>> {
     step.table
         .as_ref()
         .expect("the step needs a table")
         .rows
         .iter()
-        .map(|row| row.iter().map(|cell| resolve(cell)).collect())
+        .map(|row| {
+            let [cell] = row.as_slice() else {
+                panic!("a tag table has one JSON array per row");
+            };
+            serde_json::from_str(&resolve(cell, &w.events)).expect("a row is a JSON array")
+        })
         .collect()
 }
 
@@ -53,7 +74,23 @@ fn empty_draft(w: &mut W) {
 
 #[given("a draft loaded from JSON with the tags")]
 fn draft_from_json(w: &mut W, step: &Step) {
-    w.draft = EventBuilder::from(serde_json::json!({ "kind": 1, "tags": rows(step) })).unwrap();
+    w.draft = EventBuilder::from(serde_json::json!({ "kind": 1, "tags": rows(w, step) })).unwrap();
+}
+
+#[given(expr = "the event {word} of kind {int} by {word}( with the tags)")]
+fn event(w: &mut W, name: String, kind: u16, author: String, step: &Step) {
+    let tags = if step.table.is_some() {
+        rows(w, step)
+    } else {
+        Vec::new()
+    };
+    let event = EventBuilder::from(serde_json::json!({ "kind": kind, "tags": tags }))
+        .unwrap()
+        .content(name.clone())
+        .created_at(Timestamp::from_secs(1_000))
+        .finalize(key(&author))
+        .unwrap();
+    w.events.insert(name, event);
 }
 
 #[when(expr = "the draft tags the pubkey {word}")]
@@ -61,9 +98,16 @@ fn tag_pubkey(w: &mut W, name: String) {
     w.draft = std::mem::take(&mut w.draft).tag_pubkey(key(&name));
 }
 
+#[when(expr = "the draft tags the event {word}")]
+fn tag_event(w: &mut W, name: String) {
+    w.draft = std::mem::take(&mut w.draft).tag_event(named_event(&w.events, &name));
+}
+
 #[when("the draft appends the raw tags")]
 fn raw_tags(w: &mut W, step: &Step) {
-    let tags = rows(step).into_iter().map(|row| Tag::parse(row).unwrap());
+    let tags = rows(w, step)
+        .into_iter()
+        .map(|row| Tag::parse(row).unwrap());
     w.draft = std::mem::take(&mut w.draft).tags(tags);
 }
 
@@ -71,7 +115,7 @@ fn raw_tags(w: &mut W, step: &Step) {
 fn tags_are(w: &mut W, step: &Step) {
     let shown = serde_json::to_value(&w.draft).unwrap();
     let actual: Vec<Vec<String>> = serde_json::from_value(shown["tags"].clone()).unwrap();
-    assert_eq!(actual, rows(step));
+    assert_eq!(actual, rows(w, step));
 }
 
 #[tokio::main]

@@ -71,6 +71,22 @@ impl EventBuilder {
         self.tag_unless_referenced(Tag::public_key(pubkey))
     }
 
+    /// Tags another event, in this order and each row only if the draft does not reference it:
+    /// `["a", "<kind>:<pubkey>:<d>"]` when the event is replaceable or addressable,
+    /// `["e", "<id>", "", "<author>"]` and `["p", "<author>"]`. The empty third value is the
+    /// relay hint slot: the builder knows no relay, and NIP-01 puts the author after it.
+    pub fn tag_event(mut self, event: &Event) -> Self {
+        if let Some(coordinate) = event.coordinate() {
+            self = self.tag_unless_referenced(Tag::coordinate(&coordinate, None));
+        }
+        let event_tag = Tag::custom(
+            "e",
+            [event.id.to_hex(), String::new(), event.pubkey.to_hex()],
+        );
+        self.tag_unless_referenced(event_tag)
+            .tag_pubkey(event.pubkey)
+    }
+
     /// Appends `tag` unless a row with the same name and first value is already in the draft.
     /// The existing row stays as it is.
     fn tag_unless_referenced(self, tag: Tag) -> Self {

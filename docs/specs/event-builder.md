@@ -70,8 +70,8 @@ follows.
 > [all these things about event builder's tagging should be persisted as BDD of the event builder crate]
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The code
-is illustrative syntax. `tag_pubkey` is built ([Design](#design), A8 to A10); the rest of the
-request is not.
+is illustrative syntax. `tag_pubkey` and `tag_event` are built ([Design](#design), A8 to A12);
+replies and content references are not.
 
 ## Assumptions
 
@@ -131,6 +131,29 @@ request is not.
   references that key (A9). It cannot fail. After `tag(["p", alice])`, `tag_pubkey(alice)` adds
   nothing; after `tag_pubkey(alice)`, a raw `tag(["p", alice])` is appended, because the caller
   wrote it.
+- A11. **`tag_event` (2026-10-27).** `EventBuilder::tag_event(self, event: &Event) -> Self`
+  takes the plain `Event` and cannot fail. It appends, in this order, each skipped when the draft
+  references it (A9): (1) when the event is replaceable or addressable (`Kind::is_replaceable`,
+  `Kind::is_addressable`, so `Event::coordinate()` is `Some`), `["a", "<kind>:<pubkey>:<d>"]`
+  with `d` from the event's first `d` tag, empty for kinds 0, 3 and 10000 to 19999; (2)
+  `["e", "<event id hex>", "", "<author hex>"]`; (3) `["p", "<author hex>"]`. An ephemeral event
+  gets the `e` and `p` rows only: NIP-01 defines `a` for replaceable and addressable events.
+  This is the user's "adds e and p tag, if its replaceable also adds a", "3xxxx events should get
+  a and e tags" and "events should p-tag the author of the event they are tagging". The `e` row
+  is NIP-01's, with the author as the fourth value (NIP-01, NIP-22 and NIP-25 put the author
+  there), not NIP-10's five-slot `["e", id, relay, marker, pubkey]` with an empty marker, which
+  exists to carry a marker that only a reply has. The builder knows no relay, so the relay hint
+  slot is `""` where a later slot is filled and an `a` row carries none. Hints from
+  `EventWithRelays` are not read. Each call appends at the end of the draft and the builder
+  never sorts rows. NIP-25 pairs `a` with `e` for addressable events
+  (`https://raw.githubusercontent.com/nostr-protocol/nips/master/25.md`, same revision as A9).
+- A12. **`tag_event` on a kind 1 draft, and on one's own event (2026-10-27).** "Should follow
+  nip-10 tagging" is read as NIP-10's rule that authors of tagged events are `p`-tagged. On a
+  kind 1 draft the unmarked `e` row reads as a reply to that event to NIP-10 readers (NIP-10:
+  "Kind 1 events with `e` tags are replies to other kind 1 events"); the user's words ask for `e`
+  and `p`, so `tag_event` writes them. Quoting an event without replying is a different request.
+  The draft's author is chosen at `finalize`, so `tag_event` on an event of the same author
+  `p`-tags that author as well.
 
 ## Design
 
@@ -144,8 +167,8 @@ sets the author's public key, chooses the explicit creation time or the current 
 the id operation from `fava-primitives`. Failure identifies the missing `kind` and leaves the
 draft available to complete and finalize again.
 
-Semantic helpers such as `tag_pubkey` skip a row the draft already references; raw `tag`, `tags` and
-`from` keep every row as written (A9, A10).
+Semantic helpers such as `tag_pubkey` and `tag_event` skip a row the draft already references; raw
+`tag`, `tags` and `from` keep every row as written (A9 to A11).
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.

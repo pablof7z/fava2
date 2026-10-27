@@ -56,6 +56,36 @@ assert_eq!(event.tags.len(), 1);
 `tag`, `tags` and `EventBuilder::from` append the rows they are given as written, repeated rows
 included: a caller that writes a tag twice gets it twice.
 
+## Tag an event
+
+`tag_event(&event)` appends, in this order, `["a", "<kind>:<pubkey>:<d>"]` when the event is
+replaceable or addressable, `["e", "<event id>", "", "<author hex>"]` and `["p", "<author hex>"]`.
+The empty third value is the relay hint slot; the builder knows no relay. An ephemeral event gets
+the `e` and `p` tags only. A row is skipped when the draft already has a tag with the same name and
+first value, so tagging the same event twice, or an event whose author is already tagged, adds only
+what is missing and leaves the existing rows as they are.
+
+```rust
+# use fava_event_builder::EventBuilder;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let alice = fava_primitives::PublicKey::from_byte_array([1; 32]);
+# let bob = fava_primitives::PublicKey::from_byte_array([2; 32]);
+let article = EventBuilder::new()
+    .kind(30023)
+    .tag(fava_primitives::Tag::identifier("my-article"))
+    .finalize(alice)?;
+let comment = EventBuilder::new()
+    .kind(1)
+    .tag_event(&article) // a, e and alice's p
+    .tag_event(&article) // nothing new
+    .finalize(bob)?;
+assert_eq!(comment.tags.len(), 3);
+# Ok(())
+# }
+```
+
+On a kind 1 draft, the unmarked `e` tag reads as a reply to that event to NIP-10 readers.
+
 ## Start from a JSON object
 
 `EventBuilder::from` takes a `serde_json::Value` object, such as one built with `json!` or parsed
