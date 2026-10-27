@@ -2,7 +2,8 @@ Feature: Replying to a text note
   EventBuilder::reply(&parent) for a kind 1 parent is a kind 1 draft with NIP-10 marked e tags and
   the p tags of the thread's authors. A reply to the root has one root e tag; any other reply has a
   root e tag, then a reply e tag. The root is the parent's own root-marked e row, else its reply-marked
-  row, else its first e row (the deprecated positional scheme), else the parent itself. The p tags
+  row, else its first e row not marked mention (the deprecated positional scheme; its fourth value
+  is the root author when it is a public key), else the parent itself. The p tags
   are the parent's author, the root author when known, then each p tag of the parent with its relay
   hint, each once. Each table line is one tag as a JSON array.
 
@@ -103,15 +104,47 @@ Feature: Replying to a text note
       | ["p", "{bob}"]                                    |
       | ["p", "{alice}"]                                  |
 
-  Scenario: An unmarked e row whose fourth value is an author does not give the root an author
+  Scenario: An unmarked e row whose fourth value is a public key gives the root that author
     Given the event root of kind 1 by alice
     And the event first of kind 1 by bob with the tags
       | ["e", "{root.id}", "", "{alice}"] |
     When the draft replies to the event first
     Then the draft's tags are
+      | ["e", "{root.id}", "", "root", "{alice}"] |
+      | ["e", "{first.id}", "", "reply", "{bob}"] |
+      | ["p", "{bob}"]                            |
+      | ["p", "{alice}"]                          |
+
+  Scenario: An unmarked e row whose fourth value is not a public key gives the root no author
+    Given the event root of kind 1 by alice
+    And the event first of kind 1 by bob with the tags
+      | ["e", "{root.id}", "", "junk"] |
+    When the draft replies to the event first
+    Then the draft's tags are
       | ["e", "{root.id}", "", "root"]            |
       | ["e", "{first.id}", "", "reply", "{bob}"] |
       | ["p", "{bob}"]                            |
+
+  Scenario: A row marked mention is skipped by the positional fallback
+    Given the event root of kind 1 by alice
+    And the event mention of kind 1 by dave
+    And the event first of kind 1 by bob with the tags
+      | ["e", "{mention.id}", "", "mention"] |
+      | ["e", "{root.id}", "wss://relay.example"] |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["e", "{root.id}", "wss://relay.example", "root"] |
+      | ["e", "{first.id}", "", "reply", "{bob}"]         |
+      | ["p", "{bob}"]                                    |
+
+  Scenario: A parent with only mention rows is the root
+    Given the event mention of kind 1 by dave
+    And the event first of kind 1 by bob with the tags
+      | ["e", "{mention.id}", "wss://relay.example", "mention"] |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["e", "{first.id}", "", "root", "{bob}"] |
+      | ["p", "{bob}"]                           |
 
   Scenario: A reply stays a draft whose content and creation time are set afterwards
     Given the event root of kind 1 by alice

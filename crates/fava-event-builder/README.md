@@ -113,8 +113,9 @@ assert_eq!(second.tags.len(), 4);
 A reply to a thread's root has the one row `["e", <root id>, "", "root", <root author>]`. A reply to
 any other note has the root row, then `["e", <parent id>, "", "reply", <parent author>]`. The
 root is read from the parent's `e` tags: the row marked `root`, else the row marked `reply`, else
-the first `e` row (the deprecated positional scheme), else the parent is the root. A root row
-that the parent wrote keeps its relay hint, and keeps its author when it has one. The `p` tags are
+the first `e` row not marked `mention` (the deprecated positional scheme), else the parent is the
+root. A root row that the parent wrote keeps its relay hint, and keeps its author when it has one:
+the fifth value of a marked row, or the fourth value of an unmarked row when it is a public key. The `p` tags are
 the parent's author, the root's author when known, and every `p` tag of the parent with its relay
 hint, each once. `reply` appends through the same duplicate check as `tag_pubkey`.
 

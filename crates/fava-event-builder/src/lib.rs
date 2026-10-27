@@ -94,10 +94,11 @@ impl EventBuilder {
     /// # Kind 1 parent: NIP-10
     ///
     /// The thread root comes from the parent's `e` tags: the row marked `root`, else the row marked
-    /// `reply`, else the first `e` row of the deprecated positional scheme, else the parent is the
-    /// root. A reply to the root has the single row `["e", <parent id>, "", "root", <parent
-    /// author>]`; any other reply has `["e", <root id>, <root relay hint>, "root"]` (with the root
-    /// author when the parent's row has one) and `["e", <parent id>, "", "reply", <parent
+    /// `reply`, else the first `e` row not marked `mention` (the deprecated positional scheme), else
+    /// the parent is the root. A reply to the root has the single row `["e", <parent id>, "",
+    /// "root", <parent author>]`; any other reply has `["e", <root id>, <root relay hint>, "root"]`
+    /// (with the root author when the parent's row has one: the fifth value of a marked row, the
+    /// fourth value of an unmarked row when it is a public key) and `["e", <parent id>, "", "reply", <parent
     /// author>]`. The `p` tags are the parent's author, the root author when known, and every `p`
     /// tag of the parent with its relay hint, each only once.
     ///
@@ -251,25 +252,40 @@ struct ThreadRoot {
     id: String,
     /// The relay hint of the parent's row, empty when it has none.
     hint: String,
-    /// The author the parent's row carries; only a marked row has one.
+    /// The author the parent's row carries: the fifth value of a marked row, or the fourth value
+    /// of an unmarked row when it is a public key (NIP-01).
     author: Option<String>,
 }
 
 impl ThreadRoot {
-    /// `None` when the parent has no `e` tag: the parent is the root.
+    /// `None` when the parent has no `e` tag that can name a root: the parent is the root.
     fn of(parent: &Event) -> Option<Self> {
         let rows = || parent.tags.iter().filter(|row| row.kind() == "e");
-        let marked = |marker: &str| {
-            rows().find(|row| row.as_slice().get(3).map(String::as_str) == Some(marker))
+        fn fourth(row: &Tag) -> Option<&str> {
+            row.as_slice().get(3).map(String::as_str)
+        }
+        let marked = |marker: &str| rows().find(|row| fourth(row) == Some(marker));
+        let part = |row: &Tag, index: usize| {
+            row.as_slice()
+                .get(index)
+                .filter(|part| !part.is_empty())
+                .cloned()
         };
-        let row = marked("root").or_else(|| marked("reply"));
-        let marked_row = row.is_some();
-        let row = row.or_else(|| rows().next())?;
-        let part = |index: usize| row.as_slice().get(index).filter(|part| !part.is_empty());
+        if let Some(row) = marked("root").or_else(|| marked("reply")) {
+            return Some(Self {
+                id: row.content()?.to_owned(),
+                hint: part(row, 2).unwrap_or_default(),
+                author: part(row, 4),
+            });
+        }
+        // The deprecated positional scheme; a row marked `mention` (removed from NIP-10) is no root.
+        let row = rows().find(|row| fourth(row) != Some("mention"))?;
         Some(Self {
             id: row.content()?.to_owned(),
-            hint: part(2).cloned().unwrap_or_default(),
-            author: part(4).filter(|_| marked_row).cloned(),
+            hint: part(row, 2).unwrap_or_default(),
+            author: part(row, 3)
+                .and_then(|text| PublicKey::from_hex(&text).ok())
+                .map(|author| author.to_hex()),
         })
     }
 }

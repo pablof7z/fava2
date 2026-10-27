@@ -166,11 +166,14 @@ references are not.
   root (L40 to L42), `e` tags sorted from root to direct parent (L15), and the reply's `p` tags
   as the parent's author plus all of the parent's `p` tags (L51). Rows, in order:
   - Root, read from the parent's own `e` rows (the marker is the fourth value): the row marked
-    `root`; else the row marked `reply`; else the first `e` row (the deprecated positional scheme,
-    which NIP-10 keeps "to keep backward compatibility"); else the parent is the root.
+    `root`; else the row marked `reply`; else the first `e` row not marked `mention` (the
+    deprecated positional scheme, which NIP-10 keeps "to keep backward compatibility"; `mention`
+    is a marker NIP-10 once had, removed in nostr-protocol/nips commit 0023ca8, and a row so
+    marked is not a root); else the parent is the root.
   - A parent that is the root: `["e", "<parent id>", "", "root", "<parent author>"]` alone.
   - Any other parent: `["e", "<root id>", "<root hint>", "root"]` with the root author as a fifth
-    value when the parent's `root` or `reply` row carries one, then
+    value when the root row carries one (the fifth value of a `root` or `reply` row; the fourth
+    value of a positional row when it is a public key), then
     `["e", "<parent id>", "", "reply", "<parent author>"]`. The root hint is the parent row's third
     value, `""` when absent. The builder knows no relay, so it writes no other hint.
   - `p` rows: the parent's author, the root's author when known, then each `p` row of the parent
@@ -179,9 +182,9 @@ references are not.
 
   Agent readings where NIP-10 is silent: the two-marker form for a reply to a reply is implied by
   L40, not stated; a `reply` row without a `root` row, the positional scheme and a root row
-  without a pubkey are read as above because real parents are malformed or old; the positional
-  row's fourth value is not taken as an author (an unmarked NIP-01 row carries the author there,
-  A11); L23 ("authors of the `e` tags SHOULD be `p` tags") and L51 differ only when the root
+  without a pubkey are read as above because real parents are malformed or old; an unmarked
+  row's fourth value is the author when it is a public key (NIP-01 L78 puts the author there and
+  `tag_event` writes that shape, A11), anything else there is ignored; L23 ("authors of the `e` tags SHOULD be `p` tags") and L51 differ only when the root
   author is not among the parent's `p` rows, and adding both satisfies both. A parent that is not
   kind 1 is A14.
 - A14. **`reply` to any other event, NIP-22 (2026-10-27).** The user wrote "support for nip22 when
@@ -192,9 +195,11 @@ references are not.
   uppercase tags name the root scope and lowercase tags the parent, `K`/`k` are required, `P`/`p`
   carry the authors of nostr events, and "when the parent event is replaceable or addressable,
   also include an `e` tag referencing its id". Rows, in order, each through the reference check of
-  A9 (uppercase and lowercase names are different references, so `E` and `e` never collide):
+  A9 except the copied root scope (uppercase and lowercase names are different references, so `E`
+  and `e` never collide):
   - Root scope. A parent of kind 1111 with at least one `E`, `A` or `I` row passes on its `E`,
-    `A`, `I`, `K` and `P` rows verbatim (hints included) in the parent's order, repairing nothing:
+    `A`, `I`, `K` and `P` rows verbatim (hints included) in the parent's order, repairing nothing
+    without the reference check (the rows are appended as written, repeats included):
     a comment on an external identifier has an `I` and no `P`, and none is added. Any other parent
     is the root: `["A", "<kind>:<pubkey>:<d>"]` when it is replaceable or addressable, else
     `["E", "<id>", "", "<author>"]`; then `["K", "<parent kind>"]` and `["P", "<author>"]`.

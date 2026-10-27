@@ -76,6 +76,24 @@ Feature: Replying to an event that is not a text note
       | ["p", "{bob}"]                                     |
     And the draft finalized for carol has kind 1111 and content ""
 
+  Scenario: A reply to a comment on a regular event copies its E root with the relay hint
+    Given the event root of kind 1063 by alice
+    And the event first of kind 1111 by bob with the tags
+      | ["E", "{root.id}", "wss://relay.example", "{alice}"] |
+      | ["K", "1063"]                                        |
+      | ["P", "{alice}"]                                     |
+      | ["e", "{root.id}", "wss://relay.example", "{alice}"] |
+      | ["k", "1063"]                                        |
+      | ["p", "{alice}"]                                     |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["E", "{root.id}", "wss://relay.example", "{alice}"] |
+      | ["K", "1063"]                                        |
+      | ["P", "{alice}"]                                     |
+      | ["e", "{first.id}", "", "{bob}"]                     |
+      | ["k", "1111"]                                        |
+      | ["p", "{bob}"]                                       |
+
   Scenario: A reply to a comment by the root's author tags that author once in each scope
     Given the event article of kind 30023 by alice with the tags
       | ["d", "post"] |
