@@ -76,7 +76,9 @@ let scoped = fava.scoped(Scope {
 `Scoped::sign(event)` takes a `fava_primitives::Event` and returns a future yielding the same event
 with its signature; await it within Tokio. It forwards the scope's account to the single
 `FavaAccounts::sign` operation. The scope alone chooses the signer: a scope with no account fails
-with `SignError::NoAccount`, whatever the event's author or the current account.
+with `SignError::NoAccount`, whatever the event's author or the current account. `Scoped::account()`
+returns that account (`None` when the scope has none), for an app that must finalize a draft for
+the account it is about to sign with.
 
 ```rust
 # use fava::{Fava, Scope, Update};

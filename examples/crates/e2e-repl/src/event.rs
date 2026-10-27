@@ -18,7 +18,7 @@ use crate::{
     parse_object, parse_public_key,
 };
 
-/// `/event`.
+/// `/event`, shared event objects: make a draft, sign it, validate it.
 #[derive(Subcommand)]
 pub enum EventCommand {
     /// Makes an empty draft and returns it.
@@ -83,7 +83,6 @@ async fn sign(
     id: ObjectId,
     account: Option<PublicKey>,
 ) -> Result<Binding, CommandError> {
-    let event = session.state::<EventObjects>().prepare(id, account)?;
     let scoped = match account {
         Some(account) => session.fava().scoped(Scope {
             account: Update::set(Some(account)),
@@ -91,6 +90,9 @@ async fn sign(
         }),
         None => session.fava().default(),
     };
+    let event = session
+        .state::<EventObjects>()
+        .prepare(id, scoped.account())?;
     let signed = scoped
         .sign(event)
         .await
@@ -104,16 +106,19 @@ async fn sign(
 
 /// Verifies the event through `Event::verify` and changes nothing.
 fn validate(session: &mut Session, id: ObjectId) -> Result<Binding, CommandError> {
-    match session.state::<EventObjects>().get(id)? {
+    stored_event(session, id)?
+        .verify()
+        .map_err(|error| CommandError::from_error(&error))?;
+    Ok(ObjectRef::App(id).into())
+}
+
+/// The finished event an event object holds, as stored. A draft is not an event and fails.
+pub fn stored_event(session: &mut Session, object: ObjectId) -> Result<Event, CommandError> {
+    match session.state::<EventObjects>().get(object)? {
         EventObject::Draft(_) => Err(CommandError::new(
             "a draft is not an event; /event sign finalizes it",
         )),
-        EventObject::Event(event) => {
-            event
-                .verify()
-                .map_err(|error| CommandError::from_error(&error))?;
-            Ok(ObjectRef::App(id).into())
-        }
+        EventObject::Event(event) => Ok(event.clone()),
     }
 }
 
@@ -167,7 +172,7 @@ impl EventObjects {
                 .map_err(|error| CommandError::from_error(&error))?,
             (EventObject::Draft(_), None) => {
                 return Err(CommandError::new(
-                    "a draft needs an account to finalize: /event sign <event> <account>",
+                    "no account to finalize the draft: /event sign <event> <account>",
                 ));
             }
             (EventObject::Event(event), _) => event.clone(),
@@ -457,13 +462,94 @@ mod tests {
         let error = sign(&mut session, id, None).await.unwrap_err();
         assert_eq!(
             error.message(),
-            "a draft needs an account to finalize: /event sign <event> <account>"
+            "no account to finalize the draft: /event sign <event> <account>"
         );
         assert!(matches!(
             session.state::<EventObjects>().get(id),
             Ok(EventObject::Draft(_))
         ));
         assert_eq!(text(session.state::<EventObjects>(), id), before);
+    }
+
+    /// Attaches a signer and makes it the default scope's account.
+    fn default_account(session: &mut Session) -> PublicKey {
+        let default = session
+            .fava()
+            .accounts()
+            .add_signer(std::sync::Arc::new(LocalSigner::generate()));
+        session.fava().apply(Scope {
+            account: Update::set(Some(default)),
+            ..Default::default()
+        });
+        default
+    }
+
+    fn new_draft_object(session: &mut Session) -> ObjectId {
+        let id = session.new_object::<EventObjects>();
+        session
+            .state::<EventObjects>()
+            .0
+            .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
+        id
+    }
+
+    #[tokio::test]
+    async fn signing_a_draft_without_an_account_finalizes_for_the_default_scope_account() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let default = default_account(&mut session);
+        let id = new_draft_object(&mut session);
+        sign(&mut session, id, None).await.unwrap();
+        let event = current(&mut session, id);
+        assert_eq!(event.pubkey, default);
+        assert_eq!(event.verify(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn signing_a_finished_event_without_an_account_signs_with_the_default_scope_account() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let default = default_account(&mut session);
+        let id = session.new_object::<EventObjects>();
+        let finished = EventBuilder::new().kind(1).finalize(default).unwrap();
+        session
+            .state::<EventObjects>()
+            .0
+            .insert(id, EventObject::Event(finished));
+        sign(&mut session, id, None).await.unwrap();
+        let event = current(&mut session, id);
+        assert_eq!(event.pubkey, default);
+        assert_eq!(event.verify(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_named_account_overrides_the_default_scope_account() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let default = default_account(&mut session);
+        let named = session
+            .fava()
+            .accounts()
+            .add_signer(std::sync::Arc::new(LocalSigner::generate()));
+        let id = new_draft_object(&mut session);
+        sign(&mut session, id, Some(named)).await.unwrap();
+        let event = current(&mut session, id);
+        assert_eq!(event.pubkey, named);
+        assert_ne!(event.pubkey, default);
+        assert_eq!(event.verify(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn the_stored_event_is_the_finished_event_and_a_draft_has_none() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let draft = new_draft_object(&mut session);
+        let error = stored_event(&mut session, draft).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "a draft is not an event; /event sign finalizes it"
+        );
+        let (id, _) = signed_event(&mut session).await;
+        assert_eq!(
+            stored_event(&mut session, id).unwrap(),
+            current(&mut session, id)
+        );
     }
 
     #[tokio::test]

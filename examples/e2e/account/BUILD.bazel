@@ -7,7 +7,7 @@ rust_binary(
     srcs = ["src/main.rs"],
     edition = crate_edition(),
     aliases = aliases(),
-    deps = all_crate_deps(normal = True) + ["//crates/fava-event-builder:lib", "//examples/crates/e2e-repl:lib", "//crates/fava:lib", "//crates/fava-primitives:lib", "//crates/fava-live:lib"],
+    deps = all_crate_deps(normal = True) + ["//examples/crates/e2e-repl:lib", "//crates/fava:lib", "//crates/fava-primitives:lib", "//crates/fava-live:lib"],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],
     visibility = ["//visibility:public"],
@@ -25,7 +25,6 @@ rust_test(
     data = [
         ":account",
         "scripts/accounts.txt",
-        "scripts/selection.txt",
     ],
 )
 

@@ -2409,6 +2409,12 @@ writes:
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable. This
   changes the plan's `/sign $event1 $alice` above: the shared command is `/event sign`, `/sign`
   is removed, the account is optional, and `/event validate` is new (e2e-apps A57).
+- The user clarified what omitting the account of `/event sign` means:
+
+  > obviously when no account is provided it uses the default fava scope (i.e. fava.default().sign(event))
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+  Omitting the account signs through `fava.default()` (e2e-apps A57, fava A22).
 - An e2e app is a real app the agent itself runs to validate things end to end; one that is never
   run has no point (2026-08-16, about NMP's single consumer test app). An agent then said it does
   run the app; the user answered that that app's UI did not matter as long as it is actually run.

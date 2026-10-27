@@ -17,7 +17,7 @@ mod run;
 mod wait;
 
 pub use collect::collect_events;
-pub use event::EventCommand;
+pub use event::{EventCommand, stored_event};
 pub use foundation::{
     AccountCommand, KeyCommand, ScopeCommand, live_author_filters, subscribe_on, wait_for_eose,
     wait_for_events,

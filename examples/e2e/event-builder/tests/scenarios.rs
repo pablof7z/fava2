@@ -177,6 +177,12 @@ pub fn help_shows_event_sign_and_validate(binary: &Path) {
     );
     let top = run(binary, "/help\n");
     assert!(!top.stdout.contains("\n  sign "), "{}", top.stdout);
+    assert!(
+        top.stdout
+            .contains("shared event objects: make a draft, sign it, validate it"),
+        "{}",
+        top.stdout
+    );
     let gone = run(binary, "/sign x y\n");
     assert_eq!(gone.status, Some(1));
     assert!(
@@ -197,7 +203,7 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
         (
             "$e = /event new\n/event sign $e\n/event new\n",
             "line 2:",
-            "a draft needs an account to finalize",
+            "no account to finalize the draft",
         ),
         (
             "$e = /event new\n/event validate $e\n/event new\n",

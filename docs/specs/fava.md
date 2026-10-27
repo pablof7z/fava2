@@ -388,6 +388,17 @@ unavailable. Full approval context is in [fava-publications](publications.md#liv
 
 ## Assumptions
 
+- A22. **A handle reads its own account (2026-10-27 agent API choice).** `Scoped::account()`
+  returns `Option<PublicKey>`, forwarding `ResolvedScope::account()` ([fava-scope](scope.md)) for
+  the snapshot that handle signs and publishes with. An app that finalizes a draft for the
+  default scope's account reads it from the same handle it then signs with
+  ([e2e-apps](e2e-apps.md) A57), so the two cannot disagree if the defaults change in between.
+  Rejected: `Fava::defaults()` (a separate read of the whole snapshot that can differ from the
+  signing handle), `Scoped::sign(EventBuilder)` (makes `fava-event-builder` a normal dependency of
+  `fava` and cannot return the finalized event for storing before the await), and an app-side copy
+  of the default account (a second owner). It is not an accounts passthrough (A6, A7): it reads the
+  scope, not `FavaAccounts`.
+
 - A21. **Publication progress forwarding (2026-10-24 agent API choice; implemented 2026-10-25).**
   `Scoped::publication(id)` forwards `Option<Live<PublicationState>>` from fava-publications
   unchanged, replacing the copied record getter. `Scoped::stop_publication(id)` directly
@@ -557,7 +568,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
 - Operations: `sign`, `publish`, `query` and `subscribe` are handle operations
   ([fava-scope](scope.md)); fava itself has no second direct door (A8). `Scoped::sign(event)`
   forwards the scope's account to `FavaAccounts::sign`; a scope without an account fails with
-  `NoAccount` ([fava-accounts](accounts.md) A24).
+  `NoAccount` ([fava-accounts](accounts.md) A24). `Scoped::account()` reads the account the
+  handle signs and publishes with (A22).
 - Publication progress: scoped `publication(id)` reads the live state and
   `stop_publication(id)` cancels delivery ([fava-publications](publications.md), A21).
 - Context: fava holds the configured defaults. An app selects a handle with an explicit scope or

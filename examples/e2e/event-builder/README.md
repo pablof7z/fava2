@@ -50,10 +50,12 @@ finished event is signed as it stands. The two events above are independent; `$e
 signed by `$alice` and `$event2` by `$bob`. Their results verify with `Event::verify`, which
 `scripts/objects.txt`'s test does from outside the app.
 
-The account is optional: `/event sign $event` signs as the default scope's account. No command in
-this app sets that account, so omitting it fails: a finished event fails with `NoAccount`, and a
-draft fails with `a draft needs an account to finalize: /event sign <event> <account>` and stays
-unchanged. The current account that `/account select` chooses is not used for signing.
+The account is optional: `/event sign $event` signs through `fava.default()`, and that scope's
+account (`Scoped::account()`) finalizes a draft and signs. No command in this app sets that
+account, so omitting it fails here: a finished event fails with `NoAccount`, and a draft fails with
+`no account to finalize the draft: /event sign <event> <account>` and stays unchanged. An app that
+puts an account in the default scope (`fava.apply(Scope { account: .. })` in `configure`) makes the
+omitted form sign as it. The current account that `/account select` chooses is not used for signing.
 
 `/event validate $event` calls `Event::verify` and changes nothing. A valid event is returned as it
 is; an invalid one fails the command with what does not verify: `Id` (the id is not the hash of the
@@ -115,7 +117,7 @@ finalized event, with its time and `id`, so signing again signs the same event.
 | --- | --- |
 | `/event new` | Makes an empty draft and returns it. |
 | `/event from <json-text>` | Makes a draft from a JSON object's text. |
-| `/event sign <event> [account]` | Signs an event as an account; finalizes a draft first. Without an account the default scope's account signs, which fails here. |
+| `/event sign <event> [account]` | Signs an event as an account; finalizes a draft first. Without an account `fava.default()` signs, and its account finalizes a draft; it has none here, so omitting fails. |
 | `/event validate <event>` | Verifies a finished event's id and signature; returns it unchanged or fails with `Id`, `Unsigned` or `Signature`. |
 | `/inspect <reference>` | Prints a frozen copy of an event or account. |
 | `/account new` | Makes an account with a local signer. |
@@ -124,8 +126,8 @@ finalized event, with its time and `id`, so signing again signs the same event.
 | `/expect <a> == <b>` | Fails unless the comparison holds; `!=` also works. |
 
 The app defines none of these. It mounts the shared `e2e-repl` commands, which define
-`/event new|from|sign|validate`, `/account` and `/inspect`. The `account` app still defines its own
-`/sign` and `/publish`, and `replaceable-update` and `relay-query-routing-explorer` their own
+`/event new|from|sign|validate`, `/account` and `/inspect`. The `account` app mounts the same
+`/event` and defines its own `/publish`, and `replaceable-update` and `relay-query-routing-explorer` their own
 `/event publish`, pending consolidation. `/help` prints the tree, and the line
 forms (`$name = /command`, `$name.field = value`, `$name.field << value`).
 

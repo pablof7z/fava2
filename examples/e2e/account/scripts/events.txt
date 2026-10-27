@@ -4,10 +4,16 @@ $bob = /key generate
 /account add-signer $alice.private_key
 /account add-signer $bob.private_key
 /account select $alice.public_key
-$a = /sign "from alice" --kind 1
-$b = /sign "from bob" --kind 1 --as $bob.public_key
-/publish $a.id --relay $env.FAVA_E2E_RELAY_URL
-/publish $b.id --relay $env.FAVA_E2E_RELAY_URL
+$a = /event new
+$a.kind = 1
+$a.content = "from alice"
+/event sign $a $alice.public_key
+$b = /event new
+$b.kind = 1
+$b.content = "from bob"
+/event sign $b $bob.public_key
+/publish $a --relay $env.FAVA_E2E_RELAY_URL
+/publish $b --relay $env.FAVA_E2E_RELAY_URL
 $watch = /follow --kind 1 --relay $env.FAVA_E2E_RELAY_URL
 $first = /changed $watch.watch $a.id
 /expect $first.author == $alice.public_key

@@ -1,4 +1,4 @@
-# Signing uses the selected account or a per-operation override; it publishes nothing.
+# Signing uses the named account; selecting one does not choose the signer. Nothing is published.
 $alice = /key generate
 $bob = /key generate
 $attached = /account add-signer $alice.private_key
@@ -13,8 +13,14 @@ $status = /status
 /expect $status.current == $alice.public_key
 /expect $status.accounts.0.can_sign == true
 /expect $status.accounts.1.can_sign == true
-$signed = /sign "hello world" --kind 1 --as $bob.public_key
-/expect $signed.author == $bob.public_key
-/expect $signed.content == "hello world"
+$note = /event new
+$note.kind = 1
+$note.content = "hello world"
+$u = /event sign $note
+/expect $u.error == true
+/expect $u.message == "no account to finalize the draft: /event sign <event> <account>"
+/event sign $note $bob.public_key
+/expect $note.pubkey == $bob.public_key
+/expect $note.content == "hello world"
 $after = /status
 /expect $after.current == $alice.public_key

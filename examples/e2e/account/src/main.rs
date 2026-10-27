@@ -5,12 +5,12 @@ use std::sync::Arc;
 
 use clap::Subcommand;
 use e2e_repl::{
-    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, event_output,
-    live_author_filters, parse_public_key, subscribe_on, wait_for_events,
+    AccountCommand, Binding, CommandError, Commands, EventCommand, KeyCommand, ObjectId, Output,
+    Session, event_output, live_author_filters, parse_object, stored_event, subscribe_on,
+    wait_for_events,
 };
 use fava::{FilterInput, Scope, Sources, Subscription, Update};
-use fava_event_builder::EventBuilder;
-use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl};
+use fava_primitives::{EventId, Filter, Kind, RelayUrl};
 
 #[derive(Subcommand)]
 enum AccountApp {
@@ -18,19 +18,15 @@ enum AccountApp {
     Key(KeyCommand),
     #[command(subcommand)]
     Account(AccountCommand),
+    #[command(subcommand)]
+    Event(EventCommand),
     /// Current account and known signer availability.
     Status,
-    /// Signs an event and retains it for /publish.
-    Sign {
-        content: String,
-        #[arg(long)]
-        kind: u16,
-        #[arg(long = "as", value_parser = parse_public_key)]
-        account: Option<PublicKey>,
-    },
-    /// Publishes a previously signed event to these relays.
+    /// Publishes a signed event object to these relays.
     Publish {
-        event: EventId,
+        /// The event, such as `$event1`.
+        #[arg(value_parser = parse_object)]
+        event: ObjectId,
         #[arg(long = "relay", required = true)]
         relays: Vec<RelayUrl>,
     },
@@ -58,7 +54,6 @@ type CollectedRead = (
 
 #[derive(Default)]
 struct State {
-    signed: BTreeMap<EventId, Event>,
     watches: BTreeMap<u64, CollectedRead>,
     next: u64,
 }
@@ -68,6 +63,7 @@ impl Commands for AccountApp {
         match self {
             Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
+            Self::Event(command) => command.run(session).await,
             Self::Status => {
                 let accounts = session.fava().accounts().snapshot();
                 Ok(Output::record([
@@ -90,40 +86,9 @@ impl Commands for AccountApp {
                 ])
                 .into())
             }
-            Self::Sign {
-                content,
-                kind,
-                account,
-            } => {
-                let author = account
-                    .or_else(|| session.fava().accounts().current_account())
-                    .ok_or_else(|| CommandError::new("no account selected"))?;
-                let signed = session
-                    .fava()
-                    .scoped(Scope {
-                        account: Update::set(Some(author)),
-                        ..Default::default()
-                    })
-                    .sign(
-                        EventBuilder::new()
-                            .kind(kind)
-                            .content(content)
-                            .finalize(author)
-                            .map_err(|e| CommandError::from_error(&e))?,
-                    )
-                    .await
-                    .map_err(|e| CommandError::from_error(&e))?;
-                let output = event_output(&signed);
-                session.state::<State>().signed.insert(signed.id, signed);
-                Ok(output.into())
-            }
             Self::Publish { event, relays } => {
-                let signed = session
-                    .state::<State>()
-                    .signed
-                    .get(&event)
-                    .cloned()
-                    .ok_or_else(|| CommandError::new(format!("no signed event {event}")))?;
+                let signed = stored_event(session, event)?;
+                let event_id = signed.id;
                 let id = session
                     .fava()
                     .scoped(Scope {
@@ -136,7 +101,7 @@ impl Commands for AccountApp {
                     .publish(Arc::new(signed))
                     .map_err(|e| CommandError::from_error(&e))?;
                 Ok(Output::record([
-                    ("event_id", event.into()),
+                    ("event_id", event_id.into()),
                     ("publication", id.to_string().into()),
                 ])
                 .into())

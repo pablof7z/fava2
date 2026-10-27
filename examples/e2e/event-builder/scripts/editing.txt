@@ -13,10 +13,11 @@ $e = /event sign $draft $alice
 /expect $draft.kind == null
 /expect $draft.created_at == 10000
 
-# A draft needs an account to finalize and is not an event to validate; both leave it as it was.
+# A draft needs an account to finalize (the default scope has none here) and is not an event to
+# validate; both leave it as it was.
 $e = /event sign $draft
 /expect $e.error == true
-/expect $e.message == "a draft needs an account to finalize: /event sign <event> <account>"
+/expect $e.message == "no account to finalize the draft: /event sign <event> <account>"
 $v = /event validate $draft
 /expect $v.error == true
 /expect $v.message == "a draft is not an event; /event sign finalizes it"

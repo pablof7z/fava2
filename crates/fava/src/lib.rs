@@ -9,7 +9,7 @@ use fava_events::FavaEvents;
 use fava_live::Live;
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{FilterInput, ObservationChange, ObservationChangeCallback};
-use fava_primitives::{Event, Filter, RelayUrl};
+use fava_primitives::{Event, Filter, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
@@ -176,6 +176,11 @@ impl Scoped {
     {
         self.accounts.sign(self.scope.account(), event)
     }
+    /// This handle's account: who signs and publishes for its operations, `None` when the scope
+    /// has none.
+    pub const fn account(&self) -> Option<PublicKey> {
+        self.scope.account()
+    }
     /// Starts publishing `event` to this scope's destinations: the exclusive set when supplied,
     /// otherwise `on_relays` plus routers' incremental picks.
     pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError> {
@@ -293,6 +298,38 @@ mod tests {
             .unwrap();
 
         assert_eq!(event.pubkey, public_key);
+    }
+
+    #[test]
+    fn scoped_account_reads_the_resolved_account() {
+        let fava = Fava::new(
+            MemoryStore::default(),
+            cache(),
+            Arc::new(UnavailableTransport),
+        )
+        .unwrap();
+        let alice = TestAccount::new("alice").public_key();
+        let bob = TestAccount::new("bob").public_key();
+        assert_eq!(fava.default().account(), None);
+
+        fava.apply(Scope {
+            account: Update::set(Some(alice)),
+            ..Default::default()
+        });
+        assert_eq!(fava.default().account(), Some(alice));
+        assert_eq!(fava.scoped(Scope::default()).account(), Some(alice));
+
+        let overridden = fava.scoped(Scope {
+            account: Update::set(Some(bob)),
+            ..Default::default()
+        });
+        assert_eq!(overridden.account(), Some(bob));
+        let cleared = fava.scoped(Scope {
+            account: Update::set(None),
+            ..Default::default()
+        });
+        assert_eq!(cleared.account(), None);
+        assert_eq!(fava.default().account(), Some(alice));
     }
 
     #[tokio::test]

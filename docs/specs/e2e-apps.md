@@ -597,6 +597,12 @@ This corrects the earlier REPL presentation that returned npub under `public_key
 replaces the plan's `/sign $event1 $alice` above with `/event sign`, removes `/sign` without an
 alias, makes the account optional and adds `/event validate`. A57 records the design.
 
+> obviously when no account is provided it uses the default fava scope (i.e. fava.default().sign(event))
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. Omitting
+the account signs through `fava.default()`; a draft finalizes for the default scope's account
+(`Scoped::account()`, fava A22).
+
 ### NIP-19 REPL
 
 > use digdig read 01a1780b-0cf6-7f11-89b2-565b3818b4dd/transcript to see what I requested for the e2e repl
@@ -758,19 +764,21 @@ agent's decision (A48 to A51).
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
   is derived from fava-accounts' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its
-  own `/status`, `/sign`, `/publish`, `/read`, `/follow` and `/changed`. Signing may name
-  another account for that operation. Publishing takes an event
-  retained by `/sign` and explicit relays. The user's `/login new alice`, `/login switch` were
+  own `/status`, `/publish`, `/read`, `/follow` and `/changed`. It also mounts the shared
+  `/event` commands (A57): signing names the account that signs. Publishing takes a signed event
+  object (`/publish $event --relay URL...`). The user's `/login new alice`, `/login switch` were
   illustrations, not fixed command spellings.
 - A20. A read with no `--relay` asks no relay; a publishing command requires at least one
   `--relay`, because the REPL's `Fava` installs no routers unless the app does (A29).
 - A21. The account app follows the user's 2026-08-30 scope (account and what is immediately
-  related: publishing as the selected account, a query that follows the current account across a
+  related: publishing with the account it names, a query that follows the current account across a
   switch). `/follow --kind <n>` subscribes with the authors as a live set of the current
   account; its script publishes as two accounts, follows one, switches, and checks the
-  same subscription now shows the other's event and none of the first's. Profile work is not in
-  the app (the plan the user agreed to on 2026-08-30 11:52 removed it): publishing as the
-  selected account and reading the relay's copy back use the current signing/publishing and read commands.
+  same subscription now shows the other's event and none of the first's. Selection drives
+  `/follow` only; it does not choose the signer (A57). Profile work is not in
+  the app (the plan the user agreed to on 2026-08-30 11:52 removed it): publishing with the
+  account that signed and reading the relay's copy back use the shared `/event sign`, `/publish`
+  and `/read`.
 - A22. Signing requires `--kind` (2026-08-28: "no content kind
   should be treated special").
 - A23. Generated private-key material prints in full (2026-08-29, 2026-08-30); its field names
@@ -812,7 +820,7 @@ agent's decision (A48 to A51).
 - A32. The shared REPL owns line parsing, variables, references and edits (A53, A54), output,
   key generation, signer attachment, account creation and selection, event objects and signing
   (A56, A57), `/inspect` and default relay scope. Apps own their session setup and any state of
-  their own; `account` also still owns `/sign` and `/publish`, and `replaceable-update` and
+  their own; `account` also still owns `/publish`, and `replaceable-update` and
   `relay-query-routing-explorer` their `/event publish`, until consolidated (A52). It also exposes helpers for exact-relay subscriptions,
   live author filters and signal-driven waits for records/relay EOSE. Event construction,
   publication and retained app handles use current public scoped operations directly.
@@ -824,7 +832,7 @@ agent's decision (A48 to A51).
   checked in records. EOSE reports relay progress; selected records and
   demand/progress are independent samples.
 - A35. The account REPL covers key generation, signer attachment, selection and inspection,
-  signing, publishing the retained signed event, explicit-relay
+  signing through the shared `/event sign`, publishing the signed event object, explicit-relay
   readback, and a live author request that follows current-account switches. It preserves the
   distinction between signing, admission and relay observation. The former AUTH, direct-accept
   and cache-off commands are removed rather than adapted through obsolete APIs.
@@ -844,7 +852,7 @@ agent's decision (A48 to A51).
   /event means and another defining it in a differetn way". Every command module lives in shared
   `e2e-repl`; an app lists the modules it mounts and supplies only its session setup (routers,
   event cache). The target is that apps define no commands, so no app gives a command name its
-  own meaning. Not every app mounts every module. The `/sign` and `/publish` of `account` and the `/event publish` of `replaceable-update` and
+  own meaning. Not every app mounts every module. The `/publish` of `account` and the `/event publish` of `replaceable-update` and
   `relay-query-routing-explorer` predate this and are still app-owned; consolidating them into
   the shared modules is separate work.
 - A53. **References and snapshots (2026-10-27).** A variable holds a `Binding`: an `Output`
@@ -898,7 +906,9 @@ agent's decision (A48 to A51).
 - A57. **`/event sign` and `/event validate` (2026-10-27).** The user: "move /sign into
   `/event sign event [account]`" and "add `/event validate event` too". `/sign` is removed with
   no alias; `EventCommands` is deleted and an app mounts `#[command(subcommand)]
-  Event(EventCommand)`. The `account` app's own `/sign` is separate (A52).
+  Event(EventCommand)`. The `account` app's own signing command and its signed-event store are deleted;
+  it mounts `Event(EventCommand)` and `/publish` takes an event object (`/publish $e --relay URL...`,
+  read through the shared `stored_event`, which fails on a draft).
   `/event sign <event> [account]` with an account finalizes a draft with the account's public key
   and stores the unsigned `Event` before awaiting the signer, signs a clone through a scope that
   selects only that account, and replaces the stored event on success. A finished event is signed
@@ -906,17 +916,20 @@ agent's decision (A48 to A51).
   unchanged. An error or the 30 s deadline leaves the finalized event with its timestamp and id;
   a retry signs it unchanged and never finalizes again. The pubkey check belongs to the signer
   ([fava-accounts](accounts.md) A24), not to the REPL. The command returns the event object.
-  Without an account the default scope's account signs (`Fava::default().sign`): there is no
-  fallback to the event's author or to the current account, which signing ignores (A24). A
-  finished event then fails with `SignError::NoAccount` from `fava-accounts`, shown as `NoAccount`,
-  and stays as it was; the REPL has no account check of its own. A draft fails before finalizing,
-  because finalizing needs a public key and the REPL has none: `a draft needs an account to
-  finalize: /event sign <event> <account>`, and the draft is unchanged. Nothing in `e2e-repl` can
-  put an account in the default scope (`/scope apply` takes only relays and no app's `configure`
-  sets one) and `Scoped` exposes no account to read, so today omission only fails. Making it
-  succeed needs a product call: a `--account` on `/scope apply` with a way to read the scope's
-  account, or an app-chosen current account as the `account` and `replaceable-update` apps do.
-  Neither is built. `/event validate <event>` calls `Event::verify` (owned by `fava-primitives`)
+  Omitting the account signs through `fava.default()` (the user, 2026-10-27, current Codex
+  conversation: "obviously when no account is provided it uses the default fava scope (i.e.
+  fava.default().sign(event))"). The command builds the handle first (a named account:
+  `scoped(Scope { account })`; omitted: `fava.default()`) and a draft finalizes for
+  `Scoped::account()` of that same handle ([fava](fava.md) A22), so the finalizing account and the
+  signing account cannot differ. There is no fallback to the event's author or to the current
+  account, which signing ignores (A24). A finished event with no scope account fails with
+  `SignError::NoAccount` from `fava-accounts`, shown as `NoAccount`, and stays as it was; the REPL
+  has no account check of its own. A draft with no resolved account fails before finalizing and
+  stays as it was: `no account to finalize the draft: /event sign <event> <account>`. No REPL
+  command sets the default scope's account (`/scope apply` takes only relays, and no scope flag is
+  added); a test calls `fava.apply(Scope { account: Update::set(Some(a)), .. })` and an app may do
+  the same in `Commands::configure`. No app does today, so a real binary shows only the two
+  omitted-account failures and the success path is unit-tested in `e2e-repl`. `/event validate <event>` calls `Event::verify` (owned by `fava-primitives`)
   on the stored event and mutates nothing. A valid event is returned as it is, as the object, like
   `/event sign`. An invalid event fails the command with the `VerifyError` name as the message:
   `Id` (checked first, so an edited unsigned event is `Id`), `Unsigned` or `Signature`. A failure
@@ -942,7 +955,7 @@ implemented apps listed below.
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
-| `account` | Key generation, signer attachment, current/named-account signing, publication of the retained signed event, explicit-relay readback, and one retained subscription that follows current-account switches. |
+| `account` | Key generation, signer attachment, named-account signing through the shared `/event sign`, publication of the signed event object, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
 | `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, and incremental fava-router-outbox/fava-router-fallback routing. |

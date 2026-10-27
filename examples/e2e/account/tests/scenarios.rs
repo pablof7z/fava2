@@ -64,10 +64,6 @@ pub fn status_is_json(binary: &Path) {
     assert!(run.stdout.contains("{\"current\":null,\"accounts\":[]}"));
 }
 
-pub fn signing_without_an_account_fails(binary: &Path) {
-    assert_eq!(run(binary, "/sign hi\n", &[]).status, Some(1));
-}
-
 pub fn against_the_fixture(
     runner: &Path,
     binary: &Path,

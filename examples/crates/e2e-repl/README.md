@@ -103,8 +103,8 @@ handling its own variants directly, then calls `run::<App>()` from `main`. `Comm
 returns a `Binding`: what that line should print and (if the line was `$x = ...`) bind. An
 ordinary result is `output.into()`, a snapshot; an object is an `ObjectRef` (see Objects).
 The shared modules define `/event new|from|sign|validate`, `/account` and `/inspect`, so an app mounts
-them instead of defining its own. The `account` app still defines its own `/sign` and `/publish`,
-and `replaceable-update` and `relay-query-routing-explorer` their own `/event publish`, pending
+them instead of defining its own. The `account` app still defines its own `/publish` (which takes
+an event object), and `replaceable-update` and `relay-query-routing-explorer` their own `/event publish`, pending
 consolidation into the shared modules.
 
 ```rust
@@ -168,10 +168,11 @@ defaults to returning the `Fava` unchanged. See
   `/event validate <event>`. Events are objects (see Objects). Signing with an account finalizes a
   draft for it, stores the finalized event, signs through a scope that selects only that account,
   and replaces the stored event on success; an error or the deadline leaves the finalized event
-  for a retry. Without an account the default scope's account signs: a finished event fails with
-  `NoAccount` (no command sets the default scope's account), and a draft fails before it is
-  finalized and stays as it was. The signer, not the REPL, rejects an event authored by another
-  key. Validating calls `Event::verify` and changes nothing: it returns the event, or fails with
+  for a retry. Without an account the command signs through `fava.default()`: its account
+  (`Scoped::account()`) finalizes a draft and signs. With no default account, a finished event
+  fails with `NoAccount` and a draft fails before it is finalized and stays as it was. No REPL
+  command sets the default scope's account; an app may in `Commands::configure`. The signer, not
+  the REPL, rejects an event authored by another key. Validating calls `Event::verify` and changes nothing: it returns the event, or fails with
   `Id`, `Unsigned` or `Signature`; a draft fails because it is not an event.
 - `ScopeCommand::Apply { relays }` — `/scope apply --relay URL...` adds relays that later
   operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
@@ -390,6 +391,8 @@ enum EventCommand {
     Validate { event: ObjectId },
 }
 impl EventCommand { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
+// The finished event an event object holds; a draft fails.
+fn stored_event(session: &mut Session, object: ObjectId) -> Result<Event, CommandError>
 
 enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }
 impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }

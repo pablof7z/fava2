@@ -21,16 +21,6 @@ fn accounts_script_passes() {
 }
 
 #[test]
-fn selection_script_passes() {
-    scenarios::checked_in(&binary(), "selection.txt", &script("selection.txt"));
-}
-
-#[test]
 fn status_is_json() {
     scenarios::status_is_json(&binary());
-}
-
-#[test]
-fn signing_without_an_account_fails() {
-    scenarios::signing_without_an_account_fails(&binary());
 }

@@ -984,7 +984,6 @@ dependencies = [
  "clap",
  "e2e-repl",
  "fava",
- "fava-event-builder",
  "fava-live",
  "fava-primitives",
 ]
