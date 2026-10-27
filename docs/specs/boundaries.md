@@ -1368,8 +1368,10 @@ entries used only in tests.
 | `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, live; `fava-simple-groups` also publications | verification, storage, relays, routing, signing, publishing |
 
 `fava-follows` owns kind 3. The pending `fava-simple-groups` implementation is assigned kinds 39000 to 39005, the 9000-range group
-management events and kind 10009. `fava-router-outbox` owns kind 10002. No other crate names those
-kinds.
+management events and kind 10009. `fava-router-outbox` owns kind 10002. `fava-event-builder` builds kind 1111 comments (NIP-22 replies,
+[event-builder](event-builder.md) A14) and names the kind through `Kind::COMMENT` in
+`fava-primitives`, the same way `fava-router-outbox` uses `Kind::RELAY_LIST`. No other crate names
+those kinds.
 
 ### Direction of knowledge
 

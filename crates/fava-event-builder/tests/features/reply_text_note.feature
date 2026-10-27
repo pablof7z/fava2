@@ -5,7 +5,9 @@ Feature: Replying to a text note
   row, else its first e row not marked mention (the deprecated positional scheme; its fourth value
   is the root author when it is a public key), else the parent itself. The p tags
   are the parent's author, the root author when known, then each p tag of the parent with its relay
-  hint, each once. Each table line is one tag as a JSON array.
+  hint, each once. Only readable rows count: an e row needs an event id as its first value, and ids
+  and public keys are written in lowercase hex; a p row whose value is not a public key is not
+  copied. Each table line is one tag as a JSON array.
 
   Scenario: A reply to the root note has a single root e tag and a p tag for its author
     Given the event root of kind 1 by alice
@@ -165,3 +167,71 @@ Feature: Replying to a text note
     And the draft's tags are
       | ["e", "{root.id}", "", "root", "{alice}"] |
       | ["p", "{alice}"]                          |
+
+  Scenario: A bare e row before a usable positional row does not hide it
+    Given the event root of kind 1 by alice
+    And the event first of kind 1 by bob with the tags
+      | ["e"]                                     |
+      | ["e", "not an id"]                        |
+      | ["e", "{root.id}", "wss://relay.example"] |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["e", "{root.id}", "wss://relay.example", "root"] |
+      | ["e", "{first.id}", "", "reply", "{bob}"]         |
+      | ["p", "{bob}"]                                    |
+
+  Scenario: A root-marked row without an id is skipped for the next usable row
+    Given the event root of kind 1 by alice
+    And the event first of kind 1 by bob with the tags
+      | ["e", "", "", "root", "{alice}"]           |
+      | ["e", "{root.id}", "", "reply", "{alice}"] |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["e", "{root.id}", "", "root", "{alice}"] |
+      | ["e", "{first.id}", "", "reply", "{bob}"] |
+      | ["p", "{bob}"]                            |
+      | ["p", "{alice}"]                          |
+
+  Scenario: An uppercase root id and author are written in lowercase and tag the author once
+    Given the event root of kind 1 by erin
+    And the event first of kind 1 by bob with the tags
+      | ["e", "{root.ID}", "", "root", "{erin.upper}"] |
+      | ["p", "{erin.upper}"]                          |
+      | ["p", "{erin}"]                                |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["e", "{root.id}", "", "root", "{erin}"]  |
+      | ["e", "{first.id}", "", "reply", "{bob}"] |
+      | ["p", "{bob}"]                            |
+      | ["p", "{erin}"]                           |
+
+  Scenario: A marked row whose author is not a public key gives the root no author
+    Given the event root of kind 1 by alice
+    And the event first of kind 1 by bob with the tags
+      | ["e", "{root.id}", "", "root", "junk"] |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["e", "{root.id}", "", "root"]            |
+      | ["e", "{first.id}", "", "reply", "{bob}"] |
+      | ["p", "{bob}"]                            |
+
+  Scenario: The parent's p rows that are not public keys are not copied
+    Given the event root of kind 1 by alice with the tags
+      | ["p"]                            |
+      | ["p", "junk", "wss://x.example"] |
+      | ["p", "{carol}"]                 |
+    When the draft replies to the event root
+    Then the draft's tags are
+      | ["e", "{root.id}", "", "root", "{alice}"] |
+      | ["p", "{alice}"]                          |
+      | ["p", "{carol}"]                          |
+
+  Scenario: The parent event is left as it was
+    Given the event root of kind 1 by alice
+    And the event first of kind 1 by bob with the tags
+      | ["e", "{root.ID}", "", "root", "{erin.upper}"] |
+      | ["p", "junk"]                                  |
+    When the draft replies to the event first
+    Then the event first has the tags
+      | ["e", "{root.ID}", "", "root", "{erin.upper}"] |
+      | ["p", "junk"]                                  |

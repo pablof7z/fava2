@@ -3,7 +3,9 @@
 
 use std::fmt;
 
-use fava_primitives::{Event, Kind, PublicKey, Tag, Tags, Timestamp, compute_id};
+use fava_primitives::{
+    Coordinate, Event, EventId, Kind, PublicKey, Tag, Tags, Timestamp, compute_id,
+};
 use serde::Serialize;
 
 /// Editable event fields, completed for an author by [`Self::finalize`].
@@ -93,19 +95,22 @@ impl EventBuilder {
     ///
     /// # Kind 1 parent: NIP-10
     ///
-    /// The thread root comes from the parent's `e` tags: the row marked `root`, else the row marked
-    /// `reply`, else the first `e` row not marked `mention` (the deprecated positional scheme), else
-    /// the parent is the root. A reply to the root has the single row `["e", <parent id>, "",
-    /// "root", <parent author>]`; any other reply has `["e", <root id>, <root relay hint>, "root"]`
-    /// (with the root author when the parent's row has one: the fifth value of a marked row, the
-    /// fourth value of an unmarked row when it is a public key) and `["e", <parent id>, "", "reply", <parent
-    /// author>]`. The `p` tags are the parent's author, the root author when known, and every `p`
-    /// tag of the parent with its relay hint, each only once.
+    /// The thread root comes from the parent's `e` tags that start with an event id: the row marked
+    /// `root`, else the row marked `reply`, else the first row not marked `mention` (the deprecated
+    /// positional scheme), else the parent is the root. A reply to the root has the single row
+    /// `["e", <parent id>, "", "root", <parent author>]`; any other reply has `["e", <root id>,
+    /// <root relay hint>, "root"]` (with the root author when the parent's row has one: the fifth
+    /// value of a marked row, the fourth value of an unmarked row, when it is a public key) and
+    /// `["e", <parent id>, "", "reply", <parent author>]`. The `p` tags are the parent's author, the
+    /// root author when known, and every `p` tag of the parent whose value is a public key, with its
+    /// relay hint, each only once. Ids and public keys are written in lowercase hex.
     ///
     /// # Any other parent: NIP-22
     ///
-    /// The root scope comes first, in uppercase. A parent that is a comment with an `E`, `A` or `I`
-    /// row passes on its `E`, `A`, `I`, `K` and `P` rows exactly as written, in its order. Any other
+    /// The root scope comes first, in uppercase. A parent that is a comment with a readable `E`, `A`
+    /// or `I` row passes on its readable `E`, `A`, `I`, `K` and `P` rows in its order: `E` needs an
+    /// event id, `A` a coordinate and `P` a public key and are written in canonical form, `I` and
+    /// `K` need a non-empty value, and later values are kept as written. Any other
     /// parent is the root: `["A", <coordinate>]` when it is replaceable or addressable, else `["E",
     /// <id>, "", <author>]`, then `["K", <parent kind>]` and `["P", <author>]`. The parent follows,
     /// in lowercase: `["a", <coordinate>]` when it is replaceable or addressable, `["e", <id>, "",
@@ -128,8 +133,8 @@ impl EventBuilder {
                 draft = draft.tag_unless_referenced(marked_event(parent, "root"));
             }
             Some(root) => {
-                let mut row = vec![root.id.clone(), root.hint.clone(), "root".to_owned()];
-                row.extend(root.author.clone());
+                let mut row = vec![root.id.to_hex(), root.hint.clone(), "root".to_owned()];
+                row.extend(root.author.map(|author| author.to_hex()));
                 draft = draft
                     .tag_unless_referenced(Tag::custom("e", row))
                     .tag_unless_referenced(marked_event(parent, "reply"));
@@ -137,16 +142,19 @@ impl EventBuilder {
         }
         draft = draft.tag_pubkey(parent.pubkey);
         if let Some(author) = root.and_then(|root| root.author) {
-            draft = draft.tag_unless_referenced(Tag::custom("p", [author]));
+            draft = draft.tag_pubkey(author);
         }
         for row in parent.tags.iter().filter(|row| row.kind() == "p") {
-            let Some(value) = row.content() else {
+            let Some(key) = row
+                .content()
+                .and_then(|value| PublicKey::from_hex(value).ok())
+            else {
                 continue;
             };
             let hint = row.as_slice().get(2).filter(|hint| !hint.is_empty());
             draft = draft.tag_unless_referenced(Tag::custom(
                 "p",
-                std::iter::once(value).chain(hint.map(String::as_str)),
+                std::iter::once(key.to_hex()).chain(hint.cloned()),
             ));
         }
         draft
@@ -157,20 +165,17 @@ impl EventBuilder {
         let author = parent.pubkey.to_hex();
         let kind = parent.kind.to_string();
         let coordinate = parent.coordinate();
-        let continues_comment = parent.kind == Kind::COMMENT
-            && parent
-                .tags
-                .iter()
-                .any(|row| matches!(row.kind(), "E" | "A" | "I"));
+        let scope: Vec<Tag> = if parent.kind == Kind::COMMENT {
+            parent.tags.iter().filter_map(root_scope_row).collect()
+        } else {
+            Vec::new()
+        };
+        let continues_comment = scope
+            .iter()
+            .any(|row| matches!(row.kind(), "E" | "A" | "I"));
         let mut draft = Self::new().kind(Kind::COMMENT);
         if continues_comment {
-            draft = draft.tags(
-                parent
-                    .tags
-                    .iter()
-                    .filter(|row| matches!(row.kind(), "E" | "A" | "I" | "K" | "P"))
-                    .cloned(),
-            );
+            draft = scope.into_iter().fold(draft, Self::tag_unless_referenced);
         } else {
             let root = match &coordinate {
                 Some(coordinate) => Tag::custom("A", [coordinate.to_string()]),
@@ -247,45 +252,63 @@ fn marked_event(event: &Event, marker: &str) -> Tag {
     )
 }
 
+/// A parent's NIP-22 root-scope row as this draft writes it, `None` when the row is not one or its
+/// first value cannot be read: `E` an event id, `A` a coordinate and `P` a public key, written in
+/// canonical form; `I` and `K` any non-empty value as written (`K` can be an external type such
+/// as `web`). Later values stay as written.
+fn root_scope_row(row: &Tag) -> Option<Tag> {
+    let value = row.content()?;
+    let canonical = match row.kind() {
+        "E" => EventId::from_hex(value).ok()?.to_hex(),
+        "A" => value.parse::<Coordinate>().ok()?.to_string(),
+        "P" => PublicKey::from_hex(value).ok()?.to_hex(),
+        "I" | "K" if !value.is_empty() => value.to_owned(),
+        _ => return None,
+    };
+    let rest = row.as_slice()[2..].iter().cloned();
+    Some(Tag::custom(
+        row.kind(),
+        std::iter::once(canonical).chain(rest),
+    ))
+}
+
 /// The root of the thread a parent belongs to, as that parent's own `e` tags name it.
 struct ThreadRoot {
-    id: String,
+    id: EventId,
     /// The relay hint of the parent's row, empty when it has none.
     hint: String,
-    /// The author the parent's row carries: the fifth value of a marked row, or the fourth value
-    /// of an unmarked row when it is a public key (NIP-01).
-    author: Option<String>,
+    /// The author the parent's row carries when it is a public key: the fifth value of a marked
+    /// row, the fourth value of an unmarked row (NIP-01).
+    author: Option<PublicKey>,
 }
 
 impl ThreadRoot {
-    /// `None` when the parent has no `e` tag that can name a root: the parent is the root.
+    /// `None` when the parent has no `e` tag that can name a root: the parent is the root. A row
+    /// whose first value is not an event id names nothing and is skipped.
     fn of(parent: &Event) -> Option<Self> {
-        let rows = || parent.tags.iter().filter(|row| row.kind() == "e");
-        fn fourth(row: &Tag) -> Option<&str> {
+        let rows = || {
+            parent
+                .tags
+                .iter()
+                .filter(|row| row.kind() == "e")
+                .filter_map(|row| Some((row, EventId::from_hex(row.content()?).ok()?)))
+        };
+        fn marker(row: &Tag) -> Option<&str> {
             row.as_slice().get(3).map(String::as_str)
         }
-        let marked = |marker: &str| rows().find(|row| fourth(row) == Some(marker));
-        let part = |row: &Tag, index: usize| {
-            row.as_slice()
-                .get(index)
-                .filter(|part| !part.is_empty())
-                .cloned()
+        let marked = |name: &str| rows().find(|(row, _)| marker(row) == Some(name));
+        let ((row, id), author) = match marked("root").or_else(|| marked("reply")) {
+            Some(found) => (found, 4),
+            // The deprecated positional scheme; a row marked `mention` (removed from NIP-10) is no root.
+            None => (rows().find(|(row, _)| marker(row) != Some("mention"))?, 3),
         };
-        if let Some(row) = marked("root").or_else(|| marked("reply")) {
-            return Some(Self {
-                id: row.content()?.to_owned(),
-                hint: part(row, 2).unwrap_or_default(),
-                author: part(row, 4),
-            });
-        }
-        // The deprecated positional scheme; a row marked `mention` (removed from NIP-10) is no root.
-        let row = rows().find(|row| fourth(row) != Some("mention"))?;
         Some(Self {
-            id: row.content()?.to_owned(),
-            hint: part(row, 2).unwrap_or_default(),
-            author: part(row, 3)
-                .and_then(|text| PublicKey::from_hex(&text).ok())
-                .map(|author| author.to_hex()),
+            id,
+            hint: row.as_slice().get(2).cloned().unwrap_or_default(),
+            author: row
+                .as_slice()
+                .get(author)
+                .and_then(|text| PublicKey::from_hex(text).ok()),
         })
     }
 }

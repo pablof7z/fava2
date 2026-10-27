@@ -165,26 +165,37 @@ references are not.
   `["e", <id>, <relay>, <marker>, <pubkey>]` (L31), a single `root` row for a direct reply to the
   root (L40 to L42), `e` tags sorted from root to direct parent (L15), and the reply's `p` tags
   as the parent's author plus all of the parent's `p` tags (L51). Rows, in order:
-  - Root, read from the parent's own `e` rows (the marker is the fourth value): the row marked
-    `root`; else the row marked `reply`; else the first `e` row not marked `mention` (the
-    deprecated positional scheme, which NIP-10 keeps "to keep backward compatibility"; `mention`
-    is a marker NIP-10 once had, removed in nostr-protocol/nips commit 0023ca8, and a row so
-    marked is not a root); else the parent is the root.
+  - Root, read from the parent's own `e` rows (the marker is the fourth value). A row counts only
+    when its first value parses as an event id (`EventId::from_hex`); every other `e` row, a
+    bare `["e"]` included, is skipped before the search, so it never hides a usable row. Among the
+    counted rows: the row marked `root`; else the row marked `reply`; else the first row not
+    marked `mention` (the deprecated positional scheme, which NIP-10 keeps "to keep backward
+    compatibility"; `mention` is a marker NIP-10 once had, removed in nostr-protocol/nips commit
+    0023ca8, and a row so marked is not a root); else the parent is the root. The root id is
+    written in lowercase hex.
   - A parent that is the root: `["e", "<parent id>", "", "root", "<parent author>"]` alone.
   - Any other parent: `["e", "<root id>", "<root hint>", "root"]` with the root author as a fifth
-    value when the root row carries one (the fifth value of a `root` or `reply` row; the fourth
-    value of a positional row when it is a public key), then
-    `["e", "<parent id>", "", "reply", "<parent author>"]`. The root hint is the parent row's third
-    value, `""` when absent. The builder knows no relay, so it writes no other hint.
+    value when the root row carries a public key there (the fifth value of a `root` or `reply`
+    row; the fourth value of a positional row), then
+    `["e", "<parent id>", "", "reply", "<parent author>"]`. A fifth or fourth value that is not a
+    public key gives the root no author. The root hint is the parent row's third value as
+    written, `""` when absent. The builder knows no relay, so it writes no other hint.
   - `p` rows: the parent's author, the root's author when known, then each `p` row of the parent
-    with its value and its third value (the relay hint) when it is not empty, in the parent's
-    order. Each row goes through the reference check of A9, so none repeats.
+    whose value is a public key (`PublicKey::from_hex`; a row whose value is not one is skipped),
+    with the key and its third value (the relay hint) when it is not empty, in the parent's order.
+    Each key is written in lowercase hex, and each row goes through the reference check of A9, so
+    none repeats, `["p", "EE…"]` and `["p", "ee…"]` included: the draft never gets an invalid or
+    case-duplicated `p`. The parent event is only read and never changes.
 
-  Agent readings where NIP-10 is silent: the two-marker form for a reply to a reply is implied by
+  Agent readings where NIP-10 is silent: a parent row that cannot be read (an `e` row with no
+  event id, a `p` value or author slot that is not a public key) is skipped, or leaves the root
+  without an author, instead of being copied, and ids and keys are written in lowercase hex,
+  because NIP-01 allows only lowercase hex there and a copied row would put an invalid or
+  case-duplicated tag in the draft; hints are copied as written; the two-marker form for a reply to a reply is implied by
   L40, not stated; a `reply` row without a `root` row, the positional scheme and a root row
   without a pubkey are read as above because real parents are malformed or old; an unmarked
   row's fourth value is the author when it is a public key (NIP-01 L78 puts the author there and
-  `tag_event` writes that shape, A11), anything else there is ignored; L23 ("authors of the `e` tags SHOULD be `p` tags") and L51 differ only when the root
+  `tag_event` writes that shape, A11), anything else there is ignored (the fifth value of a marked row likewise); L23 ("authors of the `e` tags SHOULD be `p` tags") and L51 differ only when the root
   author is not among the parent's `p` rows, and adding both satisfies both. A parent that is not
   kind 1 is A14.
 - A14. **`reply` to any other event, NIP-22 (2026-10-27).** The user wrote "support for nip22 when
@@ -195,12 +206,16 @@ references are not.
   uppercase tags name the root scope and lowercase tags the parent, `K`/`k` are required, `P`/`p`
   carry the authors of nostr events, and "when the parent event is replaceable or addressable,
   also include an `e` tag referencing its id". Rows, in order, each through the reference check of
-  A9 except the copied root scope (uppercase and lowercase names are different references, so `E`
-  and `e` never collide):
-  - Root scope. A parent of kind 1111 with at least one `E`, `A` or `I` row passes on its `E`,
-    `A`, `I`, `K` and `P` rows verbatim (hints included) in the parent's order, repairing nothing
-    without the reference check (the rows are appended as written, repeats included):
-    a comment on an external identifier has an `I` and no `P`, and none is added. Any other parent
+  A9 (uppercase and lowercase names are different references, so `E` and `e` never collide):
+  - Root scope. A parent of kind 1111 passes on the readable ones of its `E`, `A`, `I`, `K` and
+    `P` rows in the parent's order. A row is readable when its first value is: `E` an event id
+    (`EventId`), `A` a coordinate (`Coordinate`) and `P` a public key (`PublicKey`), each written
+    in canonical form (lowercase hex); `I` and `K` any non-empty value as written, because `K` can
+    be an external type such as `web` (NIP-73). Later values (hints, the `E` author slot) stay as
+    written, and a row that is not readable is skipped. The parent continues a thread only when
+    one of these rows is an `E`, `A` or `I`. The copied rows go through the reference check of
+    A9, so an uppercase `P` and a lowercase one of the same key become one row, the first. A
+    comment on an external identifier has an `I` and no `P`, and none is added. Any other parent
     is the root: `["A", "<kind>:<pubkey>:<d>"]` when it is replaceable or addressable, else
     `["E", "<id>", "", "<author>"]`; then `["K", "<parent kind>"]` and `["P", "<author>"]`.
   - Parent, always the event replied to: `["a", "<kind>:<pubkey>:<d>"]` when it is replaceable or
@@ -212,8 +227,8 @@ references are not.
   before the parent group, as in every example; (3) the parent's own lowercase `p` rows are not
   copied, because NIP-22 has no equivalent of the NIP-10 rule that a reply carries the parent's
   `p` tags (only the authors and `q` mentions are `p`-tagged); (4) a kind 1111 parent with no
-  `E`, `A` or `I` row is an ordinary parent and becomes the root, since it names no root to
-  continue; (5) a comment to a kind 1 parent is never produced: NIP-22 does not say, and the user's
+  readable `E`, `A` or `I` row is an ordinary parent and becomes the root, since it names no
+  root to continue; (5) a comment to a kind 1 parent is never produced: NIP-22 does not say, and the user's
   "nip-10 reply for kind:1" rule sends kind 1 to A13; (6) the `e` row is NIP-01's, with the
   author as the fourth value, as in A11.
 

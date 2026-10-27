@@ -1,8 +1,10 @@
 Feature: Replying to an event that is not a text note
   EventBuilder::reply(&parent) for a parent that is not kind 1 is a kind 1111 NIP-22 comment. The
   uppercase tags name the root scope and the lowercase tags name the parent. When the parent is a
-  comment with an E, A or I tag, its E, A, I, K and P tags are the root scope, copied as written in
-  its order. Any other parent is the root: A for a replaceable or addressable event, else E, then K
+  comment with a readable E, A or I tag, its readable E, A, I, K and P tags are the root scope, in its
+  order: E needs an event id, A a coordinate and P a public key, written in canonical form, and I
+  and K need a non-empty value; later values are kept as written and unreadable tags are skipped.
+  Any other parent is the root: A for a replaceable or addressable event, else E, then K
   and P. The parent group is a (replaceable or addressable only), e, k and p. Uppercase and
   lowercase names are different references. Each table line is one tag as a JSON array.
 
@@ -173,3 +175,38 @@ Feature: Replying to an event that is not a text note
     And the draft's creation time is set to 5000
     Then the draft finalized for bob has kind 1111 and content "nice file"
     And the finalized event has the creation time 5000
+
+  Scenario: Root scope rows that cannot be read are not copied, the rest are written canonically
+    Given the event article of kind 30023 by erin with the tags
+      | ["d", "post"] |
+    And the event first of kind 1111 by bob with the tags
+      | ["E"]                                               |
+      | ["A", "30023:{erin.upper}:post", "wss://r.example"] |
+      | ["K", ""]                                           |
+      | ["K", "30023"]                                      |
+      | ["P", "{erin.upper}", "wss://erin.example"]         |
+      | ["P", "{erin}"]                                     |
+      | ["P", "junk"]                                       |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["A", "30023:{erin}:post", "wss://r.example"] |
+      | ["K", "30023"]                                |
+      | ["P", "{erin}", "wss://erin.example"]         |
+      | ["e", "{first.id}", "", "{bob}"]              |
+      | ["k", "1111"]                                 |
+      | ["p", "{bob}"]                                |
+
+  Scenario: A comment whose only root rows cannot be read is an ordinary parent
+    Given the event first of kind 1111 by bob with the tags
+      | ["E"]            |
+      | ["A", "junk"]    |
+      | ["I", ""]        |
+      | ["P", "{alice}"] |
+    When the draft replies to the event first
+    Then the draft's tags are
+      | ["E", "{first.id}", "", "{bob}"] |
+      | ["K", "1111"]                    |
+      | ["P", "{bob}"]                   |
+      | ["e", "{first.id}", "", "{bob}"] |
+      | ["k", "1111"]                    |
+      | ["p", "{bob}"]                   |

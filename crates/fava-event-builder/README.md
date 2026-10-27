@@ -112,12 +112,14 @@ assert_eq!(second.tags.len(), 4);
 
 A reply to a thread's root has the one row `["e", <root id>, "", "root", <root author>]`. A reply to
 any other note has the root row, then `["e", <parent id>, "", "reply", <parent author>]`. The
-root is read from the parent's `e` tags: the row marked `root`, else the row marked `reply`, else
-the first `e` row not marked `mention` (the deprecated positional scheme), else the parent is the
-root. A root row that the parent wrote keeps its relay hint, and keeps its author when it has one:
-the fifth value of a marked row, or the fourth value of an unmarked row when it is a public key. The `p` tags are
-the parent's author, the root's author when known, and every `p` tag of the parent with its relay
-hint, each once. `reply` appends through the same duplicate check as `tag_pubkey`.
+root is read from the parent's `e` tags that start with an event id: the row marked `root`, else the
+row marked `reply`, else the first row not marked `mention` (the deprecated positional scheme), else
+the parent is the root. A row without a readable id is skipped, so it never hides a usable row. A
+root row that the parent wrote keeps its relay hint, and keeps its author when it has one: the fifth
+value of a marked row, or the fourth value of an unmarked row, when it is a public key. The `p` tags
+are the parent's author, the root's author when known, and every `p` tag of the parent whose value
+is a public key, with its relay hint, each once. Ids and public keys are written in lowercase hex,
+and the parent is never changed. `reply` appends through the same duplicate check as `tag_pubkey`.
 
 Setting `kind` afterwards replaces the kind and keeps the tags.
 
@@ -153,10 +155,13 @@ assert_eq!(answer.tags.len(), 6);
 A parent that is the root has `["A", "<kind>:<pubkey>:<d>"]` when it is replaceable or addressable,
 else `["E", "<id>", "", "<author>"]`, then `["K", "<kind>"]` and `["P", "<author>"]`. The parent
 group is `["a", ...]` (replaceable or addressable only), `["e", "<id>", "", "<author>"]`,
-`["k", "<kind>"]` and `["p", "<author>"]`. When the parent is a kind 1111 comment with an `E`, `A`
-or `I` tag, its `E`, `A`, `I`, `K` and `P` tags are the root scope, copied as written and in its
-order, so a comment on an external identifier gets no `P`. The parent's own lowercase `p` tags are
-not copied. A comment with no root tag is an ordinary parent and becomes the root.
+`["k", "<kind>"]` and `["p", "<author>"]`. When the parent is a kind 1111 comment with a readable
+`E`, `A` or `I` tag, its readable `E`, `A`, `I`, `K` and `P` tags are the root scope, in its order,
+so a comment on an external identifier gets no `P`. `E` needs an event id, `A` a coordinate and `P`
+a public key, and they are written in canonical form; `I` and `K` need a non-empty value (`K` can be
+an external type such as `web`); later values are kept as written; a tag that cannot be read is
+skipped. The parent's own lowercase `p` tags are not copied. A comment with no readable root tag is
+an ordinary parent and becomes the root.
 
 ## Start from a JSON object
 

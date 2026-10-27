@@ -21,13 +21,14 @@ fn key(name: &str) -> PublicKey {
         "bob" => 2,
         "carol" => 3,
         "dave" => 4,
+        "erin" => 0xee,
         other => panic!("unknown key name {other}"),
     };
     PublicKey::from_byte_array([byte; 32])
 }
 
-/// Replaces each `{alice}` in `text` with that key's hex and each `{note.id}` with the id of the
-/// event named `note`.
+/// Replaces each `{alice}` in `text` with that key's hex, `{alice.upper}` with it in uppercase,
+/// `{note.id}` with the id of the event named `note` and `{note.ID}` with that id in uppercase.
 fn resolve(text: &str, events: &BTreeMap<String, Event>) -> String {
     let mut resolved = String::new();
     let mut rest = text;
@@ -37,6 +38,10 @@ fn resolve(text: &str, events: &BTreeMap<String, Event>) -> String {
         let name = &rest[start + 1..end];
         match name.split_once('.') {
             Some((event, "id")) => resolved.push_str(&named_event(events, event).id.to_hex()),
+            Some((event, "ID")) => {
+                resolved.push_str(&named_event(events, event).id.to_hex().to_uppercase());
+            }
+            Some((name, "upper")) => resolved.push_str(&key(name).to_hex().to_uppercase()),
             Some(_) => panic!("unknown field in {{{name}}}"),
             None => resolved.push_str(&key(name).to_hex()),
         }
@@ -131,6 +136,17 @@ fn raw_tags(w: &mut W, step: &Step) {
         .into_iter()
         .map(|row| Tag::parse(row).unwrap());
     w.draft = std::mem::take(&mut w.draft).tags(tags);
+}
+
+#[then(expr = "the event {word} has the tags")]
+fn event_tags(w: &mut W, name: String, step: &Step) {
+    let event = named_event(&w.events, &name);
+    let actual: Vec<Vec<String>> = event
+        .tags
+        .iter()
+        .map(|tag| tag.as_slice().to_vec())
+        .collect();
+    assert_eq!(actual, rows(w, step));
 }
 
 #[then("the draft's tags are")]
