@@ -9,8 +9,8 @@ rendering. Nothing in fava2 depends on this crate: an app opts in by giving it o
 # a comment
 $bob = /key generate
 $me = /account add-signer $bob.private_key
-/expect $me.pubkey $bob.public_key
-/expect $me.npub $bob.npub
+/expect $me.pubkey == $bob.public_key
+/expect $me.npub == $bob.npub
 ```
 
 ## Behaviour
