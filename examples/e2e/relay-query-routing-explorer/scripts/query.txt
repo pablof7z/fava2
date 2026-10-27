@@ -5,17 +5,17 @@ $writer = /key generate
 /account add-signer $writer.private_key
 
 $document = /relay document $env.FAVA_E2E_RELAY_URL
-/expect $document.relay $env.FAVA_E2E_RELAY_URL
+/expect $document.relay == $env.FAVA_E2E_RELAY_URL
 
 # A signed kind-1 note is accepted, and the relay itself sends it back. The cache saw it on
 # that relay alone.
 $hello = /event publish "fava2 disposable relay round trip" --kind 1 --as $writer.public_key --relay $env.FAVA_E2E_RELAY_URL
-/expect $hello.published true
+/expect $hello.published == true
 $echo = /relay sent $env.FAVA_E2E_RELAY_URL --id $hello.event_id --limit 1
-/expect $echo.count 1
-/expect $echo.events.0.id $hello.event_id
-/expect $echo.events.0.occurrence_count 1
-/expect $echo.events.0.occurrences.0 $env.FAVA_E2E_RELAY_URL
+/expect $echo.events.count == 1
+/expect $echo.events.0.id == $hello.event_id
+/expect $echo.events.0.occurrences.count == 1
+/expect $echo.events.0.occurrences.0 == $env.FAVA_E2E_RELAY_URL
 
 # Three notes, and the viewer's follow list naming the old-follow author. The lists replace by
 # time, so the script fixes created-at.
@@ -32,7 +32,7 @@ $old_note = /event publish "old follow" --kind 1 --as $old.public_key --relay $e
 $new_note = /event publish "new follow" --kind 1 --as $new.public_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000003
 $old_list = /event publish "" --kind 3 --as $viewer.public_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000010 --tags p $old.public_key
 $sent_old = /relay sent $env.FAVA_E2E_RELAY_URL --kind 3 --author $viewer.public_key
-/expect $sent_old.events.0.id $old_list.event_id
+/expect $sent_old.events.0.id == $old_list.event_id
 
 # One subscription reads kind-1 notes whose authors are three branches of one live set: a fixed
 # author, a settable author that starts as the same key, and the keys the viewer follows.
@@ -40,20 +40,20 @@ $query = /query open --relay $env.FAVA_E2E_RELAY_URL --direct $direct.public_key
 
 # The stored note of the author nobody follows yet is excluded.
 $initial = /query wait $query.query --event $direct_note.event_id --event $old_note.event_id
-/expect $initial.events.0.id $direct_note.event_id
-/expect $initial.events.1.id $old_note.event_id
-/expect $initial.events.1.occurrences.0 $env.FAVA_E2E_RELAY_URL
+/expect $initial.events.0.id == $direct_note.event_id
+/expect $initial.events.1.id == $old_note.event_id
+/expect $initial.events.1.occurrences.0 == $env.FAVA_E2E_RELAY_URL
 
 # A replacing follow list retracts the old-follow note and admits the new-follow one.
 $new_list = /event publish "" --kind 3 --as $viewer.public_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000011 --tags p $new.public_key
 $sent_new = /relay sent $env.FAVA_E2E_RELAY_URL --kind 3 --author $viewer.public_key
-/expect $sent_new.events.0.id $new_list.event_id
+/expect $sent_new.events.0.id == $new_list.event_id
 $replaced = /query wait $query.query --event $direct_note.event_id --event $new_note.event_id
-/expect $replaced.events.1.id $new_note.event_id
+/expect $replaced.events.1.id == $new_note.event_id
 
 # Changing the settable author to the old-follow key adds its note back; the fixed author stays.
 /query author $query.query $old.public_key
 $changed = /query wait $query.query --event $direct_note.event_id --event $old_note.event_id --event $new_note.event_id
-/expect $changed.events.0.id $direct_note.event_id
-/expect $changed.events.1.id $old_note.event_id
-/expect $changed.events.2.id $new_note.event_id
+/expect $changed.events.0.id == $direct_note.event_id
+/expect $changed.events.1.id == $old_note.event_id
+/expect $changed.events.2.id == $new_note.event_id

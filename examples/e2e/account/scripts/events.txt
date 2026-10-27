@@ -10,9 +10,9 @@ $b = /sign "from bob" --kind 1 --as $bob.public_key
 /publish $b.id --relay $env.FAVA_E2E_RELAY_URL
 $watch = /follow --kind 1 --relay $env.FAVA_E2E_RELAY_URL
 $first = /changed $watch.watch $a.id
-/expect $first.author $alice.public_key
-/expect $first.content "from alice"
+/expect $first.author == $alice.public_key
+/expect $first.content == "from alice"
 /account select $bob.public_key
 $second = /changed $watch.watch $b.id
-/expect $second.author $bob.public_key
-/expect $second.content "from bob"
+/expect $second.author == $bob.public_key
+/expect $second.content == "from bob"

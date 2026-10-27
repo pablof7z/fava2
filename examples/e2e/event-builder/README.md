@@ -42,12 +42,12 @@ $alice = /key generate
 /set event1 --pubkey $alice.public_key
 /sign event1
 $signed = /inspect event1
-/expect $signed.pubkey $alice.public_key
-/expect $signed.kind 1000
-/expect $signed.created_at 10000
-/expect $signed.content "hello world"
-/expect $signed.tags.0.0 hello
-/expect $signed.tags.1.1 nostr
+/expect $signed.pubkey == $alice.public_key
+/expect $signed.kind == 1000
+/expect $signed.created_at == 10000
+/expect $signed.content == "hello world"
+/expect $signed.tags.0.0 == hello
+/expect $signed.tags.1.1 == nostr
 ```
 
 The shared key and account commands create an account with an attached local signer. Assigning
@@ -69,16 +69,18 @@ $alice = /key generate
 /account add-signer $alice.private_key
 /builder from event2 "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
 /set event2 --pubkey $alice.public_key
-/expect-failure /builder finalize event2
+$e = /builder finalize event2
+/expect $e.error == true
+/expect $e.message == MissingKind
 /set event2 --kind 1
 $unsigned = /builder finalize event2
-/expect $unsigned.sig null
+/expect $unsigned.sig == null
 /sign event2
 $signed = /inspect event2
-/expect $signed.id $unsigned.id
-/expect $signed.pubkey $alice.public_key
-/expect $signed.created_at 10000
-/expect $signed.tags.0.0 hello
+/expect $signed.id == $unsigned.id
+/expect $signed.pubkey == $alice.public_key
+/expect $signed.created_at == 10000
+/expect $signed.tags.0.0 == hello
 ```
 
 At a terminal, `/builder from event2` prompts for the missing JSON argument. Enter the object

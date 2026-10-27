@@ -19,17 +19,17 @@ $empty_note = /seed "routing empty discovery" --kind 1 --private-key $empty.priv
 # The note was seen on the ordinary
 # relay only.
 $first = /route open $ordinary.public_key
-/expect $first.asked_count 1
-/expect $first.asked.0 $env.FAVA_E2E_FALLBACK_URL
+/expect $first.asked.count == 1
+/expect $first.asked.0 == $env.FAVA_E2E_FALLBACK_URL
 $ordinary_read = /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --asked $env.FAVA_E2E_RELAY_URL --event $ordinary_note.event_id
-/expect $ordinary_read.events.0.occurrence_count 1
-/expect $ordinary_read.events.0.occurrences.0 $env.FAVA_E2E_RELAY_URL
+/expect $ordinary_read.events.0.occurrences.count == 1
+/expect $ordinary_read.events.0.occurrences.0 == $env.FAVA_E2E_RELAY_URL
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
 # by anyone else.
 $second = /route open $empty.public_key
-/expect $second.asked_count 1
-/expect $second.asked.0 $env.FAVA_E2E_FALLBACK_URL
+/expect $second.asked.count == 1
+/expect $second.asked.0 == $env.FAVA_E2E_FALLBACK_URL
 $empty_read = /route wait $second.route --asked $env.FAVA_E2E_FALLBACK_URL --event $empty_note.event_id
-/expect $empty_read.events.0.occurrence_count 1
-/expect $empty_read.events.0.occurrences.0 $env.FAVA_E2E_FALLBACK_URL
+/expect $empty_read.events.0.occurrences.count == 1
+/expect $empty_read.events.0.occurrences.0 == $env.FAVA_E2E_FALLBACK_URL
