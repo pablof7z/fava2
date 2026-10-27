@@ -98,6 +98,14 @@ pub fn signed_events_verify(binary: &Path, script: &str) {
     );
     assert_eq!(first["content"], "hello world");
     assert_eq!(second["content"], "");
+    // Validating returns the event unchanged.
+    assert_eq!(result_after(&run.stdout, "/event validate $event1"), first);
+    assert_eq!(result_after(&run.stdout, "/event validate $event2"), second);
+    // No account is set anywhere, so signing without one fails.
+    assert_eq!(
+        result_after(&run.stdout, "$none = /event sign $event1"),
+        serde_json::json!({ "error": true, "message": "NoAccount" })
+    );
     assert_eq!(event(first).verify(), Ok(()));
     assert_eq!(event(second).verify(), Ok(()));
 }
@@ -125,15 +133,89 @@ pub fn edited_events_are_detectably_invalid(binary: &Path, script: &str) {
     assert_eq!(later[2].sig, signed.sig);
     assert_eq!(later[3].id, signed.id);
     assert_ne!(later[3].sig, signed.sig);
+
+    // `/event validate` agrees with `Event::verify`: it returns the event when it verifies, and
+    // fails with the `VerifyError` name when it does not.
+    for validated in results(&run.stdout, "/event validate $note") {
+        assert_eq!(event(validated).verify(), Ok(()));
+    }
+    let failures: Vec<Value> = results(&run.stdout, "$v = /event validate $note");
+    let messages: Vec<&str> = failures
+        .iter()
+        .map(|failure| {
+            assert_eq!(failure["error"], true);
+            failure["message"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(messages, ["Id", "Id", "Id", "Unsigned", "Signature"]);
+    let unsigned = event(result_after(&run.stdout, "$unsigned = /inspect $note"));
+    assert_eq!(unsigned.verify(), Err(VerifyError::Unsigned));
+    let forged = event(result_after(&run.stdout, "$forged = /inspect $note"));
+    assert_eq!(forged.verify(), Err(VerifyError::Signature));
+}
+
+/// Help shows the new forms and `/sign` no longer exists.
+pub fn help_shows_event_sign_and_validate(binary: &Path) {
+    let event = run(binary, "/event --help\n");
+    assert_eq!(event.status, Some(0), "{}", event.stderr);
+    for form in ["\n  sign ", "\n  validate "] {
+        assert!(event.stdout.contains(form), "{form}: {}", event.stdout);
+    }
+    let sign = run(binary, "/event sign --help\n");
+    assert_eq!(sign.status, Some(0), "{}", sign.stderr);
+    assert!(
+        sign.stdout.contains("Usage: event sign <EVENT> [ACCOUNT]"),
+        "{}",
+        sign.stdout
+    );
+    let validate = run(binary, "/event validate --help\n");
+    assert_eq!(validate.status, Some(0), "{}", validate.stderr);
+    assert!(
+        validate.stdout.contains("Usage: event validate <EVENT>"),
+        "{}",
+        validate.stdout
+    );
+    let top = run(binary, "/help\n");
+    assert!(!top.stdout.contains("\n  sign "), "{}", top.stdout);
+    let gone = run(binary, "/sign x y\n");
+    assert_eq!(gone.status, Some(1));
+    assert!(
+        gone.stderr.contains("unrecognized subcommand 'sign'"),
+        "{}",
+        gone.stderr
+    );
 }
 
 /// A failing line ends a script, names its number and exits nonzero; no later line runs.
 pub fn a_failing_script_reports_its_line(binary: &Path) {
     for (script, line, message) in [
         (
-            "$a = /account new\n$e = /event new\n/sign $e $a\n/event new\n",
+            "$a = /account new\n$e = /event new\n/event sign $e $a\n/event new\n",
             "line 3:",
             "MissingKind",
+        ),
+        (
+            "$e = /event new\n/event sign $e\n/event new\n",
+            "line 2:",
+            "a draft needs an account to finalize",
+        ),
+        (
+            "$e = /event new\n/event validate $e\n/event new\n",
+            "line 2:",
+            "a draft is not an event",
+        ),
+        (
+            concat!(
+                "$a = /account new\n$e = /event new\n$e.kind = 1\n",
+                "/event sign $e $a\n$e.content = \"x\"\n/event validate $e\n/event new\n"
+            ),
+            "line 6:",
+            ": Id",
+        ),
+        (
+            "$a = /account new\n$e = /event new\n$e.kind = 1\n/event sign $e $a\n/event sign $e\n",
+            "line 5:",
+            ": NoAccount",
         ),
         (
             "$e = /event new\n$e.nope = 1\n/event new\n",
@@ -141,23 +223,23 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
             "no field `nope`",
         ),
         (
-            "/sign $nobody $nobody\n/event new\n",
+            "/event sign $nobody $nobody\n/event new\n",
             "line 1:",
             "is not bound",
         ),
         ("/event new\n$e.kind = 1\n", "line 2:", "is not bound"),
         (
-            "$e = /event new\n/sign typed $e\n",
+            "$e = /event new\n/event sign typed $e\n",
             "line 2:",
             "expected an object reference",
         ),
         (
-            "$e = /event new\n/sign $e typed\n",
+            "$e = /event new\n/event sign $e typed\n",
             "line 2:",
-            "invalid value 'typed' for '<ACCOUNT>'",
+            "invalid value 'typed' for '[ACCOUNT]'",
         ),
         (
-            "$a = /account new\n/sign $a $a\n",
+            "$a = /account new\n/event sign $a $a\n",
             "line 2:",
             "expected an object reference",
         ),

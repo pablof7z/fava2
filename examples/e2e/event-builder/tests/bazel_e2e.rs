@@ -35,6 +35,11 @@ fn edited_events_are_detectably_invalid() {
 }
 
 #[test]
+fn help_shows_event_sign_and_validate() {
+    scenarios::help_shows_event_sign_and_validate(&binary());
+}
+
+#[test]
 fn a_failing_script_reports_its_line() {
     scenarios::a_failing_script_reports_its_line(&binary());
 }

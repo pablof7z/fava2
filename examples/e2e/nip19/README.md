@@ -4,7 +4,7 @@ An interactive REPL for turning accounts, events and explicit values into NIP-19
 decoding those strings into readable fields. It uses `fava-nip19` for all seven encodings.
 
 **Design only:** the app is not implemented. The shared commands it mounts exist in `e2e-repl`
-(`/account new`, `/event new`, `$event1.kind = …`, `/sign`, `/inspect`; see the
+(`/account new`, `/event new`, `$event1.kind = …`, `/event sign`, `/inspect`; see the
 [event-builder](../event-builder/README.md)); `/encode` and `/decode` do not. All sessions below
 describe the proposed interface.
 
@@ -25,7 +25,7 @@ $event1 = /event new
 $event1.kind = 30023
 $event1.content = "A short article"
 $event1.tags = [["d", "intro"]]
-/sign $event1 $bob
+/event sign $event1 $bob
 
 $note = /encode $event1 note
 $event = /encode $event1 nevent --relay wss://relay.example

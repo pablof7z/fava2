@@ -70,7 +70,7 @@ pub enum AccountCommand {
     /// reads as `{ npub, pubkey }`.
     #[command(name = "add-signer")]
     AddSigner { private_key: String },
-    /// Selects a known account for scoped signing: `{ public_key }`.
+    /// Selects a known account as the current account: `{ public_key }`. Signing does not use it.
     Select {
         #[arg(value_parser = parse_public_key)]
         public_key: PublicKey,

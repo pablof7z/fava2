@@ -6,10 +6,14 @@ $note = /event new
 $note.kind = 1
 $note.content = "original"
 $note.tags = [["t", "nostr"]]
-/sign $note $alice
+/event sign $note $alice
 $signed = /inspect $note
+/event validate $note
 
 $note.content = "edited"
+$v = /event validate $note
+/expect $v.error == true
+/expect $v.message == Id
 /expect $note.id == $signed.id
 /expect $note.sig == $signed.sig
 /expect $note.pubkey == $signed.pubkey
@@ -24,28 +28,50 @@ $note.tags << ["client", "repl"]
 /inspect $note
 
 $note.tags = [["t", "nostr"]]
+# Restoring every field makes the original event valid again.
+/event validate $note
 $note.id = "0000000000000000000000000000000000000000000000000000000000000000"
+$v = /event validate $note
+/expect $v.message == Id
 /expect $note.sig == $signed.sig
 /inspect $note
 
 # Signing again signs the id as it stands; it is not recomputed.
 $note.id = $signed.id
 $note.content = "edited"
-/sign $note $alice
+/event sign $note $alice
 /expect $note.id == $signed.id
 /expect $note.content == edited
+$v = /event validate $note
+/expect $v.message == Id
 /inspect $note
 
 # Signing selects the supplied account only. The signer, not the shell, rejects an event
 # that names another author.
-$m = /sign $note $bob
+$m = /event sign $note $bob
 /expect $m.error == true
 /expect $note.id == $signed.id
 /expect $note.pubkey == $alice.pubkey
 
-# A signature is an editable field too.
+# The signature made over the unchanged id verifies once the content is original again.
+$note.content = "original"
+/event validate $note
+
+# A signature is an editable field too. A missing one is Unsigned; another event's is a
+# Signature failure.
 $note.sig = null
 /expect $note.sig == null
+$v = /event validate $note
+/expect $v.message == Unsigned
+$unsigned = /inspect $note
+$other = /event new
+$other.kind = 1
+/event sign $other $bob
+$note.sig = $other.sig
+$v = /event validate $note
+/expect $v.message == Signature
+$forged = /inspect $note
+$note.sig = null
 $f = $note.sig = "00"
 /expect $f.error == true
 /expect $note.sig == null

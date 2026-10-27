@@ -12,10 +12,19 @@ $event1.tags << ["client", "repl"]
 
 $event2.kind = 1
 
-/sign $event1 $alice
-/sign $event2 $bob
+/event sign $event1 $alice
+/event sign $event2 $bob
 /inspect $event1
 /inspect $event2
+
+# Validation checks id and signature, changes nothing and returns the event.
+/event validate $event1
+/event validate $event2
+
+# Without an account the default scope's account signs, and nothing in this app sets one.
+$none = /event sign $event1
+/expect $none.error == true
+/expect $none.message == NoAccount
 
 /expect $event1.pubkey == $alice.pubkey
 /expect $event2.pubkey == $bob.pubkey

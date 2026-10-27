@@ -7,9 +7,19 @@ $draft = /event from "{\"content\":\"hello world\",\"created_at\":10000,\"tags\"
 /expect $draft.kind == null
 /expect $draft.created_at == 10000
 /expect $draft.tags.0.0 == hello
-$e = /sign $draft $alice
+$e = /event sign $draft $alice
 /expect $e.error == true
 /expect $e.message == MissingKind
+/expect $draft.kind == null
+/expect $draft.created_at == 10000
+
+# A draft needs an account to finalize and is not an event to validate; both leave it as it was.
+$e = /event sign $draft
+/expect $e.error == true
+/expect $e.message == "a draft needs an account to finalize: /event sign <event> <account>"
+$v = /event validate $draft
+/expect $v.error == true
+/expect $v.message == "a draft is not an event; /event sign finalizes it"
 /expect $draft.kind == null
 /expect $draft.created_at == 10000
 $draft.kind = 1
@@ -82,6 +92,12 @@ $draft.content = "two  spaces"
 /expect $draft.content == "two  spaces"
 
 # Signing finalizes the draft for the account and keeps the explicit creation time.
-/sign $draft $alice
+/event sign $draft $alice
 /expect $draft.pubkey == $alice.pubkey
 /expect $draft.created_at == 10000
+
+# A finished event signs without an account only if the default scope has one; here it has none.
+$n = /event sign $draft
+/expect $n.error == true
+/expect $n.message == NoAccount
+/event validate $draft

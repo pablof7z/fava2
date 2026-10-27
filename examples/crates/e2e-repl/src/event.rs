@@ -1,10 +1,10 @@
-//! `/event` and `/sign`: events built by assignment and signed by an account.
+//! `/event`: events built by assignment, signed by an account and validated.
 //!
 //! An event is an object in the session. It starts as a draft, an `EventBuilder`; signing finalizes
 //! the draft into an `Event` that stays the object's value. Every edit goes through one mechanism:
 //! the object serializes, the edit changes one top-level field of the JSON, and the object is
 //! rebuilt from it by its owner's own deserialization. The edit verifies nothing, so an edited
-//! signed event keeps its old id and signature and no longer verifies.
+//! signed event keeps its old id and signature and no longer verifies; `/event validate` says so.
 
 use std::collections::BTreeMap;
 
@@ -18,24 +18,6 @@ use crate::{
     parse_object, parse_public_key,
 };
 
-/// The event commands an app mounts: `/event` and `/sign`.
-#[derive(Subcommand)]
-pub enum EventCommands {
-    /// Makes an event object: `/event new` or `/event from <json>`.
-    #[command(subcommand)]
-    Event(EventCommand),
-    /// Signs an event as an account and returns the event. A draft is finalized for the account
-    /// first; a finished event is signed as it stands.
-    Sign {
-        /// The event, such as `$event1`.
-        #[arg(value_parser = parse_object)]
-        event: ObjectId,
-        /// The account that signs, such as `$alice`.
-        #[arg(value_parser = parse_public_key)]
-        account: PublicKey,
-    },
-}
-
 /// `/event`.
 #[derive(Subcommand)]
 pub enum EventCommand {
@@ -46,52 +28,70 @@ pub enum EventCommand {
         /// A JSON object with any of `kind`, `content`, `tags` and `created_at`.
         json: String,
     },
+    /// Signs an event and returns it. A draft is finalized for the account first; a finished event
+    /// is signed as it stands. Without an account, the default scope's account signs.
+    Sign {
+        /// The event, such as `$event1`.
+        #[arg(value_parser = parse_object)]
+        event: ObjectId,
+        /// The account that signs, such as `$alice`.
+        #[arg(value_parser = parse_public_key)]
+        account: Option<PublicKey>,
+    },
+    /// Checks the event's id and signature and returns it unchanged; fails naming what does not
+    /// verify (`Id`, `Unsigned` or `Signature`).
+    Validate {
+        /// The event, such as `$event1`.
+        #[arg(value_parser = parse_object)]
+        event: ObjectId,
+    },
 }
 
-impl EventCommands {
+impl EventCommand {
     pub async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
         match self {
-            Self::Event(command) => command.run(session),
+            Self::New => Ok(new_draft(session, EventBuilder::new())),
+            Self::From { json } => {
+                let value = serde_json::from_str(&json)
+                    .map_err(|error| CommandError::new(format!("not JSON: {error}")))?;
+                let draft = EventBuilder::from(value)
+                    .map_err(|error| CommandError::new(error.to_string()))?;
+                Ok(new_draft(session, draft))
+            }
             Self::Sign { event, account } => sign(session, event, account).await,
+            Self::Validate { event } => validate(session, event),
         }
     }
 }
 
-impl EventCommand {
-    fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
-        let draft = match self {
-            Self::New => EventBuilder::new(),
-            Self::From { json } => {
-                let value = serde_json::from_str(&json)
-                    .map_err(|error| CommandError::new(format!("not JSON: {error}")))?;
-                EventBuilder::from(value).map_err(|error| CommandError::new(error.to_string()))?
-            }
-        };
-        let id = session.new_object::<EventObjects>();
-        session
-            .state::<EventObjects>()
-            .0
-            .insert(id, EventObject::Draft(draft));
-        Ok(ObjectRef::App(id).into())
-    }
+fn new_draft(session: &mut Session, draft: EventBuilder) -> Binding {
+    let id = session.new_object::<EventObjects>();
+    session
+        .state::<EventObjects>()
+        .0
+        .insert(id, EventObject::Draft(draft));
+    ObjectRef::App(id).into()
 }
 
-/// Signs through a scope that selects `account` alone.
+/// Signs through a scope that selects `account` alone, or through the default scope when there is
+/// none.
 ///
 /// The finalized event is stored before the signer is awaited, so an error or the command deadline
 /// leaves it as it was: a retry signs the same event again and never finalizes the draft anew.
 async fn sign(
     session: &mut Session,
     id: ObjectId,
-    account: PublicKey,
+    account: Option<PublicKey>,
 ) -> Result<Binding, CommandError> {
     let event = session.state::<EventObjects>().prepare(id, account)?;
-    let signed = session
-        .fava()
-        .scoped(Scope {
+    let scoped = match account {
+        Some(account) => session.fava().scoped(Scope {
             account: Update::set(Some(account)),
             ..Default::default()
-        })
+        }),
+        None => session.fava().default(),
+    };
+    let signed = scoped
         .sign(event)
         .await
         .map_err(|error| CommandError::from_error(&error))?;
@@ -100,6 +100,21 @@ async fn sign(
         .0
         .insert(id, EventObject::Event(signed));
     Ok(ObjectRef::App(id).into())
+}
+
+/// Verifies the event through `Event::verify` and changes nothing.
+fn validate(session: &mut Session, id: ObjectId) -> Result<Binding, CommandError> {
+    match session.state::<EventObjects>().get(id)? {
+        EventObject::Draft(_) => Err(CommandError::new(
+            "a draft is not an event; /event sign finalizes it",
+        )),
+        EventObject::Event(event) => {
+            event
+                .verify()
+                .map_err(|error| CommandError::from_error(&error))?;
+            Ok(ObjectRef::App(id).into())
+        }
+    }
 }
 
 enum EventObject {
@@ -143,14 +158,19 @@ impl EventObjects {
             .ok_or_else(|| CommandError::new("no such event"))
     }
 
-    /// The event to sign. A draft is finalized for `account` and the result replaces it; a
-    /// finished event is returned as stored.
-    fn prepare(&mut self, id: ObjectId, account: PublicKey) -> Result<Event, CommandError> {
-        let event = match self.get(id)? {
-            EventObject::Draft(draft) => draft
+    /// The event to sign. A draft is finalized for `account` and the result replaces it; a draft
+    /// with no account is an error and stays as it was; a finished event is returned as stored.
+    fn prepare(&mut self, id: ObjectId, account: Option<PublicKey>) -> Result<Event, CommandError> {
+        let event = match (self.get(id)?, account) {
+            (EventObject::Draft(draft), Some(account)) => draft
                 .finalize(account)
                 .map_err(|error| CommandError::from_error(&error))?,
-            EventObject::Event(event) => event.clone(),
+            (EventObject::Draft(_), None) => {
+                return Err(CommandError::new(
+                    "a draft needs an account to finalize: /event sign <event> <account>",
+                ));
+            }
+            (EventObject::Event(event), _) => event.clone(),
         };
         self.0.insert(id, EventObject::Event(event.clone()));
         Ok(event)
@@ -205,15 +225,37 @@ mod tests {
 
     #[derive(Subcommand)]
     enum Mount {
-        #[command(flatten)]
-        Events(EventCommands),
+        #[command(subcommand)]
+        Event(EventCommand),
     }
 
     impl Commands for Mount {
         async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
             match self {
-                Self::Events(command) => command.run(session).await,
+                Self::Event(command) => command.run(session).await,
             }
+        }
+    }
+
+    /// A session holding one signed event, and its object.
+    async fn signed_event(session: &mut Session) -> (ObjectId, PublicKey) {
+        let author = session
+            .fava()
+            .accounts()
+            .add_signer(std::sync::Arc::new(LocalSigner::generate()));
+        let id = session.new_object::<EventObjects>();
+        session
+            .state::<EventObjects>()
+            .0
+            .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
+        sign(session, id, Some(author)).await.unwrap();
+        (id, author)
+    }
+
+    fn current(session: &mut Session, id: ObjectId) -> Event {
+        match session.state::<EventObjects>().get(id) {
+            Ok(EventObject::Event(event)) => event.clone(),
+            _ => panic!("expected a finished event"),
         }
     }
 
@@ -280,13 +322,13 @@ mod tests {
     fn preparing_a_draft_stores_the_finalized_event_and_a_retry_returns_it_unchanged() {
         let (mut objects, id) = objects();
         let author = account();
-        assert!(objects.prepare(id, author).is_err(), "no kind yet");
+        assert!(objects.prepare(id, Some(author)).is_err(), "no kind yet");
         assert!(matches!(objects.get(id), Ok(EventObject::Draft(_))));
         assign(&mut objects, id, "kind", json!(1));
-        let first = objects.prepare(id, author).unwrap();
+        let first = objects.prepare(id, Some(author)).unwrap();
         assert!(matches!(objects.get(id), Ok(EventObject::Event(stored)) if *stored == first));
         // A retry after an error or a timeout must not finalize again, even for another account.
-        let retry = objects.prepare(id, account()).unwrap();
+        let retry = objects.prepare(id, Some(account())).unwrap();
         assert_eq!(retry, first);
         assert_eq!(first.kind, Kind::TEXT_NOTE);
         assert_eq!(first.pubkey, author);
@@ -298,7 +340,7 @@ mod tests {
         let (mut objects, id) = objects();
         let signer = LocalSigner::generate();
         assign(&mut objects, id, "kind", json!(1));
-        let mut event = objects.prepare(id, signer.public_key()).unwrap();
+        let mut event = objects.prepare(id, Some(signer.public_key())).unwrap();
         event.sig = Some(signer.sign(&event).unwrap());
         objects.0.insert(id, EventObject::Event(event.clone()));
         assign(&mut objects, id, "content", json!("edited"));
@@ -326,23 +368,29 @@ mod tests {
             .0
             .insert(id, EventObject::Draft(draft));
 
-        let attempt =
-            tokio::time::timeout(Duration::from_millis(50), sign(&mut session, id, waiting)).await;
+        let attempt = tokio::time::timeout(
+            Duration::from_millis(50),
+            sign(&mut session, id, Some(waiting)),
+        )
+        .await;
         assert!(attempt.is_err(), "signing should still be waiting");
         let stored = session
             .state::<EventObjects>()
-            .prepare(id, account())
+            .prepare(id, Some(account()))
             .unwrap();
         assert_eq!(stored.pubkey, waiting);
         assert_eq!(stored.sig, None);
 
-        let again =
-            tokio::time::timeout(Duration::from_millis(50), sign(&mut session, id, waiting)).await;
+        let again = tokio::time::timeout(
+            Duration::from_millis(50),
+            sign(&mut session, id, Some(waiting)),
+        )
+        .await;
         assert!(again.is_err());
         assert_eq!(
             session
                 .state::<EventObjects>()
-                .prepare(id, account())
+                .prepare(id, Some(account()))
                 .unwrap(),
             stored
         );
@@ -365,12 +413,128 @@ mod tests {
             .state::<EventObjects>()
             .0
             .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
-        sign(&mut session, id, author).await.unwrap();
+        sign(&mut session, id, Some(author)).await.unwrap();
         // The finished event names `author`; the other account's signer refuses it.
-        let error = sign(&mut session, id, other).await.unwrap_err();
+        let error = sign(&mut session, id, Some(other)).await.unwrap_err();
         assert!(
             error.message().contains("pubkey mismatch"),
             "mismatch comes from the signer: {error}"
         );
+    }
+
+    #[tokio::test]
+    async fn signing_with_an_explicit_account_signs_as_that_account() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let (id, author) = signed_event(&mut session).await;
+        let event = current(&mut session, id);
+        assert_eq!(event.pubkey, author);
+        assert_eq!(event.verify(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn signing_a_finished_event_without_an_account_fails_with_no_account() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let id = session.new_object::<EventObjects>();
+        let finished = EventBuilder::new().kind(1).finalize(account()).unwrap();
+        session
+            .state::<EventObjects>()
+            .0
+            .insert(id, EventObject::Event(finished.clone()));
+        let error = sign(&mut session, id, None).await.unwrap_err();
+        assert_eq!(error.message(), "NoAccount");
+        assert_eq!(current(&mut session, id), finished);
+    }
+
+    #[tokio::test]
+    async fn signing_a_draft_without_an_account_fails_and_leaves_the_draft() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let id = session.new_object::<EventObjects>();
+        session
+            .state::<EventObjects>()
+            .0
+            .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
+        let before = text(session.state::<EventObjects>(), id);
+        let error = sign(&mut session, id, None).await.unwrap_err();
+        assert_eq!(
+            error.message(),
+            "a draft needs an account to finalize: /event sign <event> <account>"
+        );
+        assert!(matches!(
+            session.state::<EventObjects>().get(id),
+            Ok(EventObject::Draft(_))
+        ));
+        assert_eq!(text(session.state::<EventObjects>(), id), before);
+    }
+
+    #[tokio::test]
+    async fn validating_a_signed_event_succeeds_and_changes_nothing() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let (id, _) = signed_event(&mut session).await;
+        let before = current(&mut session, id);
+        let binding = validate(&mut session, id).unwrap();
+        assert!(matches!(
+            binding,
+            Binding::Reference(ObjectRef::App(returned)) if returned == id
+        ));
+        assert_eq!(current(&mut session, id), before);
+    }
+
+    #[tokio::test]
+    async fn validating_names_what_does_not_verify_and_changes_nothing() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let (id, _) = signed_event(&mut session).await;
+        let signed = current(&mut session, id);
+        let other = {
+            let (other_id, _) = signed_event(&mut session).await;
+            current(&mut session, other_id)
+        };
+        for (name, broken) in [
+            (
+                "Id",
+                Event {
+                    content: "edited".into(),
+                    ..signed.clone()
+                },
+            ),
+            (
+                "Unsigned",
+                Event {
+                    sig: None,
+                    ..signed.clone()
+                },
+            ),
+            (
+                "Signature",
+                Event {
+                    sig: other.sig,
+                    ..signed.clone()
+                },
+            ),
+        ] {
+            session
+                .state::<EventObjects>()
+                .0
+                .insert(id, EventObject::Event(broken.clone()));
+            let error = validate(&mut session, id).unwrap_err();
+            assert_eq!(error.message(), name);
+            assert_eq!(current(&mut session, id), broken, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn validating_a_draft_fails_and_leaves_the_draft() {
+        let mut session = Session::new::<Mount>().unwrap();
+        let id = session.new_object::<EventObjects>();
+        session
+            .state::<EventObjects>()
+            .0
+            .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
+        let before = text(session.state::<EventObjects>(), id);
+        let error = validate(&mut session, id).unwrap_err();
+        assert_eq!(
+            error.message(),
+            "a draft is not an event; /event sign finalizes it"
+        );
+        assert_eq!(text(session.state::<EventObjects>(), id), before);
     }
 }

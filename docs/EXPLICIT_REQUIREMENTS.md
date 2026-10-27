@@ -2400,6 +2400,15 @@ writes:
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
   plan placed `/event` and `/sign` in the new app; they are shared `e2e-repl` modules that
   `fava2-event-builder` mounts (e2e-apps A52).
+- The user then asked to move signing under `/event` and to add validation:
+
+  > move /sign into `/event sign event [account]`
+  >
+  > and add `/event validate event` too
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable. This
+  changes the plan's `/sign $event1 $alice` above: the shared command is `/event sign`, `/sign`
+  is removed, the account is optional, and `/event validate` is new (e2e-apps A57).
 - An e2e app is a real app the agent itself runs to validate things end to end; one that is never
   run has no point (2026-08-16, about NMP's single consumer test app). An agent then said it does
   run the app; the user answered that that app's UI did not matter as long as it is actually run.

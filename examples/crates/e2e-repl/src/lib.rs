@@ -2,7 +2,7 @@
 //!
 //! One line grammar serves a person and a script. An app implements
 //! [`Commands`] with one clap `Subcommand` enum, mounts the shared command
-//! modules it needs ([`KeyCommand`], [`AccountCommand`], [`EventCommands`]) and
+//! modules it needs ([`KeyCommand`], [`AccountCommand`], [`EventCommand`]) and
 //! calls [`run`].
 #![doc = include_str!("../README.md")]
 
@@ -17,7 +17,7 @@ mod run;
 mod wait;
 
 pub use collect::collect_events;
-pub use event::{EventCommand, EventCommands};
+pub use event::EventCommand;
 pub use foundation::{
     AccountCommand, KeyCommand, ScopeCommand, live_author_filters, subscribe_on, wait_for_eose,
     wait_for_events,

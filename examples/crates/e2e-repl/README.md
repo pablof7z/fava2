@@ -97,12 +97,12 @@ $same = $event1                  # an alias of the same event
 ## Building an app
 
 An app defines one `#[derive(Subcommand)]` enum whose variants are the shared commands it mounts
-(any of `KeyCommand`, `AccountCommand`, `EventCommands`, `ScopeCommand`) plus its own, implements
+(any of `KeyCommand`, `AccountCommand`, `EventCommand`, `ScopeCommand`) plus its own, implements
 `Commands::run` by delegating each shared variant to that command's own `run(session)` and
 handling its own variants directly, then calls `run::<App>()` from `main`. `Commands::run`
 returns a `Binding`: what that line should print and (if the line was `$x = ...`) bind. An
 ordinary result is `output.into()`, a snapshot; an object is an `ObjectRef` (see Objects).
-The shared modules define `/event new|from`, `/sign`, `/account` and `/inspect`, so an app mounts
+The shared modules define `/event new|from|sign|validate`, `/account` and `/inspect`, so an app mounts
 them instead of defining its own. The `account` app still defines its own `/sign` and `/publish`,
 and `replaceable-update` and `relay-query-routing-explorer` their own `/event publish`, pending
 consolidation into the shared modules.
@@ -110,7 +110,7 @@ consolidation into the shared modules.
 ```rust
 use clap::Subcommand;
 use e2e_repl::{
-    AccountCommand, Binding, CommandError, Commands, EventCommands, KeyCommand, Session,
+    AccountCommand, Binding, CommandError, Commands, EventCommand, KeyCommand, Session,
 };
 
 #[derive(Subcommand)]
@@ -119,8 +119,8 @@ enum App {
     Key(KeyCommand),
     #[command(subcommand)]
     Account(AccountCommand),
-    #[command(flatten)]
-    Events(EventCommands),
+    #[command(subcommand)]
+    Event(EventCommand),
     /// Returns its argument unchanged.
     Echo { text: String },
 }
@@ -130,7 +130,7 @@ impl Commands for App {
         match self {
             Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
-            Self::Events(command) => command.run(session).await,
+            Self::Event(command) => command.run(session).await,
             Self::Echo { text } => Ok(e2e_repl::Output::from(text).into()),
         }
     }
@@ -162,13 +162,17 @@ defaults to returning the `Fava` unchanged. See
 - `AccountCommand` — backed by the session's `Fava::accounts()`: `New` generates a key, attaches
   it as a local signer and returns the account; `AddSigner { private_key }` attaches a local
   private key as a signer and returns the account (it reads as `{ npub, pubkey }`);
-  `Select { public_key }` selects a known account for scoped signing and returns
-  `{ public_key }`. `New` and `AddSigner` select nothing.
-- `EventCommands` — `/event new`, `/event from <json-text>` and `/sign <event> <account>`. Events
-  are objects (see Objects). Signing finalizes a draft for the account, stores the finalized
-  event, signs through a scope that selects only that account, and replaces the stored event on
-  success; an error or the deadline leaves the finalized event for a retry. The signer, not the
-  REPL, rejects an event authored by another key.
+  `Select { public_key }` selects a known account as the current account, which signing does not
+  use, and returns `{ public_key }`. `New` and `AddSigner` select nothing.
+- `EventCommand` — `/event new`, `/event from <json-text>`, `/event sign <event> [account]` and
+  `/event validate <event>`. Events are objects (see Objects). Signing with an account finalizes a
+  draft for it, stores the finalized event, signs through a scope that selects only that account,
+  and replaces the stored event on success; an error or the deadline leaves the finalized event
+  for a retry. Without an account the default scope's account signs: a finished event fails with
+  `NoAccount` (no command sets the default scope's account), and a draft fails before it is
+  finalized and stays as it was. The signer, not the REPL, rejects an event authored by another
+  key. Validating calls `Event::verify` and changes nothing: it returns the event, or fails with
+  `Id`, `Unsigned` or `Signature`; a draft fails because it is not an event.
 - `ScopeCommand::Apply { relays }` — `/scope apply --relay URL...` adds relays that later
   operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
 
@@ -379,9 +383,13 @@ impl KeyCommand { async fn run(self, session: &mut Session) -> Result<Output, Co
 enum AccountCommand { New, AddSigner { private_key: String }, Select { public_key: PublicKey } }
 impl AccountCommand { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
 
-enum EventCommands { Event(EventCommand), Sign { event: ObjectId, account: PublicKey } }
-enum EventCommand { New, From { json: String } }
-impl EventCommands { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
+enum EventCommand {
+    New,
+    From { json: String },
+    Sign { event: ObjectId, account: Option<PublicKey> },
+    Validate { event: ObjectId },
+}
+impl EventCommand { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
 
 enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }
 impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }

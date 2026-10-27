@@ -1,10 +1,10 @@
-//! Builds, edits, signs and inspects events by name. It defines no command of its own: it mounts
-//! the shared `/key`, `/account`, `/event`, `/sign` and `/inspect`.
+//! Builds, edits, signs, validates and inspects events by name. It defines no command of its own:
+//! it mounts the shared `/key`, `/account`, `/event` and `/inspect`.
 use std::process::ExitCode;
 
 use clap::Subcommand;
 use e2e_repl::{
-    AccountCommand, Binding, CommandError, Commands, EventCommands, KeyCommand, Session,
+    AccountCommand, Binding, CommandError, Commands, EventCommand, KeyCommand, Session,
 };
 
 #[derive(Subcommand)]
@@ -13,8 +13,8 @@ enum App {
     Key(KeyCommand),
     #[command(subcommand)]
     Account(AccountCommand),
-    #[command(flatten)]
-    Events(EventCommands),
+    #[command(subcommand)]
+    Event(EventCommand),
 }
 
 impl Commands for App {
@@ -22,7 +22,7 @@ impl Commands for App {
         match self {
             Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
-            Self::Events(command) => command.run(session).await,
+            Self::Event(command) => command.run(session).await,
         }
     }
 }

@@ -1,8 +1,8 @@
 # event-builder
 
-A REPL for building, editing, signing and inspecting Nostr events. Keep several events and
-accounts at once, edit event fields by assignment, sign each event as the account you choose, and
-look at the result. Drafts use `fava-event-builder`; signing goes through the account owner
+A REPL for building, editing, signing, validating and inspecting Nostr events. Keep several events
+and accounts at once, edit event fields by assignment, sign each event as the account you choose,
+check that an event verifies, and look at the result. Drafts use `fava-event-builder`; signing goes through the account owner
 `fava-accounts`. The app needs no relay and publishes nothing.
 
 Run it with `cargo run -p fava2-event-builder`, or replay a script:
@@ -27,8 +27,8 @@ $event1.tags << ["client", "repl"]
 
 $event2.kind = 1
 
-/sign $event1 $alice
-/sign $event2 $bob
+/event sign $event1 $alice
+/event sign $event2 $bob
 /inspect $event1
 ```
 
@@ -44,11 +44,28 @@ and `$event1.tags.0.1` always read the event's current state, and `$alice.pubkey
 `/inspect $event1` prints a frozen copy; `$before = /inspect $event1` keeps it, and later edits do
 not change it.
 
-`/sign $event $account` finalizes a draft with the account's public key, signs it with that
+`/event sign $event $account` finalizes a draft with the account's public key, signs it with that
 account's signer alone, and returns the event, which now shows `id`, `pubkey` and `sig`. A
 finished event is signed as it stands. The two events above are independent; `$event1` is
 signed by `$alice` and `$event2` by `$bob`. Their results verify with `Event::verify`, which
 `scripts/objects.txt`'s test does from outside the app.
+
+The account is optional: `/event sign $event` signs as the default scope's account. No command in
+this app sets that account, so omitting it fails: a finished event fails with `NoAccount`, and a
+draft fails with `a draft needs an account to finalize: /event sign <event> <account>` and stays
+unchanged. The current account that `/account select` chooses is not used for signing.
+
+`/event validate $event` calls `Event::verify` and changes nothing. A valid event is returned as it
+is; an invalid one fails the command with what does not verify: `Id` (the id is not the hash of the
+fields), `Unsigned` (no signature) or `Signature` (the signature is not the author's over the id).
+The id is checked first, so an edited unsigned event reports `Id`. A draft is not an event and
+fails with `a draft is not an event; /event sign finalizes it`. Bind a failure to check it:
+
+```text
+$event1.content = "edited"
+$v = /event validate $event1
+/expect $v.message == Id
+```
 
 ## Edit
 
@@ -63,7 +80,7 @@ one is editable. An edit changes only the field you assign. A signed event keeps
 `sig`, even when the edit makes it invalid, and signing it again signs the `id` it has:
 
 ```text
-/sign $event1 $alice
+/event sign $event1 $alice
 $event1.content = "edited"
 /inspect $event1
 ```
@@ -79,11 +96,11 @@ goes on.
 
 ```text
 $draft = /event from "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
-$e = /sign $draft $alice
+$e = /event sign $draft $alice
 /expect $e.error == true
 /expect $e.message == MissingKind
 $draft.kind = 1
-/sign $draft $alice
+/event sign $draft $alice
 ```
 
 `/event from <json-text>` parses the text and gives the object to `EventBuilder::from`; a draft
@@ -98,7 +115,8 @@ finalized event, with its time and `id`, so signing again signs the same event.
 | --- | --- |
 | `/event new` | Makes an empty draft and returns it. |
 | `/event from <json-text>` | Makes a draft from a JSON object's text. |
-| `/sign <event> <account>` | Signs an event as an account; finalizes a draft first. |
+| `/event sign <event> [account]` | Signs an event as an account; finalizes a draft first. Without an account the default scope's account signs, which fails here. |
+| `/event validate <event>` | Verifies a finished event's id and signature; returns it unchanged or fails with `Id`, `Unsigned` or `Signature`. |
 | `/inspect <reference>` | Prints a frozen copy of an event or account. |
 | `/account new` | Makes an account with a local signer. |
 | `/account add-signer <private-key>`, `/account select <public-key>` | Account commands shared with the other apps. |
@@ -106,12 +124,12 @@ finalized event, with its time and `id`, so signing again signs the same event.
 | `/expect <a> == <b>` | Fails unless the comparison holds; `!=` also works. |
 
 The app defines none of these. It mounts the shared `e2e-repl` commands, which define
-`/event new|from`, `/sign`, `/account` and `/inspect`. The `account` app still defines its own
+`/event new|from|sign|validate`, `/account` and `/inspect`. The `account` app still defines its own
 `/sign` and `/publish`, and `replaceable-update` and `relay-query-routing-explorer` their own
 `/event publish`, pending consolidation. `/help` prints the tree, and the line
 forms (`$name = /command`, `$name.field = value`, `$name.field << value`).
 
 Scripts: `objects.txt` is the flow above with checks, `editing.txt` covers JSON import,
 correcting a missing kind, nulls, replacement, ordered appends and failed edits, and
-`tampering.txt` edits a signed event. The Cargo and Bazel tests run each script against the
+`tampering.txt` edits a signed event and validates it after each edit. The Cargo and Bazel tests run each script against the
 real binary.

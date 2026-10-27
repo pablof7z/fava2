@@ -589,6 +589,14 @@ ruling in A52. They are shared `e2e-repl` modules that `fava2-event-builder` mou
 This corrects the earlier REPL presentation that returned npub under `public_key` and nsec under
 `secret_key`; the earlier requests to print disposable private-key material remain in force.
 
+> move /sign into `/event sign event [account]`
+>
+> and add `/event validate event` too
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. This
+replaces the plan's `/sign $event1 $alice` above with `/event sign`, removes `/sign` without an
+alias, makes the account optional and adds `/event validate`. A57 records the design.
+
 ### NIP-19 REPL
 
 > use digdig read 01a1780b-0cf6-7f11-89b2-565b3818b4dd/transcript to see what I requested for the e2e repl
@@ -617,9 +625,9 @@ agent's decision (A48 to A51).
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
   [`examples/e2e/nip19/README.md`](../../examples/e2e/nip19/README.md). The app mounts shared
-  account, event and signing commands and owns only NIP-19 input projections and result records.
+  account and event commands (including `/event sign`) and owns only NIP-19 input projections and result records.
   Shared `e2e-repl` owns the reference grammar, bindings and field edits (A53 to A56), which now
-  exist; the shared `/event`, `/sign`, `/account new` and `/inspect` it provides are the commands
+  exist; the shared `/event` (with `sign` and `validate`), `/account new` and `/inspect` it provides are the commands
   the proposed app mounts. The NIP-19 app itself and its whole-object codec inputs are not
   implemented. No second object registry or variable language is introduced by this proposal.
 - A43. **Proposed codec commands.** `/encode <value> <format> [--relay <hint>...]` returns a
@@ -667,13 +675,13 @@ agent's decision (A48 to A51).
   conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
 
 - A37. **Event-builder REPL (2026-10-27), implemented.** Package `fava2-event-builder`
-  ([README](../../examples/e2e/event-builder/README.md)) builds, edits, signs and inspects events
-  by name. It defines no command: it mounts the shared `/key`, `/account`, `/event`, `/sign` and
-  `/inspect` (A52). It replaces the earlier proposed `/builder` and `/set` interface. Its
+  ([README](../../examples/e2e/event-builder/README.md)) builds, edits, signs, validates and
+  inspects events by name. It defines no command: it mounts the shared `/key`, `/account`,
+  `/event` (with `sign` and `validate`, A57) and `/inspect` (A52). It replaces the earlier proposed `/builder` and `/set` interface. Its
   checked scripts need no relay, so the relay-fixture assumptions A3/A4 do not extend to it; the
   scripts run the real binary and check the signed events with `Event::verify`, outside the app.
   The older proposals that this replaces: the optional author belonging to a named draft (the
-  account is an argument of `/sign`), `/builder finalize` (signing finalizes a draft), a draft
+  account is an argument of `/event sign`), `/builder finalize` (signing finalizes a draft), a draft
   view with invented author, id and signature fields (a draft shows only the builder's four
   fields), and signing by `event.pubkey` with no `/account new` ([fava-accounts](accounts.md)
   A24).
@@ -803,7 +811,7 @@ agent's decision (A48 to A51).
   [Authentication](authentication.md).
 - A32. The shared REPL owns line parsing, variables, references and edits (A53, A54), output,
   key generation, signer attachment, account creation and selection, event objects and signing
-  (A56), `/inspect` and default relay scope. Apps own their session setup and any state of
+  (A56, A57), `/inspect` and default relay scope. Apps own their session setup and any state of
   their own; `account` also still owns `/sign` and `/publish`, and `replaceable-update` and
   `relay-query-routing-explorer` their `/event publish`, until consolidated (A52). It also exposes helpers for exact-relay subscriptions,
   live author filters and signal-driven waits for records/relay EOSE. Event construction,
@@ -885,14 +893,37 @@ agent's decision (A48 to A51).
   event's `id`, `pubkey` and `sig` are editable with `sig` nullable, untouched fields keep their
   bytes, and editing verifies nothing, recomputes no id and clears no signature. Appending an
   account or event reports that it is not supported; the shell never chooses `p`, `e`, `a` or
-  author tags (their rules belong to `fava-event-builder` and are deferred).
-  `/sign <event> <account>` finalizes a draft with the account's public key and stores the
-  unsigned `Event` before awaiting the signer, signs a clone through a scope that selects only
-  that account, and replaces the stored event on success. A finished event is signed as it
-  stands, so signing again does not repair an edited id. A missing kind leaves the draft
+  author tags (their rules belong to `fava-event-builder` and are deferred). Signing and
+  validating are A57.
+- A57. **`/event sign` and `/event validate` (2026-10-27).** The user: "move /sign into
+  `/event sign event [account]`" and "add `/event validate event` too". `/sign` is removed with
+  no alias; `EventCommands` is deleted and an app mounts `#[command(subcommand)]
+  Event(EventCommand)`. The `account` app's own `/sign` is separate (A52).
+  `/event sign <event> [account]` with an account finalizes a draft with the account's public key
+  and stores the unsigned `Event` before awaiting the signer, signs a clone through a scope that
+  selects only that account, and replaces the stored event on success. A finished event is signed
+  as it stands, so signing again does not repair an edited id. A missing kind leaves the draft
   unchanged. An error or the 30 s deadline leaves the finalized event with its timestamp and id;
   a retry signs it unchanged and never finalizes again. The pubkey check belongs to the signer
-  ([fava-accounts](accounts.md) A24), not to the REPL. `/sign` returns the event object.
+  ([fava-accounts](accounts.md) A24), not to the REPL. The command returns the event object.
+  Without an account the default scope's account signs (`Fava::default().sign`): there is no
+  fallback to the event's author or to the current account, which signing ignores (A24). A
+  finished event then fails with `SignError::NoAccount` from `fava-accounts`, shown as `NoAccount`,
+  and stays as it was; the REPL has no account check of its own. A draft fails before finalizing,
+  because finalizing needs a public key and the REPL has none: `a draft needs an account to
+  finalize: /event sign <event> <account>`, and the draft is unchanged. Nothing in `e2e-repl` can
+  put an account in the default scope (`/scope apply` takes only relays and no app's `configure`
+  sets one) and `Scoped` exposes no account to read, so today omission only fails. Making it
+  succeed needs a product call: a `--account` on `/scope apply` with a way to read the scope's
+  account, or an app-chosen current account as the `account` and `replaceable-update` apps do.
+  Neither is built. `/event validate <event>` calls `Event::verify` (owned by `fava-primitives`)
+  on the stored event and mutates nothing. A valid event is returned as it is, as the object, like
+  `/event sign`. An invalid event fails the command with the `VerifyError` name as the message:
+  `Id` (checked first, so an edited unsigned event is `Id`), `Unsigned` or `Signature`. A failure
+  is checked with `$r = /event validate ...` and `/expect $r.message == Id` (A49 to A51); an
+  unbound validation that fails ends a script like any failing command. A draft is not an event:
+  `a draft is not an event; /event sign finalizes it`. `/account select` sets the current
+  account only and is not "for scoped signing".
 
 ## Design
 
@@ -915,7 +946,7 @@ implemented apps listed below.
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
 | `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, and incremental fava-router-outbox/fava-router-fallback routing. |
-| `event-builder` | Building, editing, signing and inspecting several events with several accounts, with no relay (A37, A53 to A56). |
+| `event-builder` | Building, editing, signing, validating and inspecting several events with several accounts, with no relay (A37, A53 to A57). |
 
 Each is package `fava2-<app>`, belongs to the Cargo workspace and has Bazel targets (A1).
 Its README describes the actual commands and checked scenario.
@@ -935,12 +966,13 @@ $known = /account add-signer $bob.private_key
 /expect $known.pubkey == $bob.public_key
 $event1 = /event new
 $event1.kind = 1
-/sign $event1 $known
+/event sign $event1 $known
+/event validate $event1
 ```
 
 The engine owns parsing, prompting, JSON output, references and edits, and bounded
-signal-driven waits. Each app mounts the shared command modules it needs (key, account, event,
-sign) beside its own clap command enum and calls `e2e_repl::run`.
+signal-driven waits. Each app mounts the shared command modules it needs (key, account, event)
+beside its own clap command enum and calls `e2e_repl::run`.
 Session construction creates fava within Tokio, using a required event cache and the normal
 assembled owners. Reads and publishing go through `Fava::default()` or `Fava::scoped(scope)`.
 
