@@ -1303,7 +1303,9 @@ owns Bech32 conversion; `fava-signer-local` owns private-key signing.
   `EventTarget`, `reply`, `repost`) belong in `fava-publications`. The user asked for the
   capabilities (2026-09-04) and, of NMP, for a replies crate that decides NIP-10 versus NIP-22
   (2026-06-30) and for construction, signing and publishing as three separate things (2026-06-28);
-  they did not say where the builders live in fava2.
+  they did not say where the builders live in fava2. On 2026-10-27 the user asked to "add support
+  on event builder to tag events and pubkeys", so tag-value and reply builders live in
+  `fava-event-builder` ([event-builder](event-builder.md) A8); repost remains open.
 - A9. Open: whether `fava-subscriptions` may keep its own reduction of accepted events and
   retained publications, including its own replaceable-winner and deletion rules, or whether that
   reduction belongs beside the event store's. The user agreed to one event level (2026-09-19, see

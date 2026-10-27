@@ -286,6 +286,30 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   Current Codex conversation; exact session and UTC message time unavailable.
 
+- On 2026-10-27, the user asked for tagging support in the event builder:
+
+  > add support on event builder to tag events and pubkeys correctly; should follow nip-10 tagging
+  >
+  > * 3xxxx events should get a and e tags
+  > * events should p-tag the author of the event they are tagging
+  > * we shouldn't duplicate the same tag
+  > event.tag_event(alices_event) // adds e and p tag, if its replaceable also adds a
+  > event.tag_pubkey(alice) // alice was already p-tagged before, we don't duplicate it
+  >
+  > or event.tag(["p", "alice"])
+  > event.tag_pubkey(alice) // only one p-tag, tag_pubkey works but is essentially a noop
+  >
+  > we also want EventBuilder::reply(event) which should do proper tagging, including support for nip22 when the base event is a non-kind-1
+  >
+  > we also want event.content("hello %, checkout this article! %s and this nice event %s", alice, article, event)
+  >
+  > which would set the content appropriately, something like "hello nostr:nprofile1...., checkout this article! nostr:naddr1.... and this nice event nostr:nevent1..." and set the tagging accordingly like tagging alice, tagging the author of article and of event, "q" tagging for the article as well as "q" tagging the event -- read NIPs to make sure we have these tagging and structures correct according to the specs
+  >
+  > [all these things about event builder's tagging should be persisted as BDD of the event builder crate]
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
+  code is illustrative syntax.
+
 ## fava-nip19
 
 - On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all

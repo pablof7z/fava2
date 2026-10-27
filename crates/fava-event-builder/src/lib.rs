@@ -64,6 +64,31 @@ impl EventBuilder {
         self
     }
 
+    /// Appends `["p", <hex>]` unless the draft already has a `p` row for that key, however the
+    /// existing row was added. Rows added with [`Self::tag`], [`Self::tags`] or [`Self::from`]
+    /// are never deduplicated themselves.
+    pub fn tag_pubkey(self, pubkey: PublicKey) -> Self {
+        self.tag_unless_referenced(Tag::public_key(pubkey))
+    }
+
+    /// Appends `tag` unless a row with the same name and first value is already in the draft.
+    /// The existing row stays as it is.
+    fn tag_unless_referenced(self, tag: Tag) -> Self {
+        if self.references(&tag) {
+            self
+        } else {
+            self.tag(tag)
+        }
+    }
+
+    /// Whether a row has the same name and first value as `tag` (NIP-01 indexes only the first
+    /// value of a tag). Names and values compare exactly.
+    fn references(&self, tag: &Tag) -> bool {
+        self.tags
+            .iter()
+            .any(|row| row.kind() == tag.kind() && row.content() == tag.content())
+    }
+
     /// Sets the creation time; finalization uses the current time otherwise.
     pub fn created_at(mut self, created_at: Timestamp) -> Self {
         self.created_at = Some(created_at);

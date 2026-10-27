@@ -5,8 +5,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 description = "A DSL and JSON drafts for constructing Nostr events"
+autotests = false
 
 [dependencies]
 fava-primitives.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+cucumber.workspace = true
+tokio.workspace = true
+
+[[test]]
+name = "bdd"
+path = "tests/bdd.rs"
+harness = false

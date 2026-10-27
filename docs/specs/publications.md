@@ -1594,7 +1594,9 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   record only with matching retained destination intent or actual relay provenance
   ([fava-scope](scope.md) A6, the 2026-09-30 correction). fava-publications does not depend on the event
   cache keeping an event (see Unsourced).
-- A22. Tagging and derived builders live in `fava-publications` and return ordinary
+- A22. Superseded for tag-value and reply builders (2026-10-27): they are methods of
+  `EventBuilder` in `fava-event-builder` ([event-builder](event-builder.md) A8). Repost is
+  unchanged. Tagging and derived builders live in `fava-publications` and return ordinary
   `fava_event_builder::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
   as it is, a `PublicKey` as `p`, an `EventReference` as `e` and `p` plus `a` for a replaceable or
   addressable target, optionally with a NIP-10 `ThreadMarker`. `reply(&EventTarget)` builds a

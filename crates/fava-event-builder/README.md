@@ -32,6 +32,30 @@ println!("{} by {}", event.id, event.pubkey);
 carries the given author, the explicit `created_at` or else the current time, and the id of the
 completed fields. An unset creation time is chosen afresh on each call; an explicit one stays fixed.
 
+## Tag a public key
+
+`tag_pubkey(pubkey)` appends `["p", "<public key hex>"]` unless the draft already has a tag with
+the name `p` and that key as its first value, whichever call added it. The existing tag stays as
+it is, so a `p` tag that carries a relay hint is not replaced.
+
+```rust
+# use fava_event_builder::EventBuilder;
+# use fava_primitives::{PublicKey, Tag};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let alice = PublicKey::from_byte_array([1; 32]);
+let draft = EventBuilder::new()
+    .kind(1)
+    .tag(Tag::public_key(alice))
+    .tag_pubkey(alice); // already tagged, nothing is added
+# let event = draft.finalize(alice)?;
+assert_eq!(event.tags.len(), 1);
+# Ok(())
+# }
+```
+
+`tag`, `tags` and `EventBuilder::from` append the rows they are given as written, repeated rows
+included: a caller that writes a tag twice gets it twice.
+
 ## Start from a JSON object
 
 `EventBuilder::from` takes a `serde_json::Value` object, such as one built with `json!` or parsed

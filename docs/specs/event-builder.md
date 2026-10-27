@@ -47,7 +47,31 @@ was an agent's; the user directed that it be implemented. For this crate it asks
 `Serialize` showing `kind`, `content`, `tags` and `created_at`, always present, with an absent
 kind and creation time as `null`, and no new setters. The e2e REPL's edits go through
 `EventBuilder::from` and this serialization ([E2E apps](e2e-apps.md) A56). Semantic tagging of
-accounts and events (`p`, `e`, `a`, author tags) belongs to this crate and is deferred.
+accounts and events (`p`, `e`, `a`, author tags) belongs to this crate (A8); the request for it
+follows.
+
+> add support on event builder to tag events and pubkeys correctly; should follow nip-10 tagging
+>
+> * 3xxxx events should get a and e tags
+> * events should p-tag the author of the event they are tagging
+> * we shouldn't duplicate the same tag
+> event.tag_event(alices_event) // adds e and p tag, if its replaceable also adds a
+> event.tag_pubkey(alice) // alice was already p-tagged before, we don't duplicate it
+>
+> or event.tag(["p", "alice"])
+> event.tag_pubkey(alice) // only one p-tag, tag_pubkey works but is essentially a noop
+>
+> we also want EventBuilder::reply(event) which should do proper tagging, including support for nip22 when the base event is a non-kind-1
+>
+> we also want event.content("hello %, checkout this article! %s and this nice event %s", alice, article, event)
+>
+> which would set the content appropriately, something like "hello nostr:nprofile1...., checkout this article! nostr:naddr1.... and this nice event nostr:nevent1..." and set the tagging accordingly like tagging alice, tagging the author of article and of event, "q" tagging for the article as well as "q" tagging the event -- read NIPs to make sure we have these tagging and structures correct according to the specs
+>
+> [all these things about event builder's tagging should be persisted as BDD of the event builder crate]
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The code
+is illustrative syntax. `tag_pubkey` is built ([Design](#design), A8 to A10); the rest of the
+request is not.
 
 ## Assumptions
 
@@ -85,6 +109,27 @@ accounts and events (`p`, `e`, `a`, author tags) belongs to this crate and is de
   `EventBuilder::from` (A3), which reads the serialized form back into the same draft. A caller
   that inspects a draft or edits it as JSON uses this serialization instead of a second copy of
   the fields; no setters were added for it.
+- A8. **Owner of semantic tagging (2026-10-27).** The user asked to "add support on event builder
+  to tag events and pubkeys". Semantic tagging helpers live in `fava-event-builder`, as methods on
+  `EventBuilder`. This supersedes the placement in [publications](publications.md) A22 and leaves
+  [boundaries](boundaries.md) A8 (which asks where such builders live) answered. The scenarios in
+  `crates/fava-event-builder/tests/features/` are the executable specification.
+- A9. **Reference identity and verbatim raw rows (2026-10-27).** A row's *reference* is its tag
+  name plus its first value, the part NIP-01 indexes
+  (`https://raw.githubusercontent.com/nostr-protocol/nips/master/01.md`, nostr-protocol/nips
+  `0b54c4d1c70b046fbb2e3c599c09b641e00f5dcd`). Names and values compare exactly, as strings:
+  `P` and `p` are different references. Only the semantic helpers skip a row whose reference is
+  already in the draft, whichever call added the existing row, and the existing row stays as it
+  is: no relay hint, marker or author is merged into it. `tag`, `tags` and `EventBuilder::from`
+  append rows verbatim, repeated rows included, so a draft keeps every row the caller wrote
+  (the user wants a kind 3 with broken rows written "as-is", [product](product.md), and
+  `fava-follows` appends through `tag`). One private helper decides whether a reference is
+  present, and later helpers reuse it.
+- A10. **`tag_pubkey` (2026-10-27).** `EventBuilder::tag_pubkey(self, pubkey: PublicKey) -> Self`
+  appends `["p", "<public key hex>"]`, the NIP-01 `p` shape with no relay hint, unless the draft
+  references that key (A9). It cannot fail. After `tag(["p", alice])`, `tag_pubkey(alice)` adds
+  nothing; after `tag_pubkey(alice)`, a raw `tag(["p", alice])` is appended, because the caller
+  wrote it.
 
 ## Design
 
@@ -97,6 +142,9 @@ supply a JSON object and continue editing through those same methods. Finalizati
 sets the author's public key, chooses the explicit creation time or the current time, and calls
 the id operation from `fava-primitives`. Failure identifies the missing `kind` and leaves the
 draft available to complete and finalize again.
+
+Semantic helpers such as `tag_pubkey` skip a row the draft already references; raw `tag`, `tags` and
+`from` keep every row as written (A9, A10).
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.

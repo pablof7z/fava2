@@ -23,3 +23,16 @@ rust_test(
     name = "tests",
     crate = ":lib",
 )
+
+rust_test(
+    name = "bdd",
+    crate_name = "fava_event_builder_bdd",
+    srcs = ["tests/bdd.rs"],
+    crate_root = "tests/bdd.rs",
+    edition = crate_edition(),
+    use_libtest_harness = False,
+    aliases = aliases(normal_dev = True, proc_macro_dev = True),
+    deps = all_crate_deps(normal = True, normal_dev = True) + [":lib", "//crates/fava-primitives:lib"],
+    proc_macro_deps = all_crate_deps(proc_macro = True, proc_macro_dev = True),
+    data = glob(["tests/features/**/*.feature"]),
+)
