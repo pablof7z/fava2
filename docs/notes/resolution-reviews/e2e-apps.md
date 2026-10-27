@@ -349,7 +349,7 @@ Verdict: NOT-A-THING.
 
 Work: none.
 
-### e2e-apps A18, A22, A23: `/account log-in`, required `--kind`, secrets, `/relay-list`, misquote
+### e2e-apps A18, A22, A23: `/account log-in`, required `--kind`, private keys, `/relay-list`, misquote
 
 Today: no `log-in` subcommand (`e2e-repl/src/account.rs:43-86`); `kind: u16` required
 (`account.rs:83`; `git grep -n -E 'kind: Option<u16>|default_value'` on it is empty); `/key
@@ -358,6 +358,9 @@ generate` prints `secret_key` in full (`account.rs:34`, test `account/tests/scen
 is empty; the pad's misquote "no separate scenario format … prose assertions": `git grep -n -E
 'no separate scenario format|prose assertions' master` is empty while `git grep -n -E 'shared
 REPL engine' master -- examples/e2e/README.md` hits `:24`.
+
+The field name above records the historical implementation. The 2026-10-27 correction names
+the generated hexadecimal private key `private_key`; `nsec` names its Bech32 encoding.
 
 His words:
 
@@ -404,7 +407,7 @@ Work: pad cleanup only.
 Counts: SETTLED 6 (A2 REPLs, polished REPL, owed APIs, account-switch query, drop `/profile`,
 README showcase); RULE-DECIDED 7 (passthroughs, README count + history, runtime, polling, waits,
 `AccountError`, `Events` in publish-as-account); OPEN 0; NOT-A-THING 3 (Croissant; grammar,
-script mode, `dump`; log-in, kind, secrets, relay-list, misquote).
+script mode, `dump`; log-in, kind, private keys, relay-list, misquote).
 
 Order (smallest first, dependencies respected):
 1. `examples/e2e/README.md`: count + delete history (S, doc).
