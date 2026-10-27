@@ -16,7 +16,7 @@ rust_test(
     name = "tests",
     crate = ":lib",
     aliases = aliases(normal_dev = True, proc_macro_dev = True),
-    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-test-support:lib"],
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-event-builder:lib", "//crates/fava-test-support:lib"],
     proc_macro_deps = all_crate_deps(proc_macro_dev = True),
 )
 rust_doc_test(name = "doc", crate = ":lib")

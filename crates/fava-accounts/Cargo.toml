@@ -10,3 +10,6 @@ description = "Account selection and signer ownership for fava2"
 fava-live.workspace = true
 fava-primitives.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+fava-event-builder.workspace = true

@@ -12,6 +12,7 @@ members = [
     "crates/fava-accounts",
     "crates/fava-event-model",
     "crates/fava-primitives",
+    "crates/fava-event-builder",
     "crates/fava-nip19",
     "crates/fava-event-store",
     "crates/fava-test-support",
@@ -61,6 +62,7 @@ fava-accounts = { path = "crates/fava-accounts" }
 fava = { path = "crates/fava" }
 fava-event-model = { path = "crates/fava-event-model" }
 fava-primitives = { path = "crates/fava-primitives" }
+fava-event-builder = { path = "crates/fava-event-builder" }
 fava-nip19 = { path = "crates/fava-nip19" }
 fava-event-store = { path = "crates/fava-event-store" }
 fava-test-support = { path = "crates/fava-test-support" }

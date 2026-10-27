@@ -9,10 +9,18 @@ fn author() -> PublicKey {
 }
 
 fn event(kind: Kind, created_at: u64, tags: impl IntoIterator<Item = Tag>) -> Event {
-    EventBuilder::new(kind, "")
-        .tags(tags)
-        .created_at(Timestamp::from_secs(created_at))
-        .finalize(author())
+    let pubkey = author();
+    let created_at = Timestamp::from_secs(created_at);
+    let tags = tags.into_iter().collect();
+    Event {
+        id: compute_id(&pubkey, &created_at, &kind, &tags, ""),
+        pubkey,
+        created_at,
+        kind,
+        tags,
+        content: String::new(),
+        sig: None,
+    }
 }
 
 fn tag(values: &[&str]) -> Tag {
@@ -20,15 +28,6 @@ fn tag(values: &[&str]) -> Tag {
 }
 
 // Events, ids and the corpus.
-
-#[test]
-fn a_finalized_event_has_its_id_and_no_signature() {
-    let event = event(Kind::TEXT_NOTE, 1, []);
-
-    assert_eq!(event.id, event.compute_id());
-    assert_eq!(event.sig, None);
-    assert_eq!(event.pubkey, author());
-}
 
 #[test]
 fn verify_names_a_missing_signature_and_a_changed_event() {
@@ -41,10 +40,9 @@ fn verify_names_a_missing_signature_and_a_changed_event() {
 
 #[test]
 fn the_id_hashes_the_nip01_serialization_with_json_escapes() {
-    let event = EventBuilder::new(Kind::TEXT_NOTE, "a\"b\\c\nd é😀")
-        .tag(tag(&["t", "x"]))
-        .created_at(Timestamp::from_secs(1_700_000_000))
-        .finalize(author());
+    let mut event = event(Kind::TEXT_NOTE, 1_700_000_000, [tag(&["t", "x"])]);
+    event.content = "a\"b\\c\nd é😀".into();
+    event.id = event.compute_id();
 
     let serialized = serde_json::to_string(&(
         0u8,

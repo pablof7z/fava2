@@ -15,4 +15,5 @@ fava-live.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+fava-event-builder.workspace = true
 fava-test-support.workspace = true

@@ -46,9 +46,10 @@ the operation waiting, with no timeout, until attachment and availability permit
 
 ```rust
 # use fava_accounts::{FavaAccounts, SignError};
-# use fava_primitives::{EventBuilder, Kind, PublicKey};
+# use fava_event_builder::EventBuilder;
+# use fava_primitives::{Kind, PublicKey};
 # async fn example(accounts: &FavaAccounts, author: PublicKey) -> Result<(), SignError> {
-let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author);
+let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap();
 let signed = accounts.sign(event).await?;
 assert!(signed.sig.is_some());
 println!("{} signed {}", signed.pubkey, signed.id);

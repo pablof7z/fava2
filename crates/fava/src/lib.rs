@@ -218,7 +218,8 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_primitives::{EventBuilder, Kind};
+    use fava_event_builder::EventBuilder;
+    use fava_primitives::Kind;
     use fava_publications::PublicationRecord;
     use fava_relay::{BoxFuture, TransportError, TransportSession};
     use fava_test_support::TestAccount;
@@ -278,7 +279,13 @@ mod tests {
 
         let event = fava
             .default()
-            .sign(EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(public_key))
+            .sign(
+                EventBuilder::new()
+                    .kind(Kind::TEXT_NOTE)
+                    .content("hello")
+                    .finalize(public_key)
+                    .unwrap(),
+            )
             .await
             .unwrap();
 

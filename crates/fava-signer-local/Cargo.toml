@@ -10,3 +10,6 @@ description = "Local Nostr key signer for fava-accounts"
 fava-accounts.workspace = true
 fava-primitives.workspace = true
 secp256k1.workspace = true
+
+[dev-dependencies]
+fava-event-builder.workspace = true

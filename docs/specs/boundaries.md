@@ -1212,7 +1212,7 @@ ownership is [fava-nip19](nip19.md); shared value definitions remain in `fava-pr
 2026-10-26, current Codex conversation; exact session and UTC message time unavailable. The
 complete request is in [fava-event-builder](event-builder.md). It assigns the construction DSL
 and finalization to `fava-event-builder`, while `fava-primitives` owns canonical id calculation.
-The contract is being defined before implementation.
+The DSL and JSON draft input are implemented in `fava-event-builder`.
 
 ## Assumptions
 
@@ -1323,15 +1323,11 @@ Each crate owns one thing and knows no more than its dependencies say. This is w
 builds; behavior is in the linked specs. The column lists non-test uses; item 3 lists manifest
 entries used only in tests.
 
-The `fava-event-builder` split is defined before implementation. Its row and the revised
-`fava-primitives` row describe the requested ownership; current code still exports
-`EventBuilder` from `fava-primitives`.
-
 | Crate | Owns | Depends on (fava crates the non-test code uses) | Must not know |
 | --- | --- | --- | --- |
 | `fava-live` | `Value`, `Live`, derived values ([fava-live](live-values.md)) | none | any Nostr type |
 | `fava-primitives` | Nostr's values: `Event`, ids and their calculation, keys, signatures, kinds, tags, filters and their matching, relay URLs ([fava-primitives](primitives.md)) | none | I/O, policy, secret keys, signing |
-| `fava-event-builder` (implementation pending) | `EventBuilder`, its DSL, JSON drafts and finalization ([fava-event-builder](event-builder.md)) | `fava-primitives` | signing, routing, publishing |
+| `fava-event-builder` | `EventBuilder`, its DSL, JSON drafts and finalization ([fava-event-builder](event-builder.md)) | `fava-primitives` | signing, routing, publishing |
 | `fava-nip19` | every NIP-19 human-facing encoding ([fava-nip19](nip19.md)) | `fava-primitives` | fetching, routing, signing |
 | `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
 | `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |

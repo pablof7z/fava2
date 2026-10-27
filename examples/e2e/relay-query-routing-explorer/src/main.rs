@@ -16,13 +16,12 @@ use e2e_repl::{
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
+use fava_event_builder::EventBuilder;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_follows::follows;
 use fava_live::{Live, Value};
-use fava_primitives::{
-    Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
-};
+use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 use fava_relay::ReqState;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::{Outbox, OutboxConfig};
@@ -80,7 +79,9 @@ struct EventPublish {
 impl EventCommand {
     async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
         let Self::Publish(publish) = self;
-        let mut builder = EventBuilder::new(Kind::from(publish.kind), publish.content);
+        let mut builder = EventBuilder::new()
+            .kind(publish.kind)
+            .content(publish.content);
         for row in publish.tags.split(|word| word == ";") {
             if !row.is_empty() {
                 builder = builder.tag(Tag::parse(row).map_err(|error| fail(&error))?);
@@ -99,7 +100,11 @@ impl EventCommand {
         let fava = session.fava().clone();
         let scoped = fava.scoped(scope);
         let event = scoped
-            .sign(builder.finalize(publish.account))
+            .sign(
+                builder
+                    .finalize(publish.account)
+                    .map_err(|error| fail(&error))?,
+            )
             .await
             .map_err(|error| fail(&error))?;
         let event_id = event.id;
@@ -364,7 +369,7 @@ impl Seed {
 
     async fn run_with_fava(self, seeder: Fava) -> Result<Output, CommandError> {
         async {
-            let mut builder = EventBuilder::new(Kind::from(self.kind), self.content);
+            let mut builder = EventBuilder::new().kind(self.kind).content(self.content);
             if !self.tags.is_empty() {
                 for row in self.tags.split(|word| word == ";") {
                     builder = builder.tag(Tag::parse(row).map_err(|error| fail(&error))?);
@@ -384,7 +389,7 @@ impl Seed {
                 ..Default::default()
             });
             let event = scoped
-                .sign(builder.finalize(author))
+                .sign(builder.finalize(author).map_err(|error| fail(&error))?)
                 .await
                 .map_err(|error| fail(&error))?;
             let event_id = event.id;

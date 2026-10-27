@@ -16,6 +16,7 @@ name = "relay-query-routing-explorer"
 path = "src/main.rs"
 
 [dependencies]
+fava-event-builder.workspace = true
 e2e-support.workspace = true
 clap.workspace = true
 e2e-repl.workspace = true

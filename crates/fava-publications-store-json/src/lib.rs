@@ -67,8 +67,9 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
+    use fava_event_builder::EventBuilder;
     use fava_event_model::EventCallback;
-    use fava_primitives::{Event, EventBuilder, Kind, RelayUrl};
+    use fava_primitives::{Event, Kind, RelayUrl};
     use fava_publications::FavaPublications;
     use fava_scope::{ResolvedScope, Scope, Sources};
     use fava_test_support::TestAccount;
@@ -81,7 +82,11 @@ mod tests {
 
     /// An event nobody has signed yet; these tests only store it.
     fn unsigned(content: &str) -> Event {
-        EventBuilder::new(Kind::TEXT_NOTE, content).finalize(TestAccount::new("alice").public_key())
+        EventBuilder::new()
+            .kind(Kind::TEXT_NOTE)
+            .content(content)
+            .finalize(TestAccount::new("alice").public_key())
+            .unwrap()
     }
 
     #[tokio::test]

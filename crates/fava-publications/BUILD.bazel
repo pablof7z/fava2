@@ -5,6 +5,7 @@ rust_test(
     name = "tests",
     crate = ":lib",
     deps = all_crate_deps(normal_dev = True) + [
+        "//crates/fava-event-builder:lib",
         "//crates/fava-live:lib",
         "//crates/fava-test-support:lib",
     ],
@@ -13,7 +14,7 @@ rust_test(
 rust_doc_test(
     name = "doc",
     crate = ":lib",
-    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-test-support:lib"],
+    deps = all_crate_deps(normal_dev = True) + ["//crates/fava-event-builder:lib", "//crates/fava-test-support:lib"],
 )
 
 rust_library(

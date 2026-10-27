@@ -126,7 +126,7 @@ route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 #     TransportWriter,
 # };
 # use fava_routing::{RouteRequest, Routers};
-# use fava_primitives::EventBuilder;
+# use fava_event_builder::EventBuilder;
 # use fava_test_support::TestAccount;
 # use fava_primitives::{Filter, Kind, RelayUrl, Tag, Timestamp};
 # use std::sync::Arc;
@@ -184,10 +184,10 @@ assert!(
 let OutboundFrame::Req { subscription_id, .. } = written.recv().await.unwrap() else {
     panic!("expected a REQ for the author's relay list")
 };
-let list = EventBuilder::new(Kind::RELAY_LIST, "")
+let list = EventBuilder::new().kind(Kind::RELAY_LIST)
     .tag(Tag::parse(["r", "wss://alice-writes.example", "write"]).unwrap())
     .created_at(Timestamp::from_secs(1))
-    .finalize(author.public_key());
+    .finalize(author.public_key()).unwrap();
 let list = author.sign(list).await;
 incoming.send(Ok(InboundFrame::Event { subscription_id, event: list })).await.unwrap();
 

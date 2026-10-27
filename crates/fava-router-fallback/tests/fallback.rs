@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
+use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Value};
-use fava_primitives::{EventBuilder, Filter, Kind, PublicKey, RelayUrl, Tag, Tags};
+use fava_primitives::{Filter, Kind, PublicKey, RelayUrl, Tag, Tags};
 use fava_router_fallback::Fallback;
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
@@ -150,11 +151,14 @@ fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
 fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
     let author = TestAccount::new("author").public_key();
     let recipient = TestAccount::new("recipient").public_key();
-    let event = EventBuilder::new(Kind::TEXT_NOTE, "hello")
+    let event = EventBuilder::new()
+        .kind(Kind::TEXT_NOTE)
+        .content("hello")
         .tags(Tags::from_list(vec![
             Tag::parse(["p", recipient.to_hex().as_str()]).unwrap(),
         ]))
-        .finalize(author);
+        .finalize(author)
+        .unwrap();
 
     let partially_covered = FavaRouting::new();
     partially_covered.install(

@@ -5,12 +5,13 @@ A Rust DSL for assembling Nostr events from fields or JSON objects. Edit the dra
 `fava-event-builder` owns the DSL and finalization; `fava-primitives` owns the event type and its
 canonical id calculation.
 
-This README defines the intended API. Implementation is pending.
-
 ## Build an event
 
 ```rust
 use fava_event_builder::EventBuilder;
+# use fava_primitives::{PublicKey, Tag};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let pubkey = PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")?;
 
 let builder = EventBuilder::new()
     .kind(1000)
@@ -18,9 +19,13 @@ let builder = EventBuilder::new()
     .tag(Tag::hashtag("nostr"));
 
 let event = builder.finalize(pubkey)?;
+# assert_eq!(event.kind.as_u16(), 1000);
+# Ok(())
+# }
 ```
 
-`new()` starts a draft. `kind` and `content` set their fields; `tag` appends a tag, and `tags`
+`new()` starts a draft with empty content and no tags. `kind` accepts a kind number or a
+`fava_primitives::Kind`; `content` sets the content string. `tag` appends a tag, and `tags`
 appends several in order. `created_at(Timestamp::from_secs(seconds))` sets an explicit creation
 time. These methods return the builder for chaining.
 
@@ -34,6 +39,10 @@ time. These methods return the builder for chaining.
 fields into an editable draft. `serde_json::json!` builds such an object directly:
 
 ```rust
+# use fava_event_builder::EventBuilder;
+# use fava_primitives::PublicKey;
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let pubkey = PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")?;
 let builder = EventBuilder::from(serde_json::json!({
     "content": "hello world",
     "created_at": 10000,
@@ -48,12 +57,18 @@ let event = builder.finalize(pubkey)?;
 
 assert_eq!(event.created_at.as_secs(), 10000);
 assert_eq!(event.pubkey, pubkey);
+# Ok(())
+# }
 ```
 
 When input arrives as text, the caller parses it into a JSON value before passing the object to
 `from`. This constructor returns a `Result`. A missing `kind` is allowed in the draft and
-reported when it is finalized. The JSON fields populate the same draft, which accepts the same
+reported as `BuildError::MissingKind` when it is finalized. Field conversion uses the existing
+serde implementations; omitted content and tags use the empty defaults.
+Other JSON fields are ignored. The JSON fields populate the same draft, which accepts the same
 DSL edits as a new draft.
 
 `finalize` borrows the builder and returns a `Result<Event, _>`. A failed attempt leaves the
 draft available for correction, as above.
+
+An unset creation time is chosen afresh for each call to `finalize`; an explicit time stays fixed.

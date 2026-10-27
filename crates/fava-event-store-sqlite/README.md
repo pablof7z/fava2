@@ -41,13 +41,14 @@ unchanged.
 ```rust
 # use std::sync::Arc;
 # use fava_event_model::{EventChange, EventWithRelays};
-# use fava_primitives::{EventBuilder, Kind, RelayUrl};
+# use fava_event_builder::EventBuilder;
+# use fava_primitives::{Kind, RelayUrl};
 # use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;
 # use fava_test_support::TestAccount;
 # let backend = SqliteStoreBackend::open(":memory:")?;
 # let author = TestAccount::new("author").public_key();
-# let event = Arc::new(EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author));
+# let event = Arc::new(EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap());
 # let relay = RelayUrl::parse("wss://relay.example")?;
 let record = EventWithRelays {
     event: Arc::clone(&event),
@@ -74,13 +75,14 @@ kinds leave that field unconstrained; an empty tag-value set matches nothing.
 ```rust
 # use std::sync::Arc;
 # use fava_event_model::{EventChange, EventWithRelays};
-# use fava_primitives::{EventBuilder, Filter, Kind};
+# use fava_event_builder::EventBuilder;
+# use fava_primitives::{Filter, Kind};
 # use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;
 # use fava_test_support::TestAccount;
 # let backend = SqliteStoreBackend::open(":memory:")?;
 # let author = TestAccount::new("author").public_key();
-# let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author);
+# let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap();
 # let id = event.id;
 # backend.write(&EventChange { event: Some(EventWithRelays { event: Arc::new(event), relays: Default::default() }), ..Default::default() })?;
 for record in backend.read(&[Filter::new().id(id)])? {

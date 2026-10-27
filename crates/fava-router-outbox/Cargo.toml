@@ -16,6 +16,7 @@ lru.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+fava-event-builder.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-publications.workspace = true

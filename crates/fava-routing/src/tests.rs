@@ -1,5 +1,5 @@
 use super::*;
-use fava_primitives::EventBuilder;
+use fava_event_builder::EventBuilder;
 use fava_primitives::{Kind, Tag, Tags};
 use fava_test_support::TestAccount;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -246,9 +246,12 @@ async fn reads_and_publications_follow_the_same_rules() {
     let alice = TestAccount::new("alice").public_key();
     let bob = TestAccount::new("bob").public_key();
     let tags = Tags::from_list(vec![Tag::parse(["p", bob.to_hex().as_str()]).unwrap()]);
-    let event = EventBuilder::new(Kind::TEXT_NOTE, "hi")
+    let event = EventBuilder::new()
+        .kind(Kind::TEXT_NOTE)
+        .content("hi")
         .tags(tags)
-        .finalize(alice);
+        .finalize(alice)
+        .unwrap();
     let request = RouteRequest::publication(event);
     assert_eq!(
         recipients(request.as_publication().unwrap()),
@@ -287,7 +290,9 @@ fn publication_recipients_read_hex_p_tags_only() {
     let recipient = TestAccount::new("recipient").public_key();
     let hex_recipient = TestAccount::new("hex-recipient").public_key();
     let ignored = TestAccount::new("ignored").public_key();
-    let event = EventBuilder::new(Kind::TEXT_NOTE, "recipients")
+    let event = EventBuilder::new()
+        .kind(Kind::TEXT_NOTE)
+        .content("recipients")
         .tags([
             Tag::parse(["p", recipient.to_hex().as_str(), "relay", "extra"]).unwrap(),
             Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),
@@ -296,7 +301,8 @@ fn publication_recipients_read_hex_p_tags_only() {
             Tag::parse(["p", "invalid"]).unwrap(),
             Tag::parse(["p"]).unwrap(),
         ])
-        .finalize(author);
+        .finalize(author)
+        .unwrap();
     assert_eq!(
         recipients(&event),
         BTreeSet::from([recipient, hex_recipient])

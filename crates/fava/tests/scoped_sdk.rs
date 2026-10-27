@@ -3,10 +3,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, ObservationChange, Scope, Scoped, Sources, Subscription, Update};
+use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
 use fava_primitives::{
-    Coordinate, Event, EventBuilder, EventId, Filter, Kind, PublicKey, RelayUrl, matches_filter,
+    Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, matches_filter,
 };
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
@@ -179,8 +180,14 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let cache_filter = Filter::new().kind(Kind::METADATA);
     let bob = TestAccount::new("bob");
     let cached = Arc::new(
-        bob.sign(EventBuilder::new(Kind::METADATA, "cached").finalize(bob.public_key()))
-            .await,
+        bob.sign(
+            EventBuilder::new()
+                .kind(Kind::METADATA)
+                .content("cached")
+                .finalize(bob.public_key())
+                .unwrap(),
+        )
+        .await,
     );
     cache_backend
         .write(&EventChange {
@@ -196,7 +203,13 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let mut changes = records.changes();
     let signed = fava
         .default()
-        .sign(EventBuilder::new(Kind::TEXT_NOTE, "assembled").finalize(account))
+        .sign(
+            EventBuilder::new()
+                .kind(Kind::TEXT_NOTE)
+                .content("assembled")
+                .finalize(account)
+                .unwrap(),
+        )
         .await
         .unwrap();
     let event = signed.clone();
@@ -433,9 +446,12 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         .author(alice.public_key());
     let profile = |at, name| {
         alice.sign(
-            EventBuilder::new(Kind::METADATA, name)
+            EventBuilder::new()
+                .kind(Kind::METADATA)
+                .content(name)
                 .created_at(Timestamp::from_secs(at))
-                .finalize(alice.public_key()),
+                .finalize(alice.public_key())
+                .unwrap(),
         )
     };
     // Signing needs a runtime; the app's own runtimes below are separate, one per process life.

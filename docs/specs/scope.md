@@ -892,11 +892,13 @@ is an ordinary `Arc<Event>`.
 
 ```rust
 // Illustrative; later convenience methods remain open.
+use fava_event_builder::EventBuilder;
+
 let bob_on_relay1 = fava.scoped(Scope {
     account: Update::set(Some(bob)),
     sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },
 });
-let note = EventBuilder::new(Kind::TEXT_NOTE, "gm").finalize(bob);
+let note = EventBuilder::new().kind(Kind::TEXT_NOTE).content("gm").finalize(bob)?;
 let signed = bob_on_relay1.sign(note).await?; // the signer of note.pubkey, bob
 bob_on_relay1.publish(Arc::new(signed))?;
 ```

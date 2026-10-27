@@ -8,6 +8,7 @@ description = "Deterministic accounts and events shared by fava2 scenarios and t
 publish = false
 
 [dependencies]
+fava-event-builder.workspace = true
 fava-accounts.workspace = true
 fava-primitives.workspace = true
 fava-signer-local.workspace = true

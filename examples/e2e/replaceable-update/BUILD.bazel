@@ -8,6 +8,7 @@ rust_binary(
     edition = crate_edition(),
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
+        "//crates/fava-event-builder:lib",
         "//crates/fava-follows:lib",
         "//crates/fava-live:lib",
         "//crates/fava-primitives:lib",

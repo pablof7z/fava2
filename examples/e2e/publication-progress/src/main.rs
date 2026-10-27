@@ -4,8 +4,9 @@ use e2e_repl::{
     AccountCommand, CommandError, Commands, KeyCommand, Output, Session, parse_public_key,
 };
 use fava::{Fava, Scope, Sources, Update};
+use fava_event_builder::EventBuilder;
 use fava_live::Live;
-use fava_primitives::{EventBuilder, Kind, PublicKey, RelayUrl};
+use fava_primitives::{PublicKey, RelayUrl};
 use fava_publications::{PublicationId, PublicationState, RelayAnswer};
 use fava_router_fallback::Fallback;
 use fava_routing::Routers;
@@ -86,7 +87,11 @@ impl Commands for App {
                         ..Default::default()
                     },
                 });
-                let event = EventBuilder::new(Kind::from(kind), content).finalize(author);
+                let event = EventBuilder::new()
+                    .kind(kind)
+                    .content(content)
+                    .finalize(author)
+                    .map_err(|e| CommandError::from_error(&e))?;
                 let id = scoped
                     .publish(Arc::new(event))
                     .map_err(|e| CommandError::from_error(&e))?;
@@ -243,7 +248,13 @@ mod tests {
     #[tokio::test]
     async fn wait_and_output_report_an_actual_signing_failure_then_cancellation() {
         let author = TestAccount::new("alice").public_key();
-        let event = Arc::new(EventBuilder::new(Kind::TEXT_NOTE, "declined").finalize(author));
+        let event = Arc::new(
+            EventBuilder::new()
+                .kind(1)
+                .content("declined")
+                .finalize(author)
+                .unwrap(),
+        );
         let owner = FavaPublications::open(Store::default()).unwrap();
         let accounts = FavaAccounts::new();
         owner.start_delivery(accounts.clone(), FavaRouting::new(), |_, _| {

@@ -835,8 +835,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
 
 2026-10-26, current Codex conversation; exact session and UTC message time unavailable.
 *Adjacent*: protocol construction returns the builder owned by
-[fava-event-builder](event-builder.md). The move is defined in documentation before
-implementation.
+[fava-event-builder](event-builder.md).
 
 ## Assumptions
 

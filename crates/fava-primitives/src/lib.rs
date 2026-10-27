@@ -3,7 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 
-mod builder;
 mod coordinate;
 mod error;
 mod filter;
@@ -14,7 +13,6 @@ mod relay_url;
 mod tag;
 mod time;
 
-pub use builder::EventBuilder;
 pub use coordinate::Coordinate;
 pub use error::ParseError;
 pub use filter::{Filter, PreparedEvent, matches_filter};
@@ -93,7 +91,8 @@ impl Event {
     }
 }
 
-pub(crate) fn compute_id(
+/// SHA-256 over the NIP-01 serialization `[0, pubkey, created_at, kind, tags, content]`.
+pub fn compute_id(
     pubkey: &PublicKey,
     created_at: &Timestamp,
     kind: &Kind,

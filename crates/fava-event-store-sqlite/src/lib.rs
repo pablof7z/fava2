@@ -322,16 +322,19 @@ impl StoreBackend for SqliteStoreBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_primitives::EventBuilder;
+    use fava_event_builder::EventBuilder;
     use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
     use fava_test_support::TestAccount;
 
     async fn record(account: &TestAccount, at: u64) -> EventWithRelays {
         let event = account
             .sign(
-                EventBuilder::new(Kind::METADATA, "profile")
+                EventBuilder::new()
+                    .kind(Kind::METADATA)
+                    .content("profile")
                     .created_at(Timestamp::from_secs(at))
-                    .finalize(account.public_key()),
+                    .finalize(account.public_key())
+                    .unwrap(),
             )
             .await;
         EventWithRelays {
@@ -343,10 +346,12 @@ mod tests {
     async fn deletion(account: &TestAccount, at: u64, tags: Vec<Tag>) -> EventWithRelays {
         let event = account
             .sign(
-                EventBuilder::new(Kind::EVENT_DELETION, "")
+                EventBuilder::new()
+                    .kind(Kind::EVENT_DELETION)
                     .tags(tags)
                     .created_at(Timestamp::from_secs(at))
-                    .finalize(account.public_key()),
+                    .finalize(account.public_key())
+                    .unwrap(),
             )
             .await;
         EventWithRelays {
@@ -423,7 +428,13 @@ mod tests {
         let signed = EventWithRelays {
             event: Arc::new(
                 author
-                    .sign(EventBuilder::new(Kind::TEXT_NOTE, "gm").finalize(author.public_key()))
+                    .sign(
+                        EventBuilder::new()
+                            .kind(Kind::TEXT_NOTE)
+                            .content("gm")
+                            .finalize(author.public_key())
+                            .unwrap(),
+                    )
                     .await,
             ),
             relays: Default::default(),

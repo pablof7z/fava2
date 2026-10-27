@@ -80,10 +80,10 @@ event, for example with `fava.accounts().current_account()`.
 
 ```rust
 # use fava::Fava;
-# use fava_primitives::EventBuilder;
+# use fava_event_builder::EventBuilder;
 # use fava_primitives::Kind;
 # async fn example(fava: &Fava, author: fava_primitives::PublicKey) -> Result<(), fava_accounts::SignError> {
-let event = EventBuilder::new(Kind::TEXT_NOTE, "hello").finalize(author);
+let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap();
 let event = fava.default().sign(event).await?;
 println!("{} signed {}", event.pubkey, event.id);
 # Ok(())

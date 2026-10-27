@@ -21,13 +21,20 @@ pub(crate) fn verify_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_primitives::{EventBuilder, Kind, Signature};
+    use fava_event_builder::EventBuilder;
+    use fava_primitives::{Kind, Signature};
     use fava_test_support::TestAccount;
 
     async fn signed() -> Event {
         let account = TestAccount::new("verify");
         account
-            .sign(EventBuilder::new(Kind::TEXT_NOTE, "hi").finalize(account.public_key()))
+            .sign(
+                EventBuilder::new()
+                    .kind(Kind::TEXT_NOTE)
+                    .content("hi")
+                    .finalize(account.public_key())
+                    .unwrap(),
+            )
             .await
     }
     fn relay(url: &str) -> BTreeSet<RelayUrl> {

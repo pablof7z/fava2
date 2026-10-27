@@ -16,6 +16,7 @@ name = "replaceable-update"
 path = "src/main.rs"
 
 [dependencies]
+fava-event-builder.workspace = true
 clap.workspace = true
 e2e-repl.workspace = true
 fava.workspace = true

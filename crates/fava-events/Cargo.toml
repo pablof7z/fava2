@@ -13,6 +13,7 @@ fava-event-model.workspace = true
 fava-event-store.workspace = true
 
 [dev-dependencies]
+fava-event-builder.workspace = true
 fava-event-store-sqlite.workspace = true
 cucumber.workspace = true
 fava-test-support.workspace = true
