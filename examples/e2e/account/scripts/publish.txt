@@ -1,7 +1,7 @@
 # Signing is separate from publication; the relay-backed read returns the signed event.
 /expect-failure /sign "no current account" --kind 1
 $alice = /key generate
-/account add-signer $alice.secret_key
+/account add-signer $alice.private_key
 /account select $alice.public_key
 $signed = /sign "signed first" --kind 7
 $publication = /publish $signed.id --relay $env.FAVA_E2E_RELAY_URL

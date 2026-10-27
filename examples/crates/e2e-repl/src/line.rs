@@ -240,7 +240,10 @@ mod tests {
             Output::record([
                 (
                     "accounts",
-                    Output::List(vec![Output::record([("public_key", "npub1a".into())])]),
+                    Output::List(vec![Output::record([(
+                        "public_key",
+                        "ab".repeat(32).into(),
+                    )])]),
                 ),
                 ("note", "two words".into()),
                 ("count", 3u64.into()),
@@ -309,7 +312,7 @@ mod tests {
         let variables = variables();
         assert_eq!(
             resolve(&variables, "$l.accounts.0.public_key").unwrap(),
-            "npub1a"
+            "ab".repeat(32)
         );
         assert_eq!(resolve(&variables, "$l.count").unwrap(), "3");
         assert_eq!(resolve(&variables, "$l.on").unwrap(), "true");

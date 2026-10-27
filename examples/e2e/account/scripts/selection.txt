@@ -1,8 +1,8 @@
 # Selecting another account changes subsequent signing; explicit overrides do not select.
 $alice = /key generate
 $bob = /key generate
-/account add-signer $alice.secret_key
-/account add-signer $bob.secret_key
+/account add-signer $alice.private_key
+/account add-signer $bob.private_key
 /account select $alice.public_key
 $a = /sign Alice --kind 1
 /account select $bob.public_key

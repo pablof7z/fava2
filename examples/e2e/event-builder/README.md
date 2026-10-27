@@ -38,11 +38,11 @@ Continue with `event1`:
 /builder tag event1 hello
 /builder tags event1 "[[\"t\",\"nostr\"],[\"client\",\"event-builder\"]]"
 $alice = /key generate
-/account add-signer $alice.secret_key
-/set event1 --pubkey $alice.public_key_hex
+/account add-signer $alice.private_key
+/set event1 --pubkey $alice.public_key
 /sign event1
 $signed = /inspect event1
-/expect $signed.pubkey $alice.public_key_hex
+/expect $signed.pubkey $alice.public_key
 /expect $signed.kind 1000
 /expect $signed.created_at 10000
 /expect $signed.content "hello world"
@@ -66,9 +66,9 @@ that a missing-kind failure leaves the draft available for correction:
 
 ```text
 $alice = /key generate
-/account add-signer $alice.secret_key
+/account add-signer $alice.private_key
 /builder from event2 "{\"content\":\"hello world\",\"created_at\":10000,\"tags\":[[\"hello\"]]}"
-/set event2 --pubkey $alice.public_key_hex
+/set event2 --pubkey $alice.public_key
 /expect-failure /builder finalize event2
 /set event2 --kind 1
 $unsigned = /builder finalize event2
@@ -76,7 +76,7 @@ $unsigned = /builder finalize event2
 /sign event2
 $signed = /inspect event2
 /expect $signed.id $unsigned.id
-/expect $signed.pubkey $alice.public_key_hex
+/expect $signed.pubkey $alice.public_key
 /expect $signed.created_at 10000
 /expect $signed.tags.0.0 hello
 ```

@@ -536,7 +536,30 @@ unavailable. This replaces the agent's one-current-draft interpretation with nam
 can be inspected, edited, assigned an author and signed. The examples explicitly leave command
 spellings and mechanisms open.
 
+> add-signer should support both nsec and hex!
+>
+> and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+
+> public key is ALWAYS hex
+> secret key is ALWAYS hex (and should be called "private key", not "secret")
+>
+> nsec => bech32 private key
+> npub => bech32 public key
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+This corrects the earlier REPL presentation that returned npub under `public_key` and nsec under
+`secret_key`; the earlier requests to print disposable private-key material remain in force.
+
 ## Assumptions
+
+- A41. **Key input and output (2026-10-27).** Shared `e2e-repl` renders public keys as
+  lowercase hex. `/key generate` returns `private_key` and `public_key` as 64-character hex,
+  plus `nsec` and `npub` as their Bech32 encodings. `/account add-signer` accepts a hexadecimal
+  private key or nsec and returns `{ npub, pubkey }`, with `pubkey` hexadecimal. User-facing
+  key parsers accept the matching Bech32 encoding as well as hex; `fava-nip19` owns the NIP-19
+  conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
 
 - A37. **Proposed event-builder REPL (2026-10-27), design only.** The consumer README is
   [`examples/e2e/event-builder/README.md`](../../examples/e2e/event-builder/README.md). It proposes
@@ -629,11 +652,11 @@ spellings and mechanisms open.
   `> line`, stopping at the first failing line with `line N: message` on standard error and exit
   status 1, else exit 0. No pty is involved.
 - A13. A missing required argument is prompted for interactively and fails the line in a script.
-- A14. In a script each result prints to standard output as one JSON value on one line (public
-  keys as `npub`, event ids as hex); errors print to standard error naming the fava2 error. At a
+- A14. In a script each result prints to standard output as one JSON value on one line (keys
+  and event ids as hex; Bech32 encodings named `npub` and `nsec`); errors print to standard error naming the fava2 error. At a
   terminal only, results are indented and coloured (keys, text, numbers, null), errors are red,
   Tab completes command names and flags from the clap command tree, and the prompt shows the
-  current account (`npub1…`, or `fava` with none). The user approved a polished REPL with colours
+  current account (shortened hexadecimal public key, or `fava` with none). The user approved a polished REPL with colours
   on 2026-08-28.
 - A15. Checks are two commands run inside the script: `/expect <actual> <expected>` (equal text)
   and `/expect-failure <line>`. There is no `dump` of variables for an outside checker, which the
@@ -658,7 +681,8 @@ spellings and mechanisms open.
   selected account and reading the relay's copy back use the current signing/publishing and read commands.
 - A22. Signing requires `--kind` (2026-08-28: "no content kind
   should be treated special").
-- A23. A generated `secret_key` prints in full as `nsec` (2026-08-29, 2026-08-30).
+- A23. Generated private-key material prints in full (2026-08-29, 2026-08-30); its field names
+  and encodings follow A41.
 - A24. An app keeps state that outlives a line (a live composition, say) with
   `Session::state::<T>()`: one `Default` value per type, dropped with the session. The
   engine keeps no app-specific field.
@@ -666,8 +690,7 @@ spellings and mechanisms open.
   launcher's fixture profile, and `tests/e2e.rs` and `tests/bazel_e2e.rs` assert the script exits
   0 and that every command line was echoed, so a script that stops early fails.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
-  same-second ID ordering. `/key generate` also returns `public_key_hex`, since a tag names a key
-  in hex. `/scope apply
+  same-second ID ordering. `/scope apply
   --relay <url>...` is `Fava::apply` with `on_relays`, so an app whose subscriptions have no
   router asks a default relay. A script that needs an event to win or lose by time fixes
   `--created-at`, since it has no arithmetic.
@@ -747,8 +770,8 @@ same command grammar, variables and assertions:
 
 ```text
 $bob = /key generate
-$known = /account add-signer $bob.secret_key
-/expect $known.public_key $bob.public_key
+$known = /account add-signer $bob.private_key
+/expect $known.pubkey $bob.public_key
 ```
 
 The engine owns parsing, prompting, JSON output and bounded signal-driven waits. Each app mounts

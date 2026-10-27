@@ -19,7 +19,7 @@ pub use foundation::{
     wait_for_events,
 };
 pub use output::{
-    CommandError, Output, event_output, parse_public_key, parse_secret_key, tags_output,
+    CommandError, Output, event_output, parse_private_key, parse_public_key, tags_output,
 };
 pub use run::{Commands, Session, States, run};
 pub use wait::wait_until;

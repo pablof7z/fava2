@@ -9,7 +9,7 @@ $accepted_target = /publication publish "inspect acceptance here" --kind 1 --as 
 /expect $accepted_target.targets.0 $env.FAVA_E2E_ACCEPT_URL
 $first = /publication show $accepted_target.publication
 /expect $first.event_id $accepted_target.event_id
-/account add-signer $alice.secret_key
+/account add-signer $alice.private_key
 /account select $alice.public_key
 /publication wait $accepted_target.publication
 $accepted = /publication wait $accepted_target.publication

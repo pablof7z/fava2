@@ -2300,6 +2300,18 @@ writes:
 
 ## End-to-end apps
 
+- `/account add-signer` accepts both private-key encodings and returns both public-key encodings:
+  "add-signer should support both nsec and hex!" and "and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>"
+  (2026-10-27, current Codex conversation; exact session and UTC message time unavailable).
+- The key vocabulary applies consistently throughout the product:
+
+  > public key is ALWAYS hex
+  > secret key is ALWAYS hex (and should be called "private key", not "secret")
+  >
+  > nsec => bech32 private key
+  > npub => bech32 public key
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
 - The user asked for an event-builder e2e REPL and to start by designing its README:
   "I want to make an e2e repl for it as well -- let's design the examples/e2e/event-builder README -- $prime-context $write-readme"
   (2026-10-27, Codex session `01a1780b-0cf6-7f11-89b2-565b3818b4dd`; exact UTC message time

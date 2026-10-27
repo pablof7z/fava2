@@ -163,8 +163,8 @@ fn splitmix64(mut value: u64) -> u64 {
 fn signer(index: usize) -> Result<LocalSigner, DynError> {
     let mut bytes = [0; 32];
     bytes[24..].copy_from_slice(&((index as u64) + 1).to_be_bytes());
-    LocalSigner::from_secret_bytes(bytes)
-        .ok_or_else(|| io::Error::other("not a valid secp256k1 secret key").into())
+    LocalSigner::from_private_key_bytes(bytes)
+        .ok_or_else(|| io::Error::other("not a valid secp256k1 private key").into())
 }
 
 #[derive(Clone)]

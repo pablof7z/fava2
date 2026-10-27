@@ -1,8 +1,13 @@
 # Signing uses the selected account or a per-operation override; it publishes nothing.
 $alice = /key generate
 $bob = /key generate
-/account add-signer $alice.secret_key
-/account add-signer $bob.secret_key
+$attached = /account add-signer $alice.private_key
+/expect $attached.pubkey $alice.public_key
+/expect $attached.npub $alice.npub
+$attached_nsec = /account add-signer $alice.nsec
+/expect $attached_nsec.pubkey $attached.pubkey
+/expect $attached_nsec.npub $attached.npub
+/account add-signer $bob.private_key
 /account select $alice.public_key
 $status = /status
 /expect $status.current $alice.public_key

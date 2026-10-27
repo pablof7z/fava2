@@ -18,7 +18,6 @@ use clap::{Command, FromArgMatches, Subcommand};
 use e2e_support::MemoryPublicationStore;
 use fava::Fava;
 use fava_event_store::EventCache;
-use fava_nip19::{Nip19, encode};
 use fava_transport_websocket::WebSocketTransport;
 
 /// No command runs longer than this, whatever it does.
@@ -119,10 +118,11 @@ impl Session {
             .accounts()
             .snapshot()
             .current()
-            .map(|account| {
-                encode(&Nip19::Npub(account)).expect("a 32-byte public key always encodes")
-            })
-            .map_or_else(|| "fava".to_owned(), |npub| format!("{}…", &npub[..12]))
+            .map(|account| account.to_hex())
+            .map_or_else(
+                || "fava".to_owned(),
+                |public_key| format!("{}…", &public_key[..12]),
+            )
     }
 
     async fn finish(mut self) {
