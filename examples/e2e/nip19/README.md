@@ -1,15 +1,18 @@
 # nip19
 
-Proposed REPL for encoding named events, account public keys and explicit values as NIP-19 text,
-and reading the fields of decoded references. Commands project their inputs into `fava-nip19`
-values and delegate encoding and decoding to that crate.
+An interactive REPL for turning accounts, events and explicit values into NIP-19 strings, and
+decoding those strings into readable fields. It uses `fava-nip19` for all seven encodings.
 
-The app and the sessions below are not implemented. They depend on the shared `e2e-repl` design
-for named events and accounts, whole-object references and field editing.
+**Design only:** the app and its required shared named-object commands are not implemented.
+All sessions below describe the proposed interface.
+
+Commands read the named object's fields or parse the supplied text, then call `fava-nip19`.
+Encoding returns a string; decoding displays a record whose fields you can bind and check.
 
 ## Encode an account or event
 
-This proposed session uses the shared account, event and signing commands:
+Use `/encode <value> <format> [--relay <hint>...]`. Format names are bare prefixes such as
+`nevent`; the `1` belongs to the encoded string. Bind a result with `$name =` to use it later.
 
 ```text
 $bob = /account new
@@ -27,19 +30,14 @@ $event = /encode $event1 nevent --relay wss://relay.example
 $address = /encode $event1 naddr --relay wss://relay.example
 ```
 
-`/encode <value> <format> [--relay <hint>...]` returns the encoded string, which can be bound and
-passed to `/decode`. Format names are bare prefixes such as `nevent`; the `1` belongs to the
-encoded text.
-
-Account references supply their public key. Completed event references supply their stored id
-for `note`, stored id, author and kind for `nevent`, and `Event::coordinate()` for `naddr`.
-Drafts must first be completed through the shared event workflow; an event without a coordinate
-cannot produce an `naddr`. Encoding reads the fields needed for the requested format and leaves
-the event unchanged, including a stored id retained after deliberate field edits.
+An account supplies its public key for `npub` or `nprofile`. An event must be completed before
+encoding: `note` uses its stored id, `nevent` adds its author and kind, and `naddr` requires its
+coordinate. Encoding leaves the event unchanged, including its stored id after deliberate field
+edits.
 
 ## Decode and use the fields
 
-Continue the proposed session:
+Use `/decode <text>` with an encoded string or a variable holding one. Continue the session:
 
 ```text
 $decoded = /decode $event
@@ -51,8 +49,7 @@ $decoded = /decode $event
 /decode $address
 ```
 
-`/decode <text>` displays an ordinary result record. Binding it captures that record for the
-shared field-access and assertion commands. The record contains `prefix` and these fields:
+Every decoded record contains `prefix` and these fields:
 
 | Prefix | Decoded fields |
 | --- | --- |
@@ -64,12 +61,12 @@ shared field-access and assertion commands. The record contains `prefix` and the
 | `naddr` | `identifier`, `public_key`, `kind`, `relays` |
 | `nrelay` | `relay` |
 
-Keys and ids are lowercase hex. Kinds are numbers preserving the codec's full `u32` range;
-absent `nevent` author and kind are `null`. Decoded results are snapshots of the supplied text.
+Keys and ids are lowercase hex. Kinds are numbers covering the full `u32` range; absent `nevent`
+author and kind are `null`. Bound results are snapshots.
 
-## Encode explicit values and carry metadata
+## Convert existing strings and supply relay hints
 
-The proposed command also accepts scalar inputs within the requested identity family:
+`/encode` also accepts these text inputs:
 
 | Output format | Explicit input |
 | --- | --- |
@@ -79,8 +76,7 @@ The proposed command also accepts scalar inputs within the requested identity fa
 | `nsec` | Private-key hex or `nsec` text |
 | `nrelay` | Relay text or `nrelay` text |
 
-Continue the proposed session to re-encode a reference, then cover private keys and the
-deprecated relay encoding:
+Re-encode the stored string to keep its metadata. Private keys can come from `/key generate`:
 
 ```text
 $again = /encode $event nevent
@@ -94,11 +90,11 @@ $decoded_relay = /decode $relay
 /expect $decoded_relay.relay wss://relay.example
 ```
 
-Metadata from encoded input is carried into formats that represent it. Repeated `--relay` hints
-replace carried hints; omitting the flag preserves them, or starts with an empty list when the
-input has none. The flag applies to `nprofile`, `nevent` and `naddr`. Hints preserve their supplied
-text, order and duplicates.
+Metadata is carried into formats that represent it. For `nprofile`, `nevent` and `naddr`, add
+`--relay <hint>` repeatedly to replace the carried relay hints. Omitting the flag keeps them,
+or starts with an empty list when the input has none. Hints retain their text, order and
+duplicates. `nrelay` is supported as a deprecated NIP-19 format.
 
-The shared engine will supply interactive help, completion, bindings and assertions, and replay
-these same command lines as scripts. Codec and input-projection errors fail the command through
-the shared error path.
+The same commands will work interactively and in scripts, with shared `/help`, completion,
+bindings and assertions. A malformed encoding or incompatible input fails the command; scripts
+stop at the first unexpected failure.
