@@ -1,52 +1,72 @@
 # fava-nip19
 
-Encode and decode NIP-19 strings for displaying, sharing and accepting Nostr keys, event ids and
-references. `fava-nip19` maps Bech32 prefixes and payloads to typed `Nip19` values.
+Decode the NIP-19 strings users paste, scan or receive (`npub`, `nsec`, `note`, `nprofile`,
+`nevent`, `naddr`, `nrelay`) into typed Rust values, and encode keys, event ids and references,
+with relay hints, into shareable text. All seven encodings work in both directions.
 
-## Encode and decode
+## Decode incoming text
 
-`encode(&Nip19)` produces lowercase text. `decode(&str)` returns a `Nip19` value. Both return
-`Result<_, Error>`.
+`decode(&str)` takes bare NIP-19 Bech32 text, such as `npub1…` or `nevent1…`, and returns a `Nip19`;
+`encode(&Nip19)` returns lowercase text. Both return `Result<_, Error>`.
 
 ```rust
 # use fava_nip19::{Nip19, decode, encode};
-# use fava_primitives::PublicKey;
-# let public_key = PublicKey::from_byte_array([1; 32]);
-let profile = Nip19::Nprofile {
-    public_key,
-    relays: vec!["wss://relay.example".into()],
-};
-let shared = encode(&profile)?;
-
-if let Nip19::Nprofile { public_key: author, relays } = decode(&shared)? {
-    assert_eq!(author, public_key);
-    assert_eq!(relays, vec!["wss://relay.example"]);
+# use fava_primitives::EventId;
+# let input = encode(&Nip19::Nevent {
+#     id: EventId::from_byte_array([2; 32]),
+#     relays: vec!["wss://relay.example".into()],
+#     author: None,
+#     kind: Some(1),
+# })?;
+match decode(&input)? {
+    Nip19::Npub(public_key) | Nip19::Nprofile { public_key, .. } => {
+        println!("profile {public_key}");
+    }
+    Nip19::Nevent { id, relays, kind, .. } => {
+        println!("event {id} (kind {kind:?}), try {relays:?}");
+    }
+    other => println!("not handled here: {other:?}"),
 }
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-## Supported values
+## Produce shareable text
 
-Every NIP-19 encoding is supported in both directions. Keys and event ids use `PublicKey` and
-`EventId` from `fava-primitives`. Public and private key text is hex; `npub` and `nsec` name their
-Bech32 encodings. Decoded values contain key bytes rather than encoded strings.
+```rust
+# use fava_nip19::{Nip19, encode};
+# use fava_primitives::PublicKey;
+# let author = PublicKey::from_byte_array([1; 32]);
+let link = encode(&Nip19::Naddr {
+    identifier: "my-article".into(),
+    public_key: author,
+    kind: 30023,
+    relays: vec!["wss://relay.example".into()],
+})?;
+assert!(link.starts_with("naddr1"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+## Values
+
+Keys and event ids are `PublicKey` and `EventId` from `fava-primitives`. A decoded `Nip19` holds
+key bytes, not encoded strings.
 
 | `Nip19` variant | Value |
 | --- | --- |
-| `Npub` | Decoded public key (`npub` is its Bech32 encoding) |
-| `Nsec` | Decoded private key bytes (`[u8; 32]`; `nsec` is their Bech32 encoding) |
+| `Npub` | Public key |
+| `Nsec` | Private key bytes (`[u8; 32]`), not checked for curve validity |
 | `Note` | Event id |
 | `Nprofile` | Public key and relay hints |
 | `Nevent` | Event id, relay hints, optional author and kind |
 | `Naddr` | Identifier, public key, kind and relay hints |
 | `Nrelay` | Relay address (deprecated by NIP-19) |
 
-Reference kinds are `u32`. Relay hints retain their spelling, order and duplicates. An `naddr`
-identifier may be empty.
+Reference kinds are `u32`. Relay hints are plain strings and keep their spelling, order and
+duplicates. An `naddr` identifier may be empty.
 
 ## Format rules
 
-Decoding accepts lowercase or uppercase Bech32 and checks its checksum, padding and required
-payload fields. Unknown TLV fields are ignored; the first occurrence of a singular field is used.
-Text fields must be UTF-8. Each TLV value can hold up to 255 bytes; encoding fails if a field
-exceeds that size.
+Decoding accepts lowercase or uppercase Bech32 and rejects a bad checksum, bad padding, a missing
+required field, or a key, id or kind of the wrong size. Unknown TLV fields are ignored; the first
+occurrence of a singular field is used. Text fields must be UTF-8. Each TLV value holds up to 255
+bytes; encoding fails if a field is longer.
