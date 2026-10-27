@@ -110,9 +110,10 @@ request is not.
   that inspects a draft or edits it as JSON uses this serialization instead of a second copy of
   the fields; no setters were added for it.
 - A8. **Owner of semantic tagging (2026-10-27).** The user asked to "add support on event builder
-  to tag events and pubkeys". Semantic tagging helpers live in `fava-event-builder`, as methods on
-  `EventBuilder`. This supersedes the placement in [publications](publications.md) A22 and leaves
-  [boundaries](boundaries.md) A8 (which asks where such builders live) answered. The scenarios in
+  to tag events and pubkeys". Event and pubkey tagging and reply builders live in
+  `fava-event-builder`, as methods on `EventBuilder`. This supersedes their placement in
+  [publications](publications.md) A22 and leaves [boundaries](boundaries.md) A8 (which asks where
+  such builders live) partly answered (repost and group tag-value builders stay open). The scenarios in
   `crates/fava-event-builder/tests/features/` are the executable specification.
 - A9. **Reference identity and verbatim raw rows (2026-10-27).** A row's *reference* is its tag
   name plus its first value, the part NIP-01 indexes

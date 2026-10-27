@@ -1594,18 +1594,18 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   record only with matching retained destination intent or actual relay provenance
   ([fava-scope](scope.md) A6, the 2026-09-30 correction). fava-publications does not depend on the event
   cache keeping an event (see Unsourced).
-- A22. Superseded for tag-value and reply builders (2026-10-27): they are methods of
-  `EventBuilder` in `fava-event-builder` ([event-builder](event-builder.md) A8). Repost is
-  unchanged. Tagging and derived builders live in `fava-publications` and return ordinary
-  `fava_event_builder::EventBuilder` values. `EventBuilderExt::tag_value` adds the tags of a `TagValue`: a `Tag`
-  as it is, a `PublicKey` as `p`, an `EventReference` as `e` and `p` plus `a` for a replaceable or
-  addressable target, optionally with a NIP-10 `ThreadMarker`. `reply(&EventTarget)` builds a
-  NIP-10 kind-1 reply to a kind-1 target and a NIP-22 kind-1111 comment to anything else.
+- A22. Open: whether `repost` lives in `fava-publications`
+  ([boundaries](boundaries.md) A8). It returns an ordinary `fava_event_builder::EventBuilder`.
   `repost(&RepostTarget)` builds a kind-6 repost of a kind-1 target and kind 16 otherwise, and needs
   a relay hint. `EventTarget::from_record` takes the relay hint from a record with exactly one relay
   source, and `with_relay_hint` sets one. `RepostTarget` accepts only a target whose `sig` is
-  `Some` (`ConstructionError::UnsignedTarget`). They are free functions and a trait, not
-  methods of a fava builder type. No mention substitution in content exists.
+  `Some` (`ConstructionError::UnsignedTarget`). It is a free function, not a method of a fava
+  builder type. No mention substitution in content exists.
+
+  Superseded on 2026-10-27, when the user said “add support on event builder to tag events and
+  pubkeys”: event and pubkey tagging and reply builders are methods of `EventBuilder` in
+  `fava-event-builder` ([event-builder](event-builder.md) A8), not `EventBuilderExt` and `reply` in
+  `fava-publications`.
 - A23. For a routed publication, fava-publications passes its existing event information through
   [fava-routing](routing.md)'s publication request as a fixed snapshot when the route opens, before
   signing if needed, and reads back relay URLs only. Signing does not update that snapshot or
@@ -1737,9 +1737,9 @@ failure fails admission or loses a later write without stopping in-memory progre
 ### Building events
 
 Apps and protocol crates build ordinary `fava_event_builder::EventBuilder` values, setting any kind, tags,
-content and `created_at`. `fava-publications` adds `EventBuilderExt::tag_value` with `TagValue`,
-`EventReference` and `ThreadMarker` for correct tagging, and `reply` and `repost` from an
-`EventTarget` or `RepostTarget` (A22). A replaceable-event edit is an ordinary builder from the
+content and `created_at`. Tagging events and pubkeys and `reply` are methods of `EventBuilder` in
+`fava-event-builder` ([event-builder](event-builder.md) A8). `repost` from a `RepostTarget` is
+open (A22). A replaceable-event edit is an ordinary builder from the
 best version known (A24). Protocol crates return builders and a `Scope`, and the app publishes
 them ([Protocols](protocols.md), [fava-scope](scope.md)).
 
