@@ -2363,6 +2363,43 @@ writes:
 
   2026-10-27, Codex session `01a1780b-0cf6-7f11-89b2-565b3818b4dd`; exact UTC message time
   unavailable.
+- The user then supplied an implementation plan for that REPL and directed it be implemented:
+
+  > A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The plan
+  was an agent's; the user directed that it be implemented. Its requests of the REPL: variables
+  hold either a frozen result or a reference to an object (an account owned by `fava-accounts`, or
+  an event kept by the app); `$alice = /account new`, `$event1 = /event new`, `$event1.kind = 1`,
+  `$event1.content = "hello world"`, `$event1.tags = [["t", "nostr"]]`,
+  `$event1.tags << ["client", "repl"]`, `/sign $event1 $alice` and `/inspect $event1` work with
+  several accounts and events at once; editing a completed event changes only the assigned field,
+  so its existing id and signature stay even when the event becomes invalid; the right-hand side
+  of an edit is one JSON value or one complete reference; account and event operands of `<<` stay
+  typed, their tagging rules are left to `fava-event-builder` and are not built now; relay
+  publishing experiments are deferred; `EventBuilder` gains output-only `Serialize` for `kind`,
+  `content`, `tags` and `created_at`; the new package is `fava2-event-builder`. The plan's signing
+  section is recorded under fava-accounts. The plan retained `/expect-failure`; that was changed
+  by the user's answer below.
+- The user answered the question of which expected-failure interface the merged result should
+  use. The question was: "A concurrent change on master removed `/expect-failure`, adding
+  `$err = /command` followed by `/expect $err.error == true`. Your implementation plan explicitly
+  retains `/expect-failure` for commands, assignments, and appends. Which interface should the
+  merged result use?" The user answered:
+
+  > Keep master’s error capture and /expect; apply it to the shared executor (Recommended)
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable. This
+  changes the plan's `/expect-failure`: there is none, and `$e = ...` capture and `/expect`
+  (e2e-apps A48 to A51) apply to commands, assignments and appends alike.
+- Asked whether the plan's app-owned `/event` and `/sign` should follow the shared-command ruling
+  recorded below (Command meaning across e2e apps), the user answered:
+
+  > Use shared command modules, as recorded on master (Recommended)
+
+  2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
+  plan placed `/event` and `/sign` in the new app; they are shared `e2e-repl` modules that
+  `fava2-event-builder` mounts (e2e-apps A52).
 - An e2e app is a real app the agent itself runs to validate things end to end; one that is never
   run has no point (2026-08-16, about NMP's single consumer test app). An agent then said it does
   run the app; the user answered that that app's UI did not matter as long as it is actually run.

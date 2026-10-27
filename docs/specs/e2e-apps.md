@@ -536,6 +536,43 @@ unavailable. This replaces the agent's one-current-draft interpretation with nam
 can be inspected, edited, assigned an author and signed. The examples explicitly leave command
 spellings and mechanisms open.
 
+> A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The plan
+was an agent's; the user directed that it be implemented. Its flow, which A37 and A53 to A56
+realize:
+
+```text
+$alice = /account new
+$bob = /account new
+$event1 = /event new
+$event2 = /event new
+$event1.kind = 1
+$event1.content = "hello world"
+$event1.tags = [["t", "nostr"]]
+$event1.tags << ["client", "repl"]
+$event2.kind = 1
+/sign $event1 $alice
+/sign $event2 $bob
+/inspect $event1
+```
+
+Editing a completed event changes only the assigned field, so its id and signature stay even
+when the event becomes invalid. Its signing section is in [fava-accounts](accounts.md).
+
+> Keep master’s error capture and /expect; apply it to the shared executor (Recommended)
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
+user's answer to the question whether the merged result keeps the plan's `/expect-failure` or
+master's `$err = /command` with `/expect $err.error == true`. It removes the plan's
+`/expect-failure` and applies A48 to A51 to commands, assignments and appends (A54).
+
+> Use shared command modules, as recorded on master (Recommended)
+
+2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
+user's answer to whether the plan's app-owned `/event` and `/sign` follow the shared-command
+ruling in A52. They are shared `e2e-repl` modules that `fava2-event-builder` mounts (A37, A56).
+
 > add-signer should support both nsec and hex!
 >
 > and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>
@@ -581,10 +618,9 @@ agent's decision (A48 to A51).
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
   [`examples/e2e/nip19/README.md`](../../examples/e2e/nip19/README.md). The app mounts shared
   account, event and signing commands and owns only NIP-19 input projections and result records.
-  Shared `e2e-repl` owns named object state, references, field edits and bindings. This requires
-  the latest shared-reference design requested in the event-builder transcript; the earlier
-  proposed spellings in A37/A38 do not constrain it. Current variables hold `Output` snapshots
-  and resolve only scalars, so neither the proposed NIP-19 app nor whole-object commands are
+  Shared `e2e-repl` owns the reference grammar, bindings and field edits (A53 to A56), which now
+  exist; the shared `/event`, `/sign`, `/account new` and `/inspect` it provides are the commands
+  the proposed app mounts. The NIP-19 app itself and its whole-object codec inputs are not
   implemented. No second object registry or variable language is introduced by this proposal.
 - A43. **Proposed codec commands.** `/encode <value> <format> [--relay <hint>...]` returns a
   scalar string. `/decode <text>` returns an ordinary `Output::Record` containing `prefix` and
@@ -599,8 +635,9 @@ agent's decision (A48 to A51).
   exists. A draft is an input error. Deliberately edited completed events retain their stored
   fields; encoding does not finalize, sign, rehash, verify or repair them. Neither codec command
   fetches or publishes. Account/public-key
-  references supply the public key for `npub`/`nprofile`. The shared-reference design owns how
-  these objects are realized and resolved; this proposal defines no account-new result shape.
+  references supply the public key for `npub`/`nprofile`. Objects are realized and resolved by
+  A53 to A56: an event is an app object read through the `Objects` inspection of its owning module,
+  and `/account new` returns an account reference.
 - A45. **Proposed scalar inputs and metadata.** Public-key formats accept key hex or
   `npub`/`nprofile`; event-id formats accept id hex or `note`/`nevent`; `naddr` accepts an encoded
   address or `Coordinate::from_str` text. `nsec` accepts private-key hex or `nsec` from explicit
@@ -629,46 +666,17 @@ agent's decision (A48 to A51).
   key parsers accept the matching Bech32 encoding as well as hex; `fava-nip19` owns the NIP-19
   conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
 
-- A37. **Proposed event-builder REPL (2026-10-27), design only.** The consumer README is
-  [`examples/e2e/event-builder/README.md`](../../examples/e2e/event-builder/README.md). It proposes
-  package `fava2-event-builder` and named objects kept in session state. Each holds either
-  `EventBuilder` with an optional author, or the completed `Event`; there is no second editable
-  copy of builder fields. `/builder new <name>` and `from <name> <json>` create drafts.
-  `/set <name>` uses clap flags for kind, content, creation time and public key instead of adding
-  an assignment grammar. Kind, content, creation time, `tag` and `tags` call public DSL methods;
-  the optional author belongs to the REPL's named draft and is passed to `finalize`.
-  `tag` accepts one row of strings; `tags` accepts JSON text containing an array of rows.
-  The REPL owns text parsing and passes an object to `EventBuilder::from`.
-  `/builder finalize <name>` stores and returns the unsigned `Event`; missing-kind failure leaves
-  the draft editable. `/sign <name>` finalizes a draft if needed, delegates signing and stores
-  the returned signed `Event` under the same name. Inspection reads the named object's current
-  state, not a previously returned output value. Native event JSON uses `pubkey` and includes
-  `sig`, with hexadecimal IDs, keys and signatures. Shared variables, assertions, prompts and
-  replay complete the proposed flows. The app covers construction and directly related
-  account/signing operations; its proposed commands do not publish or ask a relay. Existing
-  all-app relay-fixture assumptions A3/A4 describe the implemented networked apps; extending
-  their launcher to this app is not part of A37.
-- A38. **Shared account and signing composition (2026-10-27), proposed.** The existing
-  `e2e-repl::Session` supplies `Fava` and its account owner. The requested account/signing flow
-  now uses that composition: shared `/key generate` followed by `/account add-signer` creates an
-  account with a local signer; no additional `/account new` command is needed. Assigning the
-  author's key to a draft is explicit. Signing uses the existing `Scoped::sign(event)` operation
-  on a scope that names the signing account; the signer is that account's, never chosen by
-  `event.pubkey` or the current account ([fava-accounts](accounts.md) A24).
-  The former open local-session refactor question is removed; this design uses the existing
-  shared session rather than introducing a second engine or new assembly API.
-- A39. **Builder-owned inspection (2026-10-27), proposed dependency.** `EventBuilder` currently
-  has no public inspection or serialization capability. The proposed output-only `Serialize`
-  implementation exposes the builder's kind, content, tags and optional creation time as JSON.
-  The REPL combines that derived view with its optional author and null id/signature for a draft;
-  a completed event uses its existing serialization. The REPL must not maintain a parallel
-  editable JSON object to inspect private builder fields. This is a future public API need,
-  not an implementation change or a second deserialization path in this documentation slice.
-- A40. **Open named-object transitions (2026-10-27).** Editing or reopening a completed/signed
-  object, duplicate-name behavior and the exact named-state transition when signing fails are
-  not decided. The README defines editing before completion and the successful signing flow.
-  Once a finalized `Event` exists, signing operates on that event and does not recompute its
-  timestamp or id; a retry must not silently re-finalize it.
+- A37. **Event-builder REPL (2026-10-27), implemented.** Package `fava2-event-builder`
+  ([README](../../examples/e2e/event-builder/README.md)) builds, edits, signs and inspects events
+  by name. It defines no command: it mounts the shared `/key`, `/account`, `/event`, `/sign` and
+  `/inspect` (A52). It replaces the earlier proposed `/builder` and `/set` interface. Its
+  checked scripts need no relay, so the relay-fixture assumptions A3/A4 do not extend to it; the
+  scripts run the real binary and check the signed events with `Event::verify`, outside the app.
+  The older proposals that this replaces: the optional author belonging to a named draft (the
+  account is an argument of `/sign`), `/builder finalize` (signing finalizes a draft), a draft
+  view with invented author, id and signature fields (a draft shows only the builder's four
+  fields), and signing by `event.pubkey` with no `/account new` ([fava-accounts](accounts.md)
+  A24).
 
 - A36. **Finish the current example surface (2026-10-18).** Keep the four meaningful REPLs supported
   by current owners: account, replaceable-update, publication-progress and the query/routing
@@ -682,11 +690,12 @@ agent's decision (A48 to A51).
   `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
 - A2. Every current app is a REPL: `account`, `replaceable-update`,
-  `publication-progress` and `relay-query-routing-explorer`. Each
+  `publication-progress`, `relay-query-routing-explorer` and `event-builder`. Each
   reads commands from its user and runs the same lines as a script, as the user demanded on
   2026-08-27 20:24.
 - A3. Every app has an automated run in Cargo (`tests/e2e.rs`) and Bazel (`:e2e`) that runs its
-  binary through the shared launcher against local relays.
+  binary through the shared launcher against local relays; `event-builder` uses no relay and its
+  run starts the binary directly.
 - A4. Relays in automated runs are local processes started by one launcher,
   `examples/crates/e2e-support/live/run-supervised.py`, for one named profile
   (`FAVA_E2E_PROFILE`), each bound to a loopback port the system picks and passed to the app as a
@@ -716,15 +725,22 @@ agent's decision (A48 to A51).
   result; `$name.field.N` reads into it; `$env.NAME` reads the environment; `"…"` keeps spaces;
   `#` starts a comment. The user offered `=> $variable` (2026-08-27) and then both
   `=> [variable]` and `bobPubkey = /command` (2026-09-09) as ideas; the engine takes
-  `$name = /command`.
+  `$name = /command`. One executor serves three statements: `/command words`,
+  `$object.field = <JSON or $reference>` and `$object.field << <JSON or $reference>` (A54), each
+  optionally bound with `$name = `. The edit forms parse the untouched right-hand side as one
+  value, not words.
 - A12. Terminal input runs interactively; any other input runs as a script, echoing each line as
   `> line`, stopping at the first failing line with `line N: message` on standard error and exit
   status 1, else exit 0. No pty is involved.
 - A13. A missing required argument is prompted for interactively and fails the line in a script.
+  A reply that is one whole `$` reference is read like a typed one and still fills one argument;
+  any other reply, JSON included, is that argument verbatim (A53).
 - A14. In a script each result prints to standard output as one JSON value on one line (keys
   and event ids as hex; Bech32 encodings named `npub` and `nsec`); errors print to standard error naming the fava2 error. At a
   terminal only, results are indented and coloured (keys, text, numbers, null), errors are red,
-  Tab completes command names and flags from the clap command tree, and the prompt shows the
+  Tab completes command names and flags from the clap command tree and `$` names from the bound
+  variables (an object name completes whole; its field names are not completed, and after
+  `$x.f =` or `<<` only `$` words complete), and the prompt shows the
   current account (shortened hexadecimal public key, or `fava` with none). The user approved a polished REPL with colours
   on 2026-08-28.
 - A15. A script checks results with `/expect` (A48); a must-fail command is captured by a binding
@@ -785,8 +801,10 @@ agent's decision (A48 to A51).
 - A31. Current examples use the ordinary relay fixture and do not claim authentication support.
   Connection-owned challenge handling and app-selected policy remain the intended behavior in
   [Authentication](authentication.md).
-- A32. The shared REPL owns line parsing, variables, output, key generation, signer attachment,
-  account selection and default relay scope. It also exposes helpers for exact-relay subscriptions,
+- A32. The shared REPL owns line parsing, variables, references and edits (A53, A54), output,
+  key generation, signer attachment, account creation and selection, event objects and signing
+  (A56), `/inspect` and default relay scope. Apps own only their session setup and any
+  state of their own. It also exposes helpers for exact-relay subscriptions,
   live author filters and signal-driven waits for records/relay EOSE. Event construction,
   publication and retained app handles use current public scoped operations directly.
 - A33. The desired AUTH example scenarios are delayed decision, decline, rejection and stale
@@ -807,7 +825,7 @@ agent's decision (A48 to A51).
   command's own `run` returns an error. Errors raised before `run` (unknown command, parse or clap
   errors, missing arguments, an unbound `$ref`, the 30 s deadline) end the script, and
   `$x = /expect ...` never captures. A failing line without `$x =` ends the script. Successes carry
-  no `error` field.
+  no `error` field. The same capture covers an edit that the object's module rejects (A54).
 - A50. `.count` after a list yields its length, so `/expect $x.pending.count == 0` checks that a
   list ends. Commands do not return hand-made count fields.
 - A51. `/expect-failure` is removed. A must-fail case is `$e = <command>` followed by
@@ -817,7 +835,63 @@ agent's decision (A48 to A51).
   /event means and another defining it in a differetn way". Every command module lives in shared
   `e2e-repl`; an app lists the modules it mounts and supplies only its session setup (routers,
   event cache). Apps define no commands, so no app gives a command name its own meaning. Not every
-  app mounts every module.
+  app mounts every module. The `/event` and `/sign` of `account`, `replaceable-update` and
+  `relay-query-routing-explorer` predate this and are still app-owned; consolidating them into
+  the shared modules is separate work.
+- A53. **References and snapshots (2026-10-27).** A variable holds a `Binding`: an `Output`
+  snapshot, or an `ObjectRef`, which is an account (owned by `fava-accounts`) or an app object
+  (an `ObjectId` into a module's own state in the `Session`). Nothing copies account state, and
+  there is no editable JSON mirror. A command returns a `Binding`; the apps that return only
+  results wrap them as snapshots (`Binding::from`). A line of one reference, `$x.field` and
+  `$x.field.N` read an object's current state; `$y = $x` binds the same object, an alias, and
+  rebinding a variable changes only that binding. `/inspect $x` returns a frozen snapshot of the
+  current state, and `$s = /inspect $x` keeps it. A command returning an object prints its
+  current state and binds the reference. A module that owns objects implements `Objects`
+  (`inspect`, `edit`) for its state type and makes ids with `Session::new_object`; the engine
+  routes a reference to the owning module, so a mounting app carries no object routing. Objects
+  live until the session ends: no clone, delete, collection or capacity mechanism. As a clap
+  argument a reference is passed as text: an account as its hexadecimal public key, an app object
+  in a private encoding (a character nobody types, then the id) that only the shared `parse_object`
+  value parser accepts, so no handle syntax is public. A quoted word is always literal text, and a
+  prompt answer that is a whole reference is read like a typed one while any other answer stays
+  one verbatim argument. `/account new` makes a `LocalSigner`, registers it with `fava-accounts`
+  and returns the account; `/account add-signer` returns the same kind; neither selects an
+  account or changes the default scope. An account reads as `{ npub, pubkey }`.
+- A54. **Edits (2026-10-27).** `$object.field = <value>` replaces one top-level field and
+  `$object.field << <value>` appends one item to a list field. The right-hand side is not split
+  into words: one JSON value, or one complete unquoted `$` reference (a snapshot's value is used
+  as JSON; an object stays a typed `Operand::Object` for the module to refuse or interpret). A
+  quoted `"$x"` is the JSON string `$x`. An edit names exactly one field of an object; `$env` and
+  non-objects cannot be edited. Edits go through the same executor as commands: `$e = <edit>`
+  binds `{ error: true, message }` and the script continues when the object's module rejects the
+  edit, exactly as A49 does for a command's own `run`; errors before the edit reaches its module
+  (grammar, unbound names, a snapshot as target) end the script. A successful edit prints and
+  binds the object's new state. There is no `/expect-failure` for edits either (A51).
+- A55. **`/inspect` (2026-10-27).** `/inspect $reference` prints a frozen copy of what the
+  reference shows now and is a built-in beside `/expect`. It is handled before clap because it
+  reads a whole reference rather than text; the clap entry exists for `/help` and completion.
+  With no argument a terminal asks for the reference; a script fails naming it. It never
+  captures, like `/expect`.
+- A56. **Event objects (2026-10-27).** Shared `/event new` makes an empty draft and
+  `/event from <json-text>` parses text and calls `EventBuilder::from`; both return the object.
+  An event object is a draft (`EventBuilder`) or a completed `Event`. A draft inspects as
+  `{ content, created_at, kind, tags }` (the `Serialize` of [fava-event-builder](event-builder.md)
+  A7; display keys are alphabetical because `serde_json` does not keep insertion order), a
+  completed event as its native serialization. Every edit uses one mechanism: serialize the
+  object, require the field to exist, replace it or push onto its list, rebuild with
+  `EventBuilder::from` (a draft) or `Event` deserialization (an event), and store the rebuilt
+  object only if that succeeds. So draft `kind` and `created_at` accept `null`, a completed
+  event's `id`, `pubkey` and `sig` are editable with `sig` nullable, untouched fields keep their
+  bytes, and editing verifies nothing, recomputes no id and clears no signature. Appending an
+  account or event reports that it is not supported; the shell never chooses `p`, `e`, `a` or
+  author tags (their rules belong to `fava-event-builder` and are deferred).
+  `/sign <event> <account>` finalizes a draft with the account's public key and stores the
+  unsigned `Event` before awaiting the signer, signs a clone through a scope that selects only
+  that account, and replaces the stored event on success. A finished event is signed as it
+  stands, so signing again does not repair an edited id. A missing kind leaves the draft
+  unchanged. An error or the 30 s deadline leaves the finalized event with its timestamp and id;
+  a retry signs it unchanged and never finalizes again. The pubkey check belongs to the signer
+  ([fava-accounts](accounts.md) A24), not to the REPL. `/sign` returns the event object.
 
 ## Design
 
@@ -831,9 +905,8 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 
 ### The apps
 
-The proposed `event-builder` REPL is defined in A37 and its consumer README. The proposed
-`nip19` REPL is defined in A42–A47 and its consumer README. Neither is one of the implemented
-apps listed below.
+The proposed `nip19` REPL is defined in A42–A47 and its consumer README. It is not one of the
+implemented apps listed below.
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
@@ -841,6 +914,7 @@ apps listed below.
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
 | `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, and incremental fava-router-outbox/fava-router-fallback routing. |
+| `event-builder` | Building, editing, signing and inspecting several events with several accounts, with no relay (A37, A53 to A56). |
 
 Each is package `fava2-<app>`, belongs to the Cargo workspace and has Bazel targets (A1).
 Its README describes the actual commands and checked scenario.
@@ -857,11 +931,15 @@ same command grammar, variables and assertions:
 ```text
 $bob = /key generate
 $known = /account add-signer $bob.private_key
-/expect $known.pubkey $bob.public_key
+/expect $known.pubkey == $bob.public_key
+$event1 = /event new
+$event1.kind = 1
+/sign $event1 $known
 ```
 
-The engine owns parsing, prompting, JSON output and bounded signal-driven waits. Each app mounts
-the shared key/account commands beside its own clap command enum and calls `e2e_repl::run`.
+The engine owns parsing, prompting, JSON output, references and edits, and bounded
+signal-driven waits. Each app mounts the shared command modules it needs (key, account, event,
+sign) beside its own clap command enum and calls `e2e_repl::run`.
 Session construction creates fava within Tokio, using a required event cache and the normal
 assembled owners. Reads and publishing go through `Fava::default()` or `Fava::scoped(scope)`.
 
