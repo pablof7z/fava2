@@ -27,7 +27,7 @@ use serde::Serialize;
 /// # }
 /// ```
 ///
-/// Placeholders are `{}` only; a named capture is rejected at compile time:
+/// Placeholders are positional (`{}` or `{0}`); a named capture is rejected at compile time:
 ///
 /// ```compile_fail
 /// # use fava_event_builder::content;
@@ -252,8 +252,9 @@ impl EventBuilder {
     /// event id, `A` a coordinate and `P` a public key and are written in canonical form, `I` and
     /// `K` need a non-empty value. An `E` row keeps its id and hint and, when its fourth value is a
     /// public key, that author in canonical form; nothing after it is kept. The later values of
-    /// the other rows are kept as written. Any other parent is the root: `["A", <coordinate>]` when it is replaceable or addressable, else `["E",
-    /// <id>, "", <author>]`, then `["K", <parent kind>]` and `["P", <author>]`. The parent follows,
+    /// the other rows are kept as written. Any other parent is the root: `["A", <coordinate>]`
+    /// when it is replaceable or addressable, else `["E", <id>, "", <author>]`, then
+    /// `["K", <parent kind>]` and `["P", <author>]`. The parent follows,
     /// in lowercase: `["a", <coordinate>]` when it is replaceable or addressable, `["e", <id>, "",
     /// <author>]`, `["k", <parent kind>]` and `["p", <author>]`. The parent's own `p` rows are not
     /// copied.

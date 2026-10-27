@@ -161,8 +161,9 @@ so a comment on an external identifier gets no `P`. `E` needs an event id, `A` a
 a public key, and they are written in canonical form; `I` and `K` need a non-empty value (`K` can be
 an external type such as `web`); an `E` tag keeps its id and hint and, when its fourth value is a
 public key, that author in canonical form, and nothing after it is kept; the later values of the
-other tags are kept as written; a tag that cannot be read is skipped. The parent's own lowercase `p` tags are not copied. A comment with no readable root tag is
-an ordinary parent and becomes the root.
+other tags are kept as written; a tag that cannot be read is skipped. The parent's own lowercase
+`p` tags are not copied. A comment with no readable root tag is an ordinary parent and becomes the
+root.
 
 ## Mention keys and events in content
 

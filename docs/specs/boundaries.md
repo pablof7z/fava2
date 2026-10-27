@@ -1411,7 +1411,10 @@ ruling is open.
    `coordinate_winners`, the deletion index and `is_deleted`) do the same over accepted events and publications. `fava-event-model` owns
    `deletes` (`crates/fava-event-model/src/lib.rs:107`), which subscriptions uses. Rule: one owner
    per fact (2026-08-30). Owner open: A9.
-2. **`fava-publications` builds other protocols' events (open owner).** `crates/fava-publications/src/lib.rs:122-355`
+2. **`fava-publications` builds other protocols' events (open owner).** Resolved for `reply` on
+   2026-10-27: tagging and `reply` live in `fava-event-builder` (A8; the code below was removed
+   earlier, in c11cde9). Only `repost` and the group `h` `TagValue` builder stay open. The
+   original finding: `crates/fava-publications/src/lib.rs:122-355`
    (`EventTarget`, `RepostTarget`, `ThreadMarker`, `TagValue`, `EventReference`, `EventBuilderExt`,
    `ConstructionError`), `:406-497` (`reply`: NIP-10 for kind 1, NIP-22 kind 1111 otherwise) and
    `:499-538` (`repost`: kind 6 or 16) sit in the crate that owns publication intent and signing
