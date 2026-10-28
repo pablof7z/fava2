@@ -1083,7 +1083,7 @@ logic and consumer-value review before completion.
   `Relay`; fava-relay-pools only returns the matching identity.
 - A39. **Pool and relay state are readable (2026-10-28, agent decision from the user's "we also
   need a way to see the state of the relay pool and inspect that kind of stuff").**
-  `FavaRelayPools::relays()` is a `Live<Arc<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>>`: every
+  `FavaRelayPools::relays()` is a `Live<Arc<RelayMap>>`, where `RelayMap` is `BTreeMap<(RelayUrl, Option<PublicKey>), Relay>` (public, A40): every
   relay the pool holds. It grows when `relay` creates one and never shrinks (A38); reading it
   creates nothing. `Relay::subscriptions()` is a `Live<Arc<[RelaySubscription]>>`, one
   `RelaySubscription { id, filters, holders, progress }` per REQ on the relay, where `holders` is
@@ -1092,6 +1092,12 @@ logic and consumer-value review before completion.
   its `CLOSE` is written. Both are live because connection state and demand are live. Reading
   either creates no demand and starts no fetch. NIP-11 (reading `nip11()` starts a fetch, A17)
   and pending sends are not part of these values.
+- A40. **`RelayMap` is public (2026-10-28, user's "ok, I guess it sounds simple enough").**
+  `fava_relay_pools::RelayMap` is the named `BTreeMap<(RelayUrl, Option<PublicKey>), Relay>` that
+  `FavaRelayPools::relays()` returns, so an app can name the type. Its doc comment states the key:
+  the relay URL and the account the relay is required to authenticate as, `None` for no required
+  account (A1, A38). `fava` does not re-export `FavaRelayPools` types, so `RelayMap` is not
+  re-exported either.
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
   failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`
@@ -1122,7 +1128,7 @@ let sent = relay.send(signed_event).await;              // Option<SendOutcome>
 let document = relay.nip11();                          // Live<Option<Result<RelayDocument, String>>>
 let connected = relay.connected();                     // Live<bool>
 let reqs = relay.subscriptions();                      // Live<Arc<[RelaySubscription]>>
-let held = pools.relays();                             // Live<Arc<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>>
+let held = pools.relays();                             // Live<Arc<RelayMap>>
 ```
 
 ### `Relay` identity

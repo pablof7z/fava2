@@ -1371,10 +1371,6 @@ A11.
      as a function. No current script uses mentions. Candidate: a function form of `content!` in
      `fava-event-builder`; a `!` call is the REPL's own (A71) and never a fava operation, so the
      REPL has no way to write mentions until one is chosen.
-  10. `FavaRelayPools::relays()` returns `Live<Arc<RelayMap>>` while `RelayMap` is a private
-      alias in `fava-relay-pools`, so an app spells `BTreeMap<(RelayUrl, Option<PublicKey>),
-      Relay>` itself, as the REPL's `fava_relay_pools` binding does. Candidate: make the alias
-      public, or return a named type.
   11. A replaceable event reaches a subscription's `on_change` as `Removed` then
       `AddedOrUpdated`, so a collection of one replaceable event reads empty between them: a
       script's `wait!($sub.events.0.id == $new.id)` ended with `0 is past the end` (observed in

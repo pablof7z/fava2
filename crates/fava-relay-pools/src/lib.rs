@@ -23,7 +23,10 @@ struct Inner {
     creating: Mutex<()>,
 }
 
-type RelayMap = BTreeMap<(RelayUrl, Option<PublicKey>), Relay>;
+/// Every relay a pool holds. The key is the relay URL and the account the relay is required to
+/// authenticate as; `None` is a relay with no required account. Equal keys share one `Relay`;
+/// the same URL under different accounts, or under `None`, is a separate `Relay` each.
+pub type RelayMap = BTreeMap<(RelayUrl, Option<PublicKey>), Relay>;
 
 impl FavaRelayPools {
     /// Supplies transport and accepted-event delivery for every relay created here.
