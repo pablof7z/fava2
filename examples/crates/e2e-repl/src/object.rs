@@ -85,8 +85,9 @@ impl ObjectTable {
     pub(crate) fn create<T: Objects>(&mut self) -> ObjectId {
         self.last += 1;
         let object = ObjectId(self.last);
-        self.owners
-            .insert(object, |session, object| session.state::<T>().inspect(object));
+        self.owners.insert(object, |session, object| {
+            session.state::<T>().inspect(object)
+        });
         object
     }
 

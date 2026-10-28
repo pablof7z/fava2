@@ -98,9 +98,7 @@ impl Native {
                     "npub": npub(public_key),
                 })
             }
-            Self::Builder(builder) => {
-                serde_json::to_value(builder).expect("a draft serializes")
-            }
+            Self::Builder(builder) => serde_json::to_value(builder).expect("a draft serializes"),
             Self::Event(event) => serde_json::to_value(event).expect("an event serializes"),
             #[cfg(test)]
             Self::Once(number) => json!(number),
@@ -135,7 +133,10 @@ fn render_account(account: &Account) -> serde_json::Value {
 /// A scope prints from its getters (A74): `Setting`s as `"Inherit"`, `{ "Set": .. }` or
 /// `"Clear"`, `Option`s as `null` where inherited.
 fn render_scope(scope: &Scope) -> serde_json::Value {
-    fn setting<T>(setting: Setting<T>, render: impl Fn(T) -> serde_json::Value) -> serde_json::Value {
+    fn setting<T>(
+        setting: Setting<T>,
+        render: impl Fn(T) -> serde_json::Value,
+    ) -> serde_json::Value {
         match setting {
             Setting::Inherit => json!("Inherit"),
             Setting::Set(value) => json!({ "Set": render(value) }),
@@ -155,6 +156,12 @@ fn render_scope(scope: &Scope) -> serde_json::Value {
         "on_relays": scope.on_relays().map(relays),
         "exclusive_relays": setting(scope.exclusive_relays(), relays),
     })
+}
+
+impl std::fmt::Debug for Value {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.to_json(true))
+    }
 }
 
 impl Value {
@@ -224,18 +231,19 @@ impl Value {
                 .ok_or_else(|| format!("{} has no field `{name}`", self.type_name())),
             Self::List(items) if name == "count" => Ok(Self::Number(items.len().into())),
             Self::List(items) => {
-                let position: usize = name
-                    .parse()
-                    .map_err(|_| format!("a list has no field `{name}`; `{name}` is not a position"))?;
+                let position: usize = name.parse().map_err(|_| {
+                    format!("a list has no field `{name}`; `{name}` is not a position")
+                })?;
                 items.get(position).cloned().ok_or_else(|| {
-                    format!("`{position}` is past the end: the list has {} items", items.len())
+                    format!(
+                        "`{position}` is past the end: the list has {} items",
+                        items.len()
+                    )
                 })
             }
-            Self::Native(native) => {
-                Self::from_json(native.render(true)).field(name).map_err(|_| {
-                    format!("{} has no field `{name}`", native.type_name())
-                })
-            }
+            Self::Native(native) => Self::from_json(native.render(true))
+                .field(name)
+                .map_err(|_| format!("{} has no field `{name}`", native.type_name())),
             other => Err(format!("{} has no field `{name}`", other.type_name())),
         }
     }
@@ -253,7 +261,12 @@ mod tests {
         };
         let alone = Value::Native(Native::PublicKey(key));
         assert_eq!(alone.to_json(true)["pubkey"], key.to_hex());
-        assert!(alone.to_json(true)["npub"].as_str().unwrap().starts_with("npub1"));
+        assert!(
+            alone.to_json(true)["npub"]
+                .as_str()
+                .unwrap()
+                .starts_with("npub1")
+        );
         let inside = Value::List(vec![alone.clone()]);
         assert_eq!(inside.to_json(true), json!([key.to_hex()]));
         assert_eq!(alone.field("pubkey").unwrap().interpolated(), key.to_hex());
@@ -264,7 +277,10 @@ mod tests {
         let list = Value::from_json(json!({ "a": [1, [2, 3]] }));
         let a = list.field("a").unwrap();
         assert_eq!(a.field("count").unwrap().to_json(true), json!(2));
-        assert_eq!(a.field("1").unwrap().field("0").unwrap().to_json(true), json!(2));
+        assert_eq!(
+            a.field("1").unwrap().field("0").unwrap().to_json(true),
+            json!(2)
+        );
         assert!(a.field("2").unwrap_err().contains("past the end"));
         assert!(list.field("b").is_err());
         assert!(Value::Text("x".into()).field("y").is_err());
@@ -272,7 +288,9 @@ mod tests {
 
     #[test]
     fn an_unsigned_event_prints_a_null_signature() {
-        let event = EventBuilder::new().kind(1).finalize(PublicKey::from_byte_array([1; 32]));
+        let event = EventBuilder::new()
+            .kind(1)
+            .finalize(PublicKey::from_byte_array([1; 32]));
         let value = Value::Native(Native::Event(event.unwrap()));
         assert_eq!(value.to_json(true)["sig"], serde_json::Value::Null);
     }

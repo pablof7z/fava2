@@ -40,7 +40,9 @@ pub fn fava_primitives() -> Module {
                     |call| {
                         Ok(this!(call, Event)
                             .coordinate()
-                            .map_or(Value::Null, |coordinate| Value::Text(coordinate.to_string())))
+                            .map_or(Value::Null, |coordinate| {
+                                Value::Text(coordinate.to_string())
+                            }))
                     },
                 ),
             ],

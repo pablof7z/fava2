@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use crate::foundation::account_output;
 use crate::input::{Passwords, Reader, Script, Terminal};
-use crate::line::{
-    self, Argument, Json, Parsed, Part, Path, Statement, Template, Variables,
-};
+use crate::line::{self, Argument, Json, Parsed, Part, Path, Statement, Template, Variables};
 use crate::object::{self, Binding, ObjectId, ObjectRef, ObjectTable, Objects};
 use crate::output::{CommandError, Output};
 use clap::error::ErrorKind;

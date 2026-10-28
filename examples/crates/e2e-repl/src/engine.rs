@@ -104,17 +104,17 @@ impl Engine {
     fn read(&self, name: &str) -> Result<Value, Failure> {
         match self.bindings.get(name) {
             None => Err(Failure::repl(format!("`${name}` is not bound"))),
-            Some(Slot::Moved(line)) => Err(Failure::repl(format!(
-                "${name} was moved on line {line}"
-            ))),
+            Some(Slot::Moved(line)) => {
+                Err(Failure::repl(format!("${name} was moved on line {line}")))
+            }
             Some(Slot::Value(value)) => Ok(value),
         }
     }
 
     fn environment(name: &str) -> Result<Value, Failure> {
-        std::env::var(name).map(Value::Text).map_err(|_| {
-            Failure::repl(format!("environment variable `{name}` is not set"))
-        })
+        std::env::var(name)
+            .map(Value::Text)
+            .map_err(|_| Failure::repl(format!("environment variable `{name}` is not set")))
     }
 
     /// `$name.field.N` as interpolation and field reads resolve it.
@@ -147,10 +147,10 @@ impl Engine {
 
     /// Marks the variable an argument read as moved when Rust would move it.
     fn consume(&self, evaluated: &Evaluated, line: usize) {
-        if let (Some(var), Value::Native(native)) = (&evaluated.var, &evaluated.value) {
-            if !native.is_clone() {
-                self.bindings.moved(var, line);
-            }
+        if let (Some(var), Value::Native(native)) = (&evaluated.var, &evaluated.value)
+            && !native.is_clone()
+        {
+            self.bindings.moved(var, line);
         }
     }
 
@@ -231,11 +231,7 @@ impl Engine {
         })
     }
 
-    async fn eval_args(
-        &self,
-        args: &[Expr],
-        env: &mut Env<'_>,
-    ) -> Result<Vec<Evaluated>, Failure> {
+    async fn eval_args(&self, args: &[Expr], env: &mut Env<'_>) -> Result<Vec<Evaluated>, Failure> {
         let mut values = Vec::new();
         for arg in args {
             values.push(self.eval(arg, env, false).await?);
@@ -246,7 +242,9 @@ impl Engine {
     /// Rust's prelude `drop`: moves a variable and drops it.
     fn drop_variable(&self, args: &[Expr], env: &Env<'_>) -> Result<Evaluated, Failure> {
         let [Expr::Var(name)] = args else {
-            return Err(Failure::repl("drop takes one variable, such as `drop($sub)`"));
+            return Err(Failure::repl(
+                "drop takes one variable, such as `drop($sub)`",
+            ));
         };
         self.read(name)?;
         self.bindings.moved(name, env.line);
@@ -283,7 +281,8 @@ impl Engine {
         }
         while args.len() < function.params.len() {
             let param = function.params[args.len()];
-            let missing = || Failure::repl(format!("missing argument `{}: {}`", param.name, param.ty));
+            let missing =
+                || Failure::repl(format!("missing argument `{}: {}`", param.name, param.ty));
             if !env.reader.interactive() {
                 return Err(missing());
             }
@@ -349,7 +348,9 @@ impl Engine {
             }
             let module = &full[0];
             let Some(found) = self.registry.module(module) else {
-                return Err(CommandError::new(format!("{module} is not mounted in this app")));
+                return Err(CommandError::new(format!(
+                    "{module} is not mounted in this app"
+                )));
             };
             let name = &full[1];
             let known = match full.len() {
@@ -443,9 +444,10 @@ impl Engine {
                 Kind::Builtin(Builtin::Expect(Some(comparison))) => {
                     self.compare(&comparison, line, reader).await
                 }
-                Kind::Builtin(Builtin::Inspect(Some(expr))) => {
-                    self.builtin(Builtin::Inspect(Some(expr)), line, reader).await
-                }
+                Kind::Builtin(Builtin::Inspect(Some(expr))) => Ok(Reply::Json {
+                    shown: self.value_of(&expr, line, reader).await?.to_json(true),
+                    note: None,
+                }),
                 _ => Err(missing()),
             },
             _ => Err(missing()),
@@ -502,10 +504,15 @@ Modules:",
 
     fn value_help(&self, value: &Value) -> String {
         let Value::Native(native) = value else {
-            return format!("{} has no methods; read its fields with `.name`", value.type_name());
+            return format!(
+                "{} has no methods; read its fields with `.name`",
+                value.type_name()
+            );
         };
         let mut text = format!("{}:\n", native.type_name());
-        text.push_str(&Self::function_lines(self.registry.methods_of(native.type_name())));
+        text.push_str(&Self::function_lines(
+            self.registry.methods_of(native.type_name()),
+        ));
         if let serde_json::Value::Object(fields) = native_fields(value) {
             let names: Vec<&str> = fields.keys().map(String::as_str).collect();
             text.push_str(&format!("\nFields: {}", names.join(", ")));
@@ -515,7 +522,10 @@ Modules:",
 
     fn path_help(&self, path: &[String]) -> Result<String, CommandError> {
         let Some(module) = self.registry.module(&path[0]) else {
-            return Err(CommandError::new(format!("{} is not mounted in this app", path[0])));
+            return Err(CommandError::new(format!(
+                "{} is not mounted in this app",
+                path[0]
+            )));
         };
         match path {
             [_] => {
@@ -535,14 +545,17 @@ Modules:",
                 } else if let Some(function) = module.functions.iter().find(|f| f.name == name) {
                     Ok(Self::function_lines(std::slice::from_ref(function)))
                 } else {
-                    Err(CommandError::new(format!("`{}` has no item `{name}`", module.name)))
+                    Err(CommandError::new(format!(
+                        "`{}` has no item `{name}`",
+                        module.name
+                    )))
                 }
             }
             _ => self
                 .registry
                 .function(path)
                 .map(|function| Self::function_lines(std::slice::from_ref(function)))
-                .map_err(|message| CommandError::new(message)),
+                .map_err(CommandError::new),
         }
     }
 
@@ -576,9 +589,8 @@ Modules:",
         else {
             return None;
         };
-        (methods > 0 && shown.type_name() == held.type_name()).then(|| {
-            format!("not bound: ${name} is unchanged; ${name} = {source} keeps it")
-        })
+        (methods > 0 && shown.type_name() == held.type_name())
+            .then(|| format!("not bound: ${name} is unchanged; ${name} = {source} keeps it"))
     }
 
     async fn expression(
@@ -598,9 +610,9 @@ Modules:",
         let by_value_chain = env.by_value_chain;
         let value = match outcome {
             Ok(done) => done.value,
-            Err(Failure::Call(message)) if binding.is_some() => Value::from_json(
-                serde_json::json!({ "error": true, "message": message }),
-            ),
+            Err(Failure::Call(message)) if binding.is_some() => {
+                Value::from_json(serde_json::json!({ "error": true, "message": message }))
+            }
             Err(failure) => return Err(CommandError::new(failure.message())),
         };
         let note = if binding.is_none() && by_value_chain {
@@ -635,7 +647,7 @@ Modules:",
             Parsed::Nothing => return Ok(Reply::Silent),
             Parsed::Unfinished => {
                 return Err(CommandError::new(
-                    "the input ends inside a string, bracket or parenthesis, or after a trailing `\\`",
+                    "the statement is never closed: it ends inside a string, bracket or parenthesis, or after a trailing `\\`",
                 ));
             }
             Parsed::Statement(statement) => statement,

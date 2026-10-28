@@ -159,7 +159,10 @@ pub(crate) struct Registry {
 impl Registry {
     pub(crate) fn new(mounted: Vec<Module>) -> Self {
         let mut methods: BTreeMap<&'static str, Vec<Function>> = BTreeMap::new();
-        for module in crate::bindings::all().into_iter().chain(mounted.iter().cloned()) {
+        for module in crate::bindings::all()
+            .into_iter()
+            .chain(mounted.iter().cloned())
+        {
             for binding in module.types {
                 let entry = methods.entry(binding.name).or_default();
                 for function in binding.functions {

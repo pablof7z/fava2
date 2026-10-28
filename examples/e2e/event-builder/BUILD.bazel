@@ -27,7 +27,7 @@ rust_test(
     data = [
         ":event-builder",
         "scripts/comment.txt",
-        "scripts/editing.txt",
+        "scripts/drafts.txt",
         "scripts/objects.txt",
         "scripts/reply.txt",
         "scripts/tagging.txt",

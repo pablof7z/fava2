@@ -58,6 +58,15 @@ pub(crate) fn event_id(value: &Value) -> Converted<EventId> {
     }
 }
 
+pub(crate) fn signature(value: &Value) -> Converted<fava_primitives::Signature> {
+    match value {
+        Value::Text(text) => {
+            fava_primitives::Signature::from_hex(text).map_err(|error| error.to_string())
+        }
+        other => expected("a signature (128 hexadecimal digits)", other),
+    }
+}
+
 fn unsigned(value: &Value) -> Converted<u64> {
     match value {
         Value::Number(number) => number
@@ -97,10 +106,7 @@ pub(crate) fn relay_url(value: &Value) -> Converted<RelayUrl> {
 }
 
 /// A list, converted item by item.
-pub(crate) fn list<T>(
-    value: &Value,
-    item: impl Fn(&Value) -> Converted<T>,
-) -> Converted<Vec<T>> {
+pub(crate) fn list<T>(value: &Value, item: impl Fn(&Value) -> Converted<T>) -> Converted<Vec<T>> {
     match value {
         Value::List(items) => items.iter().map(item).collect(),
         other => expected("a list", other),
@@ -178,7 +184,8 @@ pub(crate) fn filter(value: &Value) -> Converted<Filter> {
                 let (Some(letter), None) = (chars.next(), chars.next()) else {
                     return Err(format!("`{other}` is not a NIP-01 filter key"));
                 };
-                let letter = SingleLetterTag::from_char(letter).map_err(|error| error.to_string())?;
+                let letter =
+                    SingleLetterTag::from_char(letter).map_err(|error| error.to_string())?;
                 filter.custom_tags(letter, list(value, text)?)
             }
         };
@@ -196,10 +203,10 @@ pub(crate) fn filters(value: &Value) -> Converted<Vec<Filter>> {
 
 impl Call {
     fn bad(&self, index: usize, message: &str) -> Failure {
-        let param = self
-            .params
-            .get(index)
-            .map_or_else(|| format!("#{index}"), |param| format!("{}: {}", param.name, param.ty));
+        let param = self.params.get(index).map_or_else(
+            || format!("#{index}"),
+            |param| format!("{}: {}", param.name, param.ty),
+        );
         Failure::repl(format!("argument `{param}`: {message}"))
     }
 
@@ -208,26 +215,12 @@ impl Call {
     }
 
     /// Converts argument `index` with `convert`; a failure names the parameter.
-    pub(crate) fn convert<T>(
-        &self,
+    pub(crate) fn convert<'a, T>(
+        &'a self,
         index: usize,
-        convert: impl FnOnce(&Value) -> Converted<T>,
+        convert: impl FnOnce(&'a Value) -> Converted<T>,
     ) -> Result<T, Failure> {
         convert(self.arg(index)).map_err(|message| self.bad(index, &message))
-    }
-
-    /// An `Option<T>` argument: `null` is `None`.
-    pub(crate) fn optional<T>(
-        &self,
-        index: usize,
-        convert: impl FnOnce(&Value) -> Converted<T>,
-    ) -> Result<Option<T>, Failure> {
-        match self.arg(index) {
-            Value::Null => Ok(None),
-            other => convert(other)
-                .map(Some)
-                .map_err(|message| self.bad(index, &message)),
-        }
     }
 
     pub(crate) fn public_key(&self, index: usize) -> Result<PublicKey, Failure> {

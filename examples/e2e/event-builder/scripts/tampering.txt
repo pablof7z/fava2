@@ -1,77 +1,55 @@
-# Editing a signed event changes only the field assigned. Its id and signature stay as they were,
-# so the event no longer verifies, and signing again does not repair the id.
-$alice = /account new
-$bob = /account new
-$note = /event new
-$note.kind = 1
-$note.content = "original"
-$note.tags = [["t", "nostr"]]
-/event sign $note $alice
-$signed = /inspect $note
-/event validate $note
+# An event that does not verify is built through the builder: `id`, `pubkey` and `sig` set the
+# fields `finalize` would otherwise fill, and `finalize` keeps them as they are. Signing does not
+# repair a wrong id: a signer signs the id as it stands.
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
 
-$note.content = "edited"
-$v = /event validate $note
-/expect $v.error == true
-/expect $v.message == Id
-/expect $note.id == $signed.id
-/expect $note.sig == $signed.sig
-/expect $note.pubkey == $signed.pubkey
-/expect $note.created_at == $signed.created_at
-/expect $signed.content == original
-/inspect $note
+$alice = $fava.accounts().add_signer(LocalSigner::generate())
+$bob = $fava.accounts().add_signer(LocalSigner::generate())
+$as_alice = $fava.scoped(Scope::new().with_account($alice))
+$as_bob = $fava.scoped(Scope::new().with_account($bob))
 
-$note.content = "original"
-$note.tags << ["client", "repl"]
-/expect $note.id == $signed.id
-/expect $note.sig == $signed.sig
-/inspect $note
+$note = $as_alice.sign(EventBuilder::new().kind(1).content("original").tags([["t", "nostr"]]).created_at(10000).finalize($alice))
+$note.verify()
 
-$note.tags = [["t", "nostr"]]
-# Restoring every field makes the original event valid again.
-/event validate $note
-$note.id = "0000000000000000000000000000000000000000000000000000000000000000"
-$v = /event validate $note
-/expect $v.message == Id
-/expect $note.sig == $signed.sig
-/inspect $note
+# `EventBuilder::from` copies kind, tags and content; the rest is set one field at a time.
+$copy = EventBuilder::from($note).created_at($note.created_at)
 
-# Signing again signs the id as it stands; it is not recomputed.
-$note.id = $signed.id
-$note.content = "edited"
-/event sign $note $alice
-/expect $note.id == $signed.id
-/expect $note.content == edited
-$v = /event validate $note
-/expect $v.message == Id
-/inspect $note
+# An id that is not the hash of the fields fails with Id.
+$wrong_id = $copy.id("0000000000000000000000000000000000000000000000000000000000000000").finalize($alice)
+$v = $wrong_id.verify()
+/expect $v.message == "Id"
+/expect $wrong_id.id == "0000000000000000000000000000000000000000000000000000000000000000"
 
-# Signing selects the supplied account only. The signer, not the shell, rejects an event
-# that names another author.
-$m = /event sign $note $bob
-/expect $m.error == true
-/expect $note.id == $signed.id
-/expect $note.pubkey == $alice.pubkey
+# Signing signs the id as it stands, so the event still fails with Id.
+$signed_wrong = $as_alice.sign($wrong_id)
+$v = $signed_wrong.verify()
+/expect $v.message == "Id"
 
-# The signature made over the unchanged id verifies once the content is original again.
-$note.content = "original"
-/event validate $note
+# Other content with the old id and signature keeps both and fails with Id.
+$edited = EventBuilder::from($note).content("edited").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
+/expect $edited.id == $note.id
+/expect $edited.sig == $note.sig
+$v = $edited.verify()
+/expect $v.message == "Id"
 
-# A signature is an editable field too. A missing one is Unsigned; another event's is a
-# Signature failure.
-$note.sig = null
-/expect $note.sig == null
-$v = /event validate $note
-/expect $v.message == Unsigned
-$unsigned = /inspect $note
-$other = /event new
-$other.kind = 1
-/event sign $other $bob
-$note.sig = $other.sig
-$v = /event validate $note
-/expect $v.message == Signature
-$forged = /inspect $note
-$note.sig = null
-$f = $note.sig = "00"
-/expect $f.error == true
-/expect $note.sig == null
+# An event never signed fails with Unsigned.
+$unsigned = $copy.finalize($alice)
+$v = $unsigned.verify()
+/expect $v.message == "Unsigned"
+
+# The right id with another event's signature fails with Signature.
+$other = $as_bob.sign(EventBuilder::new().kind(1).finalize($bob))
+$forged = $copy.sig($other.sig).finalize($alice)
+$v = $forged.verify()
+/expect $v.message == "Signature"
+
+# A preset author is kept over the one finalize is given.
+$authored = $copy.pubkey($bob).finalize($alice)
+/expect $authored.pubkey == $bob.pubkey
+
+# Setting every field back makes the original event valid again.
+$restored = $copy.id($note.id).sig($note.sig).finalize($alice)
+$restored.verify()
+/expect $restored == $note

@@ -8,8 +8,7 @@
 use winnow::error::{ErrMode, ModalResult, Needed};
 
 use crate::line::{
-    Input, Json, Part, Path, Template, cut, expected, label, message, more, number, require,
-    string,
+    Input, Json, Template, cut, expected, label, message, more, number, require, string,
 };
 use crate::output::CommandError;
 
@@ -33,14 +32,14 @@ pub(crate) struct Statement {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Kind {
     /// `use fava::Scope` or `use fava::{Scope, Fava}`.
-    Use { path: Vec<String>, items: Vec<String> },
+    Use {
+        path: Vec<String>,
+        items: Vec<String>,
+    },
     /// `/name operands`.
     Builtin(Builtin),
     /// `[ $name = ] expr`.
-    Expr {
-        binding: Option<String>,
-        expr: Expr,
-    },
+    Expr { binding: Option<String>, expr: Expr },
 }
 
 /// A built-in and its operands; `None` is an operand the line left out.
@@ -77,7 +76,10 @@ pub(crate) enum Expr {
     /// `$name`.
     Var(String),
     /// `Path::function(args)`.
-    Call { path: Vec<String>, args: Vec<Expr> },
+    Call {
+        path: Vec<String>,
+        args: Vec<Expr>,
+    },
     /// `receiver.name(args)`.
     Method {
         receiver: Box<Expr>,
@@ -85,7 +87,10 @@ pub(crate) enum Expr {
         args: Vec<Expr>,
     },
     /// `receiver.name` or `receiver.0`.
-    Field { receiver: Box<Expr>, name: String },
+    Field {
+        receiver: Box<Expr>,
+        name: String,
+    },
 }
 
 /// Reads one statement.
@@ -217,7 +222,9 @@ pub(crate) fn parse_expression(text: &str) -> Result<Expr, CommandError> {
     })();
     match result {
         Ok(value) => Ok(value),
-        Err(ErrMode::Incomplete(_)) => Err(CommandError::new("the answer ends inside a string or bracket")),
+        Err(ErrMode::Incomplete(_)) => Err(CommandError::new(
+            "the answer ends inside a string or bracket",
+        )),
         Err(ErrMode::Backtrack(error) | ErrMode::Cut(error)) => {
             Err(CommandError::new(message(&error, rest)))
         }
@@ -235,7 +242,10 @@ fn binding(input: &mut Input<'_>) -> ModalResult<Option<String>> {
         return Ok(None);
     };
     gap(&mut probe, false)?;
-    let Some(after) = probe.strip_prefix('=').filter(|rest| !rest.starts_with('=')) else {
+    let Some(after) = probe
+        .strip_prefix('=')
+        .filter(|rest| !rest.starts_with('='))
+    else {
         return Ok(None);
     };
     if bound == "env" || bound == "fava" {
@@ -299,7 +309,10 @@ fn builtin(input: &mut Input<'_>) -> ModalResult<Kind> {
         } else if input.starts_with('$') {
             Some(HelpTarget::Value(expr(input, false)?))
         } else {
-            Some(HelpTarget::Path(require(path(input), "a path or a `$` value")?))
+            Some(HelpTarget::Path(require(
+                path(input),
+                "a path or a `$` value",
+            )?))
         }),
         _ => return label("unknown built-in; `/help` lists them"),
     };
@@ -508,19 +521,10 @@ fn object(input: &mut Input<'_>) -> ModalResult<Expr> {
     }
 }
 
-/// The template's parts, for callers that resolve `${name.field}`.
-pub(crate) fn parts(template: &Template) -> &[Part] {
-    &template.0
-}
-
-/// Reads `text` as one `$name.field` reference, whole.
-pub(crate) fn reference(text: &str) -> Option<Path> {
-    crate::line::reference(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::line::Part;
 
     fn kind(text: &str) -> Kind {
         match parse(text).unwrap() {
@@ -611,10 +615,7 @@ mod tests {
             }
         );
         assert!(unfinished("use fava::{Scope,"));
-        assert!(matches!(
-            expression("user_name_call()"),
-            Expr::Call { .. }
-        ));
+        assert!(matches!(expression("user_name_call()"), Expr::Call { .. }));
     }
 
     #[test]
@@ -623,10 +624,22 @@ mod tests {
             panic!()
         };
         assert!(!comparison.equal);
-        assert!(matches!(kind("/inspect $a"), Kind::Builtin(Builtin::Inspect(Some(_)))));
-        assert!(matches!(kind("/help fava::Scope"), Kind::Builtin(Builtin::Help(Some(HelpTarget::Path(_))))));
-        assert!(matches!(kind("/help $a"), Kind::Builtin(Builtin::Help(Some(HelpTarget::Value(_))))));
-        assert!(matches!(kind("/expect"), Kind::Builtin(Builtin::Expect(None))));
+        assert!(matches!(
+            kind("/inspect $a"),
+            Kind::Builtin(Builtin::Inspect(Some(_)))
+        ));
+        assert!(matches!(
+            kind("/help fava::Scope"),
+            Kind::Builtin(Builtin::Help(Some(HelpTarget::Path(_))))
+        ));
+        assert!(matches!(
+            kind("/help $a"),
+            Kind::Builtin(Builtin::Help(Some(HelpTarget::Value(_))))
+        ));
+        assert!(matches!(
+            kind("/expect"),
+            Kind::Builtin(Builtin::Expect(None))
+        ));
         assert!(parse("/expect $a").is_err());
         assert!(parse("/nope").is_err());
     }
@@ -687,6 +700,6 @@ mod tests {
         let Expr::String(template) = expression("\"hi ${a.npub}\\n\"") else {
             panic!()
         };
-        assert_eq!(parts(&template).len(), 3);
+        assert_eq!(template.0.len(), 3);
     }
 }

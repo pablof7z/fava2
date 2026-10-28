@@ -59,10 +59,10 @@ impl EventCommand {
         match self {
             Self::New => Ok(new_draft(session, EventBuilder::new())),
             Self::From { json } => {
-                let value = serde_json::from_str(&json)
+                let value: serde_json::Value = serde_json::from_str(&json)
                     .map_err(|error| CommandError::new(format!("not JSON: {error}")))?;
-                let draft = EventBuilder::from(value)
-                    .map_err(|error| CommandError::new(error.to_string()))?;
+                let draft = EventBuilder::try_from(value)
+                    .map_err(|error: serde_json::Error| CommandError::new(error.to_string()))?;
                 Ok(new_draft(session, draft))
             }
             Self::Reply { event } => {
@@ -173,7 +173,6 @@ impl EventObjects {
         self.0.insert(id, EventObject::Event(event.clone()));
         Ok(event)
     }
-
 }
 
 impl Objects for EventObjects {
@@ -189,7 +188,6 @@ mod tests {
     use fava_accounts::Signer;
     use fava_primitives::Kind;
     use fava_signer_local::LocalSigner;
-    use serde_json::json;
 
     use super::*;
     use crate::Commands;
@@ -249,11 +247,11 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_inspects_as_its_four_fields() {
+    fn a_draft_inspects_as_its_seven_fields() {
         let (objects, id) = objects();
         assert_eq!(
             text(&objects, id),
-            r#"{"content":"","created_at":null,"kind":null,"tags":[]}"#
+            r#"{"content":"","created_at":null,"id":null,"kind":null,"pubkey":null,"sig":null,"tags":[]}"#
         );
     }
 

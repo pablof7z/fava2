@@ -199,7 +199,7 @@ impl TreeCompleter {
 }
 
 impl Terminal {
-    pub(crate) fn new(completer: Box<dyn Completer>, unfinished: Unfinished) -> Self {
+    pub(crate) fn new(completer: Box<dyn Completer + Send>, unfinished: Unfinished) -> Self {
         let menu = ColumnarMenu::default().with_name("completion_menu");
         let mut keybindings = default_emacs_keybindings();
         keybindings.add_binding(
@@ -488,7 +488,12 @@ mod tests {
             std::io::Cursor::new(
                 "# c\n/a {\n  \"k\": [\n1]\n}\n\n/b one \\\n  two\n/c \"open\nstill\"\n/d {\n",
             ),
-            |text| matches!(crate::line::parse(text), Ok(crate::line::Parsed::Unfinished)),
+            |text| {
+                matches!(
+                    crate::line::parse(text),
+                    Ok(crate::line::Parsed::Unfinished)
+                )
+            },
         );
         let mut next = || script.line("");
         assert_eq!(next().as_deref(), Some("# c"));

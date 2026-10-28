@@ -196,7 +196,7 @@ fn snapshot(number: u64, state: &PublicationState) -> Output {
 }
 
 fn main() -> ExitCode {
-    e2e_repl::run::<App>()
+    e2e_repl::run_commands::<App>()
 }
 
 #[cfg(test)]

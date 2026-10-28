@@ -47,7 +47,11 @@ fn write(out: &mut String, value: &Value, depth: usize) {
                 paint(out, "36", &quoted(name));
                 out.push_str(": ");
                 write(out, value, depth + 1);
-                out.push_str(if index + 1 < members.len() { ",\n" } else { "\n" });
+                out.push_str(if index + 1 < members.len() {
+                    ",\n"
+                } else {
+                    "\n"
+                });
             }
             indent(out, depth);
             out.push('}');

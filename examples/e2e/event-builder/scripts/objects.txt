@@ -1,30 +1,27 @@
 # Two accounts and two events coexist; each is signed by the account it names.
-$alice = /account new
-$bob = /account new
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
 
-$event1 = /event new
-$event2 = /event new
+$alice = $fava.accounts().add_signer(LocalSigner::generate())
+$bob = $fava.accounts().add_signer(LocalSigner::generate())
+$as_alice = $fava.scoped(Scope::new().with_account($alice))
+$as_bob = $fava.scoped(Scope::new().with_account($bob))
 
-$event1.kind = 1
-$event1.content = "hello world"
-$event1.tags = [["t", "nostr"]]
-$event1.tags << ["client", "repl"]
+$draft1 = EventBuilder::new().kind(1).content("hello world").tags([["t", "nostr"], ["client", "repl"]])
+$draft2 = EventBuilder::new().kind(1)
 
-$event2.kind = 1
+$event1 = $as_alice.sign($draft1.finalize($alice))
+$event2 = $as_bob.sign($draft2.finalize($bob))
 
-/event sign $event1 $alice
-/event sign $event2 $bob
-/inspect $event1
-/inspect $event2
+# Verification checks id and signature and changes nothing.
+$event1.verify()
+$event2.verify()
 
-# Validation checks id and signature, changes nothing and returns the event.
-/event validate $event1
-/event validate $event2
-
-# Without an account the default scope's account signs, and nothing in this app sets one.
-$none = /event sign $event1
+# The default scope has no account in this app, so it signs nothing.
+$none = $fava.default().sign($event1)
 /expect $none.error == true
-/expect $none.message == NoAccount
+/expect $none.message == "NoAccount"
 
 /expect $event1.pubkey == $alice.pubkey
 /expect $event2.pubkey == $bob.pubkey

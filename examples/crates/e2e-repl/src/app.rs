@@ -184,7 +184,7 @@ pub(crate) mod tests {
             outcome.out,
             "> use fava_event_builder::EventBuilder\n\
              > $d = EventBuilder::new().kind(1).content(\"hi\")\n\
-             {\"content\":\"hi\",\"created_at\":null,\"kind\":1,\"tags\":[]}\n\
+             {\"content\":\"hi\",\"created_at\":null,\"id\":null,\"kind\":1,\"pubkey\":null,\"sig\":null,\"tags\":[]}\n\
              > /expect $d.kind == 1\n1\n"
         );
     }
@@ -223,13 +223,21 @@ pub(crate) mod tests {
             outcome.err
         );
         let outcome = script(&["$x = Nope::new()"]).await;
-        assert!(outcome.err.contains("Nope is not mounted in this app"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("Nope is not mounted in this app"),
+            "{}",
+            outcome.err
+        );
     }
 
     #[tokio::test]
     async fn only_fava_env_and_drop_are_in_scope_at_the_start() {
         let outcome = script(&["EventBuilder::new()"]).await;
-        assert!(outcome.err.contains("EventBuilder is not mounted"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("EventBuilder is not mounted"),
+            "{}",
+            outcome.err
+        );
         let outcome = script(&["$fava", "$env.PATH"]).await;
         assert!(outcome.passed, "{}", outcome.err);
         let outcome = script(&["$env.NOT_SET_E2E_X"]).await;
@@ -237,7 +245,11 @@ pub(crate) mod tests {
         let outcome = script(&["$env"]).await;
         assert!(outcome.err.contains("$env.NAME"), "{}", outcome.err);
         let outcome = script(&["$nobody"]).await;
-        assert!(outcome.err.contains("`$nobody` is not bound"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("`$nobody` is not bound"),
+            "{}",
+            outcome.err
+        );
     }
 
     #[tokio::test]
@@ -247,7 +259,10 @@ pub(crate) mod tests {
             "$e = EventBuilder::new().finalize(\"00\")",
         ])
         .await;
-        assert!(!outcome.passed, "a conversion failure is the REPL's own error");
+        assert!(
+            !outcome.passed,
+            "a conversion failure is the REPL's own error"
+        );
         let outcome = script(&[
             "use fava_event_builder::EventBuilder",
             "use fava_signer_local::LocalSigner",
@@ -269,7 +284,10 @@ pub(crate) mod tests {
         let engine_check = {
             let bindings = Bindings::default();
             let engine = engine::<Mounts>(bindings.clone()).unwrap();
-            bindings.bind("once", crate::value::Value::Native(crate::value::Native::Once(7)));
+            bindings.bind(
+                "once",
+                crate::value::Value::Native(crate::value::Native::Once(7)),
+            );
             engine
         };
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -287,9 +305,15 @@ pub(crate) mod tests {
         });
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let passed = drive_with(engine_check, reader, &mut out, &mut err).await;
-        let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        let (out, err) = (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        );
         assert!(!passed);
-        assert!(err.starts_with("line 2: $once was moved on line 1"), "{err}");
+        assert!(
+            err.starts_with("line 2: $once was moved on line 1"),
+            "{err}"
+        );
         // Clones are free, and a dropped value is gone.
         let _ = out;
     }
@@ -307,15 +331,28 @@ pub(crate) mod tests {
             "$d",
         ])
         .await;
-        assert!(outcome.err.contains("$d was moved on line 7"), "{}", outcome.err);
+        assert!(
+            outcome.err.contains("$d was moved on line 7"),
+            "{}",
+            outcome.err
+        );
     }
 
     #[tokio::test]
     async fn expect_compares_json_values_with_a_required_operator() {
-        let outcome = script(&["/expect 1 == 1", "/expect \"1\" != 1", "/expect [1, 2] == [1, 2]"]).await;
+        let outcome = script(&[
+            "/expect 1 == 1",
+            "/expect \"1\" != 1",
+            "/expect [1, 2] == [1, 2]",
+        ])
+        .await;
         assert!(outcome.passed, "{}", outcome.err);
         let outcome = script(&["/expect 1 == 2"]).await;
-        assert!(outcome.err.starts_with("line 1: expected 2, got 1"), "{}", outcome.err);
+        assert!(
+            outcome.err.starts_with("line 1: expected 2, got 1"),
+            "{}",
+            outcome.err
+        );
         let outcome = script(&["/expect \"1\" == 1"]).await;
         assert!(!outcome.passed);
         let outcome = script(&["/expect 1 != 1"]).await;
@@ -336,7 +373,11 @@ pub(crate) mod tests {
         ] {
             let outcome = script(&["$a = {\"text\": \"hi\"}", "$l = [1]", line]).await;
             assert!(!outcome.passed, "{line}");
-            assert!(outcome.err.starts_with("line 3:"), "{line}: {}", outcome.err);
+            assert!(
+                outcome.err.starts_with("line 3:"),
+                "{line}: {}",
+                outcome.err
+            );
         }
     }
 
@@ -344,7 +385,7 @@ pub(crate) mod tests {
     async fn strings_interpolate_and_literals_hold_expressions() {
         let outcome = script(&[
             "$a = {\"n\": 1, \"t\": \"x\"}",
-            "/expect \"v ${a.n} ${a.t} ${a} \\${a.t}\" == \"v 1 x {\\\"n\\\":1,\\\"t\\\":\\\"x\\\"} ${a.t}\"",
+            "/expect \"v ${a.n} ${a.t} ${a} \\${a.t}\" == \"v 1 x {\\\"n\\\":1,\\\"t\\\":\\\"x\\\"} \\${a.t}\"",
             "$l = [$a, $a.n, \"s\"]",
             "/expect $l.count == 3",
             "/expect $l.0.t == \"x\"",
@@ -363,7 +404,7 @@ pub(crate) mod tests {
         ])
         .await;
         assert!(!outcome.passed);
-        assert!(outcome.err.starts_with("line 8:"), "{}", outcome.err);
+        assert!(outcome.err.starts_with("line 9:"), "{}", outcome.err);
         assert!(outcome.out.contains("> $d = {\n> "));
     }
 
@@ -371,7 +412,10 @@ pub(crate) mod tests {
     async fn a_person_is_asked_for_a_missing_argument_and_a_script_fails() {
         let outcome = play(
             true,
-            &["use fava_event_builder::EventBuilder", "$d = EventBuilder::new().kind()"],
+            &[
+                "use fava_event_builder::EventBuilder",
+                "$d = EventBuilder::new().kind()",
+            ],
             &["1"],
             &[],
         )
@@ -385,7 +429,9 @@ pub(crate) mod tests {
         ])
         .await;
         assert!(
-            outcome.err.contains("missing argument `kind: impl Into<Kind>`"),
+            outcome
+                .err
+                .contains("missing argument `kind: impl Into<Kind>`"),
             "{}",
             outcome.err
         );
@@ -394,12 +440,19 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn help_lists_forms_modules_and_items() {
-        let outcome = script(&["/help", "/help fava::Scope", "/help $fava", "use fava::Scope", "/help Scope"]).await;
+        let outcome = script(&[
+            "/help",
+            "/help fava::Scope",
+            "/help $fava",
+            "use fava::Scope",
+            "/help Scope",
+        ])
+        .await;
         assert!(outcome.passed, "{}", outcome.err);
         for text in [
             "Forms:",
             "fava_event_builder",
-            "pub fn with_account(self, account: PublicKey) -> Self",
+            "pub const fn with_account(self, account: PublicKey) -> Self",
             "pub fn scoped(&self, scope: Scope) -> Scoped",
         ] {
             assert!(outcome.out.contains(text), "{text}: {}", outcome.out);
@@ -429,7 +482,13 @@ pub(crate) mod tests {
         ])
         .await;
         assert!(!outcome.passed);
-        assert!(outcome.err.starts_with("line 7: did not finish within the 30 s command deadline"), "{}", outcome.err);
+        assert!(
+            outcome
+                .err
+                .starts_with("line 7: did not finish within the 30 s command deadline"),
+            "{}",
+            outcome.err
+        );
         assert!(!outcome.out.contains("\"Fava\"\n"));
     }
 }

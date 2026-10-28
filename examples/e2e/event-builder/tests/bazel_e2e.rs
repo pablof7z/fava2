@@ -25,13 +25,13 @@ fn signed_events_verify() {
 }
 
 #[test]
-fn editing_script_passes() {
-    scenarios::checked_in(&binary(), "editing.txt", &script("editing.txt"));
+fn drafts_script_passes() {
+    scenarios::drafts_script_passes(&binary(), &script("drafts.txt"));
 }
 
 #[test]
-fn appending_accounts_and_events_tags_the_draft() {
-    scenarios::appending_accounts_and_events_tags_the_draft(&binary(), &script("tagging.txt"));
+fn tagging_a_draft_adds_the_builders_rows() {
+    scenarios::tagging_a_draft_adds_the_builders_rows(&binary(), &script("tagging.txt"));
 }
 
 #[test]
@@ -45,18 +45,13 @@ fn replying_to_other_kinds_yields_nip22_comments() {
 }
 
 #[test]
-fn edited_events_are_detectably_invalid() {
-    scenarios::edited_events_are_detectably_invalid(&binary(), &script("tampering.txt"));
+fn built_events_fail_verification_by_name() {
+    scenarios::built_events_fail_verification_by_name(&binary(), &script("tampering.txt"));
 }
 
 #[test]
-fn an_assignment_prints_what_was_assigned() {
-    scenarios::an_assignment_prints_what_was_assigned(&binary());
-}
-
-#[test]
-fn help_shows_event_sign_and_validate() {
-    scenarios::help_shows_event_sign_and_validate(&binary());
+fn help_shows_the_forms_and_the_bindings() {
+    scenarios::help_shows_the_forms_and_the_bindings(&binary());
 }
 
 #[test]

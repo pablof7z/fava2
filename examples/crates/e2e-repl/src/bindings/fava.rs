@@ -160,7 +160,10 @@ fn scope_type() -> TypeBinding {
                 "Sets the account.",
                 |call| {
                     let account = call.public_key(0)?;
-                    Ok(native!(Scope, this!(call, Scope).clone().with_account(account)))
+                    Ok(native!(
+                        Scope,
+                        this!(call, Scope).clone().with_account(account)
+                    ))
                 },
             ),
             Function::sync(
@@ -192,7 +195,8 @@ fn scope_type() -> TypeBinding {
                 "pub fn with_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self",
                 "Sets the relays work also runs on.",
                 |call| {
-                    let relays = call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    let relays =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
                     Ok(native!(
                         Scope,
                         this!(call, Scope).clone().with_on_relays(relays)
@@ -206,7 +210,8 @@ fn scope_type() -> TypeBinding {
                 "pub fn with_exclusive_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self",
                 "Sets the only relays work runs on.",
                 |call| {
-                    let relays = call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                    let relays =
+                        call.convert(0, |value| convert::list(value, convert::relay_url))?;
                     Ok(native!(
                         Scope,
                         this!(call, Scope).clone().with_exclusive_relays(relays)
@@ -232,7 +237,11 @@ fn scope_type() -> TypeBinding {
                 params![],
                 "pub const fn account(&self) -> Setting<PublicKey>",
                 "The account this scope sets, inherits or clears.",
-                |call| Ok(setting(this!(call, Scope).account(), |key| json!(key.to_hex()))),
+                |call| {
+                    Ok(setting(this!(call, Scope).account(), |key| {
+                        json!(key.to_hex())
+                    }))
+                },
             ),
             Function::sync(
                 "use_relays",
@@ -240,7 +249,11 @@ fn scope_type() -> TypeBinding {
                 params![],
                 "pub const fn use_relays(&self) -> Option<bool>",
                 "Whether this scope turns relay work on or off; null inherits.",
-                |call| Ok(this!(call, Scope).use_relays().map_or(Value::Null, Value::Bool)),
+                |call| {
+                    Ok(this!(call, Scope)
+                        .use_relays()
+                        .map_or(Value::Null, Value::Bool))
+                },
             ),
             Function::sync(
                 "on_relays",

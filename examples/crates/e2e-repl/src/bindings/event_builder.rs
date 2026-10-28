@@ -17,19 +17,60 @@ pub fn fava_event_builder() -> Module {
                     None,
                     params![],
                     "pub fn new() -> Self",
-                    "Starts a draft with empty content and no tags, kind or creation time.",
+                    "Starts a draft with empty content, no tags, and every other field unset.",
                     |_| Ok(native!(Builder, EventBuilder::new())),
+                ),
+                Function::sync(
+                    "try_from",
+                    None,
+                    params![("object", "serde_json::Value")],
+                    "fn try_from(object: serde_json::Value) -> Result<Self, serde_json::Error>",
+                    "A draft from a JSON object: id, pubkey, created_at, kind, tags, content and sig; null leaves a field unset.",
+                    |call| {
+                        EventBuilder::try_from(convert::json(call.arg(0)))
+                            .map(|builder| native!(Builder, builder))
+                            .map_err(|error| Failure::call(&error))
+                    },
                 ),
                 Function::sync(
                     "from",
                     None,
-                    params![("object", "serde_json::Value")],
-                    "pub fn from(object: serde_json::Value) -> Result<Self, serde_json::Error>",
-                    "Loads fields from a JSON object: kind, content, tags and created_at.",
+                    params![("event", "&Event")],
+                    "fn from(event: &Event) -> Self",
+                    "A draft with the event's kind, tags and content; its id, author, creation time and signature are unset.",
+                    |call| Ok(native!(Builder, EventBuilder::from(call.event(0)?))),
+                ),
+                Function::sync(
+                    "id",
+                    Some(Receiver::Value),
+                    params![("id", "EventId")],
+                    "pub fn id(self, id: EventId) -> Self",
+                    "Sets the id; finalization keeps it instead of computing the hash of the fields.",
                     |call| {
-                        EventBuilder::from(convert::json(call.arg(0)))
-                            .map(|builder| native!(Builder, builder))
-                            .map_err(|error| Failure::call(&error))
+                        let id = call.convert(0, convert::event_id)?;
+                        Ok(native!(Builder, this!(call, Builder).clone().id(id)))
+                    },
+                ),
+                Function::sync(
+                    "pubkey",
+                    Some(Receiver::Value),
+                    params![("pubkey", "PublicKey")],
+                    "pub fn pubkey(self, pubkey: PublicKey) -> Self",
+                    "Sets the author; finalization keeps it instead of the public key it is given.",
+                    |call| {
+                        let key = call.public_key(0)?;
+                        Ok(native!(Builder, this!(call, Builder).clone().pubkey(key)))
+                    },
+                ),
+                Function::sync(
+                    "sig",
+                    Some(Receiver::Value),
+                    params![("sig", "Signature")],
+                    "pub fn sig(self, sig: Signature) -> Self",
+                    "Sets the signature; finalization keeps it as it is and never checks it.",
+                    |call| {
+                        let sig = call.convert(0, convert::signature)?;
+                        Ok(native!(Builder, this!(call, Builder).clone().sig(sig)))
                     },
                 ),
                 Function::sync(
@@ -59,7 +100,10 @@ pub fn fava_event_builder() -> Module {
                     "Sets the content text.",
                     |call| {
                         let content = call.convert(0, convert::content)?;
-                        Ok(native!(Builder, this!(call, Builder).clone().content(content)))
+                        Ok(native!(
+                            Builder,
+                            this!(call, Builder).clone().content(content)
+                        ))
                     },
                 ),
                 Function::sync(
@@ -92,7 +136,10 @@ pub fn fava_event_builder() -> Module {
                     "Appends [\"p\", <hex>] unless the draft already has a p row for that key.",
                     |call| {
                         let key = call.public_key(0)?;
-                        Ok(native!(Builder, this!(call, Builder).clone().tag_pubkey(key)))
+                        Ok(native!(
+                            Builder,
+                            this!(call, Builder).clone().tag_pubkey(key)
+                        ))
                     },
                 ),
                 Function::sync(
@@ -103,7 +150,10 @@ pub fn fava_event_builder() -> Module {
                     "Tags another event: its coordinate when replaceable or addressable, an e row, and a p row for its author.",
                     |call| {
                         let event = call.event(0)?;
-                        Ok(native!(Builder, this!(call, Builder).clone().tag_event(event)))
+                        Ok(native!(
+                            Builder,
+                            this!(call, Builder).clone().tag_event(event)
+                        ))
                     },
                 ),
                 Function::sync(

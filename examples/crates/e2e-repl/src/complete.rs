@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use reedline::{Completer, Span, Suggestion};
+use reedline::{Completer, CompletionResult, Span, Suggestion};
 
 use crate::engine::{Bindings, Slot};
 use crate::module::{Function, Registry};
@@ -114,7 +114,10 @@ impl LanguageCompleter {
     fn path_words(&self, word: &str, after_use: bool) -> Vec<(String, bool)> {
         let mut segments: Vec<&str> = word.split("::").collect();
         let partial = segments.pop().unwrap_or("");
-        let parents: Vec<String> = segments.iter().map(|segment| (*segment).to_owned()).collect();
+        let parents: Vec<String> = segments
+            .iter()
+            .map(|segment| (*segment).to_owned())
+            .collect();
         let prefix = if parents.is_empty() {
             String::new()
         } else {
@@ -184,17 +187,19 @@ impl LanguageCompleter {
 }
 
 impl Completer for LanguageCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion> {
+    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
         let (start, words) = self.words(line, pos);
-        words
-            .into_iter()
-            .map(|(value, whitespace)| Suggestion {
-                value,
-                span: Span::new(start, pos),
-                append_whitespace: whitespace,
-                ..Suggestion::default()
-            })
-            .collect()
+        CompletionResult::fresh(
+            words
+                .into_iter()
+                .map(|(value, whitespace)| Suggestion {
+                    value,
+                    span: Span::new(start, pos),
+                    append_whitespace: whitespace,
+                    ..Suggestion::default()
+                })
+                .collect::<Vec<Suggestion>>(),
+        )
     }
 }
 
@@ -246,15 +251,27 @@ mod tests {
         };
         let (_, found) = builder.words("$d.ta", 5);
         let found: Vec<String> = found.into_iter().map(|(word, _)| word).collect();
-        for expected in ["$d.tag(", "$d.tag_event(", "$d.tag_pubkey(", "$d.tags(", "$d.tags"] {
-            assert!(found.contains(&expected.to_owned()), "{expected}: {found:?}");
+        for expected in [
+            "$d.tag(",
+            "$d.tag_event(",
+            "$d.tag_pubkey(",
+            "$d.tags(",
+            "$d.tags",
+        ] {
+            assert!(
+                found.contains(&expected.to_owned()),
+                "{expected}: {found:?}"
+            );
         }
     }
 
     #[test]
     fn use_and_paths_complete_from_the_mounted_modules() {
         assert_eq!(words("use fava_e"), ["fava_event_builder::"]);
-        assert_eq!(words("use fava::"), ["fava::Fava::", "fava::Scoped::", "fava::Scope::"]);
+        assert_eq!(
+            words("use fava::"),
+            ["fava::Fava::", "fava::Scoped::", "fava::Scope::"]
+        );
         assert_eq!(
             words("$d = fava_event_builder::EventBuilder::r"),
             ["fava_event_builder::EventBuilder::reply("]

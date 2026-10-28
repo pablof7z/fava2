@@ -266,5 +266,5 @@ impl FollowCommand {
 }
 
 fn main() -> ExitCode {
-    e2e_repl::run::<UpdateApp>()
+    e2e_repl::run_commands::<UpdateApp>()
 }
