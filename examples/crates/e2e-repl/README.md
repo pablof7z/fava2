@@ -178,6 +178,7 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`) |
 | `fava_relay` | `Relay` (`connected`, `subscriptions`, `nip11`) |
+| `fava_follows` | `follow`, `unfollow` |
 | `fava_publications` | `PublicationState` (the `record` field), `PublicationRecord` (`is_terminal`, `accepted_relays`) |
 | `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
 
@@ -194,7 +195,7 @@ seconds.
 
 ## Commands not yet converted
 
-`Commands` apps (`account`, `replaceable-update`, `publication-progress`) still run the
+`Commands` apps (`publication-progress`) still run the
 slash-command language through `run_commands`:
 `/command words`, `$name = /command words`, `$name`, `$name.field.0`, `$name.list.count`, a
 `/inspect $name` copy, `/expect a == b` with bare words, a `{` or `[` argument as JSON, and the shared

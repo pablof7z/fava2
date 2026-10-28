@@ -17,6 +17,7 @@ fava-nip49.workspace = true
 crossterm.workspace = true
 fava-event-builder.workspace = true
 fava-event-model.workspace = true
+fava-follows.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-live.workspace = true

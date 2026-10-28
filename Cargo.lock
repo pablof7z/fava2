@@ -539,6 +539,7 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-memory",
+ "fava-follows",
  "fava-live",
  "fava-nip19",
  "fava-nip49",
@@ -1046,13 +1047,7 @@ dependencies = [
 name = "fava2-replaceable-update"
 version = "0.1.0"
 dependencies = [
- "clap",
  "e2e-repl",
- "fava",
- "fava-event-builder",
- "fava-follows",
- "fava-live",
- "fava-primitives",
 ]
 
 [[package]]

@@ -4,6 +4,7 @@
 
 mod event_builder;
 mod fava;
+mod follows;
 mod live;
 mod primitives;
 mod publications;
@@ -13,6 +14,7 @@ mod signer;
 
 pub use event_builder::fava_event_builder;
 pub use fava::fava;
+pub use follows::fava_follows;
 pub use live::fava_live;
 pub use primitives::fava_primitives;
 pub use publications::fava_publications;
@@ -27,6 +29,7 @@ pub(crate) fn all() -> Vec<Module> {
     vec![
         fava(),
         fava_signer_local(),
+        fava_follows(),
         fava_event_builder(),
         fava_primitives(),
         fava_live(),
