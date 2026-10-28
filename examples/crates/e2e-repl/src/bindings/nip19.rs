@@ -1,9 +1,7 @@
 //! `fava_nip19`: `encode`, `decode` and `Nip19`.
 //!
-//! `Nprofile`, `Nevent` and `Naddr` have named fields in Rust, and the grammar (A11) has no
-//! struct-literal syntax, so they have no constructor here: `Nip19::encode_event` makes an
-//! `nevent` or `naddr` from an event, and `decode` reads any of the seven. See
-//! `docs/specs/e2e-apps.md` A75 item 15.
+//! `Nprofile`, `Nevent` and `Naddr` have named fields in Rust, so they are struct literals
+//! (`Nip19::Nprofile { public_key: $bob, relays: [..] }`, A11); the other variants are calls.
 
 use fava_nip19::{Nip19, decode, encode};
 
@@ -62,6 +60,77 @@ pub fn fava_nip19() -> Module {
                     "Note(id: EventId)",
                     "An event id, encoded as note.",
                     |call| Ok(native!(Nip19, Nip19::Note(call.event_id(0)?))),
+                ),
+                Function::record(
+                    "Nprofile",
+                    params![("public_key", "PublicKey"), ("relays", "Vec<String>")],
+                    "Nprofile { public_key: PublicKey, relays: Vec<String> }",
+                    "A public key and relay hints, encoded as nprofile.",
+                    |call| {
+                        let relays =
+                            call.convert(1, |value| convert::list(value, convert::text))?;
+                        Ok(native!(
+                            Nip19,
+                            Nip19::Nprofile {
+                                public_key: call.public_key(0)?,
+                                relays
+                            }
+                        ))
+                    },
+                ),
+                Function::record(
+                    "Nevent",
+                    params![
+                        ("id", "EventId"),
+                        ("relays", "Vec<String>"),
+                        ("author", "Option<PublicKey>"),
+                        ("kind", "Option<u32>")
+                    ],
+                    "Nevent { id: EventId, relays: Vec<String>, author: Option<PublicKey>, kind: Option<u32> }",
+                    "An event id with relay, author and kind hints (null for none), encoded as nevent.",
+                    |call| {
+                        let relays =
+                            call.convert(1, |value| convert::list(value, convert::text))?;
+                        let author =
+                            call.convert(2, |value| convert::optional(value, convert::public_key))?;
+                        let kind = call
+                            .convert(3, |value| convert::optional(value, convert::unsigned_32))?;
+                        Ok(native!(
+                            Nip19,
+                            Nip19::Nevent {
+                                id: call.event_id(0)?,
+                                relays,
+                                author,
+                                kind,
+                            }
+                        ))
+                    },
+                ),
+                Function::record(
+                    "Naddr",
+                    params![
+                        ("identifier", "String"),
+                        ("public_key", "PublicKey"),
+                        ("kind", "u32"),
+                        ("relays", "Vec<String>")
+                    ],
+                    "Naddr { identifier: String, public_key: PublicKey, kind: u32, relays: Vec<String> }",
+                    "An event coordinate and relay hints, encoded as naddr.",
+                    |call| {
+                        let identifier = call.convert(0, convert::text)?;
+                        let kind = call.convert(2, convert::unsigned_32)?;
+                        let relays =
+                            call.convert(3, |value| convert::list(value, convert::text))?;
+                        Ok(native!(
+                            Nip19,
+                            Nip19::Naddr {
+                                identifier,
+                                public_key: call.public_key(1)?,
+                                kind,
+                                relays
+                            }
+                        ))
+                    },
                 ),
                 Function::sync(
                     "Nrelay",

@@ -43,6 +43,26 @@ $naddr = Nip19::encode_event($event2, ["wss://a.example"])
 The relay list is the hints, kept in the order given. An addressable event with no `d` tag has the
 empty identifier. Encoding leaves the event as it was.
 
+## Encode from loose fields
+
+`Nprofile`, `Nevent` and `Naddr` have named fields in Rust, so they are written as Rust writes a
+struct literal. Every field is written; the `Option` fields of `Nevent` take `null`.
+
+```text
+$nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://a.example", "wss://b.example"] })
+$loose_nevent = encode(Nip19::Nevent {
+  id: $event1.id,
+  relays: ["wss://a.example"],
+  author: $bob,
+  kind: 1
+})
+$bare_nevent = encode(Nip19::Nevent { id: $event1.id, relays: [], author: null, kind: null })
+$loose_naddr = encode(Nip19::Naddr { identifier: "intro", public_key: $bob, kind: 30023, relays: [] })
+```
+
+An unknown, repeated or missing field fails the line naming it, and calling a struct with `( )`
+(or writing a tuple variant with `{ }`) says which form it takes.
+
 ## Decode and check the fields
 
 `decode` returns a `Nip19`, which prints in serde's externally tagged form: the variant name holds
@@ -71,14 +91,6 @@ decode($naddr)
 Text that is not NIP-19 fails the call; `$e = decode("npub1notvalid")` captures it, and
 `assert_eq!($e.message, "NIP-19 text has invalid Bech32 encoding or checksum")` checks it.
 `scripts/decode.txt` decodes the published `nprofile` and `npub` examples and the error cases.
-
-## What the language cannot write yet
-
-`Nprofile`, `Nevent` and `Naddr` have named fields in Rust (`Nip19::Nprofile { public_key, relays }`),
-and the input grammar has no syntax for a struct-like value. The REPL adds no helper in its place, so
-a line cannot build an `nprofile` with relay hints, or an `nevent` or `naddr` from loose fields:
-`decode` reads all of them, and `Nip19::encode_event` writes the last two from an event. The gap is
-item 15 of the fava gaps in [E2E apps](../../../docs/specs/e2e-apps.md) (A75).
 
 The checked scripts are `scripts/events.txt` and `scripts/decode.txt`; the tests replay both and
 read the printed text back with `fava-nip19`.

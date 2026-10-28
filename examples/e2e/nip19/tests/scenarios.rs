@@ -123,6 +123,31 @@ pub fn events_encode_to_the_references_they_should(binary: &Path, script: &str) 
         }
     );
     assert_eq!(event2.verify(), Ok(()));
+
+    let nprofile = text(&result_after(
+        &run.stdout,
+        "$nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: [\"wss://a.example\", \"wss://b.example\"] })",
+    ));
+    assert_eq!(
+        decode(&nprofile).unwrap(),
+        Nip19::Nprofile {
+            public_key: bob,
+            relays: vec!["wss://a.example".into(), "wss://b.example".into()],
+        }
+    );
+    let loose_nevent = text(&result_after(
+        &run.stdout,
+        "$bare_nevent = encode(Nip19::Nevent { id: $event1.id, relays: [], author: null, kind: null })",
+    ));
+    assert_eq!(
+        decode(&loose_nevent).unwrap(),
+        Nip19::Nevent {
+            id: event1.id,
+            relays: vec![],
+            author: None,
+            kind: None,
+        }
+    );
 }
 
 /// Published NIP-19 text decodes to the documented fields, and bad text fails with the
@@ -156,6 +181,7 @@ pub fn help_shows_the_bindings(binary: &Path) {
     for text in [
         "pub fn encode_event<R: Into<String>>(event: &Event, relays: impl IntoIterator<Item = R>) -> Result<String, Error>",
         "Npub(public_key: PublicKey)",
+        "Nprofile { public_key: PublicKey, relays: Vec<String> }",
     ] {
         assert!(item.stdout.contains(text), "{text}: {}", item.stdout);
     }
@@ -186,7 +212,27 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
         (
             "$x = Nip19::Nprofile(\"k\", [])\n",
             "line 2:",
-            "has no function `Nprofile`",
+            "`Nip19::Nprofile` is a struct, written `Nprofile { public_key: PublicKey, relays: Vec<String> }`",
+        ),
+        (
+            "$x = Nip19::Npub { public_key: \"k\" }\n",
+            "line 2:",
+            "`Nip19::Npub` is a function, called `Npub(public_key: PublicKey)`",
+        ),
+        (
+            "$x = Nip19::Nprofile { public_key: \"k\", relay: [] }\n",
+            "line 2:",
+            "`Nip19::Nprofile` has no field `relay`",
+        ),
+        (
+            "$x = Nip19::Nprofile { relays: [] }\n",
+            "line 2:",
+            "`Nip19::Nprofile` is missing field(s) public_key",
+        ),
+        (
+            "$x = Nip19::Nprofile { public_key: \"k\", relays: [] }\n",
+            "line 2:",
+            "argument `public_key: PublicKey`",
         ),
     ] {
         let script = format!("{prelude}{script}");

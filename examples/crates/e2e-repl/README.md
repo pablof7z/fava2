@@ -50,6 +50,13 @@ one language every app speaks; there are no commands of an app's own.
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
   `{"authors": [$alice]}`). There are no bare words: text is a quoted string, so a relay is
   `"wss://a"`.
+- **Struct literals.** `Path { field: expr, .. }` builds a struct or a struct-like enum variant as
+  Rust writes it: `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }`. Every field is
+  written (an `Option` takes `null`), in any order, and each converts by its Rust type like an
+  argument. An unknown, repeated or missing field is an error naming it. A `{` right after a path
+  is a struct literal; a JSON object (`{"k": v}`, string keys) starts a value, so the two never
+  read alike. A tuple variant or function is called with `( )`, and writing the other form fails
+  naming the right one.
 - **Strings** decode JSON's escapes plus `\$`, may contain line breaks, and interpolate
   `${name.field}`: text as it is, a public key as hex, anything else as one line of JSON. A `$` not followed by `{` is
   text.

@@ -96,6 +96,18 @@ mod tests {
                 .chain(&module.functions);
             for function in functions {
                 let signature = function.signature;
+                if function.record {
+                    assert_eq!(function.receiver, None, "{signature}: receiver");
+                    for param in function.params {
+                        assert!(
+                            signature.contains(&format!("{}: {}", param.name, param.ty)),
+                            "{signature}: does not declare `{}: {}`",
+                            param.name,
+                            param.ty
+                        );
+                    }
+                    continue;
+                }
                 let arguments = signature
                     .split_once('(')
                     .unwrap_or_else(|| panic!("{signature}: no parameter list"))

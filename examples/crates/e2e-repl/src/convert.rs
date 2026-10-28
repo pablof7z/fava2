@@ -82,6 +82,11 @@ fn unsigned(value: &Value) -> Converted<u64> {
     }
 }
 
+pub(crate) fn unsigned_32(value: &Value) -> Converted<u32> {
+    let number = unsigned(value)?;
+    u32::try_from(number).map_err(|_| format!("{number} does not fit a u32"))
+}
+
 pub(crate) fn kind(value: &Value) -> Converted<Kind> {
     let number = unsigned(value)?;
     u16::try_from(number)

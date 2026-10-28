@@ -650,6 +650,14 @@ Answers an agent who showed that encoding an event as `nevent`/`naddr` in this R
 its fields into `Nip19::Nevent { id, relays, author, kind }` by hand. It is a `fava-nip19` change
 ([fava-nip19](nip19.md) A7), and the REPL's way to encode an event (A85).
 
+> sure
+
+2026-10-28, same session; exact time unavailable. Answers an agent who showed that `Nprofile`,
+`Nevent` and `Naddr` could not be written from loose fields (the original request's `/encode $bob
+nprofile` with relay hints) and offered: "Struct-literal syntax in the REPL, so
+`Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }` works … matches Rust exactly and works
+for any struct or enum variant". It is a grammar change (A11, A85).
+
 ### Relay pool inspection
 
 > we also need a way to see the state of the relay pool and inspect that kind of stuff
@@ -894,9 +902,9 @@ A11.
 - A45. **Scalar inputs and relay hints, partly dropped.** Keys and ids convert from hex or their
   NIP-19 text (A70), which is what the proposal said for the one-field values. Not built: the
   `naddr` input from `kind:pubkey:identifier` text, re-encoding with replaced hints, and any
-  `--relay` flag; the first two had no fava function behind them, and writing `nprofile`, `nevent`
-  or `naddr` from loose fields needs struct syntax the grammar lacks (A75 item 15). Relay hints
-  stay raw strings in order, duplicates kept, never inferred.
+  `--relay` flag; both had no fava function behind them. Writing `nprofile`, `nevent` or `naddr`
+  from loose fields is the struct literal (A11, A85). Relay hints stay raw strings in order,
+  duplicates kept, never inferred.
 - A46. **Decoded records, replaced.** `decode` prints the `Nip19` in serde's externally tagged
   form (A68) rather than a record with `prefix`: `{ "Nevent": { "id", "relays", "author",
   "kind" } }`, `{ "Npub": "<hex>" }`. Fields keep the proposal's names; keys and ids are hex,
@@ -986,9 +994,11 @@ A11.
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
-  primary    = reference / call / literal
+  primary    = reference / call / struct / literal
   reference  = "$" name
   call       = path "(" [ args ] ")"
+  struct     = path "{" [ init { "," init } [ "," ] ] "}"
+  init       = name ":" expr
   path       = name { "::" name }
   args       = expr { "," expr } [ "," ]
   field      = name / { digit }-
@@ -1002,6 +1012,17 @@ A11.
   escape     = "\" ( '"' / "\" / "/" / "$" / "b" / "f" / "n" / "r" / "t" / "u" 4 hex digits )
   number     = RFC 8259 number
   ```
+
+  A `struct` is Rust's struct literal, for a struct or a struct-like enum variant:
+  `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }`. It is a `{` right after a `path`,
+  where a JSON `object` (`{ "k": v }`, a string key, only ever at the start of a `primary`) cannot
+  begin, and its fields are `name`s, so the two never read alike. The binding names the fields in
+  declaration order; each value converts by its field's Rust type as an argument does (A70, so an
+  `Option` field takes `null` and every field is written, as in Rust). A field the type does not
+  have, one given twice, or one left out is an error naming it, and the error shows the type's
+  field list. A tuple variant or function is a `call` and a struct is a `struct`: writing the
+  other form fails, naming the right one. Fields evaluate in the order written (2026-10-28, the
+  user's "sure" under "NIP-19 REPL", Requested).
 
   A blank line does nothing. The three forms of A67 are the three alternatives: a `macro`
   (`assert_eq!(..)`), a `call` of a `path` (`EventBuilder::new()`, or `new()` after a `use` of it),
@@ -1243,6 +1264,8 @@ A11.
     and `Arc<dyn Trait>` wrap it, so `with_signer($signer)` needs no `Arc::new`
     (A75 item 1);
   - `null` to an `Option<T>` parameter is `None`; anything else is `Some` of its conversion.
+  - A struct literal's field (A11) converts by its Rust type like a parameter, and the error
+    names it as `argument `field: Type``.
 
   No other conversion exists: a draft where an `Event` is expected fails naming `EventBuilder`.
   A failed conversion is the REPL's error, naming the parameter and its Rust type; it ends a script
@@ -1407,17 +1430,8 @@ A11.
   13. A script asks which relays a routed read reached by waiting on `requests().count` and the
       pool's REQs: `requests()` is ordered by URL, which the fixture's random ports make
       unpredictable, and the REPL has no list-membership operation (fava has none to bind).
-  15. Writing `Nip19::Nprofile { public_key, relays }`, `Nip19::Nevent { .. }` or
-      `Nip19::Naddr { .. }`: the grammar (A11) has no struct-literal syntax, and the REPL adds no
-      helper in its place (a positional `Nip19::Nprofile($key, [..])` would not be Rust). So no line
-      builds an `nprofile` with relay hints, which the user's first request named ("/encode $bob
-      [npub|nprofile]"), or an `nevent` or `naddr` from loose fields; `decode` reads them and
-      `Nip19::encode_event` writes the last two from an event. Candidates: a struct-literal form
-      in the grammar (`Nip19::Nprofile { public_key: $bob, relays: [..] }`), or a
-      `Nip19::nprofile(public_key, relays)` constructor in `fava-nip19`, which is a second way
-      to build the variant the enum already builds, and the user's ruling for events chose the
-      function that does the job (`encode_event`) over per-variant constructors. A user decision.
-      (Item 14, the id serialization, is closed by publications A42, A83.)
+  (Item 14, the id serialization, is closed by publications A42, A83. Item 15, writing
+  `Nprofile`, `Nevent` and `Naddr` from fields, is closed by the grammar's struct literal, A11.)
 - A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
   omitted; Design shows them. `R` is a relay URL, `K` a public key.
 
@@ -1726,7 +1740,11 @@ that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it a
     user's ruling, under "NIP-19 REPL", Requested) and the one-field values as functions named for
     their variants, `Nip19::Npub(key)`, `Nsec(key)`, `Note(id)`, `Nrelay(text)`, the way Rust
     writes a tuple variant. Their keys and ids convert as everywhere (A70). `Nprofile`, `Nevent`
-    and `Naddr` have no constructor: A75 item 15.
+    and `Naddr` are struct literals with Rust's field names (A11): `Nip19::Nprofile { public_key,
+    relays }`, `Nip19::Nevent { id, relays, author, kind }` (`author` and `kind` take `null`) and
+    `Nip19::Naddr { identifier, public_key, kind, relays }`. A binding is a struct (a
+    `Function::record`, fields as its parameters) or a function, never both; `help!` shows a
+    struct as `Name { field: Type, .. }`.
   - A `Nip19` is a value (`Native::Nip19`) printed in serde's externally tagged form (A68, A46).
     `Nip19` has no `Serialize`; the REPL renders it by hand, as it does `Eose`, which `fava-nip19`
     gains no dependency for.
@@ -1738,8 +1756,9 @@ that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it a
     30000 to 39999, so a replaceable kind such as 0 or 10002 is an `nevent`. (3) A missing `d` tag
     is the empty identifier. (4) The ruling is about events only; keys and ids keep `encode`.
     (5) The proposed `--relay` replacement of carried hints and `kind:pubkey:identifier` input of
-    A45 are not rebuilt, since each needs either struct syntax (A75 item 15) or a `fava-nip19`
-    function nobody asked for.
+    A45 are not rebuilt, since each needs a `fava-nip19` function nobody asked for. (6) The
+    script's `nprofile`, `nevent` and `naddr` from loose fields close the original request's
+    `/encode $bob nprofile` with relay hints.
 
 ## Design
 
