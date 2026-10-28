@@ -88,5 +88,4 @@ winnow.workspace = true
 
 [dev-dependencies]
 e2e-terminal.workspace = true
-fava-test-support.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

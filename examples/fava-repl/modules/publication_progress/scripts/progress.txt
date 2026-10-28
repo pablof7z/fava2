@@ -1,6 +1,7 @@
-# Follow a publication's signature and actual relay acceptance. Run through the publication-progress
-# fixture profile: FAVA_E2E_ACCEPT_URL accepts events and FAVA_E2E_REFUSE_URL refuses them. The
-# session's routers start with no relay; the script gives the fallback both.
+# Alice posts, and the client shows what happened to each post: signed, which relays took it, which
+# refused and why, where the routers sent it, and a post she cancels. Run through the
+# publication-progress fixture profile: FAVA_E2E_ACCEPT_URL accepts events and FAVA_E2E_REFUSE_URL
+# refuses them. The session's routers start with no relay; the script gives the fallback both.
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
@@ -17,38 +18,47 @@ $to_accept = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive
 $to_refuse = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$refuse]))
 $routed_scope = $fava.scoped(Scope::new().with_signer($alice_signer))
 
-# Publishing returns at once with the unsigned event; signing and delivery continue afterward.
-$accepted_event = EventBuilder::new().kind(1).content("inspect acceptance here").finalize($alice)
-$accepted_id = $to_accept.publish($accepted_event)
-$accepted = $to_accept.publication($accepted_id)
-assert_eq!($accepted.signing_error, null)
-assert_eq!($accepted.record.routing_finished, true)
-assert_eq!($accepted.record.stopped, false)
-assert_eq!($accepted.record.targets, [$accept])
-assert_eq!($accepted.record.event.id, $accepted_event.id)
-wait!($accepted.record.is_terminal() == true)
-assert_ne!($accepted.record.event.sig, null)
-assert_eq!($accepted.record.accepted_relays(), [$accept])
-assert_eq!($accepted.record.answers.count, 1)
-assert_eq!($accepted.record.answers, {"${accept}": {"Accepted": {"message": ""}}})
+# Alice taps Post. Publishing returns at once with the unsigned event; signing and delivery go on.
+$post = EventBuilder::new().kind(1).content("Sunset over the harbour tonight").finalize($alice)
+$id = $to_accept.publish($post)
+$sending = $to_accept.publication($id)
+assert_eq!($sending.signing_error, null)
+assert_eq!($sending.record.routing_finished, true)
+assert_eq!($sending.record.stopped, false)
+assert_eq!($sending.record.targets, [$accept])
+assert_eq!($sending.record.event.id, $post.id)
+wait!($sending.record.is_terminal() == true)
+assert_ne!($sending.record.event.sig, null)
+assert_eq!($sending.record.accepted_relays(), [$accept])
+$sending.record.answers
+assert_eq!($sending.record.answers.count, 1)
+assert_eq!($sending.record.answers, {"${accept}": {"Accepted": {"message": ""}}})
 
-# A relay refusal is a factual answer, with the relay's own text.
-$refused_event = EventBuilder::new().kind(1).content("inspect refusal here").finalize($alice)
-$refused_id = $to_refuse.publish($refused_event)
-$refused = $to_refuse.publication($refused_id)
+# A relay that refuses says why, in its own words.
+$second = EventBuilder::new().kind(1).content("Same sunset, better photo").finalize($alice)
+$second_id = $to_refuse.publish($second)
+$refused = $to_refuse.publication($second_id)
 assert_eq!($refused.record.targets, [$refuse])
 wait!($refused.record.is_terminal() == true)
 assert_ne!($refused.record.event.sig, null)
 assert_eq!($refused.record.accepted_relays(), [])
+$refused.record.answers
 assert_eq!($refused.record.answers.count, 1)
 assert_eq!($refused.record.answers, {"${refuse}": {"Refused": {"message": "refused by owned fixture"}}})
 
-# Routing closes the target set; the publication ends once both relays have answered.
-# fava-router-outbox looks the author's relay list up on the indexer and finds none, so
-# fava-router-fallback's two relays are the targets.
+# Retrying sends the same signed event again, to that relay only, as a new publication.
+$only_refuse = $fava.scoped(Scope::new().with_exclusive_relays([$refuse]))
+$retry = $only_refuse.publication($only_refuse.publish($refused.record.event))
+wait!($retry.record.is_terminal() == true)
+assert_eq!($retry.record.event.id, $refused.record.event.id)
+assert_ne!($retry.record.id, $refused.record.id)
+
+# With no relay named, the routers choose. fava-router-outbox looks Alice's relay list up on the
+# indexer and finds none, so fava-router-fallback's two relays are the targets; the post is over
+# once both have answered.
 outbox().add($env.FAVA_E2E_INDEXER_URL)
-$routed_event = EventBuilder::new().kind(1).content("router chooses destinations").finalize($alice)
-$routed_id = $routed_scope.publish($routed_event)
+$routed_post = EventBuilder::new().kind(1).content("Heading home").finalize($alice)
+$routed_id = $routed_scope.publish($routed_post)
 $routed = $routed_scope.publication($routed_id)
 wait!($routed.record.is_terminal() == true)
 assert_eq!($routed.record.routing_finished, true)
@@ -57,11 +67,11 @@ assert_eq!($routed.record.targets.count, 2)
 assert_eq!($routed.record.answers.count, 2)
 assert_eq!($routed.record.accepted_relays(), [$accept])
 
-# Stopping a publication retains its receipt.
-$waiting_event = EventBuilder::new().kind(1).content("stop after publishing").finalize($alice)
-$waiting_id = $to_accept.publish($waiting_event)
-$fava.default().stop_publication($waiting_id)
-$waiting = $to_accept.publication($waiting_id)
-assert_eq!($waiting.record.stopped, true)
-assert_eq!($waiting.record.is_terminal(), true)
-assert_eq!($waiting.record.event.id, $waiting_event.id)
+# Alice cancels a post; it stops, and its record stays readable.
+$regret = EventBuilder::new().kind(1).content("Typo in the last post, ignore").finalize($alice)
+$regret_id = $to_accept.publish($regret)
+$fava.default().stop_publication($regret_id)
+$cancelled = $to_accept.publication($regret_id)
+assert_eq!($cancelled.record.stopped, true)
+assert_eq!($cancelled.record.is_terminal(), true)
+assert_eq!($cancelled.record.event.id, $regret.id)

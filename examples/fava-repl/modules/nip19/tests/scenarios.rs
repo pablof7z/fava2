@@ -85,64 +85,83 @@ pub fn events_encode_to_the_references_they_should(binary: &Path, script: &str) 
         &result_after(&run.stdout, "$bob = $bob_signer.public_key()")["pubkey"],
     ))
     .unwrap();
-    let event1: Event = serde_json::from_value(result_after(
+    let note: Event = serde_json::from_value(result_after(
         &run.stdout,
-        "$event1 = $as_bob.sign(EventBuilder::new().kind(1).content(\"hello\"))",
+        "$note = $as_bob.sign(EventBuilder::new().kind(1).content(\"Slides from today's talk are up\"))",
     ))
     .unwrap();
-    let event2: Event = serde_json::from_value(result_after(
+    let article: Event = serde_json::from_value(result_after(
         &run.stdout,
-        "$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content(\"An article\").tag([\"d\", \"intro\"]))",
+        "$article = $as_bob.sign(EventBuilder::new().kind(30023).content(\"How the talk went\").tag([\"d\", \"talk-recap\"]))",
     ))
     .unwrap();
+    let relays = || {
+        vec![
+            "wss://nos.lol".to_owned(),
+            "wss://relay.damus.io".to_owned(),
+        ]
+    };
 
     let nevent = text(&result_after(
         &run.stdout,
-        "$nevent = Nip19::encode_event($event1, [\"wss://a.example\", \"wss://b.example\"])",
+        "$nevent = Nip19::encode_event($note, [\"wss://nos.lol\", \"wss://relay.damus.io\"])",
     ));
     assert_eq!(
         decode(&nevent).unwrap(),
         Nip19::Nevent {
-            id: event1.id,
-            relays: vec!["wss://a.example".into(), "wss://b.example".into()],
+            id: note.id,
+            relays: relays(),
             author: Some(bob),
             kind: Some(1),
         }
     );
     let naddr = text(&result_after(
         &run.stdout,
-        "$naddr = Nip19::encode_event($event2, [\"wss://a.example\"])",
+        "$naddr = Nip19::encode_event($article, [\"wss://nos.lol\"])",
     ));
     assert_eq!(
         decode(&naddr).unwrap(),
         Nip19::Naddr {
-            identifier: "intro".into(),
+            identifier: "talk-recap".into(),
             public_key: bob,
             kind: 30023,
-            relays: vec!["wss://a.example".into()],
+            relays: vec!["wss://nos.lol".into()],
         }
     );
-    assert_eq!(event2.verify(), Ok(()));
+    assert_eq!(article.verify(), Ok(()));
 
     let nprofile = text(&result_after(
         &run.stdout,
-        "$nprofile = Nip19::encode_pubkey($bob, [\"wss://a.example\", \"wss://b.example\"])",
+        "$nprofile = Nip19::encode_pubkey($bob, [\"wss://nos.lol\", \"wss://relay.damus.io\"])",
     ));
     assert_eq!(
         decode(&nprofile).unwrap(),
         Nip19::Nprofile {
             public_key: bob,
-            relays: vec!["wss://a.example".into(), "wss://b.example".into()],
+            relays: relays(),
         }
     );
-    let loose_nevent = text(&result_after(
+    let parent = text(&result_after(
         &run.stdout,
-        "$bare_nevent = encode(Nip19::Nevent { id: $event1.id, relays: [], author: null, kind: null })",
+        "$parent = encode(Nip19::Nevent { id: $reply.tags.0.1, relays: [], author: $reply.tags.0.4, kind: null })",
     ));
     assert_eq!(
-        decode(&loose_nevent).unwrap(),
+        decode(&parent).unwrap(),
         Nip19::Nevent {
-            id: event1.id,
+            id: note.id,
+            relays: vec![],
+            author: Some(bob),
+            kind: None,
+        }
+    );
+    let bare_nevent = text(&result_after(
+        &run.stdout,
+        "$bare_nevent = encode(Nip19::Nevent { id: $note.id, relays: [], author: null, kind: null })",
+    ));
+    assert_eq!(
+        decode(&bare_nevent).unwrap(),
+        Nip19::Nevent {
+            id: note.id,
             relays: vec![],
             author: None,
             kind: None,

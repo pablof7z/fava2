@@ -1,39 +1,47 @@
-# Signing uses the named account; applying a scope with a signer makes it the default. Nothing is published.
+# A new user gets a key, backs it up, signs in, and adds a second account. Nothing is published.
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice_signer = LocalSigner::generate()
-$alice = $alice_signer.public_key()
-$bob_signer = LocalSigner::generate()
-$bob = $bob_signer.public_key()
-
-# A key imported from hex or nsec is the same account.
-$from_hex = LocalSigner::try_from($alice_signer.private_key_bytes())
-assert_eq!($from_hex.public_key(), $alice)
-assert_eq!($from_hex.npub, $alice_signer.npub)
-$from_nsec = LocalSigner::try_from($alice_signer.nsec)
-assert_eq!($from_nsec.public_key(), $alice)
-
-# With no default signer, signing through the default scope fails.
-$note = EventBuilder::try_from({"kind": 1, "content": "hello world"})
-$u = $fava.default().sign($note)
-assert_eq!($u.error, true)
-assert_eq!($u.message, "NoSigner")
+# Before anyone signs in, the client signs nothing.
+$post = EventBuilder::new().kind(1).content("Hello Nostr, I'm new here")
+$e = $fava.default().sign($post)
+assert_eq!($e.error, true)
+assert_eq!($e.message, "NoSigner")
 assert_eq!($fava.default().account(), null)
 
-# Applying a scope with a signer selects the account; a named account signs without changing it.
+# Onboarding: a fresh key, its nsec shown to Alice to keep, and the backup restoring her account.
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$backup = $alice_signer.nsec
+$restored = LocalSigner::try_from($backup)
+assert_eq!($restored.public_key(), $alice)
+assert_eq!($restored.npub, $alice_signer.npub)
+$from_hex = LocalSigner::try_from($alice_signer.private_key_bytes())
+assert_eq!($from_hex.public_key(), $alice)
+
+# Signing in makes Alice the default account; what the client signs is hers.
 $fava.apply(Scope::new().with_signer($alice_signer))
+$fava.default().account()
 assert_eq!($fava.default().account(), $alice)
-$by_default = $fava.default().sign($note)
-assert_eq!($by_default.pubkey, $alice.pubkey)
-$by_bob = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($note)
-assert_eq!($by_bob.pubkey, $bob.pubkey)
-assert_eq!($by_bob.content, "hello world")
-assert_eq!($by_bob.verify(), null)
+$first = $fava.default().sign($post)
+assert_eq!($first.pubkey, $alice.pubkey)
+assert_eq!($first.verify(), null)
+
+# A second account, for Alice's project, signs one announcement without switching.
+$project_signer = LocalSigner::generate()
+$project = $project_signer.public_key()
+$as_project = $fava.scoped(Scope::new().with_signer($project_signer))
+$announcement = $as_project.sign(EventBuilder::new().kind(1).content("v1 is out"))
+assert_eq!($announcement.pubkey, $project.pubkey)
 assert_eq!($fava.default().account(), $alice)
 
+# Switching accounts: the default scope now signs as the project.
+$fava.apply(Scope::new().with_signer($project_signer))
+assert_eq!($fava.default().account(), $project)
+
 # Signing an event by another author derives a fresh event for the signing account.
-$wrong = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($by_default)
-assert_eq!($wrong.pubkey, $bob.pubkey)
-assert_eq!($wrong.verify(), null)
+$resigned = $fava.default().sign($first)
+assert_eq!($resigned.pubkey, $project.pubkey)
+assert_eq!($resigned.content, "Hello Nostr, I'm new here")
+assert_eq!($resigned.verify(), null)

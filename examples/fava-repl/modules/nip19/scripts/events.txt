@@ -1,4 +1,4 @@
-# Keys, an ordinary event and an addressable one: each becomes the NIP-19 text it should, and
+# Bob shares links to his profile, a note and an article: each is the NIP-19 text it should be and
 # decodes back to the fields it came from.
 use fava::Scope
 use fava_signer_local::LocalSigner
@@ -9,35 +9,41 @@ $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
-# A public key and a private key.
+# His profile: an npub alone, or an nprofile with the relays his notes are on.
 $npub = encode(Nip19::Npub($bob))
 assert_eq!($npub, $bob.npub)
+$nprofile = Nip19::encode_pubkey($bob, ["wss://nos.lol", "wss://relay.damus.io"])
+assert_eq!(decode($nprofile).Nprofile.public_key, $bob.pubkey)
+assert_eq!(decode($nprofile).Nprofile.relays, ["wss://nos.lol", "wss://relay.damus.io"])
 assert_eq!(Nip19::encode_pubkey($bob, []), $npub)
 $key = decode($npub)
 assert_eq!($key.Npub, $bob.pubkey)
+
+# His key backup is the nsec.
 $nsec = encode(Nip19::Nsec($bob_signer.private_key_bytes()))
 assert_eq!($nsec, $bob_signer.nsec)
 assert_eq!(decode($nsec).Nsec, $bob_signer.private_key_bytes())
 
-# An ordinary event: a bare note1 is its id, and nevent1 adds the author, the kind and the hints.
-$event1 = $as_bob.sign(EventBuilder::new().kind(1).content("hello"))
-$note = encode(Nip19::Note($event1.id))
-assert_eq!(decode($note).Note, $event1.id)
-$nevent = Nip19::encode_event($event1, ["wss://a.example", "wss://b.example"])
-$decoded = decode($nevent)
-assert_eq!($decoded.Nevent.id, $event1.id)
-assert_eq!($decoded.Nevent.author, $bob.pubkey)
-assert_eq!($decoded.Nevent.kind, 1)
-assert_eq!($decoded.Nevent.relays, ["wss://a.example", "wss://b.example"])
+# A note: nevent1 carries the id, the author, the kind and where to find it; note1 is the bare id.
+$note = $as_bob.sign(EventBuilder::new().kind(1).content("Slides from today's talk are up"))
+$nevent = Nip19::encode_event($note, ["wss://nos.lol", "wss://relay.damus.io"])
+$link = decode($nevent)
+assert_eq!($link.Nevent.id, $note.id)
+assert_eq!($link.Nevent.author, $bob.pubkey)
+assert_eq!($link.Nevent.kind, 1)
+assert_eq!($link.Nevent.relays, ["wss://nos.lol", "wss://relay.damus.io"])
+$note1 = encode(Nip19::Note($note.id))
+assert_eq!(decode($note1).Note, $note.id)
 
-# An addressable event (kind 3xxxx) becomes naddr1 from its coordinate; its id is not in it.
-$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content("An article").tag(["d", "intro"]))
-$naddr = Nip19::encode_event($event2, ["wss://a.example"])
+# An article (kind 3xxxx) becomes naddr1 from its address, author, kind and d tag, so the link
+# still opens the article after Bob edits it; its id is not in it.
+$article = $as_bob.sign(EventBuilder::new().kind(30023).content("How the talk went").tag(["d", "talk-recap"]))
+$naddr = Nip19::encode_event($article, ["wss://nos.lol"])
 $address = decode($naddr)
-assert_eq!($address.Naddr.identifier, "intro")
+assert_eq!($address.Naddr.identifier, "talk-recap")
 assert_eq!($address.Naddr.public_key, $bob.pubkey)
 assert_eq!($address.Naddr.kind, 30023)
-assert_eq!($address.Naddr.relays, ["wss://a.example"])
+assert_eq!($address.Naddr.relays, ["wss://nos.lol"])
 
 # No d tag is the empty identifier, and no hints is an empty list.
 $bare = $as_bob.sign(EventBuilder::new().kind(30000))
@@ -45,32 +51,30 @@ assert_eq!(decode(Nip19::encode_event($bare, [])).Naddr.identifier, "")
 assert_eq!(decode(Nip19::encode_event($bare, [])).Naddr.relays, [])
 
 # A replaceable kind is an nevent, like every other kind outside 30000 to 39999.
-$profile = $as_bob.sign(EventBuilder::new().kind(0).content("{}"))
-assert_eq!(decode(Nip19::encode_event($profile, [])).Nevent.kind, 0)
+$metadata = $as_bob.sign(EventBuilder::new().kind(0).content("{}"))
+assert_eq!(decode(Nip19::encode_event($metadata, [])).Nevent.kind, 0)
 
-# A public key with no hints is an npub1; with hints it is an nprofile1.
-assert_eq!(Nip19::encode_pubkey($bob, []), $bob.npub)
-$nprofile = Nip19::encode_pubkey($bob, ["wss://a.example", "wss://b.example"])
-assert_eq!(decode($nprofile).Nprofile.public_key, $bob.pubkey)
-assert_eq!(decode($nprofile).Nprofile.relays, ["wss://a.example", "wss://b.example"])
-
-# An nprofile, an nevent and an naddr from loose fields: struct literals, as Rust writes them.
-# A field converts by its Rust type, and `Option` fields take `null`.
-$literal_nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://a.example", "wss://b.example"] })
-assert_eq!($literal_nprofile, $nprofile)
+# A link to the note a reply answers, from the reply's own e row, without the note itself. Struct
+# literals are written as Rust writes them; a field converts by its Rust type, and `Option`
+# fields take `null`.
+$reply = $as_bob.sign(EventBuilder::reply($note).content("The video is up too"))
+$parent = encode(Nip19::Nevent { id: $reply.tags.0.1, relays: [], author: $reply.tags.0.4, kind: null })
+assert_eq!(decode($parent).Nevent.id, $note.id)
+assert_eq!(decode($parent).Nevent.author, $bob.pubkey)
 $loose_nevent = encode(Nip19::Nevent {
-  id: $event1.id,
-  relays: ["wss://a.example"],
+  id: $note.id,
+  relays: ["wss://nos.lol"],
   author: $bob,
   kind: 1
 })
-assert_eq!(decode($loose_nevent).Nevent.author, $bob.pubkey)
 assert_eq!(decode($loose_nevent).Nevent.kind, 1)
-$bare_nevent = encode(Nip19::Nevent { id: $event1.id, relays: [], author: null, kind: null })
+$bare_nevent = encode(Nip19::Nevent { id: $note.id, relays: [], author: null, kind: null })
 assert_eq!(decode($bare_nevent).Nevent.author, null)
 assert_eq!(decode($bare_nevent).Nevent.kind, null)
-$loose_naddr = encode(Nip19::Naddr { identifier: "intro", public_key: $bob, kind: 30023, relays: [] })
-assert_eq!($loose_naddr, Nip19::encode_event($event2, []))
+$literal_nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://nos.lol", "wss://relay.damus.io"] })
+assert_eq!($literal_nprofile, $nprofile)
+$loose_naddr = encode(Nip19::Naddr { identifier: "talk-recap", public_key: $bob, kind: 30023, relays: [] })
+assert_eq!($loose_naddr, Nip19::encode_event($article, []))
 
 # Encoding changes nothing about the event.
-assert_eq!($event2.verify(), null)
+assert_eq!($article.verify(), null)

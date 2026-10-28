@@ -441,7 +441,7 @@ impl Engine {
             let module = &full[0];
             let Some(found) = self.registry.module(module) else {
                 return Err(CommandError::new(format!(
-                    "{module} is not mounted in this app"
+                    "no module is named `{module}`; `help!()` lists the modules"
                 )));
             };
             let name = &full[1];

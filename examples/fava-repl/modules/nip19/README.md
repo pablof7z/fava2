@@ -1,22 +1,18 @@
 # nip19
 
-Turning keys, event ids and events into NIP-19 text, and decoding that text back into fields. You write the calls an app writes against `fava-nip19`: `encode`, `decode`, the `Nip19`
-values, `Nip19::encode_event` and `Nip19::encode_pubkey`. `modules/nip19` binds `fava_nip19`. None
-of this needs a relay or publishes anything.
+People pass Nostr links around as text: `npub1…`, `nevent1…`, `naddr1…`. A client makes that text
+when its user taps "share", and reads it back when someone pastes one. Here Bob shares his
+profile, a note and an article, links to the note a reply answers, and a client opens a profile
+link and rejects text that is not a link. None of it needs a relay.
 
-Run `tools/cargow run -p fava-repl`, or replay a script:
+The lines are [`fava-repl`](../../README.md)'s language; the formats and the `Nip19` values are
+in [`fava-nip19`'s README](../../../../crates/fava-nip19/README.md).
 
 ```sh
 tools/cargow run -p fava-repl < examples/fava-repl/modules/nip19/scripts/events.txt
 ```
 
-## Encode keys, ids and events
-
-`encode` takes a `Nip19` value. `Nip19::Npub`, `Nip19::Nsec`, `Nip19::Note` and `Nip19::Nrelay`
-make the values with one field; they take a key or id as hex or as its NIP-19 text. An event needs
-no value of its own: `Nip19::encode_event` picks `naddr` for an addressable kind (30000 to 39999)
-and `nevent` for every other kind, and returns the text. `Nip19::encode_pubkey` returns `npub` for
-a key with no relay hints and `nprofile` for a key with them.
+## Share a profile
 
 ```text
 use fava::Scope
@@ -29,68 +25,61 @@ $bob = $bob_signer.public_key()
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
 $npub = encode(Nip19::Npub($bob))
-$nsec = encode(Nip19::Nsec($bob_signer.private_key_bytes()))
-$nprofile = Nip19::encode_pubkey($bob, ["wss://a.example", "wss://b.example"])
-
-$event1 = $as_bob.sign(EventBuilder::new().kind(1).content("hello"))
-$note = encode(Nip19::Note($event1.id))
-$nevent = Nip19::encode_event($event1, ["wss://a.example", "wss://b.example"])
-
-$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content("An article").tag(["d", "intro"]))
-$naddr = Nip19::encode_event($event2, ["wss://a.example"])
+$nprofile = Nip19::encode_pubkey($bob, ["wss://nos.lol", "wss://relay.damus.io"])
+# "nprofile1qqswfnsz5k0kca3k…"
 ```
 
-The relay list is the hints, kept in the order given. An addressable event with no `d` tag has the
-empty identifier. Encoding leaves the event as it was.
+The `npub` names Bob. The `nprofile` also names the relays his notes are on, so whoever opens it
+knows where to look. With no relays, `encode_pubkey` gives the `npub`.
 
-## Encode from loose fields
+## Share a note and an article
 
-`Nprofile`, `Nevent` and `Naddr` have named fields in Rust, so they are written as Rust writes a
-struct literal (`Nip19::encode_pubkey` is the shorter spelling of the `Nprofile` below). Every field is written; the `Option` fields of `Nevent` take `null`.
+`Nip19::encode_event` picks the format from the event. A note becomes an `nevent` with its id,
+author, kind and relays:
 
 ```text
-$literal_nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://a.example", "wss://b.example"] })
-$loose_nevent = encode(Nip19::Nevent {
-  id: $event1.id,
-  relays: ["wss://a.example"],
-  author: $bob,
-  kind: 1
-})
-$bare_nevent = encode(Nip19::Nevent { id: $event1.id, relays: [], author: null, kind: null })
-$loose_naddr = encode(Nip19::Naddr { identifier: "intro", public_key: $bob, kind: 30023, relays: [] })
+$note = $as_bob.sign(EventBuilder::new().kind(1).content("Slides from today's talk are up"))
+$nevent = Nip19::encode_event($note, ["wss://nos.lol", "wss://relay.damus.io"])
+$link = decode($nevent)
+# {"Nevent":{"author":"e4ce…","id":"0565…","kind":1,"relays":["wss://nos.lol","wss://relay.damus.io"]}}
 ```
 
-An unknown, repeated or missing field fails the line naming it, and calling a struct with `( )`
-(or writing a tuple variant with `{ }`) says which form it takes.
-
-## Decode and check the fields
-
-`decode` returns a `Nip19`, which prints in serde's externally tagged form: the variant name holds
-its fields. Keys and ids are hex, kinds are numbers, and an absent `nevent` author or kind is
-`null`.
+An article is addressable, so it becomes an `naddr` that names Bob, the kind and the `d` tag
+instead of the id. The link still opens the article after Bob edits it:
 
 ```text
-$decoded = decode($nevent)
-assert_eq!($decoded.Nevent.id, $event1.id)
-assert_eq!($decoded.Nevent.author, $bob.pubkey)
-assert_eq!($decoded.Nevent.kind, 1)
-assert_eq!($decoded.Nevent.relays, ["wss://a.example", "wss://b.example"])
-decode($naddr)
+$article = $as_bob.sign(EventBuilder::new().kind(30023).content("How the talk went").tag(["d", "talk-recap"]))
+$naddr = Nip19::encode_event($article, ["wss://nos.lol"])
+$address = decode($naddr)
+# {"Naddr":{"identifier":"talk-recap","kind":30023,"public_key":"e4ce…","relays":["wss://nos.lol"]}}
 ```
 
-| Variant | Fields it prints |
-| --- | --- |
-| `Npub` | the public key |
-| `Nsec` | the private key |
-| `Note` | the event id |
-| `Nprofile` | `public_key`, `relays` |
-| `Nevent` | `id`, `relays`, `author`, `kind` |
-| `Naddr` | `identifier`, `public_key`, `kind`, `relays` |
-| `Nrelay` | the relay address |
+## Link to what a reply answers
 
-Text that is not NIP-19 fails the call; `$e = decode("npub1notvalid")` captures it, and
-`assert_eq!($e.message, "NIP-19 text has invalid Bech32 encoding or checksum")` checks it.
-`scripts/decode.txt` decodes the published `nprofile` and `npub` examples and the error cases.
+A client showing a reply can link to the note it answers without fetching it: the reply's `e`
+row holds the note's id and author. The `Nevent` is written as Rust writes it, and the kind the
+row does not hold is `null`:
 
-The checked scripts are `scripts/events.txt` and `scripts/decode.txt`; the tests replay both and
-read the printed text back with `fava-nip19`.
+```text
+$reply = $as_bob.sign(EventBuilder::reply($note).content("The video is up too"))
+$parent = encode(Nip19::Nevent { id: $reply.tags.0.1, relays: [], author: $reply.tags.0.4, kind: null })
+assert_eq!(decode($parent).Nevent.id, $note.id)
+```
+
+`scripts/events.txt` checks that every link decodes back to the fields it came from, and its test
+decodes them again with `fava-nip19` outside the REPL.
+
+## Open a pasted link
+
+Someone pastes a profile link, the one NIP-19 publishes. Decoding gives the key and the relays
+to read it from; text that is not a link fails with a message the client can show:
+
+```text
+$profile = decode("nprofile1qqsrhuxx8l9ex335q7he0f09aej04zpazpl0ne2cgukyawd24mayt8gpp4mhxue69uhhytnc9e3k7mgpz4mhxue69uhkg6nzv9ejuumpv34kytnrdaksjlyr9p")
+# {"Nprofile":{"public_key":"3bf0c63f…","relays":["wss://r.x.com","wss://djbas.sadkb.com"]}}
+$bad = decode("npub1notvalid")
+assert_eq!($bad.message, "NIP-19 text has invalid Bech32 encoding or checksum")
+```
+
+`scripts/decode.txt` also opens the published `npub`, a deprecated `nrelay`, and text with a
+prefix NIP-19 does not define.

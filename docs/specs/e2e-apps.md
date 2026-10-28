@@ -1027,14 +1027,20 @@ A11.
   `FAVA_E2E_*` variable.
 - A5. Keys, the app's and the fixtures', are made for each run and discarded; no app keeps key
   material.
-- A6. An automated run never reaches the network. A person may point `sent(..)` at any relay
-  for a read; it is never a publication destination unless the person names it in a publishing
-  command. The fixed explorer's `wss://`-only rule and cap of three relays are gone (A34).
-- A7. **Changed by A87.** Each showcase's README tells, in runnable lines, what an app does with
-  the feature (a short session), the Rust behind anything the language cannot write, and how to
-  run its scripts; the crate's own README stays the method reference. The user asked for a README
-  that shows an app developer how the app uses fava2 (2026-08-27 20:50), and on 2026-10-28 for one
-  per showcase "that showcased the beauty of each part in a real-world-ish way".
+- A6. An automated run never reaches the network. A person may point a read at any relay; it is
+  never a publication destination unless the person names it in a publishing command. The
+  fixed explorer's `wss://`-only rule and cap of three relays are gone (A34).
+- A7. **Changed by A87.** Each showcase's README is a story an app developer follows: what a
+  client does for its user with the feature (posting, replying in a thread, sharing a link,
+  switching accounts), told in runnable lines, with the Rust behind anything the language cannot
+  write and how to run its scripts. Its title is the showcase's directory name. Every REPL line it
+  shows is a line of one of the showcase's scripts, so the scripts prove the story; a line only a
+  terminal can run (a password prompt, a live card) is proven by a pty test. It does
+  not restate the language (`fava-repl`'s README) or a method's contract (the crate's README); it
+  links to them. The user asked for a README that shows an app developer how the app uses fava2
+  (2026-08-27 20:50), and on 2026-10-28 for one per showcase "that showcased the beauty of each
+  part in a real-world-ish way", and for event builder "a readme that explains the real world use
+  of event builder".
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
   no relay socket of their own, no polling; each wait is bounded and ends on a change signal.
   Fixture controls stay at fixture boundaries, outside fava2.
@@ -1617,7 +1623,8 @@ A11.
   - A by-value argument or receiver is moved when the call returns `Ok` or `Err`, as in Rust. It
     is not moved when the REPL itself rejects the call (an argument that does not convert, A70).
   - `Scope::new()` without `use fava::Scope` fails naming the path: ``Scope is not in scope;
-    `use fava::Scope` first``. `is not mounted in this app` is for a module no mounted crate names.
+    `use fava::Scope` first``. ``no module or item is named `X`; `help!()` lists the modules`` is
+    for a name no module has (A87).
   - Text typed for a prompt the 30 s deadline abandoned is the next line the REPL reads, not
     lost.
   - Bindings cannot read how a forward uses an argument (a forward is a closure), so each
@@ -1889,23 +1896,40 @@ A11.
   - **The showcases** are the things the apps' scripts did, not one per crate: `account`
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
-    (`fava_follows`), `subscriptions` (no code; the old explorer's `subscribe.txt` and `query.txt`),
+    (`fava_follows`), `subscriptions` (the REPL's `subscriptions::query`; the old explorer's
+    `subscribe.txt` and `query.txt`),
     `relays` (`fava_relay_pools`, `fava_relay` and their cards; `relays.txt`) and `routing`
     (`fava_router_outbox`, `fava_router_fallback` and the `routing` module; `routing.txt`). The
     relay-query-routing-explorer was three things an app does, so it is three showcases.
     `fava_follows` lives with `replaceable_update`, its only user, though the user named that
     showcase as one that needs no one-to-one crate.
   - **Every module is mounted.** `App::modules` is every module (A72's per-app list is gone), and
-    `use` of a name no module has still fails (`fava_groups is not mounted in this app`).
+    `use` of a name no module has still fails. With one REPL, "not mounted in this app" named an
+    app that no longer exists, so the error says what is wrong and where to look:
+    ``no module is named `fava_groups`; `help!()` lists the modules`` for `use`, and
+    ``no module or item is named `Nope`; `help!()` lists the modules`` for the first name of a
+    path.
   - **Startup.** The session installs fava-router-outbox then fava-router-fallback, both empty, as
     routing A29 has the REPL do; `routing::outbox()` and `routing::fallback()` hand them out (they
     were `relay_query_routing_explorer::{outbox, fallback}` and `publication_progress::fallback`).
     Per-app `configure` code is gone. The event cache is the one thing that must exist before the
     first line, so it is a flag: `fava-repl --event-cache <path>` keeps it in a SQLite file
     (the explorer's), and without it the cache is in memory. `App::event_cache` is gone.
-  - **`fixture`.** What the scripts need that is not fava's: `seed`, `sent`, `occurrences`,
-    `query` (the explorer's) and `follow` (the account app's, A81). It has no README. `query` and
-    `follow` stay until fava has a reactive follows filter (A75 item 4).
+  - **The REPL's own functions live with their showcase.** `query` (the explorer's) is
+    `subscriptions::query` in `modules/subscriptions/`, and `follow` (the account app's, A81) is
+    `account::follow` in `modules/account/`: each is that showcase's feature. Both stay until fava
+    has a reactive follows filter (A75 item 4).
+  - **`fixture`.** The scripts' test helpers that are not fava's: `seed` (an event put on a relay
+    through a client that shares nothing with the session) and `occurrences` (the relays the
+    session's cache saw an event on). It has no README. The explorer's `sent(relay, filters)` is
+    gone: it was fava's own subscribe on an exclusive relay, a wait for EOSE and `occurrences`,
+    which a script writes as those lines (one way to do a thing), and with it the engine's
+    `subscribe_on`, `wait_for_events` and `Call::filters`, which only it used.
+  - **Stories.** The `account`, `event_builder`, `nip19`, `publication_progress` and
+    `replaceable_update` READMEs were the old app READMEs, a method reference that repeated the
+    language and the crates. They are rewritten as stories (A7), and their scripts use the
+    stories' lines and content so the scripts prove them; `publication_progress/scripts/progress.txt`
+    gained the retry of a refused post.
   - **Script changes.** Only `use` lines (`fixture::..`, `routing::..`), and one line in
     `publication_progress/scripts/progress.txt`: `outbox().add($env.FAVA_E2E_INDEXER_URL)` before
     the routed publication. With fava-router-outbox installed and no indexer, an author it knows
@@ -1929,7 +1953,7 @@ A11.
   - What this changes in the as-built records: A37's package `fava2-event-builder`, A79's
     `e2e_repl::run::<App>()`, A80's "app's `configure`", A81's `account::follow`, A83 and A85's
     `publication_progress::fallback()` and `cargo run -p fava2-publication-progress` read as
-    `fava-repl`, `routing::fallback()` and `fixture::follow` now.
+    `fava-repl`, `routing::fallback()` and `account::follow` now; A75 item 5's `sent` is gone.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
@@ -2012,10 +2036,10 @@ Each is a directory of `examples/fava-repl/modules/` with its binding, README, s
 
 | Showcase | What it proves |
 | --- | --- |
-| `account` | Key generation, signers in scopes, named-account signing, publication of the signed event, explicit-relay readback, and one retained subscription that follows current-account switches (A81). |
+| `account` | Key generation and restore from its `nsec` backup, signers in scopes, named-account signing, publication of the signed event, explicit-relay readback, and one retained subscription that follows current-account switches (A81). |
 | `event_builder` | Building, tagging, replying, signing, validating and inspecting several events with several accounts, and events that fail verification, with no relay (A37, A73). |
 | `nip19` | `fava-nip19` as an app calls it: `encode`, `decode`, `Nip19::encode_event` for events, `Nip19::encode_pubkey` for keys, all seven formats decoded, errors by message (A85). |
-| `publication_progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers and cancellation, drawn as a card at a terminal (A29, A83, A85). |
+| `publication_progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, a retry of a refused post to its relay, and cancellation, drawn as a card at a terminal (A29, A83, A85). |
 | `replaceable_update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing (A82). |
 | `subscriptions` | Scopes and subscriptions: backfill, live arrival, EOSE, exclusive-relay admission, NIP-09 deletion, `close`, `stop`, `limit`, signed relay readback and live author/follow inputs (A74). |
 | `relays` | The relay pool, each relay's REQs, holders and EOSE, and NIP-11, drawn as cards at a terminal (A86). |

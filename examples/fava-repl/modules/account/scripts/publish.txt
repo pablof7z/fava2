@@ -1,4 +1,5 @@
-# Signing is separate from publication; the relay-backed read returns the signed event.
+# Signing is separate from publication: Alice signs a post, a scope with no signer publishes that
+# exact event, and a read on the relay returns it.
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
@@ -6,12 +7,12 @@ use fava_event_builder::EventBuilder
 $relay = $env.FAVA_E2E_RELAY_URL
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$signed = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(7).content("signed first"))
-assert_eq!($signed.verify(), null)
+$walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).content("Morning walk, 6 km"))
+assert_eq!($walk.verify(), null)
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
-$id = $on_relay.publish($signed)
-$received = $on_relay.subscribe({"ids": [$signed.id]})
-wait!($received.event_count == 1)
-assert_eq!($received.events.0.id, $signed.id)
-assert_eq!($received.events.0.pubkey, $alice.pubkey)
-assert_eq!($received.events.0.content, "signed first")
+$id = $on_relay.publish($walk)
+$back = $on_relay.subscribe({"ids": [$walk.id]})
+wait!($back.event_count == 1)
+assert_eq!($back.events.0.id, $walk.id)
+assert_eq!($back.events.0.pubkey, $alice.pubkey)
+assert_eq!($back.events.0.content, "Morning walk, 6 km")

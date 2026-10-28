@@ -308,13 +308,15 @@ pub(crate) mod tests {
         assert!(
             outcome
                 .err
-                .contains("fava_router_outbox is not mounted in this app"),
+                .contains("no module is named `fava_router_outbox`; `help!()` lists the modules"),
             "{}",
             outcome.err
         );
         let outcome = script(&["$x = Nope::new()"]).await;
         assert!(
-            outcome.err.contains("Nope is not mounted in this app"),
+            outcome
+                .err
+                .contains("no module or item is named `Nope`; `help!()` lists the modules"),
             "{}",
             outcome.err
         );

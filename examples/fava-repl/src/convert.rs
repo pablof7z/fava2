@@ -309,11 +309,6 @@ impl Call {
         self.convert(index, relay_url)
     }
 
-    /// Argument `index` as a list of filters.
-    pub fn filters(&self, index: usize) -> Result<Vec<Filter>, Failure> {
-        self.convert(index, filters)
-    }
-
     /// Argument `index` as an `EventBuilder`.
     pub fn builder(&self, index: usize) -> Result<&fava_event_builder::EventBuilder, Failure> {
         self.convert(index, builder)

@@ -1,6 +1,5 @@
-# EventBuilder::reply on an event that is not a kind 1 note makes a kind 1111 NIP-22 comment: the
-# root scope in uppercase tags, the parent in lowercase tags. The comment is an ordinary draft: set
-# its content and sign it.
+# Comments under an article: EventBuilder::reply on anything but a kind 1 note makes a kind 1111
+# NIP-22 comment, the root scope in uppercase tags and the parent in lowercase tags.
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
@@ -15,27 +14,26 @@ $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 $as_carol = $fava.scoped(Scope::new().with_signer($carol_signer))
 
-$article = $as_alice.sign(EventBuilder::try_from({"kind": 30023, "content": "long form", "tags": [["d", "post"]]}))
+$article = $as_alice.sign(EventBuilder::new().kind(30023).content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"]))
 
-# A comment on an addressable article: the coordinate for the root and the parent, then the id.
-$comment = EventBuilder::reply($article)
+# Bob comments on the article: its coordinate is the root and the parent, then its id.
+$comment = $as_bob.sign(EventBuilder::reply($article).content("Great read, bookmarked"))
+$comment.tags
 assert_eq!($comment.kind, 1111)
-assert_eq!($comment.content, "")
 assert_eq!($comment.tags.count, 7)
 assert_eq!($comment.tags.0.0, "A")
 assert_eq!($comment.tags.1.1, "30023")
 assert_eq!($comment.tags.2.1, $alice.pubkey)
 assert_eq!($comment.tags.4.1, $article.id)
 assert_eq!($comment.tags.5.1, "30023")
-$comment_event = $as_bob.sign($comment.content("nice article"))
 
-# A reply to that comment: the root scope as the comment wrote it, then the comment as the parent.
-$answer = EventBuilder::reply($comment_event)
+# Carol answers Bob's comment: the article stays the root, Bob's comment is the parent.
+$answer = $as_carol.sign(EventBuilder::reply($comment).content("Same, the part on outbox routing especially"))
+$answer.tags
 assert_eq!($answer.kind, 1111)
 assert_eq!($answer.tags.count, 6)
 assert_eq!($answer.tags.0.0, "A")
-assert_eq!($answer.tags.3.1, $comment_event.id)
+assert_eq!($answer.tags.3.1, $comment.id)
 assert_eq!($answer.tags.4.1, "1111")
 assert_eq!($answer.tags.5.1, $bob.pubkey)
-$answer_event = $as_carol.sign($answer.content("thanks"))
-$answer_event.verify()
+$answer.verify()
