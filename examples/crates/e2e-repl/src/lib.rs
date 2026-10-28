@@ -14,17 +14,20 @@ mod line;
 mod object;
 mod output;
 mod run;
+mod scope;
+mod subscription;
 mod wait;
 
 pub use collect::collect_events;
 pub use event::{EventCommand, stored_event};
 pub use foundation::{
-    AccountCommand, KeyCommand, ScopeCommand, live_author_filters, subscribe_on, wait_for_eose,
-    wait_for_events,
+    AccountCommand, KeyCommand, live_author_filters, subscribe_on, wait_for_eose, wait_for_events,
 };
 pub use object::{Binding, Edit, ObjectId, ObjectRef, Objects, Operand, parse_object};
 pub use output::{
     CommandError, Output, event_output, parse_private_key, parse_public_key, tags_output,
 };
 pub use run::{Commands, Session, States, run};
+pub use scope::ScopeCommand;
+pub use subscription::{CloseCommand, SubscribeCommand, WaitCommand};
 pub use wait::wait_until;

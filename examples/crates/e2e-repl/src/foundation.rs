@@ -131,39 +131,6 @@ pub(crate) fn account_output(public_key: PublicKey) -> Output {
     ])
 }
 
-/// `/scope`, the shared additive default operation scope.
-#[derive(Subcommand)]
-pub enum ScopeCommand {
-    /// Adds relays later operations ask unless they name their own.
-    Apply {
-        #[arg(long = "relay", required = true)]
-        relays: Vec<RelayUrl>,
-    },
-}
-
-impl ScopeCommand {
-    pub async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
-        let Self::Apply { relays } = self;
-        let relays: BTreeSet<_> = relays.into_iter().collect();
-        session.fava().apply(default_relay_scope(relays.clone()));
-        Ok(Output::record([(
-            "relays",
-            Output::List(relays.iter().map(Into::into).collect()),
-        )])
-        .into())
-    }
-}
-
-fn default_relay_scope(relays: BTreeSet<RelayUrl>) -> Scope {
-    Scope {
-        sources: Sources {
-            on_relays: Some(relays),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
 /// Opens one current public scoped read on exactly one relay.
 pub fn subscribe_on(
     fava: &Fava,
@@ -714,18 +681,5 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-    }
-
-    #[test]
-    fn default_scope_adds_its_relays_without_making_them_exclusive() {
-        let first = RelayUrl::parse("wss://first.example").unwrap();
-        let second = RelayUrl::parse("wss://second.example").unwrap();
-        let scope = default_relay_scope(BTreeSet::from([first.clone(), second.clone()]));
-
-        assert_eq!(
-            scope.sources.on_relays,
-            Some(BTreeSet::from([first, second]))
-        );
-        assert_eq!(scope.sources.exclusive_relays, Update::Inherit);
     }
 }

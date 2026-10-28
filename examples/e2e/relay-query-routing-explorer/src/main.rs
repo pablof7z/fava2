@@ -10,9 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
-    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, collect_events,
-    live_author_filters, parse_private_key, parse_public_key, subscribe_on, wait_for_events,
-    wait_until,
+    AccountCommand, Binding, CloseCommand, CommandError, Commands, KeyCommand, Output,
+    ScopeCommand, Session, SubscribeCommand, WaitCommand, collect_events, live_author_filters,
+    parse_private_key, parse_public_key, subscribe_on, wait_for_events, wait_until,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
@@ -40,6 +40,15 @@ enum ExplorerApp {
     /// Events of any kind, published as and read for accounts.
     #[command(subcommand)]
     Event(EventCommand),
+    /// Scopes that choose the relays and account of what runs under them.
+    #[command(subcommand)]
+    Scope(ScopeCommand),
+    /// A live subscription kept as an object.
+    Subscribe(SubscribeCommand),
+    /// Waits for a subscription's EOSE and, optionally, its event count.
+    Wait(WaitCommand),
+    /// Closes a subscription.
+    Close(CloseCommand),
     /// A relay's NIP-11 document and what it sends.
     #[command(subcommand)]
     Relay(RelayCommand),
@@ -137,6 +146,10 @@ impl Commands for ExplorerApp {
             Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
             Self::Event(command) => command.run(session).await.map(Binding::from),
+            Self::Scope(command) => command.run(session).await,
+            Self::Subscribe(command) => command.run(session).await,
+            Self::Wait(command) => command.run(session).await,
+            Self::Close(command) => command.run(session).await,
             Self::Relay(command) => command.run(session).await.map(Binding::from),
             Self::Seed(seed) => seed.run().await.map(Binding::from),
             Self::Query(command) => command.run(session).await.map(Binding::from),

@@ -641,6 +641,22 @@ referenced transcript's latest request is an Opus-reviewed plan for a shared nam
 workflow. This extends that design request to a NIP-19 REPL; the command spellings above are
 illustrative.
 
+### Scope and subscription REPL
+
+> ```
+> $scope1 = /scope new [--relay relay1] [--relay relay2]
+> $sub1 = /subscribe [$scope1] <filters>
+> $sub1.event_count
+> $sub1.events
+> $sub1.eose // true or false
+> /close $sub1 // closes the subscription
+> ```
+
+2026-10-28, via the coordinating session; exact session and UTC message time unavailable. The
+user's sketch of the REPL surface for scopes and subscriptions. The user then said: "feel free to
+deviate from that pseudocommand list I gave you, make it cohesive with what makes sense". The
+spellings are therefore illustrative; A63 records the shape built.
+
 ### Checks and expected failures
 
 > would it make sense to remove /expect-failure and make `/expect` accept some kind of `not` argument? like `/expect not $alice = $bob`
@@ -1042,8 +1058,8 @@ A11.
   `SignError::NoAccount` from `fava-accounts`, shown as `NoAccount`, and stays as it was; the REPL
   has no account check of its own. A draft with no resolved account fails before finalizing and
   stays as it was: `no account to finalize the draft: /event sign <event> <account>`. No REPL
-  command sets the default scope's account (`/scope apply` takes only relays, and no scope flag is
-  added); a test calls `fava.apply(Scope { account: Update::set(Some(a)), .. })` and an app may do
+  command sets the default scope's account (`/scope apply` takes only relays; `/scope new
+  --account` makes a scope object and changes no default, A63); a test calls `fava.apply(Scope { account: Update::set(Some(a)), .. })` and an app may do
   the same in `Commands::configure`. No app does today, so a real binary shows only the two
   omitted-account failures and the success path is unit-tested in `e2e-repl`. `/event validate <event>` calls `Event::verify` (owned by `fava-primitives`)
   on the stored event and mutates nothing. A valid event is returned as it is, as the object, like
@@ -1099,6 +1115,56 @@ A11.
   not an event; /event sign finalizes it`, as in A61. `scripts/reply.txt` runs a reply and a
   reply to that reply through the real binary; `scripts/comment.txt` runs a comment on a kind
   30023 article and a reply to that comment.
+- A63. **Scope and subscription objects (2026-10-28).** The user's sketch is under Requested
+  ("Scope and subscription REPL"); he allowed deviation, so the choices below are the agent's.
+  Shared `e2e-repl` mounts them (A52); `relay-query-routing-explorer` mounts all four commands
+  and `scripts/subscribe.txt` runs against the ordinary fixture's real relays.
+  - `/scope new [--relay URL]... [--exclusive-relay URL]... [--account KEY]` makes a scope object
+    (A53) beside the existing `/scope apply`. A flag is named for the `fava::Scope` field it sets
+    and means one thing in every command: `--relay` is `Sources::on_relays` (additive, as in
+    `/scope apply --relay`), `--exclusive-relay` is `Sources::exclusive_relays`, `--account` is
+    `Scope::account`. The object holds the partial `Scope` as given, not a resolved `Scoped`, so a
+    field left out inherits the default scope when a subscription uses it, the same moment an
+    omitted scope does. It reads `{ account, relays, exclusive_relays }`, `null` for inherited,
+    and is not edited (an edit fails; make another scope).
+  - `/subscribe [--scope $scope] <filters>`: the scope is a `--scope` flag and not the sketch's
+    optional first positional, because clap does not allow an optional positional before a
+    required one. Omitted, the subscription uses `fava.default()`. `<filters>` is one filter object
+    or an array, read key by key into `Filter` builders (`ids`, `authors`, `kinds`, `since`,
+    `until`, `limit`, `#<letter>`; another key is an error), because `Filter` has no reader
+    (`fava-primitives` documents it as never read back from the wire) and the REPL's input
+    language is its own. The object holds a real `Scoped::subscribe` `Subscription` and the events
+    its callback collected (`collect_events`).
+  - The object reads `{ closed, eose, event_count, events }`, current at each read (A53). `events`
+    is newest first, in the shape of `event_output`. `eose` is true when the subscription has at
+    least one relay request, every relay request has received EOSE and none was closed by its
+    relay. With no relay request, which a scope with no relay work or routers that chose no relay
+    give, `eose` is false and stays false: this is the rule of `wait_for_events`, which the
+    existing waits already use. `limit` bounds the relay's backfill; later events are held beyond
+    it (`subscribe.txt` checks).
+  - `/wait $sub [--event-count N]` is new: a script has no other way to wait for a subscription
+    (A25's runners fail a script that does not finish, and reading a field at once races the
+    relay). It returns the subscription once `eose` holds and, with `--event-count`, it holds
+    exactly N events. It wakes on the subscription's own change signals through
+    `wait_for_events`, never sleeps, and ends at the 30 s engine deadline. It always requires
+    EOSE so that a following `/expect $sub.event_count == 0` proves absence.
+  - `/close $sub` drops the `Subscription`, which closes its observation and releases its relay
+    requests. The object stays and then reads `{ closed: true, eose: false, event_count: 0,
+    events: [] }`. A second `/close` and a `/wait` on a closed subscription fail. `/close` is
+    named in the sketch and takes only a subscription; a later closable object would need a
+    different name or a shared meaning (A52).
+  - What `/subscribe` could replace, and what blocks each: `account`'s `/read` (an `ids` filter
+    on an exclusive scope plus `/wait`; nothing blocks it); `account`'s `/follow` and `/changed`
+    (`/wait` replaces `/changed`; `/follow`'s filters follow the current account, a `Live`
+    filter input, and `/subscribe` takes fixed JSON); the explorer's `/query open|wait|author`
+    (its authors are a live set from a follow list and a settable value, the same live-filter
+    gap; `/query wait`'s exact event set is `/wait` plus `/expect`s); `/route open|wait` (the
+    default scope and `/wait --event-count` cover the reads; `/route wait` also checks the relays
+    asked, and a subscription object does not expose its relay requests); `/relay sent` (a
+    subscription's events carry no `occurrences`). None is removed in this change.
+  - Not checked by `subscribe.txt`: NIP-40 expiry of a held event, an `ids` filter keeping a
+    replaced event, and a read of `eose` false before the relay answers (the first print is
+    timing-dependent, so no line asserts it).
 
 ## Design
 
@@ -1120,7 +1186,7 @@ implemented apps listed below.
 | `account` | Key generation, signer attachment, named-account signing through the shared `/event sign`, publication of the signed event object, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
-| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, and incremental fava-router-outbox/fava-router-fallback routing. |
+| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, incremental fava-router-outbox/fava-router-fallback routing, and scope and subscription objects (A63). |
 | `event-builder` | Building, editing, signing, validating and inspecting several events with several accounts, with no relay (A37, A53 to A57). |
 
 Each is package `fava2-<app>`, belongs to the Cargo workspace and has Bazel targets (A1).

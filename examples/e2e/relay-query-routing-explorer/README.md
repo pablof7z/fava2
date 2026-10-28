@@ -3,12 +3,14 @@
 Reading, driven from a REPL. You read a relay's NIP-11 document and what the relay itself sends,
 follow a live query whose authors change, and watch a read with no relay named go to the relays
 the routers choose. The commands are the shared ones of
-[`e2e-repl`](../../crates/e2e-repl/README.md) plus `/relay`, `/query`, `/route` and `/seed`.
+[`e2e-repl`](../../crates/e2e-repl/README.md), including `/scope`, `/subscribe`, `/wait` and
+`/close`, plus `/relay`, `/query`, `/route` and `/seed`.
 
 ```sh
 examples/e2e/relay-query-routing-explorer/run.sh                                        # a person types
 examples/e2e/relay-query-routing-explorer/run.sh < examples/e2e/relay-query-routing-explorer/scripts/query.txt
 examples/e2e/relay-query-routing-explorer/run.sh < examples/e2e/relay-query-routing-explorer/scripts/routing.txt
+examples/e2e/relay-query-routing-explorer/run.sh < examples/e2e/relay-query-routing-explorer/scripts/subscribe.txt
 ```
 
 `run.sh` starts three local relays and gives their addresses to the REPL:
@@ -49,6 +51,33 @@ author's write relay; routes only grow:
 {"route":1,"asked":["<fallback>"]}
 > /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --asked $env.FAVA_E2E_RELAY_URL --event $note.event_id
 ```
+
+Scopes and subscriptions are objects you keep and read (`scripts/subscribe.txt`). A scope names
+relays and an account; a subscription is a live `Scoped::subscribe` read whose `events`,
+`event_count` and `eose` are current each time you read them:
+
+```text
+> $on_a = /scope new --exclusive-relay $env.FAVA_E2E_RELAY_URL
+> $on_b = /scope new --exclusive-relay $env.FAVA_E2E_FALLBACK_URL
+> $sub = /subscribe --scope $on_a {"authors":["${me.public_key}"],"kinds":[1]}
+{"closed":false,"eose":false,"event_count":0,"events":[]}
+> /wait $sub --event-count 1            # backfill: EOSE from every relay request, one event held
+> /expect $sub.eose == true
+> $sub_b = /subscribe --scope $on_b {"authors":["${me.public_key}"],"kinds":[1]}
+> /wait $sub_b                          # the event was seen only on relay A
+> /expect $sub_b.event_count == 0
+> /event publish "" --kind 5 --as $me.public_key --relay … --tags e $note.event_id   # NIP-09
+> /wait $sub --event-count 0            # the deletion removed it
+> /close $sub
+```
+
+`/subscribe` without `--scope` uses the default scope, which `/scope apply` changes.
+`eose` is true when the subscription has relay requests and every one has received EOSE; one with
+no relay request reads false. The script covers the backfill of an event another client
+published earlier (`/seed`), a live arrival pushed by the relay, EOSE flipping true, a scope
+exclusive to relay B not admitting an event seen only on relay A (the check follows `/wait`,
+so the relay had finished answering), a NIP-09 deletion removing a held event, `limit` as
+backfill only, and `/close`. Not covered: NIP-40 expiry, and `ids` keeping a replaced event.
 
 `/seed` puts an event on a relay through a second `Fava` that shares no cache with the session.
 The session's `Fava` saves what it publishes, and fava-router-outbox reads relay lists from that cache, so a
@@ -91,8 +120,8 @@ let outbox = Outbox::new(&fava, [indexer], OutboxConfig::default());
 fava.routing().install(Routers::new().with(outbox).with(Fallback::new([fallback])));
 ```
 
-Public surface exercised includes `Fava::{new, relays, routing, scoped, default}`, `FavaRelayPools::relay`, `Scoped::{sign,
-publish, subscribe}`, `Scope`, `Sources`, `EventCache`, `EventStore`, `SqliteStoreBackend`,
+Public surface exercised includes `Fava::{new, relays, routing, scoped, default, apply}`, `FavaRelayPools::relay`, `Scoped::{sign,
+publish, subscribe}`, `Scope`, `Sources`, `Update`, `Filter` builders, `EventCache`, `EventStore`, `SqliteStoreBackend`,
 `Routers::{new, with}`, `Outbox::new`, `Fallback::new`, `Relay::nip11`, `fava_follows::follows`,
 `Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::requests`, `ObservationChange`,
 `RelayRequest::progress`, and `EventWithRelays::{event, relays}`.

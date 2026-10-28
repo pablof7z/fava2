@@ -53,6 +53,11 @@ fn query_script_runs_against_the_ordinary_fixture() {
 }
 
 #[test]
+fn subscribe_script_runs_against_the_ordinary_fixture() {
+    run_script("subscribe.txt");
+}
+
+#[test]
 fn routing_script_runs_against_the_ordinary_fixture() {
     run_script("routing.txt");
 }
