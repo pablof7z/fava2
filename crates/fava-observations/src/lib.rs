@@ -288,11 +288,7 @@ impl View {
             // Held events the limited read missed come back by ID, so they stay held.
             let missed = selection.missed(&backfill);
             if !missed.is_empty() {
-                let limit = missed.len();
-                backfill.extend(
-                    self.source
-                        .query(&[Filter::new().ids(missed).limit(limit)], None),
-                );
+                backfill.extend(self.source.query(&[Filter::new().ids(missed)], None));
             }
             let (next, events) =
                 selection.backfilled(generation, prepared_filters, backfill, |id| {

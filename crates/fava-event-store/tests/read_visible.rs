@@ -391,6 +391,27 @@ async fn filters_without_a_limit_get_the_default_and_an_explicit_limit_wins() {
 }
 
 #[tokio::test]
+async fn a_filter_without_a_limit_naming_ids_gets_its_id_count() {
+    let author = TestAccount::new("author");
+    let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
+    let total = DEFAULT_QUERY_LIMIT as u64 + 100;
+    let mut ids = Vec::new();
+    for at in 1..=total {
+        let record = signed(&author, Kind::TEXT_NOTE, at, vec![]).await;
+        ids.push(record.id());
+        store.write(&change(&record));
+    }
+    assert_eq!(
+        store.query(&[Filter::new().ids(ids.clone())], None).len(),
+        ids.len()
+    );
+    assert_eq!(
+        store.query(&[Filter::new().ids(ids).limit(3)], None).len(),
+        3
+    );
+}
+
+#[tokio::test]
 async fn a_limited_read_that_loses_versions_afterward_returns_fewer_without_reading_again() {
     let author = TestAccount::new("author");
     let backend = SqliteStoreBackend::open(":memory:").unwrap();

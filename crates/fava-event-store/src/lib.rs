@@ -32,13 +32,14 @@ pub trait StoreBackend {
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;
 }
 
-/// The limit a filter without one gets in `EventCache::query`.
+/// The limit a filter without one and without `ids` gets in `EventCache::query`; a filter naming
+/// IDs gets its ID count.
 pub const DEFAULT_QUERY_LIMIT: usize = 500;
 
 /// Accepted changes are readable independently of physical writes.
 pub trait EventCache: Send + Sync {
     /// Matching events, newest first (`created_at` descending, then ID ascending). Each filter's
-    /// limit applies, `DEFAULT_QUERY_LIMIT` when it has none; an explicit limit wins even when
+    /// limit applies, the filter's ID count when it names IDs and `DEFAULT_QUERY_LIMIT` otherwise; an explicit limit wins even when
     /// larger. A filter naming an ID gets that exact stored version; any other filter gets only
     /// a coordinate's current version. Removed and expired events are never returned, and an
     /// expired one found is deleted. `admitted_relays` of `Some` restricts results to events seen
@@ -330,7 +331,11 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             .iter()
             .cloned()
             .map(|mut filter| {
-                filter.limit.get_or_insert(DEFAULT_QUERY_LIMIT);
+                let default = filter
+                    .ids
+                    .as_ref()
+                    .map_or(DEFAULT_QUERY_LIMIT, BTreeSet::len);
+                filter.limit.get_or_insert(default);
                 filter
             })
             .collect();

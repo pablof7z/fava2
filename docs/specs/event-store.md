@@ -845,10 +845,11 @@ A13–A15.
   rulings quoted above), implemented.** `EventCache::query(filters, admitted_relays)` takes
   `Option<&BTreeSet<RelayUrl>>` (the exclusive-relay set a scope passes; `None` admits every
   event).
-  - **Limit.** Each filter's `limit` applies; a filter without one gets `DEFAULT_QUERY_LIMIT`
-    (500, an agent-chosen number for the user's "500 or something like that"). An explicit limit
-    wins even when larger, and the default applies to every query, one-shot queries included. The
-    default counts events, not IDs: a filter naming more than 500 IDs without a limit gets 500.
+  - **Limit.** Each filter's `limit` applies; a filter without one and without `ids` gets
+    `DEFAULT_QUERY_LIMIT` (500, an agent-chosen number for the user's "500 or something like
+    that"). A filter without a limit that names IDs gets its ID count, since the IDs already bound
+    it (an agent decision: the cap stops unbounded backfills). An explicit limit wins even when
+    larger, and the default applies to every query, one-shot queries included.
   - **Ordered, limited read.** `StoreBackend::read` honours each filter's `limit`: the newest
     matches, `created_at` descending. The SQLite backend reads
     `... WHERE <conditions> ORDER BY created_at DESC, seq DESC LIMIT ?`, which `events_time`,
@@ -1138,7 +1139,7 @@ pending writes. `EventCache::latest(coordinate)` returns compact winner/cutoff s
 The cache query returns the answer ([fava-events](events.md) A48): it selects the version (a filter
 without `ids` gets the coordinate's current version, the one `latest(coordinate)` names; a filter
 naming an ID gets that stored version, replaced or not), never returns a removed event, orders
-results by descending `created_at` then ascending ID, and applies each filter's `limit` (500 when it has none; A49). A
+results by descending `created_at` then ascending ID, and applies each filter's `limit` (its ID count when it names IDs, else 500; A49). A
 filter without `ids` never returns a version at or before the coordinate's `deleted_before` cutoff,
 pointer or not; otherwise a coordinate record with no `latest` pointer is returned. If an event or
 metadata read fails, the query returns nothing for that call and counts a read failure. `EventStore` does this once above

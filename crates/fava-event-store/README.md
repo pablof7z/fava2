@@ -45,8 +45,8 @@ still applies.
 
 `query(filters, admitted_relays)` returns `Vec<EventWithRelays>`, including unflushed updates,
 newest first (`created_at` descending, then ID ascending). It applies each filter's `limit` and
-unions the selected IDs. A filter without a limit gets `DEFAULT_QUERY_LIMIT` (500); an explicit
-limit wins, even when larger. This holds for every query, one-shot reads included.
+unions the selected IDs. A filter without a limit gets its ID count when it names IDs, else `DEFAULT_QUERY_LIMIT` (500); an
+explicit limit wins, even when larger. This holds for every query, one-shot reads included.
 
 The backend reads the newest events per filter, then the cache drops what it must not return:
 non-current versions, expired events, and, when `admitted_relays` is `Some`, events seen on none
