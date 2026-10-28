@@ -9,7 +9,9 @@
 //! rows, which then scrolls with the lines after it. A widget that ends while a line runs waits
 //! for that line's output to print first.
 //!
-//! Esc at the prompt selects the first row of the live widgets; arrows move between rows (of one
+//! Cmd+Up at the prompt selects the last row of the live widgets, the one nearest the prompt;
+//! terminals report Cmd only under the kitty keyboard protocol, which [`RawMode`] turns on when
+//! the terminal answers its query. Arrows move between rows (of one
 //! widget and of the next), a key listed in the hint runs that action's line as if typed, and Esc
 //! returns to the prompt. What was half typed comes back at the next prompt.
 //!
@@ -37,10 +39,11 @@ use std::time::{Duration, Instant};
 use crossterm::cursor::Show;
 use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::layout::{Constraint, Layout, Position, Size};
 use ratatui::style::{Color, Modifier, Style};
@@ -59,17 +62,33 @@ use crate::widget::{Action, Drawing, Pulse, Row, Shown};
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
-/// The terminal in raw mode with bracketed paste, until dropped.
+/// Whether [`RawMode`] pushed keyboard enhancement flags that [`RawMode::leave`] must pop.
+static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
+
+/// The terminal in raw mode with bracketed paste and, where the terminal supports it, the kitty
+/// keyboard protocol, until dropped. The protocol is what makes a terminal report Cmd (as
+/// `KeyModifiers::SUPER`) to the program. The support query reads standard input, so this runs
+/// before the key reader starts.
 struct RawMode;
 
 impl RawMode {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         execute!(stdout(), EnableBracketedPaste)?;
+        if supports_keyboard_enhancement().unwrap_or(false) {
+            execute!(
+                stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )?;
+            KEYBOARD_ENHANCED.store(true, Ordering::SeqCst);
+        }
         Ok(Self)
     }
 
     fn leave() {
+        if KEYBOARD_ENHANCED.swap(false, Ordering::SeqCst) {
+            let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
+        }
         let _ = execute!(stdout(), DisableBracketedPaste, Show);
         let _ = disable_raw_mode();
     }
@@ -316,7 +335,7 @@ fn hint(actions: Option<&[Action]>) -> Line<'static> {
     let key = Style::new().add_modifier(Modifier::BOLD);
     let Some(actions) = actions else {
         return Line::from(vec![
-            Span::styled("esc", key),
+            Span::styled("⌘↑", key),
             Span::styled(" select a widget", dim),
         ]);
     };
@@ -811,14 +830,14 @@ impl Screen {
         let Some(entry) = &mut self.entry else {
             return;
         };
-        // Esc at a line's prompt, with no menu open, selects the first widget row.
-        if key.code == KeyCode::Esc
-            && key.modifiers.is_empty()
+        // Cmd+Up at a line's prompt, with no menu open, selects the last widget row.
+        if key.code == KeyCode::Up
+            && key.modifiers == KeyModifiers::SUPER
             && key.kind != KeyEventKind::Release
             && entry.kind() == Kind::Line
             && entry.menu_rows() == 0
         {
-            self.focus = self.selectable().first().copied();
+            self.focus = self.selectable().last().copied();
             if self.focus.is_some() {
                 return;
             }
@@ -998,7 +1017,7 @@ mod tests {
 
     #[test]
     fn the_hint_names_the_actions_of_the_selected_row() {
-        assert_eq!(hint(None).to_string(), "esc select a widget");
+        assert_eq!(hint(None).to_string(), "⌘↑ select a widget");
         let actions = [
             Action::new('r', "retry", "a"),
             Action::new('s', "stop", "b"),

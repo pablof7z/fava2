@@ -3,7 +3,8 @@
 //! [`Terminal::spawn`] runs a program on a pty of a given size. Its output goes through the
 //! `vt100` emulator, so a test reads the screen the way a person sees it, and a
 //! cursor-position request from the program is answered from the emulated cursor, the way a real
-//! terminal answers it. Output is only read while a test waits ([`Terminal::wait_for`],
+//! terminal answers it. A kitty keyboard-protocol query is answered as a terminal that supports
+//! the protocol answers it, so the program enables it as it does in iTerm2. Output is only read while a test waits ([`Terminal::wait_for`],
 //! [`Terminal::settle`]), so a test waits after every key it sends.
 
 #![cfg(unix)]
@@ -20,6 +21,12 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 const PATIENCE: Duration = Duration::from_secs(20);
 /// The program's request for the cursor position.
 const CURSOR_REQUEST: &[u8] = b"\x1b[6n";
+/// The program's query for the kitty keyboard protocol's flags, answered with none set.
+const KEYBOARD_REQUEST: &[u8] = b"\x1b[?u";
+const KEYBOARD_ANSWER: &[u8] = b"\x1b[?0u";
+/// The primary device attributes request that ends that query, and its answer.
+const ATTRIBUTES_REQUEST: &[u8] = b"\x1b[c";
+const ATTRIBUTES_ANSWER: &[u8] = b"\x1b[?62;c";
 
 /// A program running on a pseudo-terminal.
 pub struct Terminal {
@@ -153,22 +160,39 @@ impl Terminal {
         let mut bytes = std::mem::take(&mut self.held);
         bytes.extend_from_slice(chunk);
         let mut rest = bytes.as_slice();
-        while let Some(at) = rest
-            .windows(CURSOR_REQUEST.len())
-            .position(|window| window == CURSOR_REQUEST)
+        let requests: [&[u8]; 3] = [CURSOR_REQUEST, KEYBOARD_REQUEST, ATTRIBUTES_REQUEST];
+        while let Some((at, request)) = requests
+            .iter()
+            .filter_map(|request| {
+                rest.windows(request.len())
+                    .position(|window| window == *request)
+                    .map(|at| (at, *request))
+            })
+            .min_by_key(|(at, _)| *at)
         {
             self.screen.process(&rest[..at]);
-            // A terminal answers with 1-based row and column.
-            let (row, column) = self.screen.screen().cursor_position();
-            let answer = format!("\x1b[{};{}R", row + 1, column + 1);
-            self.writer.write_all(answer.as_bytes()).expect("answer");
+            let answer = if request == CURSOR_REQUEST {
+                // A terminal answers with 1-based row and column.
+                let (row, column) = self.screen.screen().cursor_position();
+                format!("\x1b[{};{}R", row + 1, column + 1).into_bytes()
+            } else if request == KEYBOARD_REQUEST {
+                KEYBOARD_ANSWER.to_vec()
+            } else {
+                ATTRIBUTES_ANSWER.to_vec()
+            };
+            self.writer.write_all(&answer).expect("answer");
             self.writer.flush().expect("answer");
-            rest = &rest[at + CURSOR_REQUEST.len()..];
+            rest = &rest[at + request.len()..];
         }
         // Hold back a tail that may be the start of a request.
-        let keep = (1..CURSOR_REQUEST.len())
-            .rev()
-            .find(|keep| rest.ends_with(&CURSOR_REQUEST[..*keep]))
+        let keep = requests
+            .iter()
+            .filter_map(|request| {
+                (1..request.len())
+                    .rev()
+                    .find(|keep| rest.ends_with(&request[..*keep]))
+            })
+            .max()
             .unwrap_or(0);
         self.screen.process(&rest[..rest.len() - keep]);
         self.held = rest[rest.len() - keep..].to_vec();

@@ -193,13 +193,14 @@ $p = $s.publication($s.publish(EventBuilder::new().kind(1).content("hello").fina
 
   ━━━━━━━━━━━━━━━━━━━━━━━━  0 of 1 relays answered
 
-esc select a widget
+⌘↑ select a widget
 fava>
 ```
 
 When the value is over the widget leaves, and its summary (`$p: delivered to 1 of 1 relays`)
-goes into the output at that moment and scrolls with it. Esc selects a row, ↑ and ↓ move, and the
-keys the hint lists run an ordinary line on the value's variable as if you typed it: `s` runs
+goes into the output at that moment and scrolls with it. Cmd+Up selects the last row (a terminal reports Cmd only under the kitty keyboard protocol, as
+iTerm2 does), ↑ and ↓ move, Esc goes back to the prompt, and the keys the hint lists run an
+ordinary line on the value's variable as if you typed it: `s` runs
 `$fava.default().stop_publication($p.record.id)`, and `r` on a relay that refused publishes the
 signed event again to that relay only. A line that binds nothing gets a name for its widget
 (`not bound: its widget names it $w1`).
