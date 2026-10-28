@@ -9,8 +9,14 @@ use fava_scope::ResolvedScope;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-/// One relay a subscription currently asks something of: the filters sent there, and that
-/// relay's own REQ progress.
+/// One relay a subscription currently asks something of: the connection holding the REQ, the
+/// filters sent there, and that REQ's own progress.
+///
+/// `relay` is the `fava_relay::Relay` the REQ was opened on, so `relay.connected()` and
+/// `relay.connect_error()` are the status of that exact connection (the pool keys connections by
+/// URL and account) and `relay.url()` is its URL. A `Pending` `progress` while `connected()` is
+/// false is a REQ waiting for the relay to come online. Holding `relay` keeps the connection
+/// handle, not the REQ.
 ///
 /// `filters` can be narrower than the subscription's own filters, when routing narrowed what one
 /// relay in particular needs to be asked. Keeping `progress` does not keep the underlying
@@ -22,8 +28,8 @@ use std::sync::{Arc, Mutex};
 /// `RelayRequests` it returns.
 #[derive(Clone)]
 pub struct RelayRequest {
-    /// The relay this demand names.
-    pub relay: RelayUrl,
+    /// The relay connection this REQ was opened on.
+    pub relay: Relay,
     /// The filters actually sent to `relay`.
     pub filters: Arc<[Filter]>,
     /// This relay's own `fava_relay::Req` progress.
@@ -31,6 +37,7 @@ pub struct RelayRequest {
 }
 type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync;
 struct HeldRequest {
+    relay: Relay,
     filters: Arc<[Filter]>,
     request: Arc<Req>,
 }
@@ -108,7 +115,7 @@ impl FavaSubscriptions {
     ///
     /// let subscription = subscriptions.subscribe(filters.live(), scope);
     /// let requests = subscription.requests();
-    /// assert_eq!(requests.snapshot()[0].relay, relay);
+    /// assert_eq!(requests.snapshot()[0].relay.url(), &relay);
     /// assert_eq!(requests.snapshot()[0].filters.as_ref(), &[Filter::new().kind(Kind::TEXT_NOTE)]);
     ///
     /// // Refiltering moves the relay's held REQ to the new filters.
@@ -198,10 +205,12 @@ fn refresh(
             existing.request.set_filters(filters.clone());
             existing.filters = filters.into();
         } else {
-            let request = relay_for(&relay, scope.account()).request(filters.clone());
+            let connection = relay_for(&relay, scope.account());
+            let request = connection.request(filters.clone());
             held.insert(
                 relay,
                 HeldRequest {
+                    relay: connection,
                     filters: filters.into(),
                     request: Arc::new(request),
                 },
@@ -209,9 +218,9 @@ fn refresh(
         }
     }
     let current = held
-        .iter()
-        .map(|(relay, held)| RelayRequest {
-            relay: relay.clone(),
+        .values()
+        .map(|held| RelayRequest {
+            relay: held.relay.clone(),
             filters: Arc::clone(&held.filters),
             progress: held.request.progress(),
         })
@@ -332,7 +341,7 @@ impl RelayRequests {
                 requests
                     .iter()
                     .map(|request| {
-                        let relay = request.relay.clone();
+                        let relay = request.relay.url().clone();
                         request
                             .progress
                             .map(move |progress| (relay.clone(), progress.clone()))
@@ -411,6 +420,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn request_names_the_connection_the_factory_returned() {
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let made = Relay::new(relay.clone(), Arc::new(Offline), Arc::new(|_| {}));
+        let handed_out = made.clone();
+        let owner =
+            FavaSubscriptions::new(FavaRouting::new(), Arc::new(move |_, _| handed_out.clone()));
+        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let subscription = owner.subscribe(filters.live(), scope);
+        let requests = subscription.requests();
+        let request = requests.snapshot()[0].clone();
+        assert_eq!(request.relay.url(), &relay);
+        assert!(request.relay.connected().ptr_eq(&made.connected()));
+        assert!(!*request.relay.connected().snapshot());
+        assert_eq!(request.progress.snapshot().state, ReqState::Pending);
+    }
+
+    #[tokio::test]
     async fn refilter_moves_held_req_and_empty_filters_release_demand() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let owner = FavaSubscriptions::new(
@@ -421,7 +448,7 @@ mod tests {
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
         let subscription = owner.subscribe(filters.live(), scope);
         let requests = subscription.requests();
-        assert_eq!(requests.snapshot()[0].relay, relay);
+        assert_eq!(requests.snapshot()[0].relay.url(), &relay);
         let before = Arc::as_ptr(
             &subscription
                 .owner
@@ -552,7 +579,7 @@ mod tests {
             .requests()
             .snapshot()
             .iter()
-            .find(|request| request.relay == one.0)
+            .find(|request| request.relay.url() == &one.0)
             .unwrap()
             .progress
             .clone();
@@ -629,7 +656,7 @@ mod tests {
         );
         assert_eq!(*eose.snapshot(), Eose::Waiting);
         assert!(eose.changes().changed().await.is_err(), "eose() is closed");
-        assert_eq!(held.relay, relay);
+        assert_eq!(held.relay.url(), &relay);
 
         // A refilter after close opens nothing.
         filters

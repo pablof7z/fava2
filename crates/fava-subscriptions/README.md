@@ -14,13 +14,17 @@ handle drops, deciding which relay gets asked for a filter and with what.
 ```text
 #[derive(Clone)]
 pub struct RelayRequest {
-    pub relay: RelayUrl,
+    pub relay: Relay,
     pub filters: Arc<[Filter]>,
     pub progress: Live<ReqProgress>,
 }
 ```
 
-One `RelayRequest` per relay this subscription currently asks something of: the filters actually sent
+One `RelayRequest` per relay this subscription currently asks something of: `relay`, the
+`fava_relay::Relay` connection the REQ was opened on (its `url()`, `connected()` and
+`connect_error()` are that exact connection's status, since a pool keys connections by URL and
+account; `Pending` progress with `connected()` false is a REQ waiting for the relay to come online);
+the filters actually sent
 there (which can be narrower than the subscription's own filters — see Routing below) and that
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
 what EOSE means there).
@@ -165,7 +169,7 @@ let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone(
 
 let subscription = owner.subscribe(filters.live(), scope);
 let demands = subscription.requests();
-assert_eq!(demands.snapshot()[0].relay, relay);
+assert_eq!(demands.snapshot()[0].relay.url(), &relay);
 let mut changes = demands.changes();
 
 filters.set(vec![Filter::new().kind(Kind::METADATA)]).unwrap();

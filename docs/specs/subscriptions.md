@@ -913,6 +913,27 @@ observation ([fava](fava.md) A24).
 
 ## Assumptions
 
+- A37. **A relay request holds its connection, not a URL (2026-10-28 agent API choice;
+  implemented).** The user asked that an app know each relay's status, "in EOSE" or "waiting for
+  the relay to come online" ([E2E apps](e2e-apps.md)). The pool keys connections by URL and
+  account ([fava-relay and fava-relay-pools](relays.md)), so a URL cannot say which connection
+  holds a REQ. `RelayRequest::relay` is the `fava_relay::Relay` the REQ was opened on, the handle
+  `relay_for` returned for the scope's account:
+
+  ```rust
+  pub struct RelayRequest { pub relay: Relay, pub filters: Arc<[Filter]>, pub progress: Live<ReqProgress> }
+
+  let request = &subscription.requests().snapshot()[0];
+  request.relay.url();                     // &RelayUrl
+  *request.relay.connected().snapshot();   // whether that connection is open
+  request.relay.connect_error();           // why its last attempt failed
+  ```
+
+  There is no URL field and no new state: a REQ waiting for the relay to come online is
+  `ReqState::Pending` while `relay.connected()` is false. `Relay::url()` is new in `fava-relay`.
+  `Eose::Closed` still names the relay by URL. Holding the `Relay` keeps the connection handle and
+  no demand, as before.
+
 - A36. **Closing relay demand while it is held (2026-10-28 agent API choice; implemented).**
   `RelayRequests::close(&self)` releases the demand at once, however many of its values an app
   still holds: it drops every held `Req` (each drop detaches it and wakes its relay, the path a
@@ -1157,8 +1178,8 @@ the current per-relay REQ handles, acquires additions/replacements before releas
 requests, and keeps unchanged demand. Route discoveries start work incrementally; another slow
 destination never delays the relays already known.
 
-The live demand projection exposes each relay, the filters asked there and that REQ's own
-progress. EOSE and CLOSED are relay replies. Selected records and relay
+The live demand projection exposes each relay (the `Relay` connection holding the REQ, A37), the
+filters asked there and that REQ's own progress. EOSE and CLOSED are relay replies. Selected records and relay
 progress are sampled independently, without a cross-owner transaction.
 
 ### Relay work

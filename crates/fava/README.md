@@ -197,7 +197,9 @@ membership and signature changes use the same callback, one change per store ste
 lists the new event as added and the old ID as removed), serialized per observation. Each filter limits its one-shot query
 result. A subscription applies limits only to stored backfill at opening or refiltering;
 matching held events survive refiltering, and later arrivals can grow beyond the limit.
-`requests()` exposes relay demand and each relay's progress independently. EOSE reports that a
+`requests()` exposes relay demand and each relay's progress independently; each `RelayRequest::relay`
+is the `Relay` connection holding the REQ, so its `connected()` and `connect_error()` say whether
+a `Pending` request is waiting for the relay to come online. EOSE reports that a
 relay finished its initial response; the subscription continues delivering later events.
 `eose()` folds that progress into one `Live<Eose>`: `Waiting` (also while no relay is asked),
 `Received` once every relay request has EOSE, or `Closed { relay, message }` once a relay closes

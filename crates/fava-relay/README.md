@@ -166,6 +166,7 @@ failure.
 ```text
 impl Relay {
     fn new(relay: RelayUrl, transport: Arc<dyn Transport>, on_record: EventCallback) -> Relay
+    fn url(&self) -> &RelayUrl
     fn send(&self, event: fava_primitives::Event) -> SendHandle
     fn request(&self, filters: Vec<Filter>) -> Req
     fn connected(&self) -> Live<bool>

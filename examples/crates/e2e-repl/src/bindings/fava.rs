@@ -49,18 +49,32 @@ fn subscription_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn requests(&self) -> Live<Arc<[RelayRequest]>>",
-                "The relay demand this subscription opened: each relay and the filters sent to it, with its progress. Keeping it keeps the subscription alive until it drops, even after close().",
+                "The relay demand this subscription opened: each relay (URL, whether its connection is open, why its last connection attempt failed) and the filters sent to it, with the REQ's progress. Pending progress with connected false is a REQ waiting for the relay to come online. Keeping it keeps the subscription alive until it drops, even after close().",
                 |call| {
                     let collected = this!(call, Subscription);
+                    let requests = collected.subscription.requests();
+                    let watched = requests.clone();
                     Ok(native!(
                         Live,
-                        LiveView::new(collected.subscription.requests(), |requests| {
+                        LiveView::new(requests, |requests| {
                             Value::List(
                                 requests
                                     .iter()
                                     .map(|request| Value::from_json(request_json(request)))
                                     .collect(),
                             )
+                        })
+                        .also_watching(move || {
+                            watched
+                                .snapshot()
+                                .iter()
+                                .flat_map(|request| {
+                                    [
+                                        request.relay.connected().changes(),
+                                        request.relay.connect_error().changes(),
+                                    ]
+                                })
+                                .collect()
                         })
                     ))
                 },

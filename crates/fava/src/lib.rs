@@ -538,6 +538,6 @@ mod tests {
 
         let requests = subscription.requests().snapshot();
         assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].relay, relay);
+        assert_eq!(requests[0].relay.url(), &relay);
     }
 }

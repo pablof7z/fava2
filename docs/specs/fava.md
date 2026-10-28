@@ -648,4 +648,5 @@ The app installs its routers on `fava.routing()` after construction. A router th
   them live (A6).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
-subscription types (`Subscription`, `FilterInput`, `RelayRequest`, `Eose`) used by normal scoped operations (A11).
+subscription types (`Subscription`, `FilterInput`, `RelayRequest`, `Eose`) used by normal scoped operations (A11). A `RelayRequest::relay` is the
+`Relay` connection holding that REQ ([fava-subscriptions](subscriptions.md) A37).

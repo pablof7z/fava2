@@ -298,10 +298,19 @@ pub(crate) fn progress_json(progress: &ReqProgress) -> serde_json::Value {
     json!({ "state": state, "eose": progress.eose })
 }
 
-/// One `RelayRequest`: the relay, the filters sent to it and its progress.
+/// One `RelayRequest`: the relay's URL and the status of the connection holding the REQ, the
+/// filters sent to it and the REQ's progress.
 pub(crate) fn request_json(request: &RelayRequest) -> serde_json::Value {
     json!({
-        "relay": request.relay.to_string(),
+        "relay": request.relay.url().to_string(),
+        "connected": *request.relay.connected().snapshot(),
+        "connect_error": request
+            .relay
+            .connect_error()
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .map(ToString::to_string),
         "filters": serde_json::to_value(&*request.filters).expect("filters serialize"),
         "progress": progress_json(&request.progress.snapshot()),
     })

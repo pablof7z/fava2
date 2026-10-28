@@ -697,6 +697,32 @@ impl Relay {
         self.0.subscriptions.live()
     }
 
+    /// The URL this relay connects to.
+    ///
+    /// ```
+    /// # use fava_relay::{Relay, Transport, TransportSession, TransportError, BoxFuture};
+    /// # use fava_primitives::RelayUrl;
+    /// # use std::sync::Arc;
+    /// # struct Offline;
+    /// # impl Transport for Offline {
+    /// #     fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+    /// #         Box::pin(async { Err(TransportError::new("offline")) })
+    /// #     }
+    /// #     fn document(&self, _: RelayUrl) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+    /// #         Box::pin(async { Ok(None) })
+    /// #     }
+    /// # }
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let url = "wss://relay.example".parse::<RelayUrl>().unwrap();
+    /// let relay = Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}));
+    /// assert_eq!(relay.url(), &url);
+    /// # }
+    /// ```
+    pub fn url(&self) -> &RelayUrl {
+        &self.0.relay
+    }
+
     /// Whether an actual transport session is open: true from the moment one
     /// is acquired until it ends, whether through a failed initial write, no
     /// work, or a read failure. Observing it opens no connection. See

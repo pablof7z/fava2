@@ -1540,7 +1540,9 @@ A11.
   - `Event`, `PublicationId` (printed as its 32 hex digits), `PublicationState` (its `record` field
     is the `PublicationRecord`, whose `is_terminal()` and `accepted_relays()` are bound) and
     `Eose` (printed `"Waiting"`, `"Received"` or `{"Closed": {"relay", "message"}}`) are the
-    bound results; `requests()` prints each `RelayRequest` as `{ relay, filters, progress }` and
+    bound results; `requests()` prints each `RelayRequest` as `{ relay, connected, connect_error, filters,
+    progress }` (`relay` the URL; `connected` and `connect_error` the status of the connection
+    holding the REQ, [fava-subscriptions](subscriptions.md) A37) and
     a relay's REQ as `{ id, filters, holders, progress }`, `progress` being
     `{ state: "Pending" | "Active" | {"Closed": message}, eose }`. `nip11()` prints `null`,
     `{"Ok": document}` or `{"Err": reason}`.
