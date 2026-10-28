@@ -33,7 +33,7 @@ fn subscription_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn eose(&self) -> Live<Eose>",
-                "Whether this subscription's relays have caught up: Waiting, Received, or Closed with the relay and its message. Keeping it keeps the subscription open.",
+                "Whether this subscription's relays have caught up: Waiting, Received, or Closed with the relay and its message. Keeping it keeps the subscription alive until it drops, even after close().",
                 |call| {
                     let collected = this!(call, Subscription);
                     Ok(native!(
@@ -49,7 +49,7 @@ fn subscription_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn requests(&self) -> Live<Arc<[RelayRequest]>>",
-                "The relay demand this subscription opened: each relay and the filters sent to it, with its progress. Keeping it keeps the subscription open.",
+                "The relay demand this subscription opened: each relay and the filters sent to it, with its progress. Keeping it keeps the subscription alive until it drops, even after close().",
                 |call| {
                     let collected = this!(call, Subscription);
                     Ok(native!(
@@ -63,6 +63,28 @@ fn subscription_type() -> TypeBinding {
                             )
                         })
                     ))
+                },
+            ),
+            Function::sync(
+                "close",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn close(&self)",
+                "Releases the relay REQs now, even while eose() or requests() is held; requests() reads empty and eose() Waiting. Events that reach the cache by other means still arrive.",
+                |call| {
+                    this!(call, Subscription).subscription.close();
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "stop",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn stop(&self)",
+                "Ends the subscription: releases the relay REQs like close() and stops delivering events.",
+                |call| {
+                    this!(call, Subscription).subscription.stop();
+                    Ok(Value::Null)
                 },
             ),
         ],

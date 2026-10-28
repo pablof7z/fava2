@@ -59,7 +59,32 @@ wait!($as_author.publication($published).snapshot().record.is_terminal() == true
 wait!($sub.event_count == 1)
 assert_eq!($sub.events.0.id, $early.id)
 
-# Dropping a subscription closes it, and leaves the other one as it was.
+# `close()` releases the relay REQs at once while `requests()` and `eose()` are still held: the
+# held values read empty and Waiting. The subscription still takes in an event that reaches the
+# cache another way, here a publish through this session.
+$held = $sub.requests()
+$status = $sub.eose()
+assert_eq!($held.count, 1)
+$sub.close()
+assert_eq!($held, [])
+assert_eq!($status, "Waiting")
+$after_close = $as_author.sign(EventBuilder::new().kind(1).content("after close").finalize($author))
+$closed_pub = $as_author.publish($after_close)
+wait!($as_author.publication($closed_pub).snapshot().record.is_terminal() == true)
+wait!($sub.event_count == 2)
+assert_eq!($sub.events.0.id, $after_close.id)
+
+# `stop()` ends delivery too: a later matching event published through this session does not
+# reach `$sub`. The publication is terminal, so the session has taken the event in by then.
+$sub.stop()
+$after_stop = $as_author.sign(EventBuilder::new().kind(1).content("after stop").finalize($author))
+$stopped_pub = $as_author.publish($after_stop)
+wait!($as_author.publication($stopped_pub).snapshot().record.is_terminal() == true)
+assert_eq!($sub.event_count, 2)
+assert_eq!($sub.events.0.id, $after_close.id)
+
+# Dropping a subscription ends it once nothing taken from it is held, and leaves the other one as it was.
+# `$held` and `$status` are still bound here, which is why `close()` and `stop()` exist.
 drop($sub)
 assert_eq!($sub_b.event_count, 1)
 drop($sub_b)

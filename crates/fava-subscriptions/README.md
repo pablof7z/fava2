@@ -31,6 +31,7 @@ what EOSE means there).
 pub enum Eose { Waiting, Received, Closed { relay: RelayUrl, message: String } }
 impl RelayRequests {
     fn eose(&self) -> Live<Eose>
+    fn close(&self)
 }
 ```
 
@@ -40,8 +41,6 @@ request's `progress`. `Closed` names the first relay, in URL order, whose reques
 request's EOSE. Anything else is `Waiting`, including holding no request at all: a scope with no
 relay work, or routers that chose no relay yet. A reconnect resets a relay's progress, so
 `Received` and `Closed` can go back to `Waiting`. The per-relay detail stays in `requests()`.
-A held `eose()` value retains the requests it last read until it is read or awaited again, so a
-relay that routing dropped keeps its REQ until then.
 
 ## `subscribe(filters, scope)`
 
@@ -104,11 +103,15 @@ itself, is what actually ends the subscription: it aborts the background refilte
 drops every currently held `fava_relay::Req`, and closes the `requests()` `Live` value so an
 outstanding `changes()` waiter on it ends.
 
-A clone of one `RelayRequest`'s own `progress` retains only that one REQ
-(`Arc<Req>`), independently of the subscription's own bookkeeping: if a refresh later drops that
-relay's REQ (the relay dropping out of the wanted set), a caller who kept that `RelayRequest`'s
-`progress` clone keeps the REQ open on the relay until that clone, too, is dropped. A refilter does
-not drop the REQ; its filters move and its `progress` keeps reporting.
+`close()` ends the demand at once while an app still holds `requests()`, `eose()` or a
+`RelayRequest`: every `Req` is dropped (its relay is told to close the REQ), the refilter task
+ends and a refilter already running opens nothing, `requests()` publishes an empty set and closes,
+and `eose()` reads `Waiting` and closes. It is idempotent.
+
+A `RelayRequest`'s `progress` does not retain its `Req`; this crate is the only owner. Once a
+refresh drops that relay's REQ, or `close()` or the last drop releases it, `progress` reads closed
+with its last value. A refilter does not drop the REQ; its filters move and its `progress` keeps
+reporting.
 
 ## Using it
 

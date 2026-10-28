@@ -1595,6 +1595,19 @@ Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unav
   under `cache: false` is recorded there.
 - `fava-subscriptions` ("subsc") is named explicitly in the per-symbol Rustdoc request quoted in
   Verification (2026-10-18).
+- Ending a subscription that is still held. 2026-10-28, Claude Code session
+  `4ed5a496-1d85-48f1-9b3e-c63d68aac70a`:
+
+  > I think subscriptions need a close() to be explicit, so that a demand on a subscription can close at any point, even if the thing is still refed in memory
+
+  (12:58 UTC). An agent then asked what close ends: (a) only the relay REQs, the subscription
+  still reporting matching events that reach the event cache by other means, or (b) everything:
+  REQs released, events stopped, no requests left, EOSE reading closed. The user answered:
+
+  > I think we should have a close() for option a and a stop() for option b
+
+  (13:00 UTC). This changes an earlier agent decision, made without the user, that a
+  subscription ends only by being dropped.
 
 ## fava-publications
 

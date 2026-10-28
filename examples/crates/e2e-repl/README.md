@@ -144,7 +144,9 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 the callback is its collector. The `Subscription` it returns holds the events collected:
 `$sub.events` (newest first) and `$sub.event_count`, plus fava's `eose()` and `requests()`. A
 `Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds `$sub`, and `drop($sub)`
-closes it. A `Live` taken from it (`$sub.eose()`) keeps it open while that variable is bound.
+closes it once no `Live` taken from it is still bound. `$sub.close()` releases the relay REQs at
+once while such a `Live` is bound (events still reach `$sub` by other means), and `$sub.stop()`
+also stops delivery. A `Live` taken from it (`$sub.eose()`) keeps it alive while that variable is bound.
 
 ## An app's own module
 
@@ -171,7 +173,7 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`) |
+| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`, `close`, `stop`) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
