@@ -663,6 +663,15 @@ user's sketch of the REPL surface for scopes and subscriptions. The user then sa
 deviate from that pseudocommand list I gave you, make it cohesive with what makes sense". The
 spellings are therefore illustrative; A63 records the shape built.
 
+### The REPL as a model of fava's API
+
+> we are doing this exercise also to model what the fava crates dsl should look like; so whatever is unconfortable here is feedback to improve the fava crates
+
+2026-10-28, via the coordinating session; exact session and UTC message time unavailable. Said
+while reshaping the REPL's objects to expose fava's public methods one to one. Told that every app
+walked a subscription's relay requests by hand to learn whether it had caught up, the user
+approved making it a fava change. Answered by A66.
+
 ### Configuring the routers from the REPL
 
 > ```
@@ -1189,17 +1198,16 @@ A11.
     language is its own. The object holds a real `Scoped::subscribe` `Subscription` and the events
     its callback collected (`collect_events`).
   - The object reads `{ closed, eose, event_count, events }`, current at each read (A53). `events`
-    is newest first, in the shape of `event_output`. `eose` is true when the subscription has at
-    least one relay request, every relay request has received EOSE and none was closed by its
-    relay. With no relay request, which a scope with no relay work or routers that chose no relay
-    give, `eose` is false and stays false: this is the rule of `wait_for_events`, which the
-    existing waits already use. `limit` bounds the relay's backfill; later events are held beyond
+    is newest first, in the shape of `event_output`. `eose` is true when
+    `Subscription::eose()` reads `Received`: at least one relay request, every one with EOSE and
+    none closed by its relay (A66). With no relay request, which a scope with no relay work or
+    routers that chose no relay give, `eose` is false and stays false. `limit` bounds the relay's backfill; later events are held beyond
     it (`subscribe.txt` checks).
   - `/wait $sub [--event-count N]` is new: a script has no other way to wait for a subscription
     (A25's runners fail a script that does not finish, and reading a field at once races the
     relay). It returns the subscription once `eose` holds and, with `--event-count`, it holds
     exactly N events. It wakes on the subscription's own change signals through
-    `wait_for_events`, never sleeps, and ends at the 30 s engine deadline. It always requires
+    `wait_for_events`, fails on `Eose::Closed`, never sleeps, and ends at the 30 s engine deadline. It always requires
     EOSE so that a following `/expect $sub.event_count == 0` proves absence.
   - `/close $sub` drops the `Subscription`, which closes its observation and releases its relay
     requests. The object stays and then reads `{ closed: true, eose: false, event_count: 0,
@@ -1218,6 +1226,15 @@ A11.
   - Not checked by `subscribe.txt`: NIP-40 expiry of a held event, an `ids` filter keeping a
     replaced event, and a read of `eose` false before the relay answers (the first print is
     timing-dependent, so no line asserts it).
+- A66. **Catching up is fava's answer (2026-10-28).** Under "The REPL as a model of fava's API"
+  (Requested), the hand walk of `requests()` and each request's `progress` moved into fava as
+  `Subscription::eose() -> Live<Eose>` ([fava-subscriptions](subscriptions.md) A35, [fava](fava.md)
+  A23). Shared `e2e-repl` deletes `wait_for_eose` and the subscription object's own fold;
+  `wait_for_events` waits on `eose()` and the event predicate, and fails with
+  `<relay> closed the query: <message>` on `Eose::Closed`. The object's `eose` field stays a
+  `bool` (`Received`), so the scripts' `/expect $sub.eose == true` lines are unchanged. Per-relay
+  displays (`/relay`, the explorer's `/route` replies, `event-samples`' per-relay outcome) still
+  read `requests()`, since they show each relay.
 
 ## Design
 

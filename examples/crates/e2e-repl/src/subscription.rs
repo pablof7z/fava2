@@ -7,10 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use clap::Args;
-use fava::Subscription;
+use fava::{Eose, Subscription};
 use fava_live::Live;
 use fava_primitives::{Event, EventId, Filter, Kind, SingleLetterTag, Timestamp};
-use fava_relay::ReqState;
 use serde_json::Value;
 
 use crate::scope::ScopeObjects;
@@ -22,11 +21,9 @@ use crate::{
 /// `/subscribe`: opens a live subscription and returns it. It reads as
 /// `{ eose, event_count, events, closed }`.
 ///
-/// `events` are the events the subscription holds now, newest first. `eose` is true when the
-/// subscription has at least one relay request and every one of its relay requests has received
-/// EOSE and none was closed by its relay. A subscription with no relay request, which is what
-/// a scope with no relay work has, reads `false` and stays so; so does one whose routers have not
-/// yet chosen a relay.
+/// `events` are the events the subscription holds now, newest first. `eose` is true when
+/// `Subscription::eose` reads `Received`: at least one relay request, every one with EOSE and
+/// none closed by its relay.
 #[derive(Args)]
 pub struct SubscribeCommand {
     /// A NIP-01 filter object, or an array of them: `ids`, `authors`, `kinds`, `since`, `until`,
@@ -143,22 +140,12 @@ impl SubscriptionObjects {
     }
 }
 
-/// True when the subscription has relay requests and every one has EOSE and is not closed.
-fn eose(subscription: &Subscription) -> bool {
-    let requests = subscription.requests().snapshot();
-    !requests.is_empty()
-        && requests.iter().all(|request| {
-            let progress = request.progress.snapshot();
-            progress.eose && !matches!(progress.state, ReqState::Closed(_))
-        })
-}
-
 impl Objects for SubscriptionObjects {
     fn inspect(&self, id: ObjectId) -> Result<Output, CommandError> {
         let (closed, eose, events) = match self.get(id)? {
             Held::Open(open) => (
                 false,
-                eose(&open.subscription),
+                *open.subscription.eose().snapshot() == Eose::Received,
                 open.events
                     .snapshot()
                     .iter()

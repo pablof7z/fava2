@@ -183,6 +183,9 @@ result. A subscription applies limits only to stored backfill at opening or refi
 matching held events survive refiltering, and later arrivals can grow beyond the limit.
 `requests()` exposes relay demand and each relay's progress independently. EOSE reports that a
 relay finished its initial response; the subscription continues delivering later events.
+`eose()` folds that progress into one `Live<Eose>`: `Waiting` (also while no relay is asked),
+`Received` once every relay request has EOSE, or `Closed { relay, message }` once a relay closes
+its request. fava-subscriptions owns the rule.
 
 Keeping a subscription or its requests value retains its observation and demand independently of
 the original `Fava` handle. Relay-enabled subscriptions require Tokio.

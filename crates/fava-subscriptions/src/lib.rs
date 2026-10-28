@@ -3,7 +3,7 @@
 
 use fava_live::{Live, Value};
 use fava_primitives::{Filter, PublicKey, RelayUrl};
-use fava_relay::{Relay, Req, ReqProgress};
+use fava_relay::{Relay, Req, ReqProgress, ReqState};
 use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::ResolvedScope;
 use std::collections::BTreeMap;
@@ -266,6 +266,83 @@ impl RelayRequests {
             .live()
             .keep_alive(Arc::clone(&self.owner))
     }
+
+    /// Whether this subscription's relays have caught up, folded from [`Self::requests`] and
+    /// each request's `progress`, live.
+    ///
+    /// `Closed` names the first relay, in URL order, that closed its request, and wins over the
+    /// others; `Received` needs at least one request and every request's EOSE; anything else,
+    /// including holding no request at all, is `Waiting`. A reconnect resets a relay's progress,
+    /// so `Received` and `Closed` can return to `Waiting`. The returned value retains this
+    /// demand like `requests()` does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use fava_live::Value;
+    /// # use fava_routing::FavaRouting;
+    /// # use fava_scope::{ResolvedScope, Scope, Sources};
+    /// # use fava_subscriptions::{Eose, FavaSubscriptions};
+    /// # use fava_primitives::{Filter, Kind};
+    /// let subscriptions = FavaSubscriptions::new(
+    ///     FavaRouting::new(),
+    ///     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
+    /// );
+    /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+    /// let local = ResolvedScope::from(Scope {
+    ///     sources: Sources { use_relays: Some(false), ..Default::default() },
+    ///     ..Default::default()
+    /// });
+    /// // No relay request: there is no relay to catch up with.
+    /// let demand = subscriptions.subscribe(filters.live(), local);
+    /// assert_eq!(*demand.eose().snapshot(), Eose::Waiting);
+    /// ```
+    pub fn eose(&self) -> Live<Eose> {
+        self.requests()
+            .map(|requests| {
+                requests
+                    .iter()
+                    .map(|request| {
+                        let relay = request.relay.clone();
+                        request
+                            .progress
+                            .map(move |progress| (relay.clone(), progress.clone()))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .all()
+            .map(|progress| {
+                if let Some((relay, message)) =
+                    progress.iter().find_map(|request| match &request.1.state {
+                        ReqState::Closed(message) => Some((request.0.clone(), message.clone())),
+                        _ => None,
+                    })
+                {
+                    Eose::Closed { relay, message }
+                } else if !progress.is_empty() && progress.iter().all(|request| request.1.eose) {
+                    Eose::Received
+                } else {
+                    Eose::Waiting
+                }
+            })
+    }
+}
+
+/// Whether a subscription's relays have caught up: [`RelayRequests::eose`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Eose {
+    /// The subscription holds no relay request, or a request still waits for its relay's EOSE.
+    Waiting,
+    /// Every relay request has received its relay's EOSE.
+    Received,
+    /// `relay` closed its request with a `CLOSED` message, carried here.
+    Closed {
+        /// The relay that closed the request.
+        relay: RelayUrl,
+        /// The relay's `CLOSED` message.
+        message: String,
+    },
 }
 
 #[cfg(test)]
@@ -332,5 +409,132 @@ mod tests {
         filters.set(vec![]).unwrap();
         changes.changed().await.unwrap();
         assert!(requests.snapshot().is_empty());
+    }
+
+    type Connection = (RelayUrl, tokio::sync::oneshot::Sender<TransportSession>);
+
+    /// Hands each connection attempt to the test, which answers it with a session.
+    struct Answered(tokio::sync::mpsc::UnboundedSender<Connection>);
+    impl Transport for Answered {
+        fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            let (session, answer) = tokio::sync::oneshot::channel();
+            let sent = self.0.send((relay, session));
+            Box::pin(async move {
+                sent.map_err(|_| TransportError::new("test stopped"))?;
+                answer.await.map_err(|_| TransportError::new("refused"))
+            })
+        }
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct Writer(tokio::sync::mpsc::UnboundedSender<fava_relay::OutboundFrame>);
+    impl fava_relay::TransportWriter for Writer {
+        fn write(&self, frame: fava_relay::OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(frame);
+            Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
+        }
+    }
+
+    /// Accepts the next connection and returns its relay, the REQ's subscription id and the
+    /// sender for the relay's replies.
+    async fn accept(
+        connections: &mut tokio::sync::mpsc::UnboundedReceiver<Connection>,
+    ) -> (
+        RelayUrl,
+        String,
+        tokio::sync::mpsc::Sender<Result<fava_relay::InboundFrame, TransportError>>,
+    ) {
+        let (relay, session) = connections.recv().await.unwrap();
+        let (written, mut outbound) = tokio::sync::mpsc::unbounded_channel();
+        let (replies, incoming) = tokio::sync::mpsc::channel(4);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(Writer(written)),
+                    incoming,
+                })
+                .is_ok()
+        );
+        match outbound.recv().await.unwrap() {
+            fava_relay::OutboundFrame::Req {
+                subscription_id, ..
+            } => (relay, subscription_id, replies),
+            frame => panic!("expected a REQ, got {frame:?}"),
+        }
+    }
+
+    async fn until(eose: &mut Live<Eose>, wanted: &Eose) {
+        while *eose.snapshot() != *wanted {
+            eose.changed().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn eose_is_received_from_every_relay_and_closed_wins() {
+        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        let transport = Arc::new(Answered(connect));
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            Arc::new(move |url, _| Relay::new(url.clone(), transport.clone(), Arc::new(|_| {}))),
+        );
+        let first = RelayUrl::parse("wss://first.example").unwrap();
+        let second = RelayUrl::parse("wss://second.example").unwrap();
+        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let scope = ResolvedScope::from(Scope {
+            sources: Sources {
+                exclusive_relays: Update::set(Some([first.clone(), second.clone()].into())),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let subscription = owner.subscribe(filters.live(), scope);
+        let mut eose = subscription.eose();
+        assert_eq!(*eose.snapshot(), Eose::Waiting);
+
+        let one = accept(&mut connections).await;
+        let other = accept(&mut connections).await;
+        let eose_frame = |id: &String| {
+            Ok(fava_relay::InboundFrame::Eose {
+                subscription_id: id.clone(),
+            })
+        };
+        one.2.send(eose_frame(&one.1)).await.unwrap();
+        let mut progress = subscription
+            .requests()
+            .snapshot()
+            .iter()
+            .find(|request| request.relay == one.0)
+            .unwrap()
+            .progress
+            .clone();
+        while !progress.snapshot().eose {
+            progress.changed().await.unwrap();
+        }
+        assert_eq!(*eose.snapshot(), Eose::Waiting, "one relay still owes EOSE");
+
+        other.2.send(eose_frame(&other.1)).await.unwrap();
+        until(&mut eose, &Eose::Received).await;
+
+        other
+            .2
+            .send(Ok(fava_relay::InboundFrame::Closed {
+                subscription_id: other.1.clone(),
+                message: "rate-limited: slow down".into(),
+            }))
+            .await
+            .unwrap();
+        until(
+            &mut eose,
+            &Eose::Closed {
+                relay: other.0.clone(),
+                message: "rate-limited: slow down".into(),
+            },
+        )
+        .await;
     }
 }

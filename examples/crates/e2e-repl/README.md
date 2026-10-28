@@ -337,21 +337,17 @@ message, below, is a different, narrower condition than that engine timeout, and
 - `live_author_filters` builds a `fava::FilterInput` whose filter's `authors` tracks a
   `Live<BTreeSet<PublicKey>>`: replacing the author set refilters the existing subscription instead
   of opening a new one.
-- `wait_for_eose` waits until every one of a subscription's current relay demands has reached
-  EOSE, failing with `<relay> closed the query: <message>` if any closes first, or with
-  `the demand observation closed` if the demand observation itself closes. Zero current demands is
-  not vacuously complete — it keeps waiting until at least one demand exists and every one of them
-  has reached EOSE. EOSE only says a relay caught up; it does not say a later accepted record has
-  reached the observation (see `wait_for_events`).
-- `wait_for_events` waits for that same EOSE condition on every current relay demand — the same
-  `<relay> closed the query: <message>` and `the demand observation closed` failures apply, and
-  zero demands is likewise never vacuously satisfied — *and* a caller predicate over the current
-  independently sampled events and demands holds, re-checking them on every event or
-  demand change (failing with `the event collection closed` if the event collection itself
-  closes); a route added after it starts is picked up and awaited too. It returns the exact `Capture`
+- `wait_for_events` waits until `fava::Subscription::eose()` reads `Eose::Received` *and* a
+  caller predicate over the current independently sampled events and demands holds, re-checking
+  them on every event or EOSE change. It fails with `<relay> closed the query: <message>` when
+  `eose()` reads `Eose::Closed`, and with `the event collection closed` if the event collection
+  itself closes. A subscription with no relay request reads `Eose::Waiting`, so it is never
+  vacuously done; a route added after it starts is picked up and awaited too. EOSE only says the
+  relays caught up; it does not say a later accepted event has reached the observation, which is
+  what the predicate is for (`|_, _| true` waits for EOSE alone). It returns the exact `Capture`
   that made the predicate true; read that returned value instead of taking a fresh snapshot
   afterward, since the live value can have already moved on by the time you look again.
-- `wait_until` is the lower-level primitive both build on: given a `&mut Live<T>` and a predicate,
+- `wait_until` is the lower-level primitive for one live value: given a `&mut Live<T>` and a predicate,
   it rereads the live value and awaits a change until the predicate holds, failing with
   `the observation closed` if the live value itself closes first (or returning a caller-supplied
   `Err` to stop early on a value that can never become right — two winners, a closed REQ), and
@@ -364,7 +360,7 @@ message, below, is a different, narrower condition than that engine timeout, and
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use e2e_repl::{live_author_filters, subscribe_on, wait_for_eose, wait_for_events};
+use e2e_repl::{live_author_filters, subscribe_on, wait_for_events};
 use e2e_support::MemoryPublicationStore;
 use fava::Fava;
 use fava_live::Value;
@@ -383,7 +379,6 @@ async fn read_for_author(
     let authors = Value::new(BTreeSet::from([author]));
     let (subscription, mut records) = subscribe_on(&fava, relay, live_author_filters(Kind::TEXT_NOTE, authors.live()));
 
-    wait_for_eose(&subscription).await?; // every current demand reached EOSE
     let level = wait_for_events(&subscription, &mut records, |records, _| !records.is_empty()).await?;
     Ok(level.value().len()) // the records that actually made the predicate true, not a reread
 }
@@ -518,7 +513,6 @@ fn listed_events<'a>(events: impl IntoIterator<Item = &'a Arc<Event>>, cache: &d
 fn subscribe_on(fava: &Fava, relay: RelayUrl, filter_input: impl Into<FilterInput>) -> (Subscription, Live<Arc<[Arc<Event>]>>)
 fn collect_events(scope: &Scoped, filters: impl Into<FilterInput>) -> (Subscription, Live<Arc<[Arc<Event>]>>)
 fn live_author_filters(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> FilterInput
-async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError>
 async fn wait_for_events(
     subscription: &Subscription,
     records: &mut Live<Arc<[Arc<Event>]>>,

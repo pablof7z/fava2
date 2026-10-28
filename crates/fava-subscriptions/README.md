@@ -25,6 +25,22 @@ there (which can be narrower than the subscription's own filters — see Routing
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
 what EOSE means there).
 
+## `eose()`
+
+```text
+pub enum Eose { Waiting, Received, Closed { relay: RelayUrl, message: String } }
+impl RelayRequests {
+    fn eose(&self) -> Live<Eose>
+}
+```
+
+Whether the subscription's relays have caught up, folded live from `requests()` and each
+request's `progress`. `Closed` names the first relay, in URL order, whose request reads
+`ReqState::Closed`, and wins over the rest. `Received` needs at least one request and every
+request's EOSE. Anything else is `Waiting`, including holding no request at all: a scope with no
+relay work, or routers that chose no relay yet. A reconnect resets a relay's progress, so
+`Received` and `Closed` can go back to `Waiting`. The per-relay detail stays in `requests()`.
+
 ## `subscribe(filters, scope)`
 
 ```text
@@ -76,10 +92,12 @@ dropped. A held relay's `RelayRequest.progress` is the same live value across a 
 pub struct RelayRequests;
 impl RelayRequests {
     fn requests(&self) -> Live<Arc<[RelayRequest]>>
+    fn eose(&self) -> Live<Eose>
 }
 ```
 
-Dropping every clone of a `RelayRequests`'s `requests()` `Live` value, and the `RelayRequests` value
+`eose()` retains the demand the same way `requests()` does. Dropping every clone of a
+`RelayRequests`'s `requests()` and `eose()` `Live` values, and the `RelayRequests` value
 itself, is what actually ends the subscription: it aborts the background refilter task (if any),
 drops every currently held `fava_relay::Req`, and closes the `requests()` `Live` value so an
 outstanding `changes()` waiter on it ends.

@@ -2653,6 +2653,12 @@ writes:
   the normal fucking characters! yes, I didnt fucking list them all, obviously" (e2e-apps A11).
 - Told that the three apps carried a `run.sh`, the user ruled: "I don't want a run.sh -- delete
   it" (2026-10-28; e2e-apps A25 and Running an app).
+- The REPL as a model of fava's API (2026-10-28, via the coordinating session; exact session and
+  UTC message time unavailable). Reshaping the REPL's objects to expose fava's public methods one
+  to one, the user said: "we are doing this exercise also to model what the fava crates dsl should
+  look like; so whatever is unconfortable here is feedback to improve the fava crates". Told that
+  every app walked a subscription's relay requests by hand to learn whether it had caught up, the
+  user approved making that a fava change (e2e-apps A66, fava-subscriptions A35, fava A23).
 
 ## Verification
 
