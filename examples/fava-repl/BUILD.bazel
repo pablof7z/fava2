@@ -26,7 +26,6 @@ LOCAL_DEPS = [
 ]
 
 DEV_DEPS = [
-    "//crates/fava-test-support:lib",
     "//examples/crates/e2e-terminal:lib",
 ]
 

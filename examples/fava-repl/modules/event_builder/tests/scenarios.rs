@@ -86,7 +86,7 @@ fn text(value: &Value) -> String {
     value.as_str().expect("a text value").to_owned()
 }
 
-/// Two accounts sign two events; the owner's `Event::verify` accepts both.
+/// Two accounts sign two notes; the owner's `Event::verify` accepts both.
 pub fn signed_events_verify(binary: &Path, script: &str) {
     let run = checked_in(binary, "objects.txt", script);
     let account = |line: &str| result_after(&run.stdout, line)["pubkey"].clone();
@@ -94,22 +94,31 @@ pub fn signed_events_verify(binary: &Path, script: &str) {
     let bob = account("$bob = $bob_signer.public_key()");
     assert_ne!(alice, bob);
     assert!(text(&alice).len() == 64);
-    let first = result_after(&run.stdout, "$event1 = $as_alice.sign($draft1)");
-    let second = result_after(&run.stdout, "$event2 = $as_bob.sign($draft2)");
+    let first = result_after(&run.stdout, "$note = $as_alice.sign($draft)");
+    let second = result_after(
+        &run.stdout,
+        "$bobs_note = $as_bob.sign(EventBuilder::new().kind(1).content(\"Count me in\"))",
+    );
     assert_eq!(first["pubkey"], alice);
     assert_eq!(second["pubkey"], bob);
     assert_eq!(
         first["tags"],
-        serde_json::json!([["t", "nostr"], ["client", "repl"]])
+        serde_json::json!([["t", "nostr"], ["p", bob]])
     );
-    assert_eq!(first["content"], "hello world");
-    assert_eq!(second["content"], "");
+    assert_eq!(
+        first["content"],
+        "Trying fava2 this weekend with Bob #nostr"
+    );
+    assert_eq!(second["content"], "Count me in");
     // `verify()` returns null when the event verifies.
-    assert_eq!(result_after(&run.stdout, "$event1.verify()"), Value::Null);
-    assert_eq!(result_after(&run.stdout, "$event2.verify()"), Value::Null);
+    assert_eq!(result_after(&run.stdout, "$note.verify()"), Value::Null);
+    assert_eq!(
+        result_after(&run.stdout, "$bobs_note.verify()"),
+        Value::Null
+    );
     // No account is set anywhere, so signing without one fails.
     assert_eq!(
-        result_after(&run.stdout, "$none = $fava.default().sign($event1)"),
+        result_after(&run.stdout, "$none = $fava.default().sign($draft)"),
         serde_json::json!({ "error": true, "message": "NoSigner" })
     );
     assert_eq!(event(first).verify(), Ok(()));
@@ -143,16 +152,37 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
     let alice = key("$alice = $alice_signer.public_key()");
     let bob = key("$bob = $bob_signer.public_key()");
     let id = |line: &str| text(&result_after(&run.stdout, line)["id"]);
-    let note =
-        id("$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\"}))");
+    let note = id(
+        "$note = $as_alice.sign(EventBuilder::new().kind(1).content(\"Who's coming to the meetup on Friday?\"))",
+    );
     let article = id(
-        "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"tags\": [[\"d\", \"my-article\"]]}))",
+        "$article = $as_alice.sign(EventBuilder::new().kind(30023).content(\"Relays are servers, and that is fine.\").tag([\"d\", \"relays-are-servers\"]))",
     );
     let tags = |line: &str| result_after(&run.stdout, line)["tags"].clone();
+    let coordinate = format!("30023:{alice}:relays-are-servers");
+    let shared = serde_json::json!([
+        ["a", coordinate],
+        ["e", article, "", alice],
+        ["p", alice],
+        ["e", note, "", alice]
+    ]);
 
     assert_eq!(
-        tags("$draft = $draft.tag_pubkey($bob)"),
-        serde_json::json!([["p", bob]])
+        tags(
+            "$share = EventBuilder::new().kind(1).content(\"Two good reads from Alice\").tag_event($article).tag_event($note)"
+        ),
+        shared
+    );
+    assert_eq!(result_after(&run.stdout, "$share.tags"), shared);
+    assert_eq!(
+        tags("$again = $share.tag_event($article).tag_pubkey($alice)"),
+        shared
+    );
+    let mut with_bob = shared.as_array().unwrap().clone();
+    with_bob.push(serde_json::json!(["p", bob]));
+    assert_eq!(
+        tags("$share = $share.tag_pubkey($bob)"),
+        serde_json::Value::Array(with_bob)
     );
     assert_eq!(
         tags("$written = EventBuilder::new().tag([\"p\", \"${alice.pubkey}\"]).tag_pubkey($alice)"),
@@ -162,33 +192,9 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
         tags("$written = $written.tag([\"p\", \"${alice.pubkey}\"])"),
         serde_json::json!([["p", alice], ["p", alice]])
     );
-    assert_eq!(
-        tags("$tagged = $draft"),
-        serde_json::json!([["p", bob], ["e", note, "", alice], ["p", alice]])
-    );
-    let coordinate = format!("30023:{alice}:my-article");
-    assert_eq!(
-        tags("$both = $draft"),
-        serde_json::json!([
-            ["p", bob],
-            ["e", note, "", alice],
-            ["p", alice],
-            ["a", coordinate],
-            ["e", article, "", alice]
-        ])
-    );
-    assert_eq!(
-        tags("$again = $draft.tag_event($article)"),
-        tags("$both = $draft")
-    );
-    assert_eq!(
-        event(result_after(
-            &run.stdout,
-            "$final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft)"
-        ))
-        .verify(),
-        Ok(())
-    );
+    let signed = event(result_after(&run.stdout, "$shared = $as_bob.sign($share)"));
+    assert_eq!(signed.verify(), Ok(()));
+    assert_eq!(signed.tags.len(), 5);
 }
 
 /// `EventBuilder::reply` yields the NIP-10 rows for a reply to a note and to that reply, and the
@@ -201,10 +207,13 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
     let carol = key("$carol = $carol_signer.public_key()");
     let signed = |line: &str| event(result_after(&run.stdout, line));
     let note = signed(
-        "$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\", \"tags\": [[\"p\", \"${carol.pubkey}\"]]}))",
+        "$note = $as_alice.sign(EventBuilder::new().kind(1).content(\"Who's coming to the meetup on Friday?\").tag_pubkey($carol))",
     );
-    let first = signed("$first_event = $as_bob.sign($first.content(\"hi alice\"))");
-    let second = signed("$second_event = $as_carol.sign($second.content(\"hi both\"))");
+    let first =
+        signed("$reply = $as_bob.sign(EventBuilder::reply($note).content(\"I'll be there\"))");
+    let second = signed(
+        "$answer = $as_carol.sign(EventBuilder::reply($reply).content(\"Me too, see you both\"))",
+    );
 
     let rows = |event: &Event| serde_json::to_value(&event.tags).unwrap();
     assert_eq!(
@@ -227,7 +236,7 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
         ])
     );
     assert_eq!(second.verify(), Ok(()));
-    assert_eq!(second.content, "hi both");
+    assert_eq!(second.content, "Me too, see you both");
 }
 
 /// `EventBuilder::reply` to a kind 30023 article yields the NIP-22 rows, and so does a reply to that
@@ -239,11 +248,15 @@ pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str
     let bob = key("$bob = $bob_signer.public_key()");
     let signed = |line: &str| event(result_after(&run.stdout, line));
     let article = signed(
-        "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"content\": \"long form\", \"tags\": [[\"d\", \"post\"]]}))",
+        "$article = $as_alice.sign(EventBuilder::new().kind(30023).content(\"Relays are servers, and that is fine.\").tag([\"d\", \"relays-are-servers\"]).tag([\"title\", \"Relays are servers\"]))",
     );
-    let comment = signed("$comment_event = $as_bob.sign($comment.content(\"nice article\"))");
-    let answer = signed("$answer_event = $as_carol.sign($answer.content(\"thanks\"))");
-    let coordinate = format!("30023:{alice}:post");
+    let comment = signed(
+        "$comment = $as_bob.sign(EventBuilder::reply($article).content(\"Great read, bookmarked\"))",
+    );
+    let answer = signed(
+        "$answer = $as_carol.sign(EventBuilder::reply($comment).content(\"Same, the part on outbox routing especially\"))",
+    );
+    let coordinate = format!("30023:{alice}:relays-are-servers");
     let rows = |event: &Event| serde_json::to_value(&event.tags).unwrap();
 
     assert_eq!(comment.kind.as_u16(), 1111);
@@ -271,9 +284,12 @@ pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str
         ])
     );
     assert_eq!(comment.verify(), Ok(()));
-    assert_eq!(comment.content, "nice article");
+    assert_eq!(comment.content, "Great read, bookmarked");
     assert_eq!(answer.verify(), Ok(()));
-    assert_eq!(answer.content, "thanks");
+    assert_eq!(
+        answer.content,
+        "Same, the part on outbox routing especially"
+    );
 }
 
 /// Events built through the builder's `id`, `pubkey` and `sig` fail `Event::verify` with the name
@@ -282,7 +298,7 @@ pub fn built_events_fail_verification_by_name(binary: &Path, script: &str) {
     let run = checked_in(binary, "tampering.txt", script);
     let printed = |line: &str| event(result_after(&run.stdout, line));
     let note = printed(
-        "$note = $as_alice.sign(EventBuilder::new().kind(1).content(\"original\").tags([[\"t\", \"nostr\"]]).created_at(10000))",
+        "$note = $as_alice.sign(EventBuilder::new().kind(1).content(\"Meetup on Friday at 7\").tags([[\"t\", \"nostr\"]]).created_at(10000))",
     );
     assert_eq!(note.verify(), Ok(()));
     let wrong_id = printed(
@@ -295,7 +311,7 @@ pub fn built_events_fail_verification_by_name(binary: &Path, script: &str) {
     assert_eq!(signed_wrong.verify(), Err(VerifyError::Id));
     assert_ne!(signed_wrong.sig, None);
     let edited = printed(
-        "$edited = EventBuilder::from($note).content(\"edited\").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)",
+        "$edited = EventBuilder::from($note).content(\"Meetup is cancelled\").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)",
     );
     assert_eq!((edited.id, edited.sig), (note.id, note.sig));
     assert_eq!(edited.verify(), Err(VerifyError::Id));
@@ -395,7 +411,7 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
         (
             "use fava_groups::Group\n$fava\n",
             "line 5:",
-            "is not mounted in this app",
+            "no module is named `fava_groups`",
         ),
         ("assert_eq!(1, 2)\n$fava\n", "line 5:", "expected 2, got 1"),
         (

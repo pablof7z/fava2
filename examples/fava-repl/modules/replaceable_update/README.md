@@ -1,33 +1,66 @@
-# replaceable-update
+# replaceable_update
 
-Build a follow-list edit from a selected current event, then publish that exact edit. The session
-is fava's own API (`docs/specs/e2e-apps.md`, A82): a kind-3 `subscribe` shows the list, and
-`fava_follows::{follow, unfollow}` build edits from `$list.events.0`. `modules/replaceable_update`
-binds `fava_follows`.
+A follow list is one replaceable event: following someone means publishing the whole list again
+with one more row. A client's "Following" screen edits the list it shows. Here Alice follows Dave
+and keeps everything another client left in her list, and Carol's unfollow, built on her laptop
+before her phone replaced her list, does not overwrite the newer list. `modules/replaceable_update`
+binds `fava_follows` (`follow`, `unfollow`).
 
-Start with `tools/cargow run -p fava-repl`. To replay the checked script against the fixture
-relay, set `FAVA_E2E_ORDINARY_RELAY_BIN` to the declared ordinary relay executable; the shared
-launcher supplies `$env.FAVA_E2E_RELAY_URL`:
+The lines are [`fava-repl`](../../README.md)'s language; the rules for the edits are in
+[`fava-follows`' README](../../../../crates/fava-follows/README.md). The script runs against the
+ordinary fixture's relay, `$env.FAVA_E2E_RELAY_URL`:
 
 ```sh
+export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
 FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
   tools/cargow run -p fava-repl < examples/fava-repl/modules/replaceable_update/scripts/update.txt
 ```
 
-The script proves two cases. Adding a key preserves opaque content, malformed `p` tags, relay
-hints, duplicates and unrelated rows. An edit built before a competing replacement retains its
-original content and chosen timestamp; publishing it does not displace a newer known version.
+## Follow someone
+
+Alice's list came from another client: relays in the content, a petname for Bob, a row no client
+can read, and rows another app wrote. The screen shows it with a subscription:
 
 ```text
-$base = $as_author.sign(EventBuilder::new().kind(3).content("..").tags([["p", $kept.pubkey, "wss://hint.invalid"], ..]).finalize($author))
-$as_author.publish($base)
-$list = $fava.default().subscribe({"kinds": [3], "authors": [$author]})
-wait!($list.events == [$base])
-$edit = follow($list.events.0, [$kept, $added])
-$update = $as_author.sign($edit.finalize($author))
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+use fava_follows::{follow, unfollow}
+
+$relay = $env.FAVA_E2E_RELAY_URL
+$fava.apply(Scope::new().with_on_relays([$relay]))
+$following = $fava.default().subscribe({"kinds": [3], "authors": [$alice]})
+wait!($following.events == [$base])
 ```
 
-A built edit is a plain `EventBuilder` variable: a replacement arriving before it is published
-does not rebase it. `$edit.created_at(T)` fixes its time; otherwise signing stamps it. The
-publication's own state (`$scoped.publication($id).snapshot().record`) is the local admission fact,
-not a fabricated relay answer.
+She taps Follow on Dave. `follow` takes the list on screen and returns the next one as a draft:
+Dave's row is added, Bob is followed already, and every other row and the content stay as they
+were. Signing stamps it now, so it replaces the list it edits:
+
+```text
+$edit = follow($following.events.0, [$bob, $dave])
+assert_eq!($edit.tags.0.3, "bob")
+assert_eq!($edit.tags.4.1, $dave.pubkey)
+$update = $as_alice.sign($edit)
+$update_id = $as_alice.publish($update)
+wait!($following.events == [$update])
+```
+
+## An edit that arrives late
+
+Carol unfollows Mallory on her laptop, and the edit is stamped when she tapped. Before the laptop
+publishes it, her phone replaces the list with a newer one:
+
+```text
+$unfollow = unfollow($carols_following.events.0, [$mallory]).created_at(1700000001)
+$from_phone = $as_carol.sign(EventBuilder::new().kind(3).content("").created_at(1700000002).tags([["p", $erin.pubkey], ["client", "phone-state"]]))
+$from_phone_id = $as_carol.publish($from_phone)
+wait!($carols_following.events == [$from_phone])
+$late = $as_carol.sign($unfollow)
+$late_id = $as_carol.publish($late)
+wait!($as_carol.publication($late_id).snapshot().record.is_terminal() == true)
+assert_eq!($carols_following.events, [$from_phone])
+```
+
+The edit is published as it was built: fava does not merge the phone's list into it, and the
+newer list stays. Which of the two Carol meant is the app's call, made from the list on screen.

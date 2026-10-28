@@ -22,18 +22,18 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 
 | Showcase | What an app does |
 | --- | --- |
-| [`account`](modules/account/) | Keeps keys and signers, selects the default account, signs and publishes an event, and keeps a read that follows the selected account. Binds `fava_signer_local`. |
-| [`event_builder`](modules/event_builder/) | Builds, tags, replies to, signs and verifies events, and builds ones that fail verification. Binds `fava_event_builder`. |
-| [`nip19`](modules/nip19/) | Turns keys, ids and events into NIP-19 text and decodes it. Binds `fava_nip19`. |
-| [`publication_progress`](modules/publication_progress/) | Publishes and follows the signature and each relay's answer; stops a publication. Binds `fava_publications` and draws a live publication as a card. |
-| [`replaceable_update`](modules/replaceable_update/) | Edits a follow list from the copy shown and publishes the edit later, whatever replaced the list meanwhile. Binds `fava_follows`. |
-| [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`, and a live query whose authors change. No code of its own. |
+| [`account`](modules/account/) | A user joins, keeps a key backup, signs in, posts, adds a second account and switches; a "my posts" column follows the signed-in account. Binds `fava_signer_local`; the REPL's `account::follow`. |
+| [`event_builder`](modules/event_builder/) | A client posts a note, replies in a thread, comments on and shares an article, restores a saved draft, and catches an altered note. Binds `fava_event_builder`. |
+| [`nip19`](modules/nip19/) | A client shares profile, note and article links, links to what a reply answers, and opens a pasted link. Binds `fava_nip19`. |
+| [`publication_progress`](modules/publication_progress/) | A post goes out: signed, each relay's answer, a retry after a refusal, routed targets, a cancel. Binds `fava_publications` and draws a live publication as a card. |
+| [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
+| [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`, and a live query whose authors change. The REPL's `subscriptions::query`. |
 | [`relays`](modules/relays/) | Reads the relay pool: which relays it holds, their REQs, their holders and EOSE, and a relay's NIP-11 document. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
 
 `fava`, `fava_primitives` and `fava_live` (`modules/fava.rs`, `primitives.rs`, `live.rs`) are
 what every showcase uses. `modules/fixture` is what the scripts need that fava does not give:
-`seed`, `sent`, `occurrences`, `query` and `follow`. It has no README.
+`seed` and `occurrences`. It has no README.
 
 NIP-29 groups, interactive AUTH and the group-dependent composed feed remain desired capabilities
 whose implementations are absent, so no showcase claims them (`docs/specs/e2e-apps.md`).
@@ -244,15 +244,15 @@ The cards are `fava_publications`' widget for `PublicationState`, `fava_relay_po
 
 ## A module of the REPL's own
 
-A function that is not fava's (`routing`, `fixture`) is a module built with `Module::new`,
-`.function(..)` and `.with_type(..)`, listed in `modules/mod.rs`. A `Function` states its Rust
-signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`), and converts its
-arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
-`call.builder(2)?`, `call.filters(1)?`). A function reaches the session without a global:
+A function that is not fava's (`routing`, `account`, `subscriptions`, `fixture`) is a module built
+with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod.rs`. A `Function`
+states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
+and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
+`call.builder(2)?`). A function reaches the session without a global:
 `call.fava()` is the `Fava` behind `$fava`, `call.event_cache()` the cache it was built with, and
 `call.state::<T>()` a value the session's `configure(fava, state)` kept with `state.set(value)`, one
 per type. A value of a type the module defines is an `AppObject`, whose methods are its
-`TypeBinding`; `fixture::query` is the example.
+`TypeBinding`; `subscriptions::query` is the example.
 
 ## Modules
 
@@ -261,7 +261,7 @@ Rust that calls the item: one forward per function or method, converting the arg
 rendering the result, so a change to fava's API breaks the forward when it compiles. No fava crate
 knows the REPL. Every module is mounted; `use module::Item` or `use module::{A, B}` brings items
 into scope and `module::Item::f()` works without `use`. Either fails for a module no one has:
-`fava_groups is not mounted in this app`. `Scope::new()` without a `use` fails naming the path that
+``no module is named `fava_groups`; `help!()` lists the modules``. `Scope::new()` without a `use` fails naming the path that
 brings it in: `` `use fava::Scope` first ``. A value's methods are callable whatever crate its type
 is from, so `$fava.scoped(..)` works without a `use`.
 
@@ -271,7 +271,7 @@ is from, so `$fava.scoped(..)` works without a `use`.
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
-| `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` are read by `decode`, the grammar cannot write their fields, A75 item 15) |
+| `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` as struct literals) |
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connected`, `connect_error`, `subscriptions`, `nip11`, its card) |
@@ -279,7 +279,9 @@ is from, so `$fava.scoped(..)` works without a `use`.
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
 | `routing` | `outbox()`, `fallback()`: the two routers every session installs empty, fava-router-outbox first |
-| `fixture` | `seed`, `sent`, `occurrences`, `query` (its `Query` has `set_author`), `follow` |
+| `account` | `follow`: a read whose author is the signed-in account |
+| `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |
+| `fixture` | `seed`, `occurrences` |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and, after `use ` and
 `Path::`, the mounted modules and their items. The prompt shows the current account (shortened

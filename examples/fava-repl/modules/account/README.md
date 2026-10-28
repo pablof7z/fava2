@@ -1,11 +1,21 @@
 # account
 
-An app keeps its user's keys as signers, selects the default account, signs events as the
-account it names, publishes the exact signed event, and keeps a read whose author follows the
-selected account. `modules/account` binds `fava_signer_local` (`LocalSigner`).
+A client keeps its user's keys and signs as whoever is signed in. Here Alice joins: she gets a
+key, keeps its backup, signs in and posts. She adds a second account for her project, posts as
+it without switching, then switches, and her "my posts" column follows her to the project
+account. `modules/account` binds `fava_signer_local` (`LocalSigner`) and holds the REPL's own
+`account::follow`.
 
-Run `tools/cargow run -p fava-repl` for local signing; `scripts/accounts.txt` needs no relay. For
-relay-backed reads, use the shared ordinary fixture:
+The lines are [`fava-repl`](../../README.md)'s language; key formats are in
+[`fava-signer-local`'s README](../../../../crates/fava-signer-local/README.md). `scripts/accounts.txt`
+needs no relay:
+
+```sh
+tools/cargow run -p fava-repl < examples/fava-repl/modules/account/scripts/accounts.txt
+```
+
+`events.txt` and `publish.txt` publish to the ordinary fixture's relay,
+`$env.FAVA_E2E_RELAY_URL`:
 
 ```sh
 export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
@@ -13,57 +23,104 @@ FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervise
   tools/cargow run -p fava-repl < examples/fava-repl/modules/account/scripts/events.txt
 ```
 
-`events.txt` and `publish.txt` run against that fixture, using `$env.FAVA_E2E_RELAY_URL`.
+## Join and keep a backup
+
+Before anyone signs in, the client signs nothing. A new user gets a fresh key; the client shows
+its `nsec` to keep, and that backup restores the same account on another device:
 
 ```text
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
+$post = EventBuilder::new().kind(1).content("Hello Nostr, I'm new here")
+$e = $fava.default().sign($post)
+assert_eq!($e.message, "NoSigner")
+
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$relay = $env.FAVA_E2E_RELAY_URL
-$signed = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).content("hello"))
-$signed.verify()
-$on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
-$id = $on_relay.publish($signed)
-$read = $on_relay.subscribe({"ids": [$signed.id]})
-wait!($read.event_count == 1)
-assert_eq!($read.events.0.id, $signed.id)
+$backup = $alice_signer.nsec
+# "nsec1…"
+$restored = LocalSigner::try_from($backup)
+assert_eq!($restored.public_key(), $alice)
 ```
 
-`LocalSigner::generate()` makes a key; `$alice_signer.private_key_bytes()`, `.nsec` and `.npub` show
-it, and `.public_key()` is the account. `LocalSigner::try_from` takes hex, an nsec or
-a password-protected `ncryptsec1` string. At a terminal an `ncryptsec1` key asks for its password,
-typed as `*`:
+At a terminal, a password-protected `ncryptsec1…` backup asks for its password:
 
 ```text
-fava_signer_local::LocalSigner::try_from("ncryptsec1qgg9947rlpvqu7…")
+LocalSigner::try_from("ncryptsec1qgg9947rlpvqu7…")
 Password: *****
 ```
 
-A script cannot answer the prompt, so an `ncryptsec1` line fails there. fava keeps no registry of
-accounts; the script holds its signers in variables. `$fava.apply(Scope::new().with_signer($alice_signer))`
-makes one the default scope's signer, and `$fava.default().account()` reads it.
+## Sign in and post
 
-`$scoped.sign($draft)` finalizes the draft as the scope's signer and signs it, keeping the fields the
-draft sets. `$fava.scoped(Scope::new().with_signer($bob_signer))` signs as a named account and
-leaves the default alone; `$fava.default().sign($draft)` signs as the selected account. With no
-default signer the signing fails with `NoSigner`, and an event of another author becomes a fresh
-event for the signing account. Signing does not enter event storage. `publish` takes the signed
-event and retains it through `Scoped::publish(Arc<Event>)`.
-
-`fixture::follow(kind, relay)` returns a `Subscription` to that kind on that relay whose author is
-the default scope's current account. The request uses `Fava::defaults()` (a `Live<ResolvedScope>`)
-mapped into `FilterInput::live` filters, so changing the selected account with `$fava.apply(..)`
-updates the existing read and relay demand. It is a `fixture` function, not fava's, because the
-mapping needs a `Live::map` closure that no REPL line can write; it goes when fava has a reactive
-follows filter.
+Signing in puts Alice's signer in the default scope. From then on the client signs as her, and the
+prompt shows her key:
 
 ```text
-use fixture::follow
-$f = follow(1, $relay)
-wait!($f.events == [$a])
-$fava.apply(Scope::new().with_signer($bob_signer))
-wait!($f.events == [$b])
+$fava.apply(Scope::new().with_signer($alice_signer))
+$fava.default().account()
+# {"npub":"npub1…","pubkey":"c00f…"}
+$first = $fava.default().sign($post)
+assert_eq!($first.pubkey, $alice.pubkey)
 ```
+
+Signing and publishing are separate steps: the signed event is what goes out, so a scope with no
+signer publishes it as it is (`scripts/publish.txt`):
+
+```text
+$relay = $env.FAVA_E2E_RELAY_URL
+$walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).content("Morning walk, 6 km"))
+$on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
+$id = $on_relay.publish($walk)
+$back = $on_relay.subscribe({"ids": [$walk.id]})
+wait!($back.event_count == 1)
+```
+
+## A second account
+
+Alice's project has its own key. A scope that names its signer posts as the project and leaves
+Alice signed in; applying it switches accounts:
+
+```text
+$project_signer = LocalSigner::generate()
+$project = $project_signer.public_key()
+$as_project = $fava.scoped(Scope::new().with_signer($project_signer))
+$announcement = $as_project.sign(EventBuilder::new().kind(1).content("v1 is out"))
+assert_eq!($fava.default().account(), $alice)
+$fava.apply(Scope::new().with_signer($project_signer))
+assert_eq!($fava.default().account(), $project)
+```
+
+fava keeps no list of accounts: the client holds its signers.
+
+## A column that follows the signed-in account
+
+Alice's "my posts" column is one read whose author is whoever is signed in. With `$hers`, a note
+of Alice's, and the project's `$announcement` published to `$relay`, and Alice signed in, the
+column shows hers; when she switches to the project account, the same read shows the project's:
+
+```text
+use account::follow
+$mine = follow(1, $relay)
+wait!($mine.events == [$hers])
+$fava.apply(Scope::new().with_signer($project_signer))
+wait!($mine.events == [$announcement])
+```
+
+`follow` is the REPL's, because its filter maps the signed-in account through a closure, which
+no line can write. An app writes it as:
+
+```rust
+let authors = fava
+    .defaults()
+    .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
+let filters = FilterInput::live(
+    authors.map(move |authors| vec![Filter::new().kind(kind).authors(authors.iter().copied())]),
+);
+let mine = fava
+    .scoped(Scope::new().with_exclusive_relays([relay]))
+    .subscribe(filters, on_change);
+```
+
+It goes when fava has a reactive follows filter. `scripts/events.txt` is this column.

@@ -1,6 +1,7 @@
-# An event that does not verify is built through the builder: `id`, `pubkey` and `sig` set the
-# fields `finalize` would otherwise fill, and `finalize` keeps them as they are. Signing does not
-# repair a wrong id: a signer signs the id as it stands.
+# A client verifies every event it receives. The events a forger would send are built here through
+# the builder: `id`, `pubkey` and `sig` set the fields `finalize` would otherwise fill, and
+# `finalize` keeps them as they are. Signing does not repair a wrong id: a signer signs the id as
+# it stands.
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
@@ -12,7 +13,7 @@ $bob = $bob_signer.public_key()
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
-$note = $as_alice.sign(EventBuilder::new().kind(1).content("original").tags([["t", "nostr"]]).created_at(10000))
+$note = $as_alice.sign(EventBuilder::new().kind(1).content("Meetup on Friday at 7").tags([["t", "nostr"]]).created_at(10000))
 $note.verify()
 
 # `EventBuilder::from` copies kind, tags and content; the rest is set one field at a time.
@@ -29,8 +30,8 @@ $signed_wrong = $as_alice.sign($copy.id("000000000000000000000000000000000000000
 $v = $signed_wrong.verify()
 assert_eq!($v.message, "Id")
 
-# Other content with the old id and signature keeps both and fails with Id.
-$edited = EventBuilder::from($note).content("edited").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
+# Alice's note with its text changed, keeping her id and signature, fails with Id.
+$edited = EventBuilder::from($note).content("Meetup is cancelled").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
 assert_eq!($edited.id, $note.id)
 assert_eq!($edited.sig, $note.sig)
 $v = $edited.verify()

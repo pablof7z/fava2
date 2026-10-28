@@ -1058,7 +1058,6 @@ dependencies = [
  "fava-routing",
  "fava-signer",
  "fava-signer-local",
- "fava-test-support",
  "fava-transport-websocket",
  "ratatui",
  "ratatui-textarea",

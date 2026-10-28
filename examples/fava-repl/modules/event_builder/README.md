@@ -1,18 +1,23 @@
-# event-builder
+# event_builder
 
-Building, signing, verifying and inspecting Nostr events with fava2's own API. You write the calls
-an app writes: `EventBuilder` drafts, `Scoped::sign`, `Event::verify`. Keep several events and
-accounts at once, sign each event as the account you choose, and look at the result. Drafts use
-`fava-event-builder`; signing asks the signer a scope carries. `modules/event_builder` binds
-`fava_event_builder` (`EventBuilder`). None of this needs a relay or publishes anything.
+A Nostr client turns what its user types into events, and checks the events it receives. Here
+Alice, Bob and Carol share one client: Alice posts a note, Bob replies, Carol joins the thread,
+Alice publishes an article that Bob comments on and shares, and the client catches a note someone
+altered. The client writes the words; `fava-event-builder` writes every tag. Nothing is
+published here: [`publication_progress`](../publication_progress/) sends events to relays.
 
-Run `tools/cargow run -p fava-repl`, or replay a script:
+The lines are [`fava-repl`](../../README.md)'s language, and each method is in
+[`fava-event-builder`'s README](../../../../crates/fava-event-builder/README.md). Each section
+below is one of `scripts/`, which you can replay:
 
 ```sh
-tools/cargow run -p fava-repl < examples/fava-repl/modules/event_builder/scripts/objects.txt
+tools/cargow run -p fava-repl < examples/fava-repl/modules/event_builder/scripts/reply.txt
 ```
 
-## Build, sign and verify two events
+## Three people, one client
+
+Every script starts by giving each person a key and a scope that signs as them (Carol's lines,
+where she appears, are the same):
 
 ```text
 use fava::Scope
@@ -25,144 +30,128 @@ $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
-
-$draft1 = EventBuilder::new().kind(1).content("hello world").tags([["t", "nostr"], ["client", "repl"]])
-$draft2 = EventBuilder::new().kind(1)
-
-$event1 = $as_alice.sign($draft1.finalize($alice))
-$event2 = $as_bob.sign($draft2.finalize($bob))
-$event1.verify()
 ```
 
-`LocalSigner::generate()` makes a key held in memory and `public_key()` returns its account, which
-prints as `{"npub":"npub1…","pubkey":"3bf0…"}`. A scope carries the signer it signs with; nothing
-looks one up. A draft prints its seven fields, with the unset ones `null`:
+Signing in and switching accounts are [`account`](../account/)'s story.
 
-```json
-{"content":"hello world","created_at":null,"id":null,"kind":1,"pubkey":null,"sig":null,"tags":[["t","nostr"],["client","repl"]]}
-```
+## Post a note
 
-Signing is two steps, as in fava. `$draft.finalize($alice)` returns the unsigned `Event` (it fails
-`MissingKind` without a kind) and leaves the draft as it was. `$as_alice.sign(..)` asks the
-scope's signer and returns the event signed. The two events are independent:
-`$event1` is signed by `$alice` and `$event2` by `$bob`. `$event.verify()` is `Event::verify`: it
-prints `null` when the event is valid and otherwise fails with `Id` (the id is not the hash of the
-fields), `Unsigned` (no signature) or `Signature` (the signature is not the author's over the id).
-Bind a failure to check it, as `scripts/tampering.txt` does:
+Alice writes a note, tags it `#nostr` so it shows up under that hashtag, and tags Bob so his client
+tells him:
 
 ```text
-$v = $event_with_a_wrong_id.verify()
-assert_eq!($v.message, "Id")
+$draft = EventBuilder::new().kind(1).content("Trying fava2 this weekend with Bob #nostr").tag(["t", "nostr"]).tag_pubkey($bob)
+$note = $as_alice.sign($draft)
+# {"content":"Trying fava2 this weekend with Bob #nostr","created_at":1793214221,"id":"32d7…","kind":1,
+#  "pubkey":"c00f…","sig":"7987…","tags":[["t","nostr"],["p","639b…"]]}
+$note.verify()
+# null
 ```
 
-A value of a Rust type prints as one JSON value; read its fields with `.name`: `$event1.id`,
-`$event1.tags.0.1`, `$alice.pubkey`. `$alice.npub` is the bech32 form of the account. A public key is always hex
-inside another value.
+Signing fills in the author, the time, the id and the signature. `scripts/objects.txt` also signs
+a note of Bob's in the same session.
 
-A session starts with no signer in the default scope, so `$fava.default().sign($event1)` fails with
-`NoSigner`. An app that puts a signer in the default scope (`$fava.apply(Scope::new().with_signer(..))`)
-signs through `$fava.default()` and finalizes with `$fava.default().account()`.
+A mention inside the text (`nostr:nprofile1…`) is written in Rust with `fava-event-builder`'s
+`content!`, which also adds the tag; the REPL has no Rust macros:
 
-## Methods take the draft by value
+```rust
+let post = EventBuilder::new()
+    .kind(1)
+    .content(content!("Trying fava2 this weekend with {}", bob)?)
+    .finalize(alice)?;
+```
 
-`EventBuilder`'s setters take `self`, as Rust builders do. A call prints the new draft and leaves
-the variable as it was; chaining works and one binding keeps the result:
+## Reply in a thread
+
+Alice asks who is coming and tags Carol. Bob replies, and Carol answers Bob. The client only
+writes the words: `EventBuilder::reply` picks the kind and the NIP-10 rows that put each reply
+under the right post and notify everyone in the thread.
 
 ```text
-$draft.kind(1)
-{"content":"","created_at":null,"id":null,"kind":1,"pubkey":null,"sig":null,"tags":[]}
-not bound: $draft is unchanged; $draft = $draft.kind(1) keeps it
-$draft = $draft.kind(1).content("hi")
+$note = $as_alice.sign(EventBuilder::new().kind(1).content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
+$reply = $as_bob.sign(EventBuilder::reply($note).content("I'll be there"))
+$reply.tags
+# [["e","<note>","","root","<alice>"],["p","<alice>"],["p","<carol>"]]
+$answer = $as_carol.sign(EventBuilder::reply($reply).content("Me too, see you both"))
+$answer.tags
+# [["e","<note>","","root","<alice>"],["e","<reply>","","reply","<bob>"],
+#  ["p","<bob>"],["p","<alice>"],["p","<carol>"]]
 ```
 
-`EventBuilder::try_from({..})` makes a draft from a JSON object (`id`, `pubkey`, `created_at`,
-`kind`, `tags`, `content`, `sig`; `null` leaves a field unset), and a `{` or `[` left open
-continues on the next line:
+`scripts/reply.txt`.
+
+## Comment on an article
+
+The same call under an article gives a NIP-22 comment, kind 1111: the article is the root
+(uppercase rows) and the parent (lowercase rows). A reply to the comment keeps the article as
+the root and makes Bob's comment the parent.
+
+```text
+$article = $as_alice.sign(EventBuilder::new().kind(30023).content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"]))
+$comment = $as_bob.sign(EventBuilder::reply($article).content("Great read, bookmarked"))
+$comment.tags
+# [["A","30023:<alice>:relays-are-servers"],["K","30023"],["P","<alice>"],
+#  ["a","30023:<alice>:relays-are-servers"],["e","<article>","","<alice>"],["k","30023"],["p","<alice>"]]
+$answer = $as_carol.sign(EventBuilder::reply($comment).content("Same, the part on outbox routing especially"))
+$answer.tags
+# [["A","30023:<alice>:relays-are-servers"],["K","30023"],["P","<alice>"],
+#  ["e","<comment>","","<bob>"],["k","1111"],["p","<bob>"]]
+```
+
+`scripts/comment.txt`.
+
+## Share an article and a note
+
+Bob points his followers at two of Alice's posts. `tag_event` writes the rows for each: an `a`
+row for the article's address, an `e` row with the author, and Alice's `p` row once. Tagging the
+same event or person again adds nothing.
+
+```text
+$share = EventBuilder::new().kind(1).content("Two good reads from Alice").tag_event($article).tag_event($note)
+$share.tags
+# [["a","30023:<alice>:relays-are-servers"],["e","<article>","","<alice>"],["p","<alice>"],["e","<note>","","<alice>"]]
+$again = $share.tag_event($article).tag_pubkey($alice)
+assert_eq!($again.tags.count, 4)
+$shared = $as_bob.sign($share)
+```
+
+`scripts/tagging.txt`, which also keeps a `p` row written by hand.
+
+## Pick up a saved draft
+
+The composer saved what Alice had typed as JSON. Restoring it gives a draft back, and it is not
+an event until it has a kind:
 
 ```text
 $draft = EventBuilder::try_from({
-  "content": "hello world",
+  "content": "Notes from the meetup",
   "created_at": 10000,
-  "tags": [["hello"]]
+  "tags": [["t", "meetup"]]
 })
+$e = $draft.finalize($alice)
+assert_eq!($e.message, "MissingKind")
+$draft = $draft.kind(1).content("Notes from the meetup, part 1")
 ```
 
-`.kind(1)`, `.content("..")`, `.tag(["t", "nostr"])`, `.tags([..])` and `.created_at(10000)` build
-a draft. A string interpolates `${name.field}` (`"first row ${draft.tags.0}"`), `\$` is a literal
-`$`, and a quoted `"$alice"` is the text `$alice`. `scripts/drafts.txt` runs these.
+`scripts/drafts.txt` goes on to run the language on that draft.
 
-## Tag a draft with an account or an event
+## Catch an altered note
 
-`.tag_pubkey($account)` adds a `p` row and `.tag_event($event)` adds the rows for a signed event: an
-`a` row (replaceable or addressable events), an `e` row that carries the author after an empty
-relay hint, and a `p` row for the author. The app chooses no tag: `fava-event-builder` does, and it
-skips a row the draft already has, so tagging the same account or event again changes nothing. A row
-written by hand with `.tag(["p", ".."])` is kept as written.
+A client verifies what it receives. Someone takes Alice's note, changes the text, and keeps her
+id and signature; another puts Bob's signature on it. Both fail, each with its reason:
 
 ```text
-$note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello"}).finalize($alice))
-$reply = EventBuilder::new().kind(1).tag_event($note).tag_pubkey($bob)
-```
-
-`$reply.tags` is `[["e", "<note id>", "", "<alice>"], ["p", "<alice>"], ["p", "<bob>"]]`.
-`scripts/tagging.txt` runs this flow, and its test checks the rows from outside.
-
-## Reply to an event
-
-`EventBuilder::reply($note)` takes a signed event and returns a draft with the reply's kind and
-tags; set the content and sign it like any draft. A draft is not an event: `reply($draft)` fails
-`expected Event, got EventBuilder`. For a kind 1 note `fava-event-builder` writes the NIP-10 marked
-`e` rows and the `p` rows of the thread's authors; for any other kind it writes a kind 1111 NIP-22
-comment with the root scope in uppercase tags and the parent in lowercase tags.
-
-```text
-$first = EventBuilder::reply($note).content("hi alice")
-$first_event = $as_bob.sign($first)
-$second = EventBuilder::reply($first_event).content("hi both")
-```
-
-`$first.tags` is `[["e", "<note id>", "", "root", "<alice>"], ["p", "<alice>"]]` and `$second.tags`
-is `[["e", "<note id>", "", "root", "<alice>"], ["e", "<first id>", "", "reply", "<bob>"],
-["p", "<bob>"], ["p", "<alice>"]]`. `scripts/reply.txt` runs this flow. Replying to a kind 30023
-article gives a kind 1111 comment whose tags are `[["A", "30023:<alice>:post"], ["K", "30023"],
-["P", "<alice>"], ["a", "30023:<alice>:post"], ["e", "<article id>", "", "<alice>"], ["k", "30023"],
-["p", "<alice>"]]`, and replying to that comment keeps its `A`, `K` and `P` rows; `scripts/comment.txt`
-runs it. The tests check all the rows from outside the REPL.
-
-## Build an event that does not verify
-
-`.id(..)`, `.pubkey(..)` and `.sig(..)` set the fields `finalize` would otherwise fill, and
-`finalize` keeps them as they are. `EventBuilder::from($event)` starts a draft from an event's
-kind, tags and content. A signer signs the id as it stands, so signing does not repair a wrong id:
-
-```text
-$copy = EventBuilder::from($note).created_at($note.created_at)
-$wrong_id = $copy.id("0000000000000000000000000000000000000000000000000000000000000000").finalize($alice)
-$v = $wrong_id.verify()
+$note = $as_alice.sign(EventBuilder::new().kind(1).content("Meetup on Friday at 7").tags([["t", "nostr"]]).created_at(10000))
+$edited = EventBuilder::from($note).content("Meetup is cancelled").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
+$v = $edited.verify()
 assert_eq!($v.message, "Id")
-$v = $copy.finalize($alice).verify()
-assert_eq!($v.message, "Unsigned")
-$v = $copy.sig($other.sig).finalize($alice).verify()
+$copy = EventBuilder::from($note).created_at($note.created_at)
+$other = $as_bob.sign(EventBuilder::new().kind(1))
+$forged = $copy.sig($other.sig).finalize($alice)
+$v = $forged.verify()
 assert_eq!($v.message, "Signature")
 ```
 
-An id that is not 64 hex digits is an error when the argument converts, not an event that fails
-verification. `scripts/tampering.txt` runs this through the builder and its test checks that each
-event fails `Event::verify` with the name the script expects.
-
-## Errors
-
-A call that returns `Err` can be bound: `$e = $draft.finalize($alice)` gives `{ "error": true,
-"message": "MissingKind" }` and the script goes on, so `assert_eq!($e.error, true)` checks it. The
-REPL's own errors (an unbound or moved variable, an argument that does not convert, a module that
-is not mounted, a parse error) end a script with `line N: message` and exit status 1, even under a
-binding.
-
-## Scripts
-
-The statements and macros are [`fava-repl`](../../README.md)'s language. Scripts: `objects.txt` is the flow above with checks, `drafts.txt` covers JSON import over several
-lines, a missing kind, by-value methods, tags, interpolation, line continuation and finalizing,
-`tagging.txt` tags a draft with accounts and events, `reply.txt` replies to a note and to that
-reply, `comment.txt` comments on a kind 30023 article and replies to that comment, and
-`tampering.txt` builds events that fail `Event::verify`. The Cargo and Bazel tests run each script
-against the real binary.
+`.id`, `.sig` and `.pubkey` are how a test builds what a forger would send; signing never repairs
+them. `scripts/tampering.txt` adds the unsigned event and a wrong id, and its test checks each
+event with `Event::verify` from outside the REPL.

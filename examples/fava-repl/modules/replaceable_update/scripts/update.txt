@@ -1,4 +1,5 @@
-# Editing a follow list from the record the app selected, and an optimistic race. Run through the
+# A "Following" screen: Alice follows Dave from the list the client shows, and Carol's unfollow,
+# built before her phone replaced her list, does not overwrite the newer list. Run through the
 # ordinary fixture profile: FAVA_E2E_RELAY_URL is the relay. Each list is one author's kind-3 event.
 use fava::Scope
 use fava_signer_local::LocalSigner
@@ -8,67 +9,68 @@ use fava_follows::{follow, unfollow}
 $relay = $env.FAVA_E2E_RELAY_URL
 $fava.apply(Scope::new().with_on_relays([$relay]))
 
-# An edit built from the list shown keeps everything else in it, and publishing it wins.
-$author_signer = LocalSigner::generate()
-$author = $author_signer.public_key()
-$kept = LocalSigner::generate().public_key()
-$added = LocalSigner::generate().public_key()
-$as_author = $fava.scoped(Scope::new().with_signer($author_signer).with_exclusive_relays([$relay]))
-$base = $as_author.sign(EventBuilder::new().kind(3).content("opaque application content").created_at(1700000000).tags([["p", $kept.pubkey, "wss://hint.invalid"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
-$base_id = $as_author.publish($base)
-$list = $fava.default().subscribe({"kinds": [3], "authors": [$author]})
-wait!($list.events == [$base])
-# Adding a followed key changes nothing; adding a new one appends its row.
-$edit = follow($list.events.0, [$kept, $added])
-assert_eq!($edit.content, "opaque application content")
-assert_eq!($edit.tags.0.1, $kept.pubkey)
-assert_eq!($edit.tags.0.2, "wss://hint.invalid")
+# Alice's list as another client left it: relays in the content, a petname, a row no client can
+# read, and rows another app wrote.
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob = LocalSigner::generate().public_key()
+$dave = LocalSigner::generate().public_key()
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$relay]))
+$base = $as_alice.sign(EventBuilder::new().kind(3).content("{\"wss://nos.lol\":{\"read\":true,\"write\":true}}").created_at(1700000000).tags([["p", $bob.pubkey, "wss://nos.lol", "bob"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
+$base_id = $as_alice.publish($base)
+
+# The screen shows her current list.
+$following = $fava.default().subscribe({"kinds": [3], "authors": [$alice]})
+wait!($following.events == [$base])
+
+# She taps Follow on Dave (and on Bob, whom she follows already): only Dave's row is added.
+$edit = follow($following.events.0, [$bob, $dave])
+assert_eq!($edit.content, "{\"wss://nos.lol\":{\"read\":true,\"write\":true}}")
+assert_eq!($edit.tags.0.1, $bob.pubkey)
+assert_eq!($edit.tags.0.3, "bob")
 assert_eq!($edit.tags.1.1, "not-a-public-key")
 assert_eq!($edit.tags.2.0, "x-app")
 assert_eq!($edit.tags.3.0, "x-app")
-assert_eq!($edit.tags.4.1, $added.pubkey)
+assert_eq!($edit.tags.4.1, $dave.pubkey)
 assert_eq!($edit.tags.count, 5)
-# No timestamp was chosen, so signing stamps it now, after the base.
-$update = $as_author.sign($edit)
-assert_ne!($update.created_at, 1700000000)
-assert_eq!($update.content, "opaque application content")
-assert_eq!($update.tags.4.1, $added.pubkey)
-$update_id = $as_author.publish($update)
-wait!($list.events == [$update])
-assert_eq!($list.events.0.content, "opaque application content")
-assert_eq!($list.events.0.tags.0.2, "wss://hint.invalid")
-assert_eq!($list.events.0.tags.3.2, "keep")
-assert_eq!($list.events.0.tags.4.1, $added.pubkey)
 
-# A later replacement wins over an edit built earlier, and the edit does not absorb it.
-$author2_signer = LocalSigner::generate()
-$author2 = $author2_signer.public_key()
-$removed = LocalSigner::generate().public_key()
-$competitor = LocalSigner::generate().public_key()
-$as_author2 = $fava.scoped(Scope::new().with_signer($author2_signer).with_exclusive_relays([$relay]))
-$base2 = $as_author2.sign(EventBuilder::new().kind(3).content("selected base content").created_at(1700000000).tags([["p", $removed.pubkey, "wss://base-hint.invalid"], ["p", "still-not-a-key", "keep"], ["client", "opaque-client-state"]]))
-$base2_id = $as_author2.publish($base2)
-$list2 = $fava.default().subscribe({"kinds": [3], "authors": [$author2]})
-wait!($list2.events == [$base2])
-$edit2 = unfollow($list2.events.0, [$removed])
-assert_eq!($edit2.content, "selected base content")
-assert_eq!($edit2.tags.0.1, "still-not-a-key")
-assert_eq!($edit2.tags.1.0, "client")
-assert_eq!($edit2.tags.count, 2)
-# The competing replacement lands after the edit was built, and before it is published.
-$rival = $as_author2.sign(EventBuilder::new().kind(3).content("competing content").created_at(1700000002).tags([["p", $competitor.pubkey], ["competitor", "must-not-be-rebased-into-update"]]))
-$rival_id = $as_author2.publish($rival)
-wait!($list2.events == [$rival])
-$late = $as_author2.sign($edit2.created_at(1700000001))
+# No time was chosen, so signing stamps it now, after the list it edits, and it replaces it.
+$update = $as_alice.sign($edit)
+assert_ne!($update.created_at, 1700000000)
+$update_id = $as_alice.publish($update)
+wait!($following.events == [$update])
+assert_eq!($following.events.0.content, "{\"wss://nos.lol\":{\"read\":true,\"write\":true}}")
+assert_eq!($following.events.0.tags.0.3, "bob")
+assert_eq!($following.events.0.tags.3.2, "keep")
+assert_eq!($following.events.0.tags.4.1, $dave.pubkey)
+
+# Carol unfollows Mallory on her laptop; the edit is stamped when she tapped.
+$carol_signer = LocalSigner::generate()
+$carol = $carol_signer.public_key()
+$mallory = LocalSigner::generate().public_key()
+$erin = LocalSigner::generate().public_key()
+$as_carol = $fava.scoped(Scope::new().with_signer($carol_signer).with_exclusive_relays([$relay]))
+$carols_list = $as_carol.sign(EventBuilder::new().kind(3).content("").created_at(1700000000).tags([["p", $mallory.pubkey, "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))
+$carols_list_id = $as_carol.publish($carols_list)
+$carols_following = $fava.default().subscribe({"kinds": [3], "authors": [$carol]})
+wait!($carols_following.events == [$carols_list])
+$unfollow = unfollow($carols_following.events.0, [$mallory]).created_at(1700000001)
+assert_eq!($unfollow.tags.0.1, "still-not-a-key")
+assert_eq!($unfollow.tags.1.0, "client")
+assert_eq!($unfollow.tags.count, 2)
+
+# Before the laptop publishes, her phone replaces the list with a newer one that follows Erin.
+$from_phone = $as_carol.sign(EventBuilder::new().kind(3).content("").created_at(1700000002).tags([["p", $erin.pubkey], ["client", "phone-state"]]))
+$from_phone_id = $as_carol.publish($from_phone)
+wait!($carols_following.events == [$from_phone])
+
+# The laptop's edit is published as built: fava does not merge the phone's list into it, and
+# the newer list stays.
+$late = $as_carol.sign($unfollow)
 assert_eq!($late.created_at, 1700000001)
-assert_eq!($late.content, "selected base content")
-assert_eq!($late.tags.0.1, "still-not-a-key")
-assert_eq!($late.tags.1.1, "opaque-client-state")
+assert_eq!($late.tags.1.1, "laptop-state")
 assert_eq!($late.tags.count, 2)
-assert_ne!($late.id, $rival.id)
-$late_id = $as_author2.publish($late)
-wait!($as_author2.publication($late_id).snapshot().record.is_terminal() == true)
-# The competitor is still the one list shown, and its content and tags are its own.
-assert_eq!($list2.events, [$rival])
-assert_eq!($list2.events.0.content, "competing content")
-assert_eq!($list2.events.0.tags.1.0, "competitor")
+$late_id = $as_carol.publish($late)
+wait!($as_carol.publication($late_id).snapshot().record.is_terminal() == true)
+assert_eq!($carols_following.events, [$from_phone])
+assert_eq!($carols_following.events.0.tags.1.1, "phone-state")

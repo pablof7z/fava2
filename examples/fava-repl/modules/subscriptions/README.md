@@ -1,9 +1,10 @@
 # subscriptions
 
 An app reads events by keeping a subscription: it names the relays in a scope, subscribes with
-filters, and reads `events` and `eose()` as they change. This showcase has no code of its own:
-`Scope`, `Scoped::subscribe` and `Subscription` are the `fava` module every showcase uses. The
-language is [`fava-repl`](../../README.md)'s.
+filters, and reads `events` and `eose()` as they change. `Scope`, `Scoped::subscribe` and
+`Subscription` are the `fava` module every showcase uses; `modules/subscriptions` holds the REPL's
+own `subscriptions::query`, a read whose authors change. The language is
+[`fava-repl`](../../README.md)'s.
 
 ```sh
 export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
@@ -63,15 +64,17 @@ NIP-40 expiry, and `ids` keeping a replaced event.
 
 ## A read whose authors change
 
-`scripts/query.txt` signs a note, reads it back from what the relay itself sends, then keeps one
-query whose authors are a fixed key, a key the script changes, and the keys a viewer's kind-3
-follow list names. A replacing follow list retracts one author's note and admits another's:
+`scripts/query.txt` signs a note, reads it back from the relay alone, then keeps one query whose
+authors are a fixed key, a key the script changes, and the keys a viewer's kind-3 follow list
+names. A replacing follow list retracts one author's note and admits another's:
 
 ```text
-use fixture::{sent, query, occurrences}
+use subscriptions::query
+use fixture::occurrences
 
-$echo = sent($relay, {"ids": [$hello.id]})
-assert_eq!($echo.0.occurrences, [$relay])
+$echo = $fava.scoped($on_relay).subscribe({"ids": [$hello.id]})
+wait!($echo.eose() == "Received")
+assert_eq!(occurrences($hello.id), [$relay])
 $q = query($relay, $direct, $direct, $viewer)
 wait!($q.event_count == 2)            # $viewer follows $old: $direct's note and $old's
 $as_viewer.publish($new_list)         # replaces the follow list
@@ -80,8 +83,8 @@ $q.set_author($old)                   # the settable key
 wait!($q.event_count == 3)
 ```
 
-`query` is a `fixture` function, not fava's: an app writes it today as one `Live` set built from
-three branches, which no REPL line can write:
+`query` is the REPL's, not fava's: an app writes it today as one `Live` set built from three
+branches, which no REPL line can write:
 
 ```rust
 let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
@@ -91,10 +94,10 @@ let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
-let (subscription, events) = collect_events(&scope, live_author_filters(Kind::TextNote, authors));
+let (subscription, events) = collect_events(&scope, live_author_filters(Kind::TEXT_NOTE, authors));
 ```
 
-`sent` reads what the relay sends once it has sent EOSE, with the relays the session's cache saw
-each event on (`occurrences`); an empty list does not exclude an event. `seed` puts an event on a
+`fixture::occurrences` is the relays the session's cache saw an event on; an empty list does not
+exclude an event. `fixture::seed` puts an event on a
 relay through a second `Fava` that shares no cache with the session, so a read starts from data
 the session never saw.

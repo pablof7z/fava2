@@ -1,4 +1,5 @@
-# Importing JSON, a draft that is only a value, and building one call by call.
+# The composer saved what Alice had typed as JSON; reopening it restores the draft. Then the
+# language on a draft: by-value methods, tags, interpolation, continuation and finalizing.
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
@@ -7,16 +8,15 @@ $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 
-# A draft from JSON, over several lines; a missing kind is reported by finalize and the draft
-# stays as it was.
+# The saved draft has no kind yet: finalize reports it and the draft stays as it was.
 $draft = EventBuilder::try_from({
-  "content": "hello world",
+  "content": "Notes from the meetup",
   "created_at": 10000,
-  "tags": [["hello"]]
+  "tags": [["t", "meetup"]]
 })
 assert_eq!($draft.kind, null)
 assert_eq!($draft.created_at, 10000)
-assert_eq!($draft.tags.0.0, "hello")
+assert_eq!($draft.tags.0.1, "meetup")
 $e = $draft.finalize($alice)
 assert_eq!($e.error, true)
 assert_eq!($e.message, "MissingKind")
@@ -26,9 +26,9 @@ assert_eq!($draft.kind, null)
 $draft.kind(7)
 assert_eq!($draft.kind, null)
 $before = $draft
-$draft = $draft.kind(1).content("changed")
-assert_eq!($before.content, "hello world")
-assert_eq!($draft.content, "changed")
+$draft = $draft.kind(1).content("Notes from the meetup, part 1")
+assert_eq!($before.content, "Notes from the meetup")
+assert_eq!($draft.content, "Notes from the meetup, part 1")
 assert_eq!($draft.kind, 1)
 
 # Tags append in order, one row or many.
@@ -42,7 +42,7 @@ assert_eq!($draft.tags.2.2, "x")
 $draft = $draft.content("$alice")
 assert_eq!($draft.content, "$alice")
 $draft = $draft.content("kind ${draft.kind}, first row ${draft.tags.0}")
-assert_eq!($draft.content, "kind 1, first row [\"hello\"]")
+assert_eq!($draft.content, "kind 1, first row [\"t\",\"meetup\"]")
 $draft = $draft.content("\${draft.kind}")
 assert_eq!($draft.content, "\${draft.kind}")
 $draft = $draft.content("first

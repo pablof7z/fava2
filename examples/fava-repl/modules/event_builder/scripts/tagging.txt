@@ -1,4 +1,5 @@
-# tag_pubkey and tag_event choose the rows and skip the ones the draft already has.
+# Bob shares Alice's article and her note in one post. tag_event and tag_pubkey choose the rows
+# and skip the ones the draft already has; a row written by hand is kept as written.
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
@@ -8,50 +9,38 @@ $alice = $alice_signer.public_key()
 $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
+$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
-$note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello"}))
-$article = $as_alice.sign(EventBuilder::try_from({"kind": 30023, "tags": [["d", "my-article"]]}))
+$note = $as_alice.sign(EventBuilder::new().kind(1).content("Who's coming to the meetup on Friday?"))
+$article = $as_alice.sign(EventBuilder::new().kind(30023).content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]))
 
-# An account becomes one p row, once.
-$draft = EventBuilder::new().kind(1).tag_pubkey($bob)
-assert_eq!($draft.tags.count, 1)
-assert_eq!($draft.tags.0.0, "p")
-assert_eq!($draft.tags.0.1, $bob.pubkey)
-$draft = $draft.tag_pubkey($bob)
-assert_eq!($draft.tags.count, 1)
+# The article gives an a row, an e row and a p row for Alice; the note adds its e row, and Alice's
+# p row is already there.
+$share = EventBuilder::new().kind(1).content("Two good reads from Alice").tag_event($article).tag_event($note)
+$share.tags
+assert_eq!($share.tags.count, 4)
+assert_eq!($share.tags.0.0, "a")
+assert_eq!($share.tags.1.0, "e")
+assert_eq!($share.tags.1.1, $article.id)
+assert_eq!($share.tags.1.3, $alice.pubkey)
+assert_eq!($share.tags.2.0, "p")
+assert_eq!($share.tags.2.1, $alice.pubkey)
+assert_eq!($share.tags.3.1, $note.id)
 
-# A p row written by hand already references the account.
+# Tagging the same event or author again changes nothing.
+$again = $share.tag_event($article).tag_pubkey($alice)
+assert_eq!($again.tags.count, 4)
+
+# Adding Bob's own account is one more p row.
+$share = $share.tag_pubkey($bob)
+assert_eq!($share.tags.count, 5)
+assert_eq!($share.tags.4.1, $bob.pubkey)
+
+# A p row written by hand already references the account, and a written duplicate is kept.
 $written = EventBuilder::new().tag(["p", "${alice.pubkey}"]).tag_pubkey($alice)
 assert_eq!($written.tags.count, 1)
-
-# A written duplicate is kept: only tag_pubkey and tag_event skip rows.
 $written = $written.tag(["p", "${alice.pubkey}"])
 assert_eq!($written.tags.count, 2)
 
-# A signed regular event becomes an e row with its author and a p row for the author.
-$draft = $draft.tag_event($note)
-assert_eq!($draft.tags.count, 3)
-assert_eq!($draft.tags.1.0, "e")
-assert_eq!($draft.tags.1.1, $note.id)
-assert_eq!($draft.tags.1.3, $alice.pubkey)
-assert_eq!($draft.tags.2.0, "p")
-assert_eq!($draft.tags.2.1, $alice.pubkey)
-$tagged = $draft
-$draft = $draft.tag_event($note)
-assert_eq!($draft.tags.count, 3)
-
-# An addressable event adds an a row first; its author is already tagged here.
-$draft = $draft.tag_event($article)
-assert_eq!($draft.tags.count, 5)
-assert_eq!($draft.tags.3.0, "a")
-assert_eq!($draft.tags.4.0, "e")
-assert_eq!($draft.tags.4.1, $article.id)
-$both = $draft
-
-# Tagging again changes nothing.
-$again = $draft.tag_event($article)
-assert_eq!($again.tags.count, 5)
-
-# The tagged draft signs like any other.
-$final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft)
-$final.verify()
+$shared = $as_bob.sign($share)
+$shared.verify()

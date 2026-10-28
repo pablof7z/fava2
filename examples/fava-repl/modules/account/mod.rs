@@ -1,11 +1,47 @@
-//! `fava_signer_local`: `LocalSigner`.
+//! `fava_signer_local`: `LocalSigner`; and the REPL's `account` module, whose `follow` is a read
+//! whose author is the current account. It needs a `Live::map` closure no line can write until
+//! fava has a reactive follows filter (`docs/specs/e2e-apps.md`, A75 item 4).
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use fava::Scope;
+use fava_primitives::{Kind, RelayUrl};
 use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 
 use super::{native, params, this};
+use crate::collect::{collect_events, live_author_filters};
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
-use crate::value::Value;
+use crate::value::{Collected, Native, Value};
+
+/// `account`: `follow`.
+pub(super) fn account() -> Module {
+    Module::new("account").function(Function::sync(
+        "follow",
+        None,
+        params![("kind", "Kind"), ("relay", "RelayUrl")],
+        "pub fn follow(kind: Kind, relay: RelayUrl) -> Subscription",
+        "A subscription to one kind on one relay whose author is the default scope's current account; `$fava.apply(..)` with another signer changes the authors of the same subscription and its relay demand.",
+        |call| {
+            let kind: Kind = call.kind(0)?;
+            let relay: RelayUrl = call.relay_url(1)?;
+            let authors = call
+                .fava()
+                .defaults()
+                .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
+            let (subscription, events) = collect_events(
+                &call
+                    .fava()
+                    .scoped(Scope::new().with_exclusive_relays([relay])),
+                live_author_filters(kind, authors),
+            );
+            Ok(Value::Native(Native::Subscription(Arc::new(
+                Collected::new(subscription, events),
+            ))))
+        },
+    ))
+}
 
 pub fn fava_signer_local() -> Module {
     Module {

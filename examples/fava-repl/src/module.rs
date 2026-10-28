@@ -335,7 +335,7 @@ impl Registry {
                 "{name} is not in scope; `use {}::{name}` first, or write `{}::{name}::..`",
                 module.name, module.name
             ),
-            None => format!("{name} is not mounted in this app"),
+            None => format!("no module or item is named `{name}`; `help!()` lists the modules"),
         }
     }
 

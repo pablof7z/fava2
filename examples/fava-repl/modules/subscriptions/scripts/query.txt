@@ -3,7 +3,8 @@
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
-use fixture::{sent, query, occurrences}
+use subscriptions::query
+use fixture::occurrences
 
 $relay = $env.FAVA_E2E_RELAY_URL
 $on_relay = Scope::new().with_exclusive_relays([$relay])
@@ -16,16 +17,18 @@ $document = $fava.relays().relay($relay, null).nip11()
 wait!($document != null)
 assert_ne!($document.Ok, null)
 
-# A signed kind-1 note is accepted, and the relay itself sends it back. The cache saw it on
-# that relay alone.
+# A signed kind-1 note is accepted, and a read on that relay alone gets it back. The cache saw it
+# on that relay alone.
 $hello = $as_writer.sign(EventBuilder::new().kind(1).content("fava2 disposable relay round trip"))
 $published = $as_writer.publish($hello)
 wait!($as_writer.publication($published).snapshot().record.is_terminal() == true)
 assert_eq!($as_writer.publication($published).snapshot().record.accepted_relays(), [$relay])
-$echo = sent($relay, {"ids": [$hello.id]})
-assert_eq!($echo.count, 1)
-assert_eq!($echo.0.id, $hello.id)
-assert_eq!($echo.0.occurrences, [$relay])
+$echo = $fava.scoped($on_relay).subscribe({"ids": [$hello.id]})
+wait!($echo.eose() == "Received")
+wait!($echo.event_count == 1)
+assert_eq!($echo.events.0.id, $hello.id)
+assert_eq!(occurrences($hello.id), [$relay])
+drop($echo)
 
 # Three notes, and the viewer's follow list naming the old-follow author. The lists replace by
 # time, so the script fixes created_at.
