@@ -1354,7 +1354,8 @@ A11.
     absence. After a relay's `CLOSED` the first waits to the deadline and shows
     `{ "Closed": .. }`.
   - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
-    URL then account, each `{ relay, account, connected, subscriptions }`, with each subscription
+    URL then account, each `{ relay, account, connected, connect_error, subscriptions }` (`connect_error` is the
+    failure text or null, [relays](relays.md) A41), with each subscription
     printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
     it creates and connects nothing. `$doc = $fava.relays().relay($url, null).nip11()` reads a NIP-11 document,
     awaited with `wait!($doc != null)`.

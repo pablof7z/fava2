@@ -31,7 +31,7 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 /// let error = TransportError::new("connection refused");
 /// assert_eq!(error.to_string(), "connection refused");
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportError(String);
 
 impl TransportError {

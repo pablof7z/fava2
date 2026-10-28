@@ -11,7 +11,7 @@ use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
-use crate::{InboundFrame, OutboundFrame, Transport, TransportSession};
+use crate::{InboundFrame, OutboundFrame, Transport, TransportError, TransportSession};
 
 /// The relay's own answer to one published event, carried in its `OK`
 /// frame.
@@ -391,6 +391,7 @@ struct Inner {
     document_requested: AtomicBool,
     document_fetch_order: Mutex<u64>,
     connected: Value<bool>,
+    connect_error: Value<Option<TransportError>>,
     subscriptions: Value<Arc<[RelaySubscription]>>,
     wake: Arc<Wake>,
 }
@@ -522,6 +523,7 @@ impl Relay {
             document_requested: AtomicBool::new(false),
             document_fetch_order: Mutex::new(0),
             connected: Value::new(false),
+            connect_error: Value::new(None),
             subscriptions: Value::new(Arc::from([])),
             wake: Arc::clone(&wake),
         }));
@@ -702,6 +704,15 @@ impl Relay {
     /// exists and after the relay disconnects on its own.
     pub fn connected(&self) -> Live<bool> {
         self.0.connected.live()
+    }
+
+    /// Why the last connection attempt failed: the transport's error, or
+    /// `None` when the last attempt succeeded or none has been made. It is
+    /// replaced by each failed attempt, cleared when a connection opens, and
+    /// unchanged by a session ending afterwards. Observing it opens no
+    /// connection.
+    pub fn connect_error(&self) -> Live<Option<TransportError>> {
+        self.0.connect_error.live()
     }
 
     /// The NIP-11 document, fetched once on first observation and again when
@@ -924,10 +935,19 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
             continue;
         }
         note_send_attempt(&strong);
-        let Ok(session) = strong.transport.connect(strong.relay.clone()).await else {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            continue;
+        let session = match strong.transport.connect(strong.relay.clone()).await {
+            Ok(session) => session,
+            Err(error) => {
+                if strong.connect_error.snapshot().as_ref().as_ref() != Some(&error) {
+                    let _ = strong.connect_error.set(Some(error));
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                continue;
+            }
         };
+        if strong.connect_error.snapshot().is_some() {
+            let _ = strong.connect_error.set(None);
+        }
         let TransportSession {
             writer,
             mut incoming,
@@ -1206,7 +1226,7 @@ fn emit(inner: &Inner, event: Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{BoxFuture, TransportError, TransportSession, TransportWriter};
+    use crate::{BoxFuture, TransportSession, TransportWriter};
     use fava_primitives::Kind;
     use fava_test_support::TestAccount;
     use tokio::sync::mpsc;
@@ -2035,6 +2055,56 @@ mod tests {
         assert!(second.send(second_session).is_ok());
         connected.changed().await.unwrap();
         assert!(*connected.snapshot());
+
+        drop(request);
+    }
+
+    #[tokio::test]
+    async fn connect_error_holds_the_last_failure_until_a_connection_opens() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let mut connect_error = relay.connect_error();
+        assert!(connect_error.snapshot().is_none());
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+
+        // Dropping the session sender makes the test transport's connect fail.
+        drop(requested.recv().await.unwrap());
+        connect_error.changed().await.unwrap();
+        assert_eq!(
+            connect_error
+                .snapshot()
+                .as_ref()
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            "test connection refused"
+        );
+
+        // The same error on the next attempt does not notify again.
+        let first_failure = connect_error.snapshot();
+        drop(requested.recv().await.unwrap());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(Arc::ptr_eq(&first_failure, &connect_error.snapshot()));
+
+        let (_writes, incoming, session) = session();
+        assert!(requested.recv().await.unwrap().send(session).is_ok());
+        connect_error.changed().await.unwrap();
+        assert!(connect_error.snapshot().is_none());
+        assert!(*relay.connected().snapshot());
+
+        // A session ending is not a connection attempt failing.
+        drop(incoming);
+        let second = requested.recv().await.unwrap();
+        assert!(connect_error.snapshot().is_none());
+
+        // A failed attempt after a session ended is recorded.
+        drop(second);
+        connect_error.changed().await.unwrap();
+        assert!(connect_error.snapshot().is_some());
 
         drop(request);
     }
