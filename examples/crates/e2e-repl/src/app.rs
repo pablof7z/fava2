@@ -12,11 +12,11 @@ use fava_event_store::EventCache;
 use fava_transport_websocket::WebSocketTransport;
 
 use crate::complete::LanguageCompleter;
+use crate::console::{Console, Script, serve_input};
 use crate::engine::{Bindings, Engine};
-use crate::input::{Reader, Script, Terminal};
 use crate::module::{Module, Registry, Session, State};
 use crate::run::{drive_with, execute, memory_cache};
-use crate::syntax;
+use crate::{screen, syntax};
 
 /// What an app lists: the modules it mounts, its own included.
 pub trait App: 'static {
@@ -67,29 +67,41 @@ pub(crate) fn engine<A: App>(bindings: Bindings) -> Result<Engine, Box<dyn Error
 /// the run stops at the first failure.
 pub fn run<A: App>() -> ExitCode {
     let bindings = Bindings::default();
-    let registry = Arc::new(Registry::new(A::modules()));
-    let reader = if io::stdin().is_terminal() {
-        Reader::spawn(Terminal::new(
-            Box::new(LanguageCompleter::new(registry, bindings.clone())),
-            syntax::unfinished,
-        ))
-    } else {
-        Reader::spawn(Script::new(
-            io::BufReader::new(io::stdin()),
-            syntax::unfinished,
-        ))
-    };
+    let interactive = io::stdin().is_terminal();
     execute(async {
-        match engine::<A>(bindings) {
-            Ok(engine) => {
-                let (mut out, mut err) = (io::stdout(), io::stderr());
-                drive_with(engine, reader, &mut out, &mut err).await
-            }
+        let (console, asks) = Console::new(interactive);
+        let screen = if interactive {
+            let registry = Arc::new(Registry::new(A::modules()));
+            let completer = LanguageCompleter::new(registry, bindings.clone());
+            Some(tokio::spawn(screen::serve(asks, completer)))
+        } else {
+            let script = Script::new(io::BufReader::new(io::stdin()), syntax::unfinished);
+            std::thread::spawn(move || serve_input(script, io::stdout(), io::stderr(), asks));
+            None
+        };
+        // fava2 starts its tasks when it is built, so it is built on the runtime.
+        let mut passed = match engine::<A>(bindings) {
+            Ok(engine) => drive_with(engine, console).await,
             Err(error) => {
+                console.finish().await;
                 eprintln!("error: {error}");
                 false
             }
+        };
+        if let Some(screen) = screen {
+            match screen.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!("error: {error}");
+                    passed = false;
+                }
+                Err(error) => {
+                    eprintln!("error: the terminal screen failed: {error}");
+                    passed = false;
+                }
+            }
         }
+        passed
     })
 }
 
@@ -99,7 +111,7 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::input::Input;
+    use crate::console::Input;
 
     pub(crate) struct Mounts;
 
@@ -146,7 +158,7 @@ pub(crate) mod tests {
             self.interactive
         }
 
-        fn line(&mut self, _label: &str) -> Option<String> {
+        fn line(&mut self) -> Option<String> {
             self.lines.pop_front()
         }
 
@@ -186,16 +198,18 @@ pub(crate) mod tests {
         passwords: &[&str],
     ) -> Outcome {
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let reader = Reader::spawn(Lines {
+        let (console, asks) = Console::new(interactive);
+        let input = Lines {
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             answers: answers.iter().map(|line| (*line).to_owned()).collect(),
             passwords: passwords.iter().map(|line| (*line).to_owned()).collect(),
             interactive,
             asked: Arc::clone(&asked),
-        });
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        };
+        let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
         let engine = engine::<A>(bindings).unwrap();
-        let passed = drive_with(engine, reader, &mut out, &mut err).await;
+        let passed = drive_with(engine, console).await;
+        let (out, err) = server.join().unwrap();
         Outcome {
             passed,
             out: String::from_utf8(out).unwrap(),

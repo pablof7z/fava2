@@ -1,60 +1,79 @@
 //! A JSON value laid out and coloured for a terminal (A14): keys, text, numbers, null.
 
-use std::fmt::Write as _;
-
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 use serde_json::Value;
 
-const RESET: &str = "\x1b[0m";
-
-/// Indented, coloured JSON.
-pub(crate) fn styled(value: &Value) -> String {
-    let mut text = String::new();
-    write(&mut text, value, 0);
-    text
+/// Indented, coloured JSON, one `Line` per row.
+pub(crate) fn lines(value: &Value) -> Vec<Line<'static>> {
+    let mut rows = Rows::default();
+    write(&mut rows, value, 0);
+    rows.finish()
 }
 
-fn paint(out: &mut String, code: &str, text: &str) {
-    let _ = write!(out, "\x1b[{code}m{text}{RESET}");
+#[derive(Default)]
+struct Rows {
+    done: Vec<Line<'static>>,
+    current: Vec<Span<'static>>,
+}
+
+impl Rows {
+    fn push(&mut self, text: impl Into<String>, style: Style) {
+        self.current.push(Span::styled(text.into(), style));
+    }
+
+    fn line_break(&mut self, depth: usize) {
+        self.done
+            .push(Line::from(std::mem::take(&mut self.current)));
+        self.current.push(Span::raw("  ".repeat(depth)));
+    }
+
+    fn finish(mut self) -> Vec<Line<'static>> {
+        self.done.push(Line::from(self.current));
+        self.done
+    }
 }
 
 fn quoted(text: &str) -> String {
     serde_json::to_string(text).expect("a string is valid JSON")
 }
 
-fn write(out: &mut String, value: &Value, depth: usize) {
-    let indent = |out: &mut String, depth: usize| out.push_str(&"  ".repeat(depth));
+fn write(rows: &mut Rows, value: &Value, depth: usize) {
     match value {
-        Value::Null => paint(out, "2", "null"),
-        Value::Bool(value) => paint(out, "35", if *value { "true" } else { "false" }),
-        Value::Number(number) => paint(out, "33", &number.to_string()),
-        Value::String(text) => paint(out, "32", &quoted(text)),
-        Value::Array(items) if items.is_empty() => out.push_str("[]"),
+        Value::Null => rows.push("null", Style::new().add_modifier(Modifier::DIM)),
+        Value::Bool(value) => rows.push(
+            if *value { "true" } else { "false" },
+            Style::new().fg(Color::Magenta),
+        ),
+        Value::Number(number) => rows.push(number.to_string(), Style::new().fg(Color::Yellow)),
+        Value::String(text) => rows.push(quoted(text), Style::new().fg(Color::Green)),
+        Value::Array(items) if items.is_empty() => rows.push("[]", Style::new()),
         Value::Array(items) => {
-            out.push_str("[\n");
+            rows.push("[", Style::new());
             for (index, item) in items.iter().enumerate() {
-                indent(out, depth + 1);
-                write(out, item, depth + 1);
-                out.push_str(if index + 1 < items.len() { ",\n" } else { "\n" });
+                rows.line_break(depth + 1);
+                write(rows, item, depth + 1);
+                if index + 1 < items.len() {
+                    rows.push(",", Style::new());
+                }
             }
-            indent(out, depth);
-            out.push(']');
+            rows.line_break(depth);
+            rows.push("]", Style::new());
         }
-        Value::Object(members) if members.is_empty() => out.push_str("{}"),
+        Value::Object(members) if members.is_empty() => rows.push("{}", Style::new()),
         Value::Object(members) => {
-            out.push_str("{\n");
+            rows.push("{", Style::new());
             for (index, (name, value)) in members.iter().enumerate() {
-                indent(out, depth + 1);
-                paint(out, "36", &quoted(name));
-                out.push_str(": ");
-                write(out, value, depth + 1);
-                out.push_str(if index + 1 < members.len() {
-                    ",\n"
-                } else {
-                    "\n"
-                });
+                rows.line_break(depth + 1);
+                rows.push(quoted(name), Style::new().fg(Color::Cyan));
+                rows.push(": ", Style::new());
+                write(rows, value, depth + 1);
+                if index + 1 < members.len() {
+                    rows.push(",", Style::new());
+                }
             }
-            indent(out, depth);
-            out.push('}');
+            rows.line_break(depth);
+            rows.push("}", Style::new());
         }
     }
 }
@@ -66,12 +85,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn styled_json_is_indented_and_coloured() {
-        let styled = styled(&json!({ "a": 1, "b": ["x"], "c": null, "d": -2 }));
-        assert!(styled.contains("\x1b[36m\"a\"\x1b[0m: \x1b[33m1\x1b[0m,\n"));
-        assert!(styled.contains("\x1b[32m\"x\"\x1b[0m"));
-        assert!(styled.contains("\x1b[33m-2\x1b[0m"));
-        assert!(styled.starts_with("{\n  "));
-        assert!(styled.ends_with("\n}"));
+    fn json_is_indented_and_coloured() {
+        let rows = lines(&json!({ "a": 1, "b": ["x"], "c": null, "d": -2 }));
+        let plain: Vec<String> = rows.iter().map(Line::to_string).collect();
+        assert_eq!(
+            plain,
+            [
+                "{",
+                "  \"a\": 1,",
+                "  \"b\": [",
+                "    \"x\"",
+                "  ],",
+                "  \"c\": null,",
+                "  \"d\": -2",
+                "}"
+            ]
+        );
+        assert_eq!(rows[1].spans[1].style, Style::new().fg(Color::Cyan));
+        assert_eq!(rows[1].spans[3].style, Style::new().fg(Color::Yellow));
+        assert_eq!(rows[3].spans[1].style, Style::new().fg(Color::Green));
     }
 }

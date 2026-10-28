@@ -11,8 +11,8 @@ use std::time::Duration;
 use fava_live::Changes;
 use tokio::time::Instant;
 
+use crate::console::Console;
 use crate::error::CommandError;
-use crate::input::{Passwords, Reader};
 use crate::module::{Call, Failure, Function, Receiver, Registry, Session};
 use crate::run::Reply;
 use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part};
@@ -69,7 +69,7 @@ impl Evaluated {
 
 /// Per-statement state.
 struct Env<'a> {
-    reader: &'a mut Reader,
+    reader: &'a Console,
     /// The line the statement starts on.
     line: usize,
     /// Whether every method along the statement's chain took `self` by value.
@@ -86,7 +86,7 @@ pub(crate) struct Engine {
     bindings: Bindings,
     /// Names `use` brought in, with the full path each stands for.
     imports: BTreeMap<String, Vec<String>>,
-    passwords: Option<Passwords>,
+    passwords: Option<Console>,
     /// What the running `wait!` last found, which the deadline error shows.
     last_wait: Arc<Mutex<Option<String>>>,
 }
@@ -337,7 +337,7 @@ impl Engine {
         &self,
         expr: &Expr,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Value, CommandError> {
         let mut env = Env {
             reader,
@@ -402,7 +402,7 @@ impl Engine {
         &self,
         comparison: &Comparison,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let left = self.value_of(&comparison.left, line, reader).await?;
         let right = self.value_of(&comparison.right, line, reader).await?;
@@ -438,11 +438,11 @@ impl Engine {
         &self,
         comparison: &Comparison,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         loop {
             let mut env = Env {
-                reader: &mut *reader,
+                reader,
                 line,
                 by_value_chain: false,
                 watching: Some(Vec::new()),
@@ -484,7 +484,7 @@ impl Engine {
         &self,
         expr: &Expr,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let value = self.value_of(expr, line, reader).await?;
         if value.compared() == serde_json::Value::Bool(true) {
@@ -504,7 +504,7 @@ impl Engine {
         &mut self,
         call: Macro,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         match call {
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
@@ -518,7 +518,7 @@ impl Engine {
         &self,
         target: Option<&HelpTarget>,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let text = match target {
             None => self.general_help(),
@@ -660,7 +660,7 @@ Modules:",
         expr: Expr,
         source: &str,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let mut env = Env {
             reader,
@@ -703,7 +703,7 @@ Modules:",
         &mut self,
         text: &str,
         number: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let statement = match syntax::parse(text)? {
             Parsed::Nothing => return Ok(Reply::Silent),
@@ -738,8 +738,8 @@ pub(crate) fn native_fields(value: &Value) -> serde_json::Value {
 
 impl Engine {
     /// Gives the engine the handle it asks passwords through.
-    pub(crate) fn attach(&mut self, passwords: Passwords) {
-        self.passwords = Some(passwords);
+    pub(crate) fn attach(&mut self, console: Console) {
+        self.passwords = Some(console);
     }
 
     /// Runs one statement, which starts on line `number` of the input, within the deadline.
@@ -747,11 +747,11 @@ impl Engine {
         &mut self,
         text: &str,
         number: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         // Password waiting is not statement time: the deadline moves by what this one waited.
         let passwords = self.passwords.clone();
-        let waited = || passwords.as_ref().map_or(Duration::ZERO, Passwords::waited);
+        let waited = || passwords.as_ref().map_or(Duration::ZERO, Console::waited);
         let baseline = waited();
         let start = Instant::now();
         let last_wait = Arc::clone(&self.last_wait);

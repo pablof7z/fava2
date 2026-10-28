@@ -4,8 +4,6 @@
 
 use std::sync::Arc;
 
-use reedline::{Completer, CompletionResult, Span, Suggestion};
-
 use crate::engine::{Bindings, Slot};
 use crate::module::{Function, Registry};
 use crate::value::Value;
@@ -183,23 +181,6 @@ impl LanguageCompleter {
             _ => {}
         }
         found
-    }
-}
-
-impl Completer for LanguageCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
-        let (start, words) = self.words(line, pos);
-        CompletionResult::fresh(
-            words
-                .into_iter()
-                .map(|(value, whitespace)| Suggestion {
-                    value,
-                    span: Span::new(start, pos),
-                    append_whitespace: whitespace,
-                    ..Suggestion::default()
-                })
-                .collect::<Vec<Suggestion>>(),
-        )
     }
 }
 

@@ -795,6 +795,21 @@ operations are macros (A11, A67, A71).
 assignment; the event builder sets every field ([fava-event-builder](event-builder.md) A16 to
 A21).
 
+### The terminal front end
+
+> I want the e2e repl to be able to render things that might change, like for example maybe a command that renders something that shows an animation and changes with state, kinda like a widget -- is that possible?
+
+> I want option 2, but not done in a shitty hacky way; can't we use a TUI renderer ala ratatui? yes, refactoring the current e2e app harness is allowed
+
+> inline and option A
+
+2026-10-28, Claude Code session `2fdb8c24-2155-469d-bee7-e26d60d8f42e`; exact UTC message times
+unavailable. The first asks for a REPL that can show output that changes. The second chooses an
+agent's second option (the REPL's terminal drawn by a TUI library) and allows refactoring the
+harness. The third chooses an inline viewport (under the shell's scrollback, not the alternate
+screen) and the agent's option A. A84 is the front end; the widgets themselves are a later
+change.
+
 ### Configuring the routers from the REPL
 
 > ```
@@ -925,7 +940,8 @@ A11.
   run an example.
 - A1. Apps live in `examples/e2e/<app>`, one Cargo package `fava2-<app>` each, every one a root
   workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
-  `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
+  `examples/crates/`: `e2e-support` (relay fixtures), `e2e-terminal` (a pseudo-terminal with a
+  screen, for tests of the interactive REPL) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
 - A2. Every current app is a REPL: `account`, `replaceable-update`,
   `publication-progress`, `relay-query-routing-explorer` and `event-builder`. Each
@@ -953,9 +969,10 @@ A11.
   not in a rules directory; fava2 has no `examples/docs/rules`.
 - A10. One example-only engine crate, `examples/crates/e2e-repl`, holds the REPL and the
   plumbing every app shares; each app holds only its own commands; `e2e-support` stays the fixture
-  owner. It uses `reedline` (line editing, session history) and its terminal backend
-  `crossterm`, which the engine does not call itself, and `winnow` for the input grammar (A11).
-  Help and completion come from the bindings (A72), so the engine uses no `clap`. The user asked for "a proper and good repl crate" and floated shared crates as an
+  owner. It uses `ratatui` with `crossterm` for the interactive terminal (an inline viewport under
+  the shell's own scrollback), `ratatui-textarea` for line editing, and `winnow` for the input
+  grammar (A11). Session history and completion are the engine's; `reedline` is gone. Help and
+  completion come from the bindings (A72), so the engine uses no `clap`. The user asked for "a proper and good repl crate" and floated shared crates as an
   idea; the one-crate split and the crate choices are the agent's. The user's words for the
   scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is the `wait!`
   macro over `Live` values (A71); the library adds no wait combinator (`live-values.md` A12).
@@ -1017,8 +1034,8 @@ A11.
   outside a string, is unfinished, not wrong; so every `"`, `(`, `{` and `[`, and a trailing `\`,
   continue. A chain broken over lines continues only inside an open bracket or after a `\`. Input that ends
   inside an `interp` is an error, since no line break can finish a path. At a terminal, Enter on
-  unfinished input starts a new line of the same statement (the line editor's validator asks the
-  parser). In a script the next line joins the statement after a line break; a script ending
+  unfinished input starts a new line of the same statement (Enter asks the parser; Alt-Enter
+  always breaks the line). In a script the next line joins the statement after a line break; a script ending
   inside one fails with `line N: … is never closed` (A12). An unclosed `"` therefore takes the
   following lines into the string up to the next `"`. A prompt answer (A13) does not continue.
   So this continues at a terminal and works in a script:
@@ -1629,6 +1646,32 @@ A11.
     declining signer through the app's `wait_for_change` is deleted with that helper; signing
     failure is covered by `fava-publications`' own tests, and the REPL binds no failing signer.
   - The id serialization gap listed as A75 item 14 is closed by publications A42.
+- A84. **The terminal front end (2026-10-28; the user's words are under "The terminal front
+  end", Requested).** The interactive REPL runs on `ratatui`'s inline viewport, so the engine can
+  later draw output that changes. Replaces `reedline` and the engine's own terminal, password and
+  input-thread code.
+  - One `Console` is the engine's only handle on input and output: lines, prompt answers,
+    passwords and printing go through one request channel, served in order. Two servers answer
+    it: the terminal screen for a person, and a reader of standard input for a script (which
+    echoes each statement as `> line` and prints to stdout and stderr exactly as before).
+  - The screen holds the entry being typed and its completion menu in the viewport; echoed
+    lines, results, help and errors go above it into the real scrollback. One entry type serves a
+    command line, a prompt answer and a password (masked). A command line continues while the
+    parser reports unfinished input (Enter asks it; Alt-Enter always breaks the line), recalls
+    session history with Up and Down, completes with Tab (the only choice, else the shared prefix
+    and a list that Tab cycles, Enter accepting the choice) from `LanguageCompleter`, and takes
+    bracketed paste as one edit. Keys typed while a command runs wait for the next question;
+    Ctrl-C then ends the program.
+  - A key-reader thread reads terminal events a short poll at a time. ratatui asks the terminal
+    where the cursor is when the viewport changes height and when the window resizes; the answer
+    arrives on standard input, so those queries pause the reader. crossterm's `EventStream`
+    cannot be used: it holds the event reader while it waits and its wake-up on drop makes the
+    next query time out. The viewport leaves two rows of the window above it, because
+    xterm-like terminals ignore a scroll region under two rows.
+  - `examples/crates/e2e-terminal` runs a program on a pty of a given size, reads its screen
+    through `vt100` and answers the program's cursor-position queries. The `account` app's
+    terminal tests (`tests/pty.rs`) use it for password entry, line editing, completion, paste,
+    the viewport's height changes and a window resize.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
@@ -1650,9 +1693,9 @@ A11.
   password. A bound call at a terminal prompts as usual. Typing is masked with `*`; Backspace erases, Enter accepts, Ctrl-C or Ctrl-D
   cancels (`password entry cancelled`). The password is read outside the line grammar (A59): it
   is verbatim, with no `$` or `${}` interpolation, JSON, continuation, history or completion. A
-  wrong password reports `fava-nip49`'s message and attaches nothing. The input thread owns every
-  read, so an abandoned request cannot stop it, and `crossterm` (the version `reedline` uses)
-  does the masked read. The 30 s deadline (A16) moves later by the time a command spent waiting
+  wrong password reports `fava-nip49`'s message and attaches nothing. The terminal screen owns
+  every read, so an abandoned request cannot stop it; the password is typed in the line editor,
+  masked with `*`. The 30 s deadline (A16) moves later by the time a command spent waiting
   for a password; the credit belongs to that command only. Export, a password flag, environment
   or configuration source and retry are not added.
 - A66. **Catching up is fava's answer (2026-10-28).** Under "The REPL as a model of fava's API"
