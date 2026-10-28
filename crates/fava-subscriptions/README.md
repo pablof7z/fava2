@@ -126,7 +126,7 @@ let subscriptions = FavaSubscriptions::new(
     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-let local = ResolvedScope::from(Scope::new().use_relays(false));
+let local = ResolvedScope::from(Scope::new().with_use_relays(false));
 let demand = subscriptions.subscribe(filters.live(), local);
 assert!(demand.requests().snapshot().is_empty());
 ```
@@ -158,7 +158,7 @@ let owner = FavaSubscriptions::new(
     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-let scope = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
+let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
 
 let subscription = owner.subscribe(filters.live(), scope);
 let demands = subscription.requests();

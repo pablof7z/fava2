@@ -44,7 +44,9 @@ impl ScopeCommand {
         match self {
             Self::Apply { relays } => {
                 let relays: BTreeSet<_> = relays.into_iter().collect();
-                session.fava().apply(Scope::new().on_relays(relays.clone()));
+                session
+                    .fava()
+                    .apply(Scope::new().with_on_relays(relays.clone()));
                 Ok(Output::record([("relays", relay_list(&relays))]).into())
             }
             Self::New {
@@ -54,13 +56,13 @@ impl ScopeCommand {
             } => {
                 let mut scope = Scope::new();
                 if let Some(account) = account {
-                    scope = scope.account(account);
+                    scope = scope.with_account(account);
                 }
                 if !relays.is_empty() {
-                    scope = scope.on_relays(relays);
+                    scope = scope.with_on_relays(relays);
                 }
                 if !exclusive_relays.is_empty() {
-                    scope = scope.exclusive_relays(exclusive_relays);
+                    scope = scope.with_exclusive_relays(exclusive_relays);
                 }
                 let id = session.new_object::<ScopeObjects>();
                 session.state::<ScopeObjects>().0.insert(id, scope);
@@ -86,14 +88,11 @@ fn setting<T>(setting: Setting<T>, shown: impl FnOnce(T) -> Output) -> Output {
 /// `/inspect`'s record for a scope, read from what the scope was given.
 fn shown(scope: &Scope) -> Output {
     Output::record([
-        ("account", setting(scope.get_account(), Output::from)),
-        (
-            "relays",
-            scope.get_on_relays().map_or(Output::Null, relay_list),
-        ),
+        ("account", setting(scope.account(), Output::from)),
+        ("relays", scope.on_relays().map_or(Output::Null, relay_list)),
         (
             "exclusive_relays",
-            setting(scope.get_exclusive_relays(), relay_list),
+            setting(scope.exclusive_relays(), relay_list),
         ),
     ])
 }
@@ -133,7 +132,7 @@ mod tests {
 
     #[test]
     fn a_scope_shows_given_fields_and_null_for_inherited_ones() {
-        let shown = shown(&Scope::new().on_relays([relay("a")]));
+        let shown = shown(&Scope::new().with_on_relays([relay("a")]));
         assert_eq!(
             shown,
             Output::record([

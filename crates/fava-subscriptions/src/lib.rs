@@ -102,7 +102,7 @@ impl FavaSubscriptions {
     ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
     /// );
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-    /// let scope = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
+    /// let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
     ///
     /// let subscription = subscriptions.subscribe(filters.live(), scope);
     /// let requests = subscription.requests();
@@ -290,7 +290,7 @@ impl RelayRequests {
     ///     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
     /// );
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-    /// let local = ResolvedScope::from(Scope::new().use_relays(false));
+    /// let local = ResolvedScope::from(Scope::new().with_use_relays(false));
     /// // No relay request: there is no relay to catch up with.
     /// let demand = subscriptions.subscribe(filters.live(), local);
     /// assert_eq!(*demand.eose().snapshot(), Eose::Waiting);
@@ -369,7 +369,7 @@ mod tests {
             Arc::new(|_, _| panic!("local read created relay")),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(Scope::new().use_relays(false));
+        let scope = ResolvedScope::from(Scope::new().with_use_relays(false));
         assert!(
             owner
                 .subscribe(filters.live(), scope)
@@ -387,7 +387,7 @@ mod tests {
             Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
+        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
         let subscription = owner.subscribe(filters.live(), scope);
         let requests = subscription.requests();
         assert_eq!(requests.snapshot()[0].relay, relay);
@@ -482,8 +482,9 @@ mod tests {
         let first = RelayUrl::parse("wss://first.example").unwrap();
         let second = RelayUrl::parse("wss://second.example").unwrap();
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-        let scope =
-            ResolvedScope::from(Scope::new().exclusive_relays([first.clone(), second.clone()]));
+        let scope = ResolvedScope::from(
+            Scope::new().with_exclusive_relays([first.clone(), second.clone()]),
+        );
         let subscription = owner.subscribe(filters.live(), scope);
         let mut eose = subscription.eose();
         assert_eq!(*eose.snapshot(), Eose::Waiting);

@@ -104,7 +104,7 @@ switch to skip it. An app resolves a scope once with `scoped` and then calls ope
 handle it gets back.
 
 ```rust
-let bob_on_relay1 = fava.scoped(Scope::new().account(bob).on_relays([relay1]));
+let bob_on_relay1 = fava.scoped(Scope::new().with_account(bob).with_on_relays([relay1]));
 
 let reactions = bob_on_relay1.subscribe(request, on_change); // reads as Bob, on relay1 plus whatever the
                                                     // routers add; the returned Subscription is

@@ -287,7 +287,7 @@ mod tests {
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = fava.scoped(Scope::new().exclusive_relays([relay]));
+        let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
         let first_viewer = TestAccount::new("first-viewer");
         let second_viewer = TestAccount::new("second-viewer");
         let first_follow = TestAccount::new("first-follow").public_key();

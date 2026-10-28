@@ -294,7 +294,7 @@ mod tests {
         fava.accounts().add_signer(account.signer());
 
         let event = fava
-            .scoped(Scope::new().account(public_key))
+            .scoped(Scope::new().with_account(public_key))
             .sign(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
@@ -320,11 +320,11 @@ mod tests {
         let bob = TestAccount::new("bob").public_key();
         assert_eq!(fava.default().account(), None);
 
-        fava.apply(Scope::new().account(alice));
+        fava.apply(Scope::new().with_account(alice));
         assert_eq!(fava.default().account(), Some(alice));
         assert_eq!(fava.scoped(Scope::new()).account(), Some(alice));
 
-        let overridden = fava.scoped(Scope::new().account(bob));
+        let overridden = fava.scoped(Scope::new().with_account(bob));
         assert_eq!(overridden.account(), Some(bob));
         let cleared = fava.scoped(Scope::new().clear_account());
         assert_eq!(cleared.account(), None);
@@ -340,7 +340,7 @@ mod tests {
         )
         .unwrap();
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let _subscription = fava.scoped(Scope::new().use_relays(false)).subscribe(
+        let _subscription = fava.scoped(Scope::new().with_use_relays(false)).subscribe(
             Filter::new().kind(Kind::TEXT_NOTE),
             Arc::new(move |change| {
                 let _ = output.send(change);
@@ -367,7 +367,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
-            .scoped(Scope::new().exclusive_relays([relay.clone()]))
+            .scoped(Scope::new().with_exclusive_relays([relay.clone()]))
             .publish(Arc::new(event))
             .unwrap();
 
@@ -388,7 +388,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
         let subscription = fava
-            .scoped(Scope::new().exclusive_relays([relay.clone()]))
+            .scoped(Scope::new().with_exclusive_relays([relay.clone()]))
             .subscribe(Filter::new().kind(Kind::TEXT_NOTE), Arc::new(|_| {}));
 
         let requests = subscription.requests().snapshot();

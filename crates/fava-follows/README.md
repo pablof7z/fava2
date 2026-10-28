@@ -86,7 +86,7 @@ let fava = Fava::new(
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let scope = fava.scoped(Scope::new().exclusive_relays([relay]));
+let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
 
 let viewer = TestAccount::new("viewer");
 let followed = TestAccount::new("followed").public_key();
@@ -211,7 +211,7 @@ let fava = Fava::new(
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let scope = fava.scoped(Scope::new().exclusive_relays([relay]));
+let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
 
 let viewer = TestAccount::new("viewer");
 let (following, notes) = notes_from_followed(&scope, viewer.public_key());

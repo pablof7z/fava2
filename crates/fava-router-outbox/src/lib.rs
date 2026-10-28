@@ -41,13 +41,7 @@ impl Outbox {
     ///
     /// Without indexers an unknown author stays unresolved until [`Outbox::add`] gives one.
     pub fn new(fava: &Fava, config: OutboxConfig) -> Self {
-        let local = fava.scoped(
-            Scope::new()
-                .clear_account()
-                .use_relays(false)
-                .on_relays([])
-                .clear_exclusive_relays(),
-        );
+        let local = fava.scoped(Scope::root().with_use_relays(false));
         Self {
             shared: Arc::new(Shared {
                 fava: fava.clone(),
@@ -269,12 +263,10 @@ struct Searches {
 impl Lookup {
     /// Asks `relay` alone, through an unrouted subscription, for the relay lists of `keys`.
     fn search(self: &Arc<Self>, relay: RelayUrl, keys: BTreeSet<PublicKey>) {
-        let on_indexer = self.shared.fava.scoped(
-            Scope::new()
-                .clear_account()
-                .use_relays(true)
-                .exclusive_relays([relay.clone()]),
-        );
+        let on_indexer = self
+            .shared
+            .fava
+            .scoped(Scope::root().with_exclusive_relays([relay.clone()]));
         let subscription = on_indexer.subscribe(
             Filter::new().kind(Kind::RELAY_LIST).authors(keys),
             Arc::new(|_| {}),

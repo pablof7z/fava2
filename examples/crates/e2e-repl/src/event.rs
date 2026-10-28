@@ -98,7 +98,7 @@ async fn sign(
     account: Option<PublicKey>,
 ) -> Result<Binding, CommandError> {
     let scoped = match account {
-        Some(account) => session.fava().scoped(Scope::new().account(account)),
+        Some(account) => session.fava().scoped(Scope::new().with_account(account)),
         None => session.fava().default(),
     };
     let event = session
@@ -622,7 +622,7 @@ mod tests {
             .fava()
             .accounts()
             .add_signer(std::sync::Arc::new(LocalSigner::generate()));
-        session.fava().apply(Scope::new().account(default));
+        session.fava().apply(Scope::new().with_account(default));
         default
     }
 
