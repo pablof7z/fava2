@@ -58,12 +58,6 @@ pub fn checked_in(binary: &Path, name: &str, script: &str) {
     assert_script(run(binary, script, &[]), name, script);
 }
 
-pub fn status_is_json(binary: &Path) {
-    let run = run(binary, "/status\n", &[]);
-    assert_eq!(run.status, Some(0), "{}", run.stderr);
-    assert!(run.stdout.contains("{\"current\":null,\"accounts\":[]}"));
-}
-
 pub fn against_the_fixture(
     runner: &Path,
     binary: &Path,

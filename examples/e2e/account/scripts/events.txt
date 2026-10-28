@@ -1,20 +1,30 @@
 # Two published events and one retained read whose author follows account selection.
-$alice = /key generate
-$bob = /key generate
-/account add-signer $alice.private_key
-/account add-signer $bob.private_key
-/account select $alice.public_key
-$a = /event from {"kind": 1, "content": "from alice"}
-/event sign $a $alice.public_key
-$b = /event from {"kind": 1, "content": "from bob"}
-/event sign $b $bob.public_key
-/publish $a --relay $env.FAVA_E2E_RELAY_URL
-/publish $b --relay $env.FAVA_E2E_RELAY_URL
-$watch = /follow --kind 1 --relay $env.FAVA_E2E_RELAY_URL
-$first = /changed $watch.watch $a.id
-/expect $first.author == $alice.public_key
-/expect $first.content == "from alice"
-/account select $bob.public_key
-$second = /changed $watch.watch $b.id
-/expect $second.author == $bob.public_key
-/expect $second.content == "from bob"
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+use account::follow
+
+$relay = $env.FAVA_E2E_RELAY_URL
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$fava.apply(Scope::new().with_signer($alice_signer))
+
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$relay]))
+$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer).with_exclusive_relays([$relay]))
+$a = $as_alice.sign(EventBuilder::new().kind(1).content("from alice").finalize($alice))
+$b = $as_bob.sign(EventBuilder::new().kind(1).content("from bob").finalize($bob))
+$a_published = $as_alice.publish($a)
+$b_published = $as_bob.publish($b)
+
+# The read follows the selected account: alice's note, then bob's once bob is selected.
+$f = follow(1, $relay)
+wait!($f.eose() == "Received")
+wait!($f.events == [$a])
+assert_eq!($f.events.0.pubkey, $alice.pubkey)
+assert_eq!($f.events.0.content, "from alice")
+$fava.apply(Scope::new().with_signer($bob_signer))
+wait!($f.events == [$b])
+assert_eq!($f.events.0.pubkey, $bob.pubkey)
+assert_eq!($f.events.0.content, "from bob")

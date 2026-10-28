@@ -11,7 +11,6 @@ mod collect;
 mod complete;
 mod convert;
 mod engine;
-mod event;
 mod foundation;
 mod input;
 mod line;
@@ -31,7 +30,6 @@ pub use bindings::{
     fava_relay_pools, fava_router_fallback, fava_router_outbox, fava_signer_local,
 };
 pub use collect::collect_events;
-pub use event::{EventCommand, stored_event};
 pub use foundation::{
     AccountCommand, KeyCommand, live_author_filters, subscribe_on, wait_for_events,
 };

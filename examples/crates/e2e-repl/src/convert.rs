@@ -272,6 +272,11 @@ impl Call {
         self.convert(index, event)
     }
 
+    /// Argument `index` as a `Kind`.
+    pub fn kind(&self, index: usize) -> Result<Kind, Failure> {
+        self.convert(index, kind)
+    }
+
     /// Argument `index` as an `EventId`.
     pub fn event_id(&self, index: usize) -> Result<EventId, Failure> {
         self.convert(index, event_id)
