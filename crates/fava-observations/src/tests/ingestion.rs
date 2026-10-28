@@ -520,15 +520,22 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
                     return;
                 }
                 let phase = &corpus.phases[phase];
-                let slot = match change {
-                    ObservationChange::AddedOrUpdated(event) => phase
+                for event in &change.added_or_updated {
+                    let slot = phase
                         .added
                         .get(&event.id)
-                        .map(|(first, only_b)| if index % 3 == 2 { *only_b } else { *first }),
-                    ObservationChange::Removed(id) => phase.removed.get(&id).copied(),
+                        .map(|(first, only_b)| if index % 3 == 2 { *only_b } else { *first })
+                        .expect("unexpected workload output");
+                    phase.timings[slot].visible();
                 }
-                .expect("unexpected workload output");
-                phase.timings[slot].visible();
+                for id in &change.removed {
+                    let slot = phase
+                        .removed
+                        .get(id)
+                        .copied()
+                        .expect("unexpected workload output");
+                    phase.timings[slot].visible();
+                }
             }),
         ));
     }
@@ -540,11 +547,12 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
             None,
             Arc::new(move |change| {
                 let phase = &corpus.phases[active.load(Ordering::Relaxed)];
-                let slot = match change {
-                    ObservationChange::AddedOrUpdated(event) => phase.added[&event.id].0,
-                    ObservationChange::Removed(id) => phase.removed[&id],
-                };
-                phase.timings[slot].visible();
+                for event in &change.added_or_updated {
+                    phase.timings[phase.added[&event.id].0].visible();
+                }
+                for id in &change.removed {
+                    phase.timings[phase.removed[id]].visible();
+                }
             }),
         ));
     }
@@ -553,7 +561,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
         Filter::new().ids(corpus.phases.iter().map(|phase| phase.marker.id())),
         None,
         Arc::new(move |change| {
-            if let ObservationChange::AddedOrUpdated(event) = change {
+            for event in change.added_or_updated {
                 completed.send((event.id, Instant::now())).unwrap();
             }
         }),

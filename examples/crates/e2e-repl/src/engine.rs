@@ -11,12 +11,13 @@ use std::time::Duration;
 use fava_live::Changes;
 use tokio::time::Instant;
 
+use crate::console::Console;
 use crate::error::CommandError;
-use crate::input::{Passwords, Reader};
 use crate::module::{Call, Failure, Function, Receiver, Registry, Session};
 use crate::run::Reply;
 use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part};
-use crate::value::{Native, Value};
+use crate::value::{LiveView, Native, Value};
+use crate::widget::{Drawing, Shown};
 
 /// No statement runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -69,7 +70,7 @@ impl Evaluated {
 
 /// Per-statement state.
 struct Env<'a> {
-    reader: &'a mut Reader,
+    reader: &'a Console,
     /// The line the statement starts on.
     line: usize,
     /// Whether every method along the statement's chain took `self` by value.
@@ -86,9 +87,13 @@ pub(crate) struct Engine {
     bindings: Bindings,
     /// Names `use` brought in, with the full path each stands for.
     imports: BTreeMap<String, Vec<String>>,
-    passwords: Option<Passwords>,
+    passwords: Option<Console>,
     /// What the running `wait!` last found, which the deadline error shows.
     last_wait: Arc<Mutex<Option<String>>>,
+    /// The widget each variable holds the value of, by the number the screen knows it by (A85).
+    widgets: BTreeMap<String, u64>,
+    /// The widgets shown so far.
+    shown: u64,
 }
 
 impl Engine {
@@ -102,6 +107,8 @@ impl Engine {
             imports: BTreeMap::new(),
             passwords: None,
             last_wait: Arc::default(),
+            widgets: BTreeMap::new(),
+            shown: 0,
         }
     }
 
@@ -239,11 +246,75 @@ impl Engine {
                         .registry
                         .function(&self.expand(path))
                         .map_err(Failure::repl)?;
+                    if function.record {
+                        return Err(Failure::repl(format!(
+                            "`{}` is a struct, written `{}`",
+                            path.join("::"),
+                            function.signature
+                        )));
+                    }
                     let args = self.eval_args(args, env).await?;
+                    self.invoke(function, None, args, env).await
+                }
+                Expr::Struct { path, fields } => {
+                    let function = self
+                        .registry
+                        .function(&self.expand(path))
+                        .map_err(Failure::repl)?;
+                    if !function.record {
+                        return Err(Failure::repl(format!(
+                            "`{}` is a function, called `{}`",
+                            path.join("::"),
+                            function.signature
+                        )));
+                    }
+                    let args = self.eval_fields(path, function, fields, env).await?;
                     self.invoke(function, None, args, env).await
                 }
             }
         })
+    }
+
+    /// Evaluates a struct literal's fields in the order written, then puts them in the struct's
+    /// declaration order. An unknown, repeated or missing field is an error naming it.
+    async fn eval_fields(
+        &self,
+        path: &[String],
+        record: &Function,
+        fields: &[(String, Expr)],
+        env: &mut Env<'_>,
+    ) -> Result<Vec<Evaluated>, Failure> {
+        let name = path.join("::");
+        let mut given: Vec<Option<Evaluated>> = record.params.iter().map(|_| None).collect();
+        for (field, expr) in fields {
+            let Some(index) = record.params.iter().position(|param| param.name == field) else {
+                return Err(Failure::repl(format!(
+                    "`{name}` has no field `{field}`; it is `{}`",
+                    record.signature
+                )));
+            };
+            if given[index].is_some() {
+                return Err(Failure::repl(format!(
+                    "field `{field}` of `{name}` is given twice"
+                )));
+            }
+            given[index] = Some(self.eval(expr, env, false).await?);
+        }
+        let missing: Vec<&str> = record
+            .params
+            .iter()
+            .zip(&given)
+            .filter(|(_, value)| value.is_none())
+            .map(|(param, _)| param.name)
+            .collect();
+        if !missing.is_empty() {
+            return Err(Failure::repl(format!(
+                "`{name}` is missing field(s) {}; it is `{}`",
+                missing.join(", "),
+                record.signature
+            )));
+        }
+        Ok(given.into_iter().flatten().collect())
     }
 
     async fn eval_args(&self, args: &[Expr], env: &mut Env<'_>) -> Result<Vec<Evaluated>, Failure> {
@@ -337,7 +408,7 @@ impl Engine {
         &self,
         expr: &Expr,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Value, CommandError> {
         let mut env = Env {
             reader,
@@ -402,7 +473,7 @@ impl Engine {
         &self,
         comparison: &Comparison,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let left = self.value_of(&comparison.left, line, reader).await?;
         let right = self.value_of(&comparison.right, line, reader).await?;
@@ -438,11 +509,11 @@ impl Engine {
         &self,
         comparison: &Comparison,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         loop {
             let mut env = Env {
-                reader: &mut *reader,
+                reader,
                 line,
                 by_value_chain: false,
                 watching: Some(Vec::new()),
@@ -484,7 +555,7 @@ impl Engine {
         &self,
         expr: &Expr,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let value = self.value_of(expr, line, reader).await?;
         if value.compared() == serde_json::Value::Bool(true) {
@@ -504,7 +575,7 @@ impl Engine {
         &mut self,
         call: Macro,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         match call {
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
@@ -518,7 +589,7 @@ impl Engine {
         &self,
         target: Option<&HelpTarget>,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let text = match target {
             None => self.general_help(),
@@ -660,7 +731,7 @@ Modules:",
         expr: Expr,
         source: &str,
         line: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let mut env = Env {
             reader,
@@ -683,6 +754,37 @@ Modules:",
             None
         };
         let shown = value.to_json(true);
+        if let Some(name) = &binding {
+            // The name no longer holds what its widget was shown for.
+            self.widgets.remove(name);
+        }
+        // A bare variable prints its value; `/show` brings its widget back.
+        let widget = if reader.interactive() && !matches!(expr, Expr::Var(_)) {
+            self.widget_of(&value)
+        } else {
+            None
+        };
+        let drawn = widget.is_some();
+        if let Some((view, drawing)) = widget {
+            let name = match &binding {
+                Some(name) => name.clone(),
+                None => self.widget_name(),
+            };
+            self.shown += 1;
+            self.widgets.insert(name.clone(), self.shown);
+            reader.show(Shown {
+                id: self.shown,
+                name: format!("${name}"),
+                view,
+                drawing,
+            });
+            if binding.is_none() {
+                self.bindings.bind(&name, value);
+                return Ok(Reply::Help(format!(
+                    "not bound: its widget names it ${name}"
+                )));
+            }
+        }
         if let Some(name) = binding {
             // `$y = $x` moves a value that is not `Clone`.
             if let Expr::Var(from) = &expr {
@@ -696,14 +798,89 @@ Modules:",
             }
             self.bindings.bind(&name, value);
         }
+        // At a terminal the widget is the value's drawing, in place of its JSON.
+        if drawn {
+            return Ok(Reply::Silent);
+        }
         Ok(Reply::Json { shown, note })
+    }
+
+    /// The `Live` of a value whose current value has a widget, and that widget.
+    fn widget_of(&self, value: &Value) -> Option<(LiveView, Arc<dyn Drawing>)> {
+        let Value::Native(Native::Live(view)) = value else {
+            return None;
+        };
+        let Value::Native(current) = view.read() else {
+            return None;
+        };
+        let drawing = self.registry.widget(current.type_name())?;
+        Some((view.clone(), drawing))
+    }
+
+    /// The name an unbound line's widget gets: `w1`, `w2`, ..., skipping names in use.
+    fn widget_name(&self) -> String {
+        let taken = self.bindings.names();
+        (1..)
+            .map(|number| format!("w{number}"))
+            .find(|name| !taken.contains(name))
+            .expect("a free name")
+    }
+
+    /// A screen instruction (A85): `/show $p` puts the widget `$p`'s value had back on the
+    /// screen, `/hide $p` takes it off. They are the terminal's, not the language's: a script
+    /// cannot use them.
+    pub(crate) async fn screen_instruction(
+        &self,
+        text: &str,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let visible = match words.first().copied() {
+            Some("/show") => true,
+            Some("/hide") => false,
+            _ => {
+                return Err(CommandError::new(format!(
+                    "`{}` is not a terminal instruction; the terminal has `/show $x` and `/hide $x`",
+                    words.first().copied().unwrap_or("/")
+                )));
+            }
+        };
+        let instruction = words[0];
+        if !reader.interactive() {
+            return Err(CommandError::new(format!(
+                "`{instruction}` is a terminal instruction, not part of the language: a script cannot use it"
+            )));
+        }
+        let name = match words.as_slice() {
+            [_, variable] => variable.strip_prefix('$').filter(|name| {
+                !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            }),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            CommandError::new(format!(
+                "`{instruction}` takes one variable, such as `{instruction} $p`"
+            ))
+        })?;
+        self.read(name)
+            .map_err(|failure| CommandError::new(failure.message()))?;
+        let Some(id) = self.widgets.get(name) else {
+            return Err(CommandError::new(format!(
+                "{instruction}: ${name} never had a widget"
+            )));
+        };
+        reader
+            .set_visible(*id, visible)
+            .await
+            .map_err(|message| CommandError::new(format!("{instruction}: {message}")))?;
+        Ok(Reply::Silent)
     }
 
     async fn run(
         &mut self,
         text: &str,
         number: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         let statement = match syntax::parse(text)? {
             Parsed::Nothing => return Ok(Reply::Silent),
@@ -738,8 +915,8 @@ pub(crate) fn native_fields(value: &Value) -> serde_json::Value {
 
 impl Engine {
     /// Gives the engine the handle it asks passwords through.
-    pub(crate) fn attach(&mut self, passwords: Passwords) {
-        self.passwords = Some(passwords);
+    pub(crate) fn attach(&mut self, console: Console) {
+        self.passwords = Some(console);
     }
 
     /// Runs one statement, which starts on line `number` of the input, within the deadline.
@@ -747,11 +924,11 @@ impl Engine {
         &mut self,
         text: &str,
         number: usize,
-        reader: &mut Reader,
+        reader: &Console,
     ) -> Result<Reply, CommandError> {
         // Password waiting is not statement time: the deadline moves by what this one waited.
         let passwords = self.passwords.clone();
-        let waited = || passwords.as_ref().map_or(Duration::ZERO, Passwords::waited);
+        let waited = || passwords.as_ref().map_or(Duration::ZERO, Console::waited);
         let baseline = waited();
         let start = Instant::now();
         let last_wait = Arc::clone(&self.last_wait);

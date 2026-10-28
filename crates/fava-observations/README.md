@@ -39,24 +39,33 @@ of that limit, including arrivals older than the backfill and observations opene
 
 ```rust
 use std::sync::Arc;
-use fava_observations::{FavaObservations, ObservationChange};
+use fava_observations::FavaObservations;
 use fava_primitives::{Filter, Kind};
 # fn example(events: fava_events::FavaEvents) {
 let observations = FavaObservations::new(events);
 let observation = observations.observe(
     Filter::new().kind(Kind::TEXT_NOTE).limit(20),
     None,
-    Arc::new(|change| match change {
-        ObservationChange::AddedOrUpdated(event) => println!("{}: {}", event.id, event.content),
-        ObservationChange::Removed(id) => println!("removed: {id}"),
+    Arc::new(|change| {
+        for event in &change.added_or_updated {
+            println!("{}: {}", event.id, event.content);
+        }
+        for id in &change.removed {
+            println!("removed: {id}");
+        }
     }),
 );
 # }
 ```
 
-The callback is installed before backfilling; its initial `AddedOrUpdated` calls finish before
-`observe` returns. Later calls carry one newly selected event, a same-ID signature upgrade, or a
-removed ID. New relay associations that preserve selection produce no change. Each observation's
+The callback is installed before backfilling; the backfill arrives as one change that finishes
+before `observe` returns. Every later store step reaches the callback as one `ObservationChange`:
+`added_or_updated` lists the newly selected events and same-ID signature upgrades, `removed` lists
+the IDs no longer selected, and the two share no ID. An arriving event that replaces or deletes a
+held one lists the new event and the old ID in the same change, so a consumer never holds neither.
+A refilter is one change likewise. A step that changes nothing the observation holds sends no
+change; new relay associations that preserve selection produce none. A single item allocates
+nothing beyond the list's inline slot. Each observation's
 callbacks run serially after membership is committed, outside membership and registry locks.
 
 `admitted_relays` fixes relay admission for the observation's lifetime. `None` accepts every

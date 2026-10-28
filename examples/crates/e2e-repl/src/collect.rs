@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use fava::{Eose, Fava, FilterInput, ObservationChange, Scope, Scoped, Subscription};
+use fava::{Eose, Fava, FilterInput, Scope, Scoped, Subscription};
 use fava_live::{Capture, Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl};
 
@@ -34,13 +34,11 @@ pub fn collect_events(
         Arc::new(move |change| {
             {
                 let mut events = events.lock().expect("REPL events poisoned");
-                match change {
-                    ObservationChange::AddedOrUpdated(event) => {
-                        events.insert(event.id, event);
-                    }
-                    ObservationChange::Removed(id) => {
-                        events.remove(&id);
-                    }
+                for id in change.removed {
+                    events.remove(&id);
+                }
+                for event in change.added_or_updated {
+                    events.insert(event.id, event);
                 }
             }
             revision

@@ -12,8 +12,9 @@ use std::sync::Arc;
 use fava::Fava;
 use fava_event_store::EventCache;
 
-use crate::input::Passwords;
+use crate::console::Console;
 use crate::value::Value;
+use crate::widget::{Drawing, Widget};
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -101,7 +102,7 @@ pub struct Call {
     pub(crate) this: Option<Value>,
     pub(crate) args: Vec<Value>,
     pub(crate) params: &'static [Param],
-    pub(crate) passwords: Option<Passwords>,
+    pub(crate) passwords: Option<Console>,
     pub(crate) session: Arc<Session>,
 }
 
@@ -139,6 +140,9 @@ pub struct Function {
     /// The Rust signature, as help shows it.
     pub(crate) signature: &'static str,
     pub(crate) doc: &'static str,
+    /// A struct or struct-like enum variant, written `Path { field: expr }` (A11): its `params`
+    /// are the fields in declaration order.
+    pub(crate) record: bool,
     forward: Forward,
 }
 
@@ -177,7 +181,23 @@ impl Function {
             params,
             signature,
             doc,
+            record: false,
             forward: Arc::new(move |call| Box::pin(forward(call))),
+        }
+    }
+
+    /// A struct or struct-like enum variant built from its fields, which the forward reads as
+    /// arguments in `fields` order. `signature` is `Name { field: Type, .. }`.
+    pub fn record(
+        name: &'static str,
+        fields: &'static [Param],
+        signature: &'static str,
+        doc: &'static str,
+        forward: impl Fn(Call) -> Result<Value, Failure> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            record: true,
+            ..Self::sync(name, None, fields, signature, doc, forward)
         }
     }
 
@@ -186,16 +206,29 @@ impl Function {
     }
 }
 
-/// The bindings of one Rust type: its associated functions and its methods.
+/// The bindings of one Rust type: its associated functions, its methods and the widget that
+/// draws a live value of it at a terminal, if it has one.
 #[derive(Clone)]
 pub struct TypeBinding {
     pub(crate) name: &'static str,
     pub(crate) functions: Vec<Function>,
+    pub(crate) widget: Option<Arc<dyn Drawing>>,
 }
 
 impl TypeBinding {
     pub fn new(name: &'static str, functions: Vec<Function>) -> Self {
-        Self { name, functions }
+        Self {
+            name,
+            functions,
+            widget: None,
+        }
+    }
+
+    /// Draws a `Live` that holds a value of this type, at a terminal (A85).
+    #[must_use]
+    pub fn with_widget(mut self, widget: impl Widget) -> Self {
+        self.widget = Some(Arc::new(widget));
+        self
     }
 }
 
@@ -238,16 +271,22 @@ pub(crate) struct Registry {
     mounted: BTreeMap<&'static str, Module>,
     /// Methods are callable whatever crate their type is from (A72).
     methods: BTreeMap<&'static str, Vec<Function>>,
+    /// A type's widget draws whatever crate the type is from, as its methods are called.
+    widgets: BTreeMap<&'static str, Arc<dyn Drawing>>,
 }
 
 impl Registry {
     pub(crate) fn new(mounted: Vec<Module>) -> Self {
         let mut methods: BTreeMap<&'static str, Vec<Function>> = BTreeMap::new();
+        let mut widgets = BTreeMap::new();
         for module in crate::bindings::all()
             .into_iter()
             .chain(mounted.iter().cloned())
         {
             for binding in module.types {
+                if let Some(widget) = binding.widget {
+                    widgets.entry(binding.name).or_insert(widget);
+                }
                 let entry = methods.entry(binding.name).or_default();
                 for function in binding.functions {
                     if function.receiver.is_some()
@@ -264,7 +303,13 @@ impl Registry {
                 .map(|module| (module.name, module))
                 .collect(),
             methods,
+            widgets,
         }
+    }
+
+    /// The widget that draws a value of the Rust type `type_name`.
+    pub(crate) fn widget(&self, type_name: &str) -> Option<Arc<dyn Drawing>> {
+        self.widgets.get(type_name).cloned()
     }
 
     pub(crate) fn modules(&self) -> impl Iterator<Item = &Module> {

@@ -12,11 +12,11 @@ use fava_event_store::EventCache;
 use fava_transport_websocket::WebSocketTransport;
 
 use crate::complete::LanguageCompleter;
+use crate::console::{Console, Script, serve_input};
 use crate::engine::{Bindings, Engine};
-use crate::input::{Reader, Script, Terminal};
 use crate::module::{Module, Registry, Session, State};
 use crate::run::{drive_with, execute, memory_cache};
-use crate::syntax;
+use crate::{screen, syntax};
 
 /// What an app lists: the modules it mounts, its own included.
 pub trait App: 'static {
@@ -67,29 +67,41 @@ pub(crate) fn engine<A: App>(bindings: Bindings) -> Result<Engine, Box<dyn Error
 /// the run stops at the first failure.
 pub fn run<A: App>() -> ExitCode {
     let bindings = Bindings::default();
-    let registry = Arc::new(Registry::new(A::modules()));
-    let reader = if io::stdin().is_terminal() {
-        Reader::spawn(Terminal::new(
-            Box::new(LanguageCompleter::new(registry, bindings.clone())),
-            syntax::unfinished,
-        ))
-    } else {
-        Reader::spawn(Script::new(
-            io::BufReader::new(io::stdin()),
-            syntax::unfinished,
-        ))
-    };
+    let interactive = io::stdin().is_terminal();
     execute(async {
-        match engine::<A>(bindings) {
-            Ok(engine) => {
-                let (mut out, mut err) = (io::stdout(), io::stderr());
-                drive_with(engine, reader, &mut out, &mut err).await
-            }
+        let (console, asks) = Console::new(interactive);
+        let screen = if interactive {
+            let registry = Arc::new(Registry::new(A::modules()));
+            let completer = LanguageCompleter::new(registry, bindings.clone());
+            Some(tokio::spawn(screen::serve(asks, completer)))
+        } else {
+            let script = Script::new(io::BufReader::new(io::stdin()), syntax::unfinished);
+            std::thread::spawn(move || serve_input(script, io::stdout(), io::stderr(), asks));
+            None
+        };
+        // fava2 starts its tasks when it is built, so it is built on the runtime.
+        let mut passed = match engine::<A>(bindings) {
+            Ok(engine) => drive_with(engine, console).await,
             Err(error) => {
+                console.finish().await;
                 eprintln!("error: {error}");
                 false
             }
+        };
+        if let Some(screen) = screen {
+            match screen.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!("error: {error}");
+                    passed = false;
+                }
+                Err(error) => {
+                    eprintln!("error: the terminal screen failed: {error}");
+                    passed = false;
+                }
+            }
         }
+        passed
     })
 }
 
@@ -99,7 +111,7 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::input::Input;
+    use crate::console::Input;
 
     pub(crate) struct Mounts;
 
@@ -146,7 +158,7 @@ pub(crate) mod tests {
             self.interactive
         }
 
-        fn line(&mut self, _label: &str) -> Option<String> {
+        fn line(&mut self) -> Option<String> {
             self.lines.pop_front()
         }
 
@@ -186,16 +198,18 @@ pub(crate) mod tests {
         passwords: &[&str],
     ) -> Outcome {
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let reader = Reader::spawn(Lines {
+        let (console, asks) = Console::new(interactive);
+        let input = Lines {
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
             answers: answers.iter().map(|line| (*line).to_owned()).collect(),
             passwords: passwords.iter().map(|line| (*line).to_owned()).collect(),
             interactive,
             asked: Arc::clone(&asked),
-        });
-        let (mut out, mut err) = (Vec::new(), Vec::new());
+        };
+        let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
         let engine = engine::<A>(bindings).unwrap();
-        let passed = drive_with(engine, reader, &mut out, &mut err).await;
+        let passed = drive_with(engine, console).await;
+        let (out, err) = server.join().unwrap();
         Outcome {
             passed,
             out: String::from_utf8(out).unwrap(),
@@ -1129,5 +1143,101 @@ pub(crate) mod tests {
         // `pubkey` is the `PublicKey` the event holds, so it has methods; the rendering of a
         // key has none.
         assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    /// Lines that make a live publication on a relay nothing listens on, bound to `$p`.
+    const PUBLICATION: [&str; 5] = [
+        "use fava_event_builder::EventBuilder",
+        "$k = fava_signer_local::LocalSigner::generate()",
+        "$s = $fava.scoped(fava::Scope::new().with_signer($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
+        "$id = $s.publish(EventBuilder::new().kind(1).content(\"hi\").finalize($k.public_key()))",
+        "$p = $s.publication($id)",
+    ];
+
+    #[tokio::test]
+    async fn the_publication_card_s_stop_and_retry_lines_are_ordinary_lines() {
+        let relay: fava_primitives::RelayUrl = "ws://127.0.0.1:10".parse().unwrap();
+        let retry = format!(
+            "$r = {}",
+            crate::bindings::publication_card::retry_line("$p", &relay)
+        );
+        let stop = crate::bindings::publication_card::stop_line("$p");
+        let mut lines = PUBLICATION.to_vec();
+        lines.extend([
+            "wait!($p.record.event.sig != null)",
+            // A retry is a new publication of the same signed event, to that relay only.
+            &retry,
+            "assert_eq!($r.record.targets, [\"ws://127.0.0.1:10\"])",
+            "assert_eq!($r.record.event.id, $p.record.event.id)",
+            "assert_ne!($r.record.id, $p.record.id)",
+            &stop,
+            "assert_eq!($p.record.stopped, true)",
+            "assert_eq!($r.record.stopped, false)",
+        ]);
+        let outcome = script(&lines).await;
+        assert!(outcome.passed, "{}\n{}", outcome.out, outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_script_rejects_the_terminal_s_slash_instructions() {
+        for line in ["/show $p", "/hide $p", "/other"] {
+            let mut lines = PUBLICATION.to_vec();
+            lines.push(line);
+            let outcome = script(&lines).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(
+                outcome.err.starts_with("line 6: "),
+                "{line}: {}",
+                outcome.err
+            );
+            let expected = if line == "/other" {
+                "`/other` is not a terminal instruction"
+            } else {
+                "is a terminal instruction, not part of the language: a script cannot use it"
+            };
+            assert!(outcome.err.contains(expected), "{line}: {}", outcome.err);
+        }
+    }
+
+    #[tokio::test]
+    async fn at_a_terminal_an_unbound_widget_value_is_named_for_its_widget() {
+        let mut lines = PUBLICATION[..4].to_vec();
+        lines.extend([
+            "$s.publication($id)",
+            "assert_eq!($w1.record.stopped, false)",
+            "/show $k",
+            "/show $nobody",
+            "/show $w1 extra",
+            // A line that only reads a variable prints it and shows no widget.
+            "$q = $w1",
+            "/hide $q",
+            // Binding the name to something else forgets its widget.
+            "$w1 = 1",
+            "/hide $w1",
+        ]);
+        let outcome = play(true, &lines, &[], &[]).await;
+        // The line's value is drawn, not printed: the note follows the publication's id, and the
+        // assertion's value follows the note.
+        assert!(
+            outcome
+                .out
+                .contains("\"\nnot bound: its widget names it $w1\nfalse\n"),
+            "{}",
+            outcome.out
+        );
+        for expected in [
+            "error: /show: $k never had a widget",
+            "error: `$nobody` is not bound",
+            "error: `/show` takes one variable, such as `/show $p`",
+            "error: /hide: $q never had a widget",
+            "error: /hide: $w1 never had a widget",
+        ] {
+            assert!(
+                outcome.err.contains(expected),
+                "{expected}: {}",
+                outcome.err
+            );
+        }
+        assert!(!outcome.err.contains("assert"), "{}", outcome.err);
     }
 }

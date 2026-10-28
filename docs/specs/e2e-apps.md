@@ -643,6 +643,27 @@ referenced transcript's latest request is an Opus-reviewed plan for a shared nam
 workflow. This extends that design request to a NIP-19 REPL; the command spellings above are
 illustrative.
 
+> yes: Nip19::encode_event(&event, relays) -- Nip19::encode_event determines whether to use nevent1 or naddr1 (3xxxx kind), hence the name instead of Nip19::nevent()
+
+2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact time unavailable.
+Answers an agent who showed that encoding an event as `nevent`/`naddr` in this REPL meant copying
+its fields into `Nip19::Nevent { id, relays, author, kind }` by hand. It is a `fava-nip19` change
+([fava-nip19](nip19.md) A7), and the REPL's way to encode an event (A85).
+
+> yes, add encode_pubkey
+
+2026-10-28, same session; exact time unavailable. Answers an agent's proposal of
+`Nip19::encode_pubkey(&bob, relays)`, `npub1…` when `relays` is empty and `nprofile1…` otherwise
+([fava-nip19](nip19.md) A8). It is the REPL's way to encode a key with or without hints (A85).
+
+> sure
+
+2026-10-28, same session; exact time unavailable. Answers an agent who showed that `Nprofile`,
+`Nevent` and `Naddr` could not be written from loose fields (the original request's `/encode $bob
+nprofile` with relay hints) and offered: "Struct-literal syntax in the REPL, so
+`Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }` works … matches Rust exactly and works
+for any struct or enum variant". It is a grammar change (A11, A85).
+
 ### Relay pool inspection
 
 > we also need a way to see the state of the relay pool and inspect that kind of stuff
@@ -683,6 +704,20 @@ unavailable. Said while reshaping the REPL's objects to expose fava's public met
 Told that every app walked a subscription's relay requests by hand to learn whether it had caught
 up, the user approved making it a fava change. Answered by A66; it also governs the object-shaped
 REPL below (A67 to A77).
+
+### Ending a held subscription
+
+> I think subscriptions need a close() to be explicit, so that a demand on a subscription can close at any point, even if the thing is still refed in memory
+
+2026-10-28 12:58, Claude Code session `4ed5a496-1d85-48f1-9b3e-c63d68aac70a`. An agent then
+asked what close ends: (a) only the relay REQs, the subscription still reporting matching events
+that reach the event cache by other means, or (b) everything: REQs released, events stopped, no
+requests left, EOSE reading closed.
+
+> I think we should have a close() for option a and a stop() for option b
+
+2026-10-28 13:00, same session. This changes A75 item 3, which had answered the user's
+`$sub1.close()` sketch with `drop`. The REPL binds both (A69).
 
 ### The object-shaped REPL
 
@@ -781,6 +816,51 @@ operations are macros (A11, A67, A71).
 assignment; the event builder sets every field ([fava-event-builder](event-builder.md) A16 to
 A21).
 
+### The terminal front end
+
+> I want the e2e repl to be able to render things that might change, like for example maybe a command that renders something that shows an animation and changes with state, kinda like a widget -- is that possible?
+
+> I want option 2, but not done in a shitty hacky way; can't we use a TUI renderer ala ratatui? yes, refactoring the current e2e app harness is allowed
+
+> inline and option A
+
+2026-10-28, Claude Code session `2fdb8c24-2155-469d-bee7-e26d60d8f42e`; exact UTC message times
+unavailable. The first asks for a REPL that can show output that changes. The second chooses an
+agent's second option (the REPL's terminal drawn by a TUI library) and allows refactoring the
+harness. The third chooses an inline viewport (under the shell's scrollback, not the alternate
+screen) and the agent's option A. A84 is the front end; A85 is the widgets.
+
+### Live widgets
+
+> I do want each command writing its own drawing code.
+
+> keyboard is enough
+
+Same session; exact UTC message times unavailable. The first is said of the commands of the
+language then current; in the object-shaped REPL, the binding of the value's type owns its
+drawing. The second answers how a person acts on a widget: retrying a relay, stopping delivery.
+The user then set the layout: live widgets sit between the REPL's output and its input, and when
+one completes it prints a one-line summary into the output at that moment, which then scrolls
+with the rest, "that way it doesn't look like the live widget's are jumping around".
+
+> I like proposal A the most
+
+Said of an agent's drawings of the publication widget: proposal A is a card with a status badge,
+the event, a row per relay and a progress bar. The user agreed that on a stopped publication a
+relay that never answered reads `not sent · stopped`, and the progress line
+`N of M relays answered · stopped`.
+
+> go with /show and /hide
+
+> no, I like /show and /hide better than show!
+
+The first answers how a finished widget comes back and goes away. The second answers an agent
+who, under the macros ruling (A71), proposed `show!`. A slash line is an instruction to the
+terminal's screen, never part of the language: a script rejects it, and nothing else uses a
+slash. `/show $p` brings a finished widget back, live, until it is hidden; `/hide $p` removes it
+and prints its summary; a widget shown again offers `x hide`; `/show` on a value that never had a
+widget is an error. Answered by A85.
+
 ### Configuring the routers from the REPL
 
 > ```
@@ -841,45 +921,33 @@ A11.
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
   [`examples/e2e/nip19/README.md`](../../examples/e2e/nip19/README.md). The app mounts shared
-  account and event commands (including `/event sign`) and owns only NIP-19 input projections and result records.
-  The NIP-19 app itself and its whole-object codec inputs are not implemented. A42 to A47 predate
-  the object-shaped REPL (A67): under it `/encode` and `/decode` become the `fava_nip19` module's
-  `encode` and `decode`, and the proposal is rewritten as A77 step 6. No second object registry
-  or variable language is introduced by this proposal.
-- A43. **Proposed codec commands.** `/encode <value> <format> [--relay <hint>...]` returns a
-  scalar string. `/decode <text>` returns an ordinary `Output::Record` containing `prefix` and
-  format-specific fields. Formats are the canonical bare prefixes `npub`, `nsec`, `note`,
-  `nprofile`, `nevent`, `naddr` and deprecated `nrelay`, without aliases ending in `1`. Both
-  commands delegate to `fava-nip19`. The existing result binding, scalar field access, rendering
-  and assertion paths serve decoded records; no typed NIP-19 variable or inspection operation
-  is added.
-- A44. **Proposed object projections.** Whole event inputs resolve to their current stored
-  `Event`, not to an event rebuilt from displayed output. `note` uses its stored id; `nevent`
-  uses its stored id, public key and kind; `naddr` uses `Event::coordinate()` and fails if none
-  exists. A draft is an input error. Deliberately edited completed events retain their stored
-  fields; encoding does not finalize, sign, rehash, verify or repair them. Neither codec command
-  fetches or publishes. Account/public-key
-  references supply the public key for `npub`/`nprofile`. Events and accounts are values (A68).
-- A45. **Proposed scalar inputs and metadata.** Public-key formats accept key hex or
-  `npub`/`nprofile`; event-id formats accept id hex or `note`/`nevent`; `naddr` accepts an encoded
-  address or `Coordinate::from_str` text. `nsec` accepts private-key hex or `nsec` from explicit
-  key data, including `/key generate`, without account private-key export. `nrelay` accepts raw
-  relay text or encoded `nrelay`. Conversion stays within these identity families and retains
-  metadata the destination format represents. Only `nprofile`, `nevent` and `naddr` take
-  repeated `--relay` hints: supplied hints replace carried hints, and omission preserves them
-  or starts empty. Relay hints remain raw strings in order, including duplicates; they are
-  never inferred from routing or account state.
-- A46. **Proposed decoded records.** In addition to `prefix`, `npub` yields `public_key`;
-  `nsec` yields `private_key`; `note` yields `id`; `nprofile` yields `public_key` and `relays`;
-  `nevent` yields `id`, `relays`, `author` and `kind`; `naddr` yields `identifier`, `public_key`,
-  `kind` and `relays`; `nrelay` yields `relay`. Keys and ids render as lowercase hex; reference
-  kinds preserve `u32` through `Output::Number(u64)`. Absent `nevent` author/kind render as
-  `null`. These records are snapshots, not synthesized events or live object bindings.
-- A47. **Proposed delivery sequence.** Converge the shared reference contract with this command
-  design, then land the shared named-event/account workflow as a bounded change. Add a thin
-  real account/event-to-encode-to-decode vertical, then complete all seven formats, command
-  errors, help/completion and scripted replay/assertions. Codec projections can be developed
-  independently, but scalar-only coverage does not complete the requested whole-object flow.
+  account and event commands and owns only NIP-19 input projections and result records.
+  A42 to A47 were the 2026-10-27 design in the slash-command language, which A67 deleted; A85
+  records what replaced each. No second object registry or variable language was introduced.
+- A43. **Codec commands, replaced.** The proposed `/encode <value> <format> [--relay ..]` and
+  `/decode <text>` are `encode(Nip19::..)`, `Nip19::encode_event($event, [..])` and `decode(..)`
+  of the `fava_nip19` module (A85); `/decode`'s record is the printed `Nip19` (A85). Formats were
+  bare prefixes without `1`; they are now `Nip19` variant names, since a line calls fava's own
+  names (A67).
+- A44. **Object projections, replaced.** "Encoding leaves the event as it was, and never
+  finalizes, signs, rehashes or verifies it" holds: `Nip19::encode_event` reads a finished
+  `Event` (a draft where an `Event` is expected fails naming `EventBuilder`, A70) and `naddr`
+  comes from `Event::coordinate()`. The choice between `nevent` and `naddr` is `fava-nip19`'s,
+  by kind, not the REPL's ([fava-nip19](nip19.md) A7). The proposed `/encode $bob npub` over an
+  account is `encode(Nip19::Npub($bob))`.
+- A45. **Scalar inputs and relay hints, partly dropped.** Keys and ids convert from hex or their
+  NIP-19 text (A70), which is what the proposal said for the one-field values. Not built: the
+  `naddr` input from `kind:pubkey:identifier` text, re-encoding with replaced hints, and any
+  `--relay` flag; both had no fava function behind them. Writing `nprofile`, `nevent` or `naddr`
+  from loose fields is the struct literal (A11, A85). Relay hints stay raw strings in order,
+  duplicates kept, never inferred.
+- A46. **Decoded records, replaced.** `decode` prints the `Nip19` in serde's externally tagged
+  form (A68) rather than a record with `prefix`: `{ "Nevent": { "id", "relays", "author",
+  "kind" } }`, `{ "Npub": "<hex>" }`. Fields keep the proposal's names; keys and ids are hex,
+  kinds are numbers, an absent `nevent` author or kind is `null`; the variant name is the old
+  `prefix`. A script reads `$d.Nevent.id`, so a field of another variant fails instead of
+  reading `null`.
+- A47. **Delivery sequence, done.** Superseded by A77 step 6 (A85).
 
 - A41. **Key input and output (2026-10-27).** Shared `e2e-repl` renders public keys as
   lowercase hex. A `LocalSigner` (`/key generate` on master) renders `private_key` and
@@ -911,7 +979,8 @@ A11.
   run an example.
 - A1. Apps live in `examples/e2e/<app>`, one Cargo package `fava2-<app>` each, every one a root
   workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
-  `examples/crates/`: `e2e-support` (relay fixtures) and `event-samples` (benchmark samples, see
+  `examples/crates/`: `e2e-support` (relay fixtures), `e2e-terminal` (a pseudo-terminal with a
+  screen, for tests of the interactive REPL) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
 - A2. Every current app is a REPL: `account`, `replaceable-update`,
   `publication-progress`, `relay-query-routing-explorer` and `event-builder`. Each
@@ -939,9 +1008,10 @@ A11.
   not in a rules directory; fava2 has no `examples/docs/rules`.
 - A10. One example-only engine crate, `examples/crates/e2e-repl`, holds the REPL and the
   plumbing every app shares; each app holds only its own commands; `e2e-support` stays the fixture
-  owner. It uses `reedline` (line editing, session history) and its terminal backend
-  `crossterm`, which the engine does not call itself, and `winnow` for the input grammar (A11).
-  Help and completion come from the bindings (A72), so the engine uses no `clap`. The user asked for "a proper and good repl crate" and floated shared crates as an
+  owner. It uses `ratatui` with `crossterm` for the interactive terminal (an inline viewport under
+  the shell's own scrollback), `ratatui-textarea` for line editing, and `winnow` for the input
+  grammar (A11). Session history and completion are the engine's; `reedline` is gone. Help and
+  completion come from the bindings (A72), so the engine uses no `clap`. The user asked for "a proper and good repl crate" and floated shared crates as an
   idea; the one-crate split and the crate choices are the agent's. The user's words for the
   scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is the `wait!`
   macro over `Live` values (A71); the library adds no wait combinator (`live-values.md` A12).
@@ -960,9 +1030,11 @@ A11.
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
-  primary    = reference / call / literal
+  primary    = reference / call / struct / literal
   reference  = "$" name
   call       = path "(" [ args ] ")"
+  struct     = path "{" [ init { "," init } [ "," ] ] "}"
+  init       = name ":" expr
   path       = name { "::" name }
   args       = expr { "," expr } [ "," ]
   field      = name / { digit }-
@@ -976,6 +1048,17 @@ A11.
   escape     = "\" ( '"' / "\" / "/" / "$" / "b" / "f" / "n" / "r" / "t" / "u" 4 hex digits )
   number     = RFC 8259 number
   ```
+
+  A `struct` is Rust's struct literal, for a struct or a struct-like enum variant:
+  `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }`. It is a `{` right after a `path`,
+  where a JSON `object` (`{ "k": v }`, a string key, only ever at the start of a `primary`) cannot
+  begin, and its fields are `name`s, so the two never read alike. The binding names the fields in
+  declaration order; each value converts by its field's Rust type as an argument does (A70, so an
+  `Option` field takes `null` and every field is written, as in Rust). A field the type does not
+  have, one given twice, or one left out is an error naming it, and the error shows the type's
+  field list. A tuple variant or function is a `call` and a struct is a `struct`: writing the
+  other form fails, naming the right one. Fields evaluate in the order written (2026-10-28, the
+  user's "sure" under "NIP-19 REPL", Requested).
 
   A blank line does nothing. The three forms of A67 are the three alternatives: a `macro`
   (`assert_eq!(..)`), a `call` of a `path` (`EventBuilder::new()`, or `new()` after a `use` of it),
@@ -1003,8 +1086,8 @@ A11.
   outside a string, is unfinished, not wrong; so every `"`, `(`, `{` and `[`, and a trailing `\`,
   continue. A chain broken over lines continues only inside an open bracket or after a `\`. Input that ends
   inside an `interp` is an error, since no line break can finish a path. At a terminal, Enter on
-  unfinished input starts a new line of the same statement (the line editor's validator asks the
-  parser). In a script the next line joins the statement after a line break; a script ending
+  unfinished input starts a new line of the same statement (Enter asks the parser; Alt-Enter
+  always breaks the line). In a script the next line joins the statement after a line break; a script ending
   inside one fails with `line N: … is never closed` (A12). An unclosed `"` therefore takes the
   following lines into the string up to the next `"`. A prompt answer (A13) does not continue.
   So this continues at a terminal and works in a script:
@@ -1140,7 +1223,8 @@ A11.
 - A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides `use` (A72)
   and `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!` and `help!`
-    (A71). A `!` call is never a fava method or an app function, and no statement starts with `/`.
+    (A71). A `!` call is never a fava method or an app function, and no statement starts with `/`
+    (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()` after
     `use fava_event_builder::EventBuilder`.
@@ -1189,10 +1273,9 @@ A11.
     it`. Chaining needs one binding: `$d = $d.kind(1).tag_pubkey($alice)`.
   - A value whose type is not `Clone` (a `Subscription`) is moved, as in Rust: the variable is
     then unbound, and using it fails `$sub was moved on line N`.
-  - `drop($x)` moves `$x` and drops it. A subscription closes this way, since fava closes it on
-    drop (A74), once no value it returned that keeps it alive (`eose()`, `requests()`) is still
-    bound. `drop` is Rust's one way to end a value, so fava gains no `close()` (the user's
-    `$sub1.close()` sketch is answered by it, A75 item 3).
+  - `drop($x)` moves `$x` and drops it. A subscription ends this way once no value it returned
+    that keeps it alive (`eose()`, `requests()`) is still bound. `$sub.close()` and
+    `$sub.stop()` end it while such values are still bound ([fava](fava.md) A24, A75 item 3).
   - `$y = $x` clones a `Clone` value and moves any other, as `let y = x` does. A clone of a
     handle (`Scoped`, a `Live`) shares its owner's state, as in Rust.
 - A70. **Arguments convert to the parameter's type (2026-10-28 design).** The user: "yes, we
@@ -1218,6 +1301,8 @@ A11.
     and `Arc<dyn Trait>` wrap it, so `with_signer($signer)` needs no `Arc::new`
     (A75 item 1);
   - `null` to an `Option<T>` parameter is `None`; anything else is `Some` of its conversion.
+  - A struct literal's field (A11) converts by its Rust type like a parameter, and the error
+    names it as `argument `field: Type``.
 
   No other conversion exists: a draft where an `Event` is expected fails naming `EventBuilder`.
   A failed conversion is the REPL's error, naming the parameter and its Rust type; it ends a script
@@ -1230,7 +1315,7 @@ A11.
   macros are always available without `use`, as Rust's standard macros are, and are a statement of
   their own (A11). They are the REPL's own and no fava operation: `assert_eq!`, `assert_ne!` and
   `assert!` take Rust's names, `wait!` and `help!` exist only here. The slash built-ins are not in
-  this language.
+  this language; the terminal's `/show` and `/hide` are not statements (A85).
   - `assert_eq!(a, b)` and `assert_ne!(a, b)`, `assert!(a == b)`, `assert!(a != b)` and
     `assert!(a)` (A48).
   - `wait!(<expr> == <expr>)` and `!=` evaluate as `assert!` does. While the comparison fails, the
@@ -1325,7 +1410,8 @@ A11.
     absence. After a relay's `CLOSED` the first waits to the deadline and shows
     `{ "Closed": .. }`.
   - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
-    URL then account, each `{ relay, account, connected, subscriptions }`, with each subscription
+    URL then account, each `{ relay, account, connected, connect_error, subscriptions }` (`connect_error` is the
+    failure text or null, [relays](relays.md) A41), with each subscription
     printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
     it creates and connects nothing. `$doc = $fava.relays().relay($url, null).nip11()` reads a NIP-11 document,
     awaited with `wait!($doc != null)`.
@@ -1344,9 +1430,11 @@ A11.
   2. Waiting on a `Live`: fava-live has no wait (the user kept combinators out on 2026-09-15);
      the REPL spells the app's loop `wait!` (A71). The user's `wait_until_eose(500)` is open
      (A78).
-  3. Closing a `Subscription`: fava closes on drop and has no `close()`; the REPL writes
-     `drop($sub)` (A69). A `close(self)` beside drop would be a second way to end it, so none is
-     added.
+  3. Closing a `Subscription`: filled. Drop could not end a subscription while a value it
+     returned was still held, so the user asked for `close()` (relay REQs only) and `stop()`
+     (everything), both on `&self` ([fava](fava.md) A24; Requested, "Ending a held
+     subscription"). This replaces the earlier reading that `close()` would be a second way to
+     do what drop does.
   4. Live filter inputs: authors that follow the current account or a follow list need
      `Live::map` with a closure (`live_author_filters`), which no REPL line can write. The
      account app's `/follow` and the explorer's `query` stay app-module functions until fava has
@@ -1373,11 +1461,11 @@ A11.
      as a function. No current script uses mentions. Candidate: a function form of `content!` in
      `fava-event-builder`; a `!` call is the REPL's own (A71) and never a fava operation, so the
      REPL has no way to write mentions until one is chosen.
-  11. A replaceable event reaches a subscription's `on_change` as `Removed` then
-      `AddedOrUpdated`, so a collection of one replaceable event reads empty between them: a
+  11. A replaceable event reached a subscription's `on_change` as `Removed` then
+      `AddedOrUpdated`, so a collection of one replaceable event read empty between them: a
       script's `wait!($sub.events.0.id == $new.id)` ended with `0 is past the end` (observed in
-      `query.txt` while the follow list was replaced). The script checks the follow list through
-      the live query it drives instead. Candidate: deliver a replacement as one change.
+      `query.txt` while the follow list was replaced). Resolved 2026-10-28: a replacement is one
+      change listing both ([fava-observations](observations.md) A15).
   12. A dropped `Subscription` releases its relay request after the drop: the REQ stays in
       `Relay::subscriptions()` with fewer holders until its `CLOSE` is written ([relays](relays.md)
       A39), so a script waits on the pool (`wait!($fava.relays().relays().0.subscriptions.count
@@ -1385,10 +1473,8 @@ A11.
   13. A script asks which relays a routed read reached by waiting on `requests().count` and the
       pool's REQs: `requests()` is ordered by URL, which the fixture's random ports make
       unpredictable, and the REPL has no list-membership operation (fava has none to bind).
-  14. `PublicationRecord` derives `Serialize`, but `serde_json::to_value` fails on it
-      (`number out of range`): `PublicationId` wraps a `u128`, which `serde_json::Value` cannot
-      hold. The REPL builds the record's JSON by hand and prints the id as its `Display` hex
-      (A83). Candidate: serialize `PublicationId` as its hex text.
+  (Item 14, the id serialization, is closed by publications A42, A83. Item 15, writing
+  `Nprofile`, `Nevent` and `Naddr` from fields, is closed by the grammar's struct literal, A11.)
 - A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
   omitted; Design shows them. `R` is a relay URL, `K` a public key.
 
@@ -1460,7 +1546,7 @@ A11.
      `parse_object` are deleted, along with `Session::signers`, `add_signer`, `signer` and
      `accounts` in `examples/crates/e2e-repl/src/run.rs`, which existed only for slash commands
      naming accounts by public key, and `e2e-repl`'s README is rewritten. Done.
-  6. The NIP-19 proposal (A42 to A47) is rewritten as a `fava_nip19` module.
+  6. The NIP-19 proposal (A42 to A47) is rewritten as a `fava_nip19` module (landed, A85).
 - A78. **Open: the user's decisions (2026-10-28).**
   - Whether waiting stays the REPL's `wait!` (A71) or becomes a fava method, as the user's
     `$sub1.wait_until_eose(500)` sketched; the user kept wait combinators out of fava-live on
@@ -1517,7 +1603,9 @@ A11.
   - `Event`, `PublicationId` (printed as its 32 hex digits), `PublicationState` (its `record` field
     is the `PublicationRecord`, whose `is_terminal()` and `accepted_relays()` are bound) and
     `Eose` (printed `"Waiting"`, `"Received"` or `{"Closed": {"relay", "message"}}`) are the
-    bound results; `requests()` prints each `RelayRequest` as `{ relay, filters, progress }` and
+    bound results; `requests()` prints each `RelayRequest` as `{ relay, connected, connect_error, filters,
+    progress }` (`relay` the URL; `connected` and `connect_error` the status of the connection
+    holding the REQ, [fava-subscriptions](subscriptions.md) A37) and
     a relay's REQ as `{ id, filters, holders, progress }`, `progress` being
     `{ state: "Pending" | "Active" | {"Closed": message}, eose }`. `nip11()` prints `null`,
     `{"Ok": document}` or `{"Err": reason}`.
@@ -1598,6 +1686,9 @@ A11.
   `fava_signer_local`, `fava_event_builder`, `fava_live`, `fava_publications` and
   `fava_primitives`, defines no function of its own, and keeps one Rust hook: `configure` installs
   a `Fallback` router targeting the fixture's two relays, as before. The old language is deleted.
+  Changed by A85: `configure` installs the `Fallback` empty, so the app starts with no
+  environment, and the app's module `publication_progress` has one function, `fallback()`, as the
+  explorer's has (A74); the script gives it the fixture's two relays with `fallback().add(..)`.
   - Deleted from `e2e-repl`: `run_commands`, `Commands`, `Session`, `States`, clap and its
     workspace dependency, `KeyCommand` and `AccountCommand` (`/key`, `/account`), the object
     system (`Objects`, `ObjectRef`, `ObjectId`, `Binding`, `parse_object`), the slash-command
@@ -1612,16 +1703,103 @@ A11.
     `publication(id)`, whose variable shows the current state on every read; `wait` is `wait!` on
     the condition the next line checks (`wait!($p.record.is_terminal() == true)`); `stop` is
     `$fava.default().stop_publication($id)`.
-  - `PublicationState` prints as `{ record, signing_error }`. A record prints its `id` as hex,
-    its `event`, `account`, `targets`, `routing_finished` and `stopped`, and `answers` as a list
-    of `{ relay, answer, message }` ordered by relay, because a JSON object keyed by relay URL
-    cannot be read by a `.field` path. The old output's `pending` and `awaiting_signature`
-    fields are not printed: `is_terminal()` and the event's `sig` say the same.
+  - `PublicationState` and `PublicationRecord` print through their own `Serialize` (publications
+    A42): the id as hex text, `answers` as an object keyed by relay URL holding serde's
+    externally tagged `RelayAnswer`, and `signing_error` as its display text or `null`. A URL is
+    not a `.field` path step, so the script checks `answers.count` (an object's member count when it
+    has no member named `count`) and `accepted_relays()`. The old output's `pending` and
+    `awaiting_signature` fields are not printed: `is_terminal()` and the event's `sig` say the
+    same.
   - Dropped checks. The three unknown-number cases (`wait 999`, `stop 999`, `show 999`) have no
     equivalent, since the numbers were the app's aliases (A76). The unit test that drove a
     declining signer through the app's `wait_for_change` is deleted with that helper; signing
     failure is covered by `fava-publications`' own tests, and the REPL binds no failing signer.
-  - Fava gap: A75 item 14.
+  - The id serialization gap listed as A75 item 14 is closed by publications A42.
+- A84. **The terminal front end (2026-10-28; the user's words are under "The terminal front
+  end", Requested).** The interactive REPL runs on `ratatui`'s inline viewport, so the engine can
+  later draw output that changes. Replaces `reedline` and the engine's own terminal, password and
+  input-thread code.
+  - One `Console` is the engine's only handle on input and output: lines, prompt answers,
+    passwords and printing go through one request channel, served in order. Two servers answer
+    it: the terminal screen for a person, and a reader of standard input for a script (which
+    echoes each statement as `> line` and prints to stdout and stderr exactly as before).
+  - The screen holds the entry being typed and its completion menu in the viewport; echoed
+    lines, results, help and errors go above it into the real scrollback. One entry type serves a
+    command line, a prompt answer and a password (masked). A command line continues while the
+    parser reports unfinished input (Enter asks it; Alt-Enter always breaks the line), recalls
+    session history with Up and Down, completes with Tab (the only choice, else the shared prefix
+    and a list that Tab cycles, Enter accepting the choice) from `LanguageCompleter`, and takes
+    bracketed paste as one edit. Keys typed while a command runs wait for the next question;
+    Ctrl-C then ends the program.
+  - A key-reader thread reads terminal events a short poll at a time. ratatui asks the terminal
+    where the cursor is when the viewport changes height and when the window resizes; the answer
+    arrives on standard input, so those queries pause the reader. crossterm's `EventStream`
+    cannot be used: it holds the event reader while it waits and its wake-up on drop makes the
+    next query time out. The viewport leaves two rows of the window above it, because
+    xterm-like terminals ignore a scroll region under two rows.
+  - `examples/crates/e2e-terminal` runs a program on a pty of a given size, reads its screen
+    through `vt100` and answers the program's cursor-position queries. The `account` app's
+    terminal tests (`tests/pty.rs`) use it for password entry, line editing, completion, paste,
+    the viewport's height changes and a window resize.
+- A85. **Live widgets (2026-10-28; the user's words are under "Live widgets", Requested).** At a
+  terminal, a value that keeps changing is drawn and redrawn between the output and the prompt.
+  - A widget belongs to a value type, not to a call. The binding of a type supplies it
+    (`TypeBinding::with_widget`), beside the type's methods, so the code that owns the type's
+    rendering owns its drawing; an app gives a type of its own a widget the same way. The
+    engine and the screen know nothing about what a widget draws. A widget says its height,
+    draws into the area it is given, lists the rows a person can select with each row's key
+    actions, says when the value is over, and gives a one-line summary.
+  - A line at a terminal whose value is a `Live` currently holding a type with a widget shows the
+    widget in place of the value's JSON, and the widget follows the `Live`'s changes while the
+    person types other lines. A line that only reads a variable (`$p`) prints it; `/show` brings
+    its widget back. In a script nothing is drawn and the value prints as JSON, as before.
+  - A widget's actions are ordinary lines, which it writes on the value's variable. A key runs
+    the line as if typed: echoed, answered to the prompt and kept in the history, so an action
+    has no second path into fava (one door). What was half typed comes back at the next prompt.
+  - An unbound line whose value has a widget is bound to `$w1`, `$w2`, ... (the first name not
+    in use) so the actions and `/show` can name it, and prints
+    `not bound: its widget names it $w1`, in the manner of A69's hint. Binding a name to another
+    value forgets its widget.
+  - Layout: the viewport holds a blank row, the widgets in start order (the newest keep their
+    rows when the window is short), a dim hint row, the entry and its menu. A widget whose value
+    is over leaves, and its summary (`$p: ...`) goes into the scrollback between blank rows at
+    that moment, after the output of a line still running, and then scrolls with the rest. A
+    widget's animation ticks every 100 ms while one is on screen; a value is read only when it
+    changes.
+  - Keyboard: Esc at the prompt (no menu open) selects the first row; ↑ and ↓ move through every
+    widget's rows; a listed key runs its action; Esc goes back to the prompt.
+  - Slash lines: a line starting with `/` is an instruction to the terminal, read before the
+    grammar and never part of the language. There are two: `/show $p` puts the widget of `$p`'s
+    value back on screen, live, until hidden, even once its value is over, with `x hide` added to
+    its rows; `/hide $p` takes a widget off and prints its summary. `$p` must be bound and hold
+    the value a line showed a widget for (`/show: $p never had a widget` otherwise). A script
+    rejects either: `` `/show` is a terminal instruction, not part of the language: a script cannot
+    use it``.
+  - The publication card is `fava_publications`' widget for `PublicationState` (proposal A): a
+    title bar with a status badge (awaiting signature, sending, delivered, partly delivered,
+    refused, stopped, signing failed), a spinner and the seconds shown, the content, the
+    signature and event id, a row per target relay, and a progress bar with
+    `N of M relays answered`. A stopped publication's unanswered relay reads
+    `not sent · stopped` and the bar `N of M relays answered · stopped`; a stop leaves the
+    destination unsettled ([publications](publications.md) A14), so a late answer still turns
+    the row. The title bar and each relay row offer `s stop` while delivery goes on:
+    `$fava.default().stop_publication($p.record.id)`. A relay that refused a signed event offers
+    `r retry`, publications A25's new publication of the signed event to that relay only, read
+    as a live publication so it gets its own card:
+    `$fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays(["R"])).publish($p.record.event))`.
+    It needs `fava` mounted, as every app does. The summary says how it ended:
+    `delivered to 1 of 2 relays (r refused: ..)`, `stopped after N of M relays answered`.
+  - The REPL binding these lines needed: `PublicationRecord`'s public fields `id` and `event` read
+    as the bound `PublicationId` and `Event` (A68's field rule), so they pass where fava takes
+    them. No fava change.
+  - `publication-progress` starts with no environment (A83): `cargo run -p
+    fava2-publication-progress`, then `publication_progress::fallback().add(..)` or exclusive
+    relays in a scope.
+  - The pty tests (`examples/e2e/publication-progress/tests/pty.rs`) run the app with no
+    environment against a port nothing listens on and a refusing relay of their own: the card
+    and its live redraw, the summary's place and scroll, selection and stop by key, the retry
+    line, `/show` and `/hide`, the last rows and a resize. The engine's tests check the card's
+    lines run as ordinary lines, the `$w1` naming and that a script rejects slash lines.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
@@ -1643,9 +1821,9 @@ A11.
   password. A bound call at a terminal prompts as usual. Typing is masked with `*`; Backspace erases, Enter accepts, Ctrl-C or Ctrl-D
   cancels (`password entry cancelled`). The password is read outside the line grammar (A59): it
   is verbatim, with no `$` or `${}` interpolation, JSON, continuation, history or completion. A
-  wrong password reports `fava-nip49`'s message and attaches nothing. The input thread owns every
-  read, so an abandoned request cannot stop it, and `crossterm` (the version `reedline` uses)
-  does the masked read. The 30 s deadline (A16) moves later by the time a command spent waiting
+  wrong password reports `fava-nip49`'s message and attaches nothing. The terminal screen owns
+  every read, so an abandoned request cannot stop it; the password is typed in the line editor,
+  masked with `*`. The 30 s deadline (A16) moves later by the time a command spent waiting
   for a password; the credit belongs to that command only. Export, a password flag, environment
   or configuration source and retry are not added.
 - A66. **Catching up is fava's answer (2026-10-28).** Under "The REPL as a model of fava's API"
@@ -1659,6 +1837,33 @@ that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it a
   or routers that chose no relay) it reads `Waiting` and stays so. Per-relay displays
   (`$sub.requests()`, `event-samples`' per-relay outcome) read `requests()`, since they show each
   relay.
+- A85. **Step 6 as built: the `nip19` app (2026-10-28).** It mounts `fava`, `fava_signer_local`,
+  `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
+  own, needs no relay, and has two checked scripts (`events.txt`, `decode.txt`) and Cargo and
+  Bazel `e2e` tests like the other apps. Replaces the design-only README of A42 to A47.
+  - `fava_nip19` binds `encode(&Nip19)`, `decode(&str)`, `Nip19::encode_event(&Event, relays)` and
+    `Nip19::encode_pubkey(&PublicKey, relays)` (the user's rulings, under "NIP-19 REPL", Requested) and the one-field values as functions named for
+    their variants, `Nip19::Npub(key)`, `Nsec(key)`, `Note(id)`, `Nrelay(text)`, the way Rust
+    writes a tuple variant. Their keys and ids convert as everywhere (A70). `Nprofile`, `Nevent`
+    and `Naddr` are struct literals with Rust's field names (A11): `Nip19::Nprofile { public_key,
+    relays }`, `Nip19::Nevent { id, relays, author, kind }` (`author` and `kind` take `null`) and
+    `Nip19::Naddr { identifier, public_key, kind, relays }`. A binding is a struct (a
+    `Function::record`, fields as its parameters) or a function, never both; `help!` shows a
+    struct as `Name { field: Type, .. }`.
+  - A `Nip19` is a value (`Native::Nip19`) printed in serde's externally tagged form (A68, A46).
+    `Nip19` has no `Serialize`; the REPL renders it by hand, as it does `Eose`, which `fava-nip19`
+    gains no dependency for.
+  - Errors are `fava-nip19`'s `Display` text (`NIP-19 text has invalid Bech32 encoding or
+    checksum`), not the `Debug` form `Failure::call` would print (`Error("..")`), which names no
+    variant for this one-string error type. A script captures them with `$e =` like fava's own.
+  - Interpretations. (1) `Nip19::encode_event` is an associated function of `Nip19`, the user's
+    spelling, returning the text ([fava-nip19](nip19.md) A7). (2) The user's "3xxxx" is kind
+    30000 to 39999, so a replaceable kind such as 0 or 10002 is an `nevent`. (3) A missing `d` tag
+    is the empty identifier. (4) `encode_event` and `encode_pubkey` are the rulings; ids and private keys keep `encode`.
+    (5) The proposed `--relay` replacement of carried hints and `kind:pubkey:identifier` input of
+    A45 are not rebuilt, since each needs a `fava-nip19` function nobody asked for. (6) The
+    script's `nprofile`, `nevent` and `naddr` from loose fields close the original request's
+    `/encode $bob nprofile` with relay hints.
 
 ## Design
 
@@ -1672,11 +1877,11 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 
 ### The apps
 
-The proposed `nip19` REPL is defined in A42–A47 and its consumer README. It is not one of the
-implemented apps listed below.
+The `nip19` REPL is built (A85); its README and checked scripts are the consumer description.
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
+| `nip19` | `fava-nip19` as an app calls it: `encode`, `decode`, `Nip19::encode_event` for events, `Nip19::encode_pubkey` for keys, all seven formats decoded, errors by message (A85). |
 | `account` | Key generation, signer attachment, named-account signing through the shared `/event sign`, publication of the signed event object, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |

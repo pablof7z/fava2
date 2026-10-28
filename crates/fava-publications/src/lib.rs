@@ -23,9 +23,30 @@ use tokio_util::sync::CancellationToken;
 /// unique within one process but not a guaranteed chronological order: if the wall clock ever
 /// moves backward, a later-created id can sort before an earlier one. `BTreeMap<PublicationId, _>`
 /// iterates in this ordering, not in creation order. Its `Display` renders as 32 lowercase hex
-/// characters.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// characters, which is also its serialized form (a JSON string, because `serde_json::Value`
+/// cannot hold a 128-bit integer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PublicationId(u128);
+
+impl Serialize for PublicationId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for PublicationId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.len() != 32 {
+            return Err(serde::de::Error::custom(
+                "a publication id is 32 hex digits",
+            ));
+        }
+        u128::from_str_radix(&text, 16)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
 
 impl PublicationId {
     fn allocate() -> Self {
@@ -133,12 +154,24 @@ impl PublicationRecord {
 }
 
 /// Current publication progress: its canonical saved record and runtime signing failure.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PublicationState {
     /// The complete publication record supplied to the store on durable changes.
     pub record: PublicationRecord,
-    /// Why this delivery attempt could not sign. This is not part of the saved record.
+    /// Why this delivery attempt could not sign. This is not part of the saved record. It
+    /// serializes as the error's display text.
+    #[serde(serialize_with = "serialize_display")]
     pub signing_error: Option<SignError>,
+}
+
+fn serialize_display<T: fmt::Display, S: serde::Serializer>(
+    value: &Option<T>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match value {
+        Some(value) => serializer.collect_str(value),
+        None => serializer.serialize_none(),
+    }
 }
 
 /// Physical persistence failure from the selected publication store.
@@ -959,6 +992,15 @@ async fn wait_for_send(
 mod tests {
     use super::*;
     use fava_signer::SignerError;
+
+    #[test]
+    fn publication_id_serializes_as_its_hex_text() {
+        let id = PublicationId::allocate();
+        let value = serde_json::to_value(id).unwrap();
+        assert_eq!(value, serde_json::json!(id.to_string()));
+        assert_eq!(serde_json::from_value::<PublicationId>(value).unwrap(), id);
+        assert!(serde_json::from_value::<PublicationId>(serde_json::json!("12")).is_err());
+    }
 
     fn open(
         store: impl PublicationStore,

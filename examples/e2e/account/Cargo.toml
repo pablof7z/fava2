@@ -16,8 +16,8 @@ name = "e2e"
 path = "tests/e2e.rs"
 
 [[test]]
-name = "password"
-path = "tests/password.rs"
+name = "terminal"
+path = "tests/terminal.rs"
 
 [[bin]]
 name = "account"
@@ -33,4 +33,4 @@ fava-signer.workspace = true
 fava-nip19.workspace = true
 fava-nip49.workspace = true
 fava-signer-local.workspace = true
-rexpect.workspace = true
+e2e-terminal.workspace = true

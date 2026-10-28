@@ -19,7 +19,7 @@ pub fn fava_relay_pools() -> Module {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn relays(&self) -> Live<Arc<RelayMap>>",
-                "Every relay the pool holds, by URL then required account, each with whether it is connected and the REQs on its wire. Creates and connects nothing.",
+                "Every relay the pool holds, by URL then required account, each with whether it is connected, why its last connection attempt failed, and the REQs on its wire. Creates and connects nothing.",
                 |call| {
                     Ok(native!(
                         Live,
@@ -59,6 +59,12 @@ fn pool_view(live: &Live<std::sync::Arc<RelayMap>>) -> LiveView {
                         "relay": url.to_string(),
                         "account": account.map(|key: PublicKey| key.to_hex()),
                         "connected": *relay.connected().snapshot(),
+                        "connect_error": relay
+                            .connect_error()
+                            .snapshot()
+                            .as_ref()
+                            .as_ref()
+                            .map(ToString::to_string),
                         "subscriptions": relay
                             .subscriptions()
                             .snapshot()
@@ -74,7 +80,13 @@ fn pool_view(live: &Live<std::sync::Arc<RelayMap>>) -> LiveView {
         watched
             .snapshot()
             .values()
-            .flat_map(|relay| [relay.connected().changes(), relay.subscriptions().changes()])
+            .flat_map(|relay| {
+                [
+                    relay.connected().changes(),
+                    relay.connect_error().changes(),
+                    relay.subscriptions().changes(),
+                ]
+            })
             .collect()
     })
 }
@@ -95,6 +107,24 @@ pub fn fava_relay() -> Module {
                         LiveView::new(this!(call, Relay).connected(), |connected| Value::Bool(
                             *connected
                         ))
+                    ))
+                },
+            ),
+            Function::sync(
+                "connect_error",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn connect_error(&self) -> Live<Option<TransportError>>",
+                "Why the last connection attempt failed, null when it succeeded or none was made. Opens no connection.",
+                |call| {
+                    Ok(native!(
+                        Live,
+                        LiveView::new(this!(call, Relay).connect_error(), |error| {
+                            error
+                                .as_ref()
+                                .as_ref()
+                                .map_or(Value::Null, |error| Value::Text(error.to_string()))
+                        })
                     ))
                 },
             ),

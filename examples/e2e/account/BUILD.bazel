@@ -29,11 +29,11 @@ rust_test(
 )
 
 rust_test(
-    name = "password",
-    crate_name = "fava2_account_password",
-    crate_root = "tests/bazel_password.rs",
+    name = "terminal",
+    crate_name = "fava2_account_terminal",
+    crate_root = "tests/bazel_terminal.rs",
     srcs = [
-        "tests/bazel_password.rs",
+        "tests/bazel_terminal.rs",
         "tests/pty.rs",
     ],
     edition = crate_edition(),
@@ -43,6 +43,7 @@ rust_test(
         "//crates/fava-nip19:lib",
         "//crates/fava-nip49:lib",
         "//crates/fava-signer-local:lib",
+        "//examples/crates/e2e-terminal:lib",
     ],
     data = [":account"],
 )

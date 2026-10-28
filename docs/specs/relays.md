@@ -897,6 +897,18 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
 2026-10-28, current conversation; exact session and UTC message time unavailable. Said of the e2e
 REPL ([e2e-apps](e2e-apps.md) A74); A39 is the library side.
 
+### Why a relay did not connect
+
+> do we currently have any way to check what's the per-relay status of the subscription? ... or if we're still waiting to connect to a relay or whatever?
+
+2026-10-28, current conversation; exact session and UTC message time unavailable. An agent offered
+to keep the last connect error on `Relay` next to `connected()`; the user answered:
+
+> yes, keep the reason it didnt connect I guess
+
+2026-10-28, same conversation. Adjacent: a REQ has no connecting state ("there is no \"connecting\"
+state for REQ", 2026-09-10), so the reason lives on `Relay`, not on the REQ (A41).
+
 ### Relay registry extraction
 
 > complete work of removing relay registry inside fava. Start by propsing a README.md for that crate per $write-readme
@@ -1098,6 +1110,15 @@ logic and consumer-value review before completion.
   the relay URL and the account the relay is required to authenticate as, `None` for no required
   account (A1, A38). `fava` does not re-export `FavaRelayPools` types, so `RelayMap` is not
   re-exported either.
+- A41. **Why a relay did not connect (2026-10-28, user's "yes, keep the reason it didnt connect I
+  guess"; agent decisions below).** `Relay::connect_error()` is a `Live<Option<TransportError>>`
+  next to `connected()` (A19), reusing the transport's own error type. A failed `Transport::connect`
+  sets it, replacing the previous one; an equal error does not republish. A connection opening
+  clears it, before `connected()` turns true. A session ending later does not set it, because
+  nothing failed to connect; a failed attempt after that does. It stays after the last holder
+  leaves, like `connected()`. An app reading a REQ's `Pending` progress on a relay that is not
+  connected reads this to say why it is not connecting; the REQ has no connecting state.
+
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
   failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`
@@ -1127,6 +1148,7 @@ let progress = req.progress();                          // Live<ReqProgress>
 let sent = relay.send(signed_event).await;              // Option<SendOutcome>
 let document = relay.nip11();                          // Live<Option<Result<RelayDocument, String>>>
 let connected = relay.connected();                     // Live<bool>
+let why_not = relay.connect_error();                   // Live<Option<TransportError>>
 let reqs = relay.subscriptions();                      // Live<Arc<[RelaySubscription]>>
 let held = pools.relays();                             // Live<Arc<RelayMap>>
 ```
@@ -1144,8 +1166,9 @@ take them without one (A16, A20). The registry holds no connection and makes no 
 A `Relay` is connected while something holds it (A2). The first holder starts connecting at once,
 in the background (A3); the last one leaving closes the connection, while the `Relay`, its
 `connected()` value and its document stay. A dropped connection is retried while held, with a
-growing wait capped at a few seconds (A4), and every new connection gets back everything still
-held on it (A5). `connected()` says whether the connection is open (A19). A relay has one main
+growing wait capped at 5 min (A4), and every new connection gets back everything still
+held on it (A5). `connected()` says whether the connection is open (A19) and `connect_error()`
+why the last attempt to open it failed (A41). A relay has one main
 connection, and one more per author whose send must authenticate as that author (A20).
 
 ### REQ

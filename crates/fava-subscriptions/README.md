@@ -14,13 +14,17 @@ handle drops, deciding which relay gets asked for a filter and with what.
 ```text
 #[derive(Clone)]
 pub struct RelayRequest {
-    pub relay: RelayUrl,
+    pub relay: Relay,
     pub filters: Arc<[Filter]>,
     pub progress: Live<ReqProgress>,
 }
 ```
 
-One `RelayRequest` per relay this subscription currently asks something of: the filters actually sent
+One `RelayRequest` per relay this subscription currently asks something of: `relay`, the
+`fava_relay::Relay` connection the REQ was opened on (its `url()`, `connected()` and
+`connect_error()` are that exact connection's status, since a pool keys connections by URL and
+account; `Pending` progress with `connected()` false is a REQ waiting for the relay to come online);
+the filters actually sent
 there (which can be narrower than the subscription's own filters — see Routing below) and that
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
 what EOSE means there).
@@ -31,6 +35,7 @@ what EOSE means there).
 pub enum Eose { Waiting, Received, Closed { relay: RelayUrl, message: String } }
 impl RelayRequests {
     fn eose(&self) -> Live<Eose>
+    fn close(&self)
 }
 ```
 
@@ -40,8 +45,6 @@ request's `progress`. `Closed` names the first relay, in URL order, whose reques
 request's EOSE. Anything else is `Waiting`, including holding no request at all: a scope with no
 relay work, or routers that chose no relay yet. A reconnect resets a relay's progress, so
 `Received` and `Closed` can go back to `Waiting`. The per-relay detail stays in `requests()`.
-A held `eose()` value retains the requests it last read until it is read or awaited again, so a
-relay that routing dropped keeps its REQ until then.
 
 ## `subscribe(filters, scope)`
 
@@ -104,11 +107,15 @@ itself, is what actually ends the subscription: it aborts the background refilte
 drops every currently held `fava_relay::Req`, and closes the `requests()` `Live` value so an
 outstanding `changes()` waiter on it ends.
 
-A clone of one `RelayRequest`'s own `progress` retains only that one REQ
-(`Arc<Req>`), independently of the subscription's own bookkeeping: if a refresh later drops that
-relay's REQ (the relay dropping out of the wanted set), a caller who kept that `RelayRequest`'s
-`progress` clone keeps the REQ open on the relay until that clone, too, is dropped. A refilter does
-not drop the REQ; its filters move and its `progress` keeps reporting.
+`close()` ends the demand at once while an app still holds `requests()`, `eose()` or a
+`RelayRequest`: every `Req` is dropped (its relay is told to close the REQ), the refilter task
+ends and a refilter already running opens nothing, `requests()` publishes an empty set and closes,
+and `eose()` reads `Waiting` and closes. It is idempotent.
+
+A `RelayRequest`'s `progress` does not retain its `Req`; this crate is the only owner. Once a
+refresh drops that relay's REQ, or `close()` or the last drop releases it, `progress` reads closed
+with its last value. A refilter does not drop the REQ; its filters move and its `progress` keeps
+reporting.
 
 ## Using it
 
@@ -162,7 +169,7 @@ let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone(
 
 let subscription = owner.subscribe(filters.live(), scope);
 let demands = subscription.requests();
-assert_eq!(demands.snapshot()[0].relay, relay);
+assert_eq!(demands.snapshot()[0].relay.url(), &relay);
 let mut changes = demands.changes();
 
 filters.set(vec![Filter::new().kind(Kind::METADATA)]).unwrap();

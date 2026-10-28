@@ -57,6 +57,13 @@ pub(crate) fn event_id(value: &Value) -> Converted<EventId> {
     }
 }
 
+pub(crate) fn nip19(value: &Value) -> Converted<&Nip19> {
+    match value {
+        Value::Native(Native::Nip19(value)) => Ok(value),
+        other => expected("Nip19", other),
+    }
+}
+
 pub(crate) fn signature(value: &Value) -> Converted<fava_primitives::Signature> {
     match value {
         Value::Text(text) => {
@@ -73,6 +80,11 @@ fn unsigned(value: &Value) -> Converted<u64> {
             .ok_or_else(|| format!("expected a whole non-negative number, got {number}")),
         other => expected("a number", other),
     }
+}
+
+pub(crate) fn unsigned_32(value: &Value) -> Converted<u32> {
+    let number = unsigned(value)?;
+    u32::try_from(number).map_err(|_| format!("{number} does not fit a u32"))
 }
 
 pub(crate) fn kind(value: &Value) -> Converted<Kind> {

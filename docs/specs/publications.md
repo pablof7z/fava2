@@ -1442,6 +1442,14 @@ connection, so the record keeps the connection account apart from the author (A4
   else's signed event goes through your own connection. The record stores nothing else of the
   scope: whether routers run is already `routing_finished` and the destinations are `targets`.
 
+- A42. **Serialized form (2026-10-28).** `PublicationId` serializes as its `Display` text, 32
+  lowercase hex digits, and deserializes only that form. A derived `u128` serialization cannot
+  go through `serde_json::Value` (`number out of range`), so `serde_json::to_value` failed on every
+  publication type. `PublicationState` derives `Serialize` (`record`, and `signing_error` as its
+  display text or `null`; it is not `Deserialize`, the error is not saved). The JSON store writes
+  the same text, so its files hold `"id": "<hex>"`; a file with the old numeric id does not load,
+  and no compatibility reader is kept.
+
 - A33. **Terminal persistence reconciliation (2026-10-23).** `PublicationRecord::is_terminal()`
   exposes the complement of the existing unfinished-query predicate: stopped, or signed with
   routing finished and no unanswered targets. A refusal counts as an answer; acceptance is not

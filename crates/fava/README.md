@@ -171,7 +171,7 @@ new publications enter that cache through the same event-processing path as rela
 
 ```rust
 # use std::sync::Arc;
-# use fava::{Fava, ObservationChange};
+# use fava::Fava;
 # use fava_primitives::{Filter, Kind};
 # fn example(fava: &Fava) {
 let scoped = fava.default();
@@ -179,22 +179,32 @@ let filter = Filter::new().kind(Kind::TEXT_NOTE).limit(20);
 for event in scoped.query(std::slice::from_ref(&filter)) {
     println!("{}: {}", event.id, event.content);
 }
-let subscription = scoped.subscribe(filter, Arc::new(|change| match change {
-    ObservationChange::AddedOrUpdated(event) => println!("{}: {}", event.id, event.content),
-    ObservationChange::Removed(id) => println!("removed: {id}"),
+let subscription = scoped.subscribe(filter, Arc::new(|change| {
+    for event in &change.added_or_updated {
+        println!("{}: {}", event.id, event.content);
+    }
+    for id in &change.removed {
+        println!("removed: {id}");
+    }
 }));
 # }
 ```
 
-Initial backfill calls finish before `subscribe` returns. Later event membership and signature
-changes use the same callback, serialized per observation. Each filter limits its one-shot query
+The whole initial backfill arrives as one change before `subscribe` returns. Later event
+membership and signature changes use the same callback, one change per store step (a replacement
+lists the new event as added and the old ID as removed), serialized per observation. Each filter limits its one-shot query
 result. A subscription applies limits only to stored backfill at opening or refiltering;
 matching held events survive refiltering, and later arrivals can grow beyond the limit.
-`requests()` exposes relay demand and each relay's progress independently. EOSE reports that a
+`requests()` exposes relay demand and each relay's progress independently; each `RelayRequest::relay`
+is the `Relay` connection holding the REQ, so its `connected()` and `connect_error()` say whether
+a `Pending` request is waiting for the relay to come online. EOSE reports that a
 relay finished its initial response; the subscription continues delivering later events.
 `eose()` folds that progress into one `Live<Eose>`: `Waiting` (also while no relay is asked),
 `Received` once every relay request has EOSE, or `Closed { relay, message }` once a relay closes
 its request. fava-subscriptions owns the rule.
 
-Keeping a subscription or its requests value retains its observation and demand independently of
-the original `Fava` handle. Relay-enabled subscriptions require Tokio.
+Keeping a subscription, its `requests()` or its `eose()` value retains its observation and demand
+independently of the original `Fava` handle, until the last holder drops. `close()` ends only the
+relay demand at once, even while such values are held; matching events that reach the event cache by
+other means (a publish, another subscription) still arrive. `stop()` also ends the observation.
+Both are idempotent. Relay-enabled subscriptions require Tokio.

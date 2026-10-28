@@ -25,6 +25,19 @@ the placement and incomplete `npub`/`nsec` support after asking about `nevent`, 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. Adjacent
 ([End-to-end apps](e2e-apps.md)): the proposed NIP-19 REPL delegates its codecs to `fava-nip19`.
 
+> yes: Nip19::encode_event(&event, relays) -- Nip19::encode_event determines whether to use nevent1 or naddr1 (3xxxx kind), hence the name instead of Nip19::nevent()
+
+2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact time unavailable.
+The answer to an agent who showed that encoding an event meant copying its fields into
+`Nip19::Nevent { id, relays, author, kind }` by hand.
+
+> yes, add encode_pubkey
+
+2026-10-28, same session; exact time unavailable. Answers an agent's proposal of
+`Nip19::encode_pubkey(&bob, relays)`, `npub1…` when `relays` is empty and `nprofile1…` otherwise,
+mirroring `Nip19::encode_event`. The user had first floated "maybe encode_event and encode_pubkey ?
+or $event.encode() and $bob.encode() ?" and declined the method form.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-nip19` owns every NIP-19 codec. It depends only on `fava-primitives` for
@@ -48,9 +61,26 @@ the placement and incomplete `npub`/`nsec` support after asking about `nevent`, 
 - A5. **Key representation.** Public and private key text is hex. `npub` and `nsec` name their
   Bech32 encodings. `Nip19` contains the decoded bytes; decoding does not leave encoded strings
   in key fields.
-- A6. **Proposed consumer.** The NIP-19 REPL design is specified in
-  [End-to-end apps](e2e-apps.md) A42–A47. It uses the existing codec API; no event projection,
-  shared object state or command language is added to `fava-nip19`.
+- A6. **Consumer.** The NIP-19 REPL is specified in [End-to-end apps](e2e-apps.md) A42–A47
+  and A85. It calls this API; no shared object state or command language is added to
+  `fava-nip19`.
+- A7. **Encoding an event.** `Nip19::encode_event<R: Into<String>>(&Event, impl IntoIterator<Item
+  = R>) -> Result<String, Error>`, the user's spelling and name (Requested). Kinds 30000 to 39999
+  (`Kind::is_addressable`) give `naddr` from `Event::coordinate()`; every other kind gives `nevent`
+  with the id, `Some(author)` and `Some(kind)`. A replaceable kind (0, 3, 10000 to 19999) is an
+  `nevent`, as the user's "3xxxx" draws the line; NIP-19's own wording would also allow `naddr`
+  with an empty identifier there. The result is text, not a `Nip19`, because the function's job is
+  the shareable string (the user's ruling shows `Nip19::encode_event` as the encoding, not as a
+  constructor). A missing `d` tag is the empty identifier, as `Event::coordinate()` and NIP-01
+  read it, so the function cannot fail for that; it fails only on a relay hint or identifier over
+  255 bytes (A4). Relay hints are not normalized (A3). A reader who needs the structured form
+  decodes the text.
+- A8. **Encoding a public key.** `Nip19::encode_pubkey<R: Into<String>>(&PublicKey, impl
+  IntoIterator<Item = R>) -> Result<String, Error>`, the user's name (Requested), shaped like
+  `encode_event`. An empty relay list gives `npub`; any hint gives `nprofile` with the hints in the
+  order given (A3). The choice is the function's, as `encode_event` chooses by kind, so a caller
+  never writes an `Nprofile` with no hints. It fails only on a relay hint over 255 bytes (A4). The
+  result is text, as in A7.
 
 ## Design
 

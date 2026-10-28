@@ -8,7 +8,6 @@ rust_binary(
     edition = crate_edition(),
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
-        "//crates/fava-primitives:lib",
         "//crates/fava-routing:lib",
         "//crates/fava-router-fallback:lib",
         "//crates/fava:lib",
@@ -17,6 +16,26 @@ rust_binary(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml"],
     visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "terminal",
+    crate_name = "fava2_publication_progress_terminal",
+    crate_root = "tests/bazel_terminal.rs",
+    srcs = [
+        "tests/bazel_terminal.rs",
+        "tests/pty.rs",
+    ],
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + [
+        "//examples/crates/e2e-terminal:lib",
+    ],
+    data = [
+        ":publication-progress",
+        "//examples/crates/e2e-support/live:fixture_files",
+    ],
+    env_inherit = ["PATH"],
 )
 
 rust_test(

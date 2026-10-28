@@ -10,7 +10,7 @@ use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
 use fava_primitives::{Event, PublicKey};
-use fava_publications::{PublicationId, PublicationRecord, PublicationState, RelayAnswer};
+use fava_publications::{PublicationId, PublicationRecord, PublicationState};
 use fava_relay::{Relay, RelaySubscription, ReqProgress, ReqState};
 use fava_relay_pools::FavaRelayPools;
 use fava_router_fallback::Fallback;
@@ -109,6 +109,11 @@ impl LiveView {
     pub fn read(&self) -> Value {
         (self.read)()
     }
+
+    /// New cursors that wake on the next change of what this view shows.
+    pub(crate) fn changes(&self) -> Vec<Changes> {
+        (self.watch)()
+    }
 }
 
 /// A Rust value an app's module defines, with the views the REPL needs of it. Its methods are
@@ -141,6 +146,7 @@ pub enum Native {
     Signer(LocalSigner),
     Builder(EventBuilder),
     Event(Event),
+    Nip19(Nip19),
     /// `fava::Subscription` with the events the REPL collected for it. Not `Clone`: it is moved.
     Subscription(Arc<Collected>),
     Live(LiveView),
@@ -166,6 +172,7 @@ impl Native {
             Self::Signer(_) => "LocalSigner",
             Self::Builder(_) => "EventBuilder",
             Self::Event(_) => "Event",
+            Self::Nip19(_) => "Nip19",
             Self::Subscription(_) => "Subscription",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
@@ -187,7 +194,7 @@ impl Native {
     /// Cursors that wake when something this value shows changes (A71).
     pub(crate) fn watch(&self) -> Vec<Changes> {
         match self {
-            Self::Live(view) => (view.watch)(),
+            Self::Live(view) => view.changes(),
             Self::Subscription(collected) => vec![collected.events.changes()],
             Self::App(object) => object.watch(),
             _ => Vec::new(),
@@ -206,6 +213,12 @@ impl Native {
             }
             (Self::PublicationState(state), "record") => {
                 return Ok(Value::Native(Self::PublicationRecord(state.record.clone())));
+            }
+            (Self::PublicationRecord(record), "id") => {
+                return Ok(Value::Native(Self::PublicationId(record.id)));
+            }
+            (Self::PublicationRecord(record), "event") => {
+                return Ok(Value::Native(Self::Event(record.event.as_ref().clone())));
             }
             (Self::Subscription(collected), "events") => {
                 return Ok(Value::Native(Self::Live(collected.events_view())));
@@ -238,13 +251,15 @@ impl Native {
             Self::Live(view) => view.read().to_json(whole),
             Self::RelayPools(_) => json!("FavaRelayPools"),
             Self::Relay(_) => json!("Relay"),
-            Self::PublicationId(id) => json!(id.to_string()),
-            Self::PublicationState(state) => json!({
-                "record": record_json(&state.record),
-                "signing_error": state.signing_error.as_ref().map(|error| format!("{error:?}")),
-            }),
-            Self::PublicationRecord(record) => record_json(record),
+            Self::PublicationId(id) => serde_json::to_value(id).expect("an id serializes"),
+            Self::PublicationState(state) => {
+                serde_json::to_value(state).expect("a publication state serializes")
+            }
+            Self::PublicationRecord(record) => {
+                serde_json::to_value(record).expect("a publication record serializes")
+            }
             Self::Outbox(_) => json!("Outbox"),
+            Self::Nip19(value) => crate::bindings::render_nip19(value),
             Self::Fallback(_) => json!("Fallback"),
             Self::App(object) => object.render(),
             _ => self.render_fava(whole),
@@ -275,30 +290,6 @@ impl Native {
     }
 }
 
-/// A `PublicationRecord` as JSON. Its id renders as the 32 hex digits it displays as, because
-/// `serde_json::Value` has no 128-bit integer; `answers` is a list ordered by relay URL.
-fn record_json(record: &PublicationRecord) -> serde_json::Value {
-    json!({
-        "id": record.id.to_string(),
-        "event": serde_json::to_value(&*record.event).expect("an event serializes"),
-        "account": record.account.map(|key| key.to_hex()),
-        "targets": record.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
-        "answers": record
-            .answers
-            .iter()
-            .map(|(relay, answer)| {
-                let (name, message) = match answer {
-                    RelayAnswer::Accepted { message } => ("Accepted", message),
-                    RelayAnswer::Refused { message } => ("Refused", message),
-                };
-                json!({ "relay": relay.to_string(), "answer": name, "message": message })
-            })
-            .collect::<Vec<_>>(),
-        "routing_finished": record.routing_finished,
-        "stopped": record.stopped,
-    })
-}
-
 /// `Eose` in serde's externally tagged form (A68): `"Waiting"`, `"Received"` or
 /// `{ "Closed": { "relay", "message" } }`.
 pub(crate) fn eose_json(eose: &Eose) -> serde_json::Value {
@@ -321,10 +312,19 @@ pub(crate) fn progress_json(progress: &ReqProgress) -> serde_json::Value {
     json!({ "state": state, "eose": progress.eose })
 }
 
-/// One `RelayRequest`: the relay, the filters sent to it and its progress.
+/// One `RelayRequest`: the relay's URL and the status of the connection holding the REQ, the
+/// filters sent to it and the REQ's progress.
 pub(crate) fn request_json(request: &RelayRequest) -> serde_json::Value {
     json!({
-        "relay": request.relay.to_string(),
+        "relay": request.relay.url().to_string(),
+        "connected": *request.relay.connected().snapshot(),
+        "connect_error": request
+            .relay
+            .connect_error()
+            .snapshot()
+            .as_ref()
+            .as_ref()
+            .map(ToString::to_string),
         "filters": serde_json::to_value(&*request.filters).expect("filters serialize"),
         "progress": progress_json(&request.progress.snapshot()),
     })
@@ -459,10 +459,11 @@ impl Value {
     /// `.name`, `.N` and `.count` (A68, A50).
     pub(crate) fn field(&self, name: &str) -> Result<Self, String> {
         match self {
-            Self::Object(members) => members
-                .get(name)
-                .cloned()
-                .ok_or_else(|| format!("{} has no field `{name}`", self.type_name())),
+            Self::Object(members) => match members.get(name) {
+                Some(member) => Ok(member.clone()),
+                None if name == "count" => Ok(Self::Number(members.len().into())),
+                None => Err(format!("{} has no field `{name}`", self.type_name())),
+            },
             Self::List(items) if name == "count" => Ok(Self::Number(items.len().into())),
             Self::List(items) => {
                 let position: usize = name.parse().map_err(|_| {
@@ -512,6 +513,8 @@ mod tests {
         );
         assert!(a.field("2").unwrap_err().contains("past the end"));
         assert!(list.field("b").is_err());
+        let object = Value::from_json(json!({ "ws://r/": 1, "ws://s/": 2 }));
+        assert_eq!(object.field("count").unwrap().to_json(true), json!(2));
         assert!(Value::Text("x".into()).field("y").is_err());
     }
 

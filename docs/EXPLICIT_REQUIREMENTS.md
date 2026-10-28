@@ -349,6 +349,21 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > this should be implemented in fava-nip19, not on fava-primitives; and it should support ALL fucking encodings... not just a couple.... ffs
 
   Current Codex conversation; exact session and UTC time unavailable.
+- On 2026-10-28 an agent showed the user that encoding an event as `nevent`/`naddr` means
+  copying its fields into `Nip19::Nevent { id, relays, author, kind }` by hand. The user
+  answered:
+
+  > yes: Nip19::encode_event(&event, relays) -- Nip19::encode_event determines whether to use nevent1 or naddr1 (3xxxx kind), hence the name instead of Nip19::nevent()
+
+  Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact time unavailable.
+- On 2026-10-28 an agent proposed `Nip19::encode_pubkey(&bob, relays)`, returning `npub1…` when
+  `relays` is empty and `nprofile1…` otherwise, mirroring how `encode_event` picks its format. The
+  user had first floated "maybe encode_event and encode_pubkey ? or $event.encode() and
+  $bob.encode() ?" and declined the method form. The user answered:
+
+  > yes, add encode_pubkey
+
+  Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact time unavailable.
 
 ## fava-nip49
 
@@ -835,6 +850,13 @@ Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unav
 
 > ok, I guess it sounds simple enough
 
+Keeping why a relay did not connect: the user asked "do we currently have any way to check what's
+the per-relay status of the subscription? ... or if we're still waiting to connect to a relay or
+whatever?". An agent offered to keep the last connect error on `Relay` next to `connected()`; the
+user answered (2026-10-28, current conversation; exact session and UTC message time unavailable):
+
+> yes, keep the reason it didnt connect I guess
+
 ## fava-event-store
 
 - On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an
@@ -1072,6 +1094,21 @@ Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unav
   returned for the `ids` filter can also match the broad one), he had said:
 
   > yes, this is a vey niche case though, so would be ok to leave either for later; if it adds a lot of machinery for this check we can simply not fix that corner case. Pragmatism.
+
+### One change per store step
+
+The user first asked that consumers be told per item: "yo, this new event arrived", "yo, this event
+id x is deleted, remove it" (2026-10-22, above). A replacement therefore reached consumers as
+`Removed(old)` then `AddedOrUpdated(new)`, and a consumer briefly held neither version. On
+2026-10-28 the user changed this: a store step's changes reach the consumer together. Asked whether
+a replacement should be one change, and the backfill too, the user answered:
+
+> the observation change for a replaced event should set both, AddedOrUpdated(new_event), Removed(old_event_id)
+
+> yes, the backfill is right like that
+
+2026-10-28, Claude Code session; exact UTC time and session identifier unavailable. This changes
+the per-item delivery of 2026-10-22 for replacement and for backfill.
 
 ## fava-events
 
@@ -1605,6 +1642,19 @@ Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unav
   under `cache: false` is recorded there.
 - `fava-subscriptions` ("subsc") is named explicitly in the per-symbol Rustdoc request quoted in
   Verification (2026-10-18).
+- Ending a subscription that is still held. 2026-10-28, Claude Code session
+  `4ed5a496-1d85-48f1-9b3e-c63d68aac70a`:
+
+  > I think subscriptions need a close() to be explicit, so that a demand on a subscription can close at any point, even if the thing is still refed in memory
+
+  (12:58 UTC). An agent then asked what close ends: (a) only the relay REQs, the subscription
+  still reporting matching events that reach the event cache by other means, or (b) everything:
+  REQs released, events stopped, no requests left, EOSE reading closed. The user answered:
+
+  > I think we should have a close() for option a and a stop() for option b
+
+  (13:00 UTC). This changes an earlier agent decision, made without the user, that a
+  subscription ends only by being dropped.
 
 ## fava-publications
 
@@ -2469,6 +2519,15 @@ fava-scope).
   > I want the same for nip19 support using fava-nip19 crate with commands like /encode $event1 [note1|nevent1|naddr1] or /encode $bob [npub|nprofile] or /decode naddr1.... /decode nevent1.... etc etc
 
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+- Told that the object-shaped REPL could not write `Nip19::Nprofile { public_key, relays }` for
+  want of struct-literal syntax, the user approved an agent's offer of it ("Struct-literal syntax
+  in the REPL, so `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }` works … matches Rust
+  exactly and works for any struct or enum variant"):
+
+  > sure
+
+  2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time
+  unavailable (e2e-apps A11, A85).
 - `/account add-signer` accepts both private-key encodings and returns both public-key encodings:
   "add-signer should support both nsec and hex!" and "and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>"
   (2026-10-27, current Codex conversation; exact session and UTC message time unavailable).
@@ -2798,6 +2857,35 @@ fava-scope).
     macros are; `assert_eq!`, `assert_ne!` and `assert!` follow Rust's names and `wait!` and
     `help!` are the REPL's own; a `!` call is never a fava method; the slash built-ins are removed
     from the new language entirely (e2e-apps A11, A67, A71, A77, A79).
+- The REPL's terminal (2026-10-28, Claude Code session `2fdb8c24-2155-469d-bee7-e26d60d8f42e`;
+  exact UTC message times unavailable), in order:
+  - The user asked: "I want the e2e repl to be able to render things that might change, like for
+    example maybe a command that renders something that shows an animation and changes with
+    state, kinda like a widget -- is that possible?"
+  - An agent laid out options; the user chose the second and asked for a TUI library: "I want
+    option 2, but not done in a shitty hacky way; can't we use a TUI renderer ala ratatui? yes,
+    refactoring the current e2e app harness is allowed".
+  - The user answered a further question of the agent's with "inline and option A" (e2e-apps
+    A84).
+  - Live widgets, same session, in order. The user wants each widget's drawing written by what
+    shows it: "I do want each command writing its own drawing code." Widgets are interactive by
+    keyboard, to retry a relay or stop delivery: "keyboard is enough". Live widgets sit between
+    the REPL's output and its input; when one completes it prints a one-line summary into the
+    output at that moment, which then scrolls with the rest: "that way it doesn't look like the
+    live widget's are jumping around".
+  - An agent showed proposals for the publication widget; the user chose "I like proposal A the
+    most": a card with a status badge, the event, a row per relay and a progress bar. Of a card still
+    showing a relay as sending after a stop: "if I send a /publication stop $p shouldn't the widget
+    be in finalized state and sending to a relay it hasn't published to be stopped?"
+  - Bringing a finished widget back and taking one away: "can I do something like /toggle $p so
+    that I can toggle back on rendering a finished widget?"; offered `/show` and `/hide` instead,
+    the user said "go with /show and /hide". Told that the REPL's own operations had become macros,
+    so these would be `show!`, the user answered "no, I like /show and /hide better than show!",
+    then chose "2" of two options, the second being slash lines as instructions to the terminal's
+    screen, never part of the language, which a script rejects and which nothing else uses. The
+    details are e2e-apps A85. This narrows "the slash
+    built-ins are removed from the new language entirely" above: the language has none, and the
+    terminal has these two (e2e-apps A85).
 
 ## Verification
 

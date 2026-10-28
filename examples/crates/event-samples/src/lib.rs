@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fava::{Eose, Fava, ObservationChange, Scope};
+use fava::{Eose, Fava, Scope};
 use fava_event_builder::EventBuilder;
 use fava_primitives::{
     Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
@@ -549,7 +549,7 @@ async fn fetch_until_done(
                 scoped.subscribe(
                     filter.clone(),
                     Arc::new(move |change| {
-                        if let ObservationChange::AddedOrUpdated(event) = change {
+                        for event in change.added_or_updated {
                             let _ = received.send((observed_on.clone(), event));
                         }
                     }),

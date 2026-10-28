@@ -897,7 +897,54 @@ unavailable. The complete correction and subsequent approval are recorded in
 [fava-observations](observations.md#incremental-event-delivery). Event delivery remains there;
 fava-subscriptions retains relay demand and progress without collecting selected events.
 
+### Ending a held subscription
+
+> I think subscriptions need a close() to be explicit, so that a demand on a subscription can close at any point, even if the thing is still refed in memory
+
+2026-10-28 12:58, Claude Code session `4ed5a496-1d85-48f1-9b3e-c63d68aac70a`. An agent then
+asked what close ends: (a) only the relay REQs, the subscription still reporting matching events
+that reach the event cache by other means, or (b) everything: REQs released, events stopped, no
+requests left, EOSE reading closed.
+
+> I think we should have a close() for option a and a stop() for option b
+
+2026-10-28 13:00, same session. Both end this crate's relay demand (A36); `stop()` also ends the
+observation ([fava](fava.md) A24).
+
 ## Assumptions
+
+- A37. **A relay request holds its connection, not a URL (2026-10-28 agent API choice;
+  implemented).** The user asked that an app know each relay's status, "in EOSE" or "waiting for
+  the relay to come online" ([E2E apps](e2e-apps.md)). The pool keys connections by URL and
+  account ([fava-relay and fava-relay-pools](relays.md)), so a URL cannot say which connection
+  holds a REQ. `RelayRequest::relay` is the `fava_relay::Relay` the REQ was opened on, the handle
+  `relay_for` returned for the scope's account:
+
+  ```rust
+  pub struct RelayRequest { pub relay: Relay, pub filters: Arc<[Filter]>, pub progress: Live<ReqProgress> }
+
+  let request = &subscription.requests().snapshot()[0];
+  request.relay.url();                     // &RelayUrl
+  *request.relay.connected().snapshot();   // whether that connection is open
+  request.relay.connect_error();           // why its last attempt failed
+  ```
+
+  There is no URL field and no new state: a REQ waiting for the relay to come online is
+  `ReqState::Pending` while `relay.connected()` is false. `Relay::url()` is new in `fava-relay`.
+  `Eose::Closed` still names the relay by URL. Holding the `Relay` keeps the connection handle and
+  no demand, as before.
+
+- A36. **Closing relay demand while it is held (2026-10-28 agent API choice; implemented).**
+  `RelayRequests::close(&self)` releases the demand at once, however many of its values an app
+  still holds: it drops every held `Req` (each drop detaches it and wakes its relay, the path a
+  drop of the last holder takes), ends the refilter task, publishes an empty `requests()` and
+  closes it. `eose()` then reads `Waiting` by A35's rule and closes too; a closed value is the
+  end, so `Eose` has no ended variant (the user rejected an `Ended` state on 2026-09-10, quoted
+  above). Closing is idempotent, and dropping the last holder closes the same way. The held map
+  is `None` once closed, so a refilter already running cannot open a REQ again.
+  `RelayRequest::progress` does not retain its `Req`: fava-subscriptions is the only owner of
+  each `Req`, and a held progress reads closed, with its last value, once its `Req` is released.
+  This replaces A28's sentence that a cloned progress observation retains its REQ.
 
 - A35. **Subscription EOSE (2026-10-28 agent API choice; implemented).**
   `RelayRequests::eose()` returns `Live<Eose>`, folded from `requests()` and each request's
@@ -982,8 +1029,8 @@ fava-subscriptions retains relay demand and progress without collecting selected
   lock. Consumer predicates and waits run only after the lock is released, so they cannot combine
   records and demands from different applied transitions or miss progress after the frozen read.
   Derived records and the outer demands observation retain that whole owner until
-  the final outer handle releases it. A cloned demand progress observation retains only its
-  individual REQ, not the subscription owner, route or fava-events observation. A CLOSED REQ remains
+  the final outer handle releases it. A cloned demand progress observation retains nothing; it
+  reads closed once its REQ is released (A36). A CLOSED REQ remains
   its own progress result while a still-open route keeps discovering other relay demand.
   A zero-filter request is the owner's no-read representation: it selects no fava-events records and
   holds neither a route nor a relay REQ. A `Filter` whose `authors` field is explicitly empty keeps
@@ -1078,7 +1125,8 @@ fava-subscriptions retains relay demand and progress without collecting selected
 - A20. `subscribe` and `watch` return with the current records already readable, for every
   store. The user left this "up to the cache" (2026-09-11).
 - A21. Dropping the last holder of a subscription, and of every value derived from it, releases
-  its REQs and route at once, not through a task or timer.
+  its REQs and route at once, not through a task or timer. `close()` does the same while it is
+  still held (A36).
 - A22. All three reads (`subscribe`, `watch`, `query`) fail only with `EventStoreError`;
   there is no `SubscribeError`. `FavaSubscriptions::subscribe` and `watch` always take
   the canonical `ResolvedScope` (no copied options), and the crate exports no timing probe.
@@ -1130,8 +1178,8 @@ the current per-relay REQ handles, acquires additions/replacements before releas
 requests, and keeps unchanged demand. Route discoveries start work incrementally; another slow
 destination never delays the relays already known.
 
-The live demand projection exposes each relay, the filters asked there and that REQ's own
-progress. EOSE and CLOSED are relay replies. Selected records and relay
+The live demand projection exposes each relay (the `Relay` connection holding the REQ, A37), the
+filters asked there and that REQ's own progress. EOSE and CLOSED are relay replies. Selected records and relay
 progress are sampled independently, without a cross-owner transaction.
 
 ### Relay work

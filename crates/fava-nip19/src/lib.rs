@@ -3,7 +3,7 @@
 use std::fmt;
 
 use bech32::{Bech32, Checksum, Hrp, primitives::decode::CheckedHrpstring};
-use fava_primitives::{EventId, PublicKey};
+use fava_primitives::{Event, EventId, PublicKey};
 
 /// A decoded NIP-19 value. Relay hints keep their original spelling and order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +125,61 @@ pub fn encode(value: &Nip19) -> Result<String, Error> {
     let prefix = Hrp::parse(prefix).expect("NIP-19 prefixes are valid Bech32 prefixes");
     bech32::encode::<Nip19Checksum>(prefix, &payload)
         .map_err(|_| Error("NIP-19 value could not be encoded"))
+}
+
+impl Nip19 {
+    /// Encodes an event as a shareable reference: `naddr` for an addressable kind (30000 to
+    /// 39999), built from its coordinate, and `nevent` for every other kind, built from its id,
+    /// author and kind. `relays` are the hints, kept in the order given.
+    ///
+    /// An addressable event without a `d` tag has the empty identifier, as NIP-01 reads it. Fails
+    /// if a relay hint or the identifier is longer than the TLV format's 255 bytes.
+    pub fn encode_event<R: Into<String>>(
+        event: &Event,
+        relays: impl IntoIterator<Item = R>,
+    ) -> Result<String, Error> {
+        let relays = relays.into_iter().map(Into::into).collect();
+        let value = match event
+            .kind
+            .is_addressable()
+            .then(|| event.coordinate())
+            .flatten()
+        {
+            Some(coordinate) => Nip19::Naddr {
+                identifier: coordinate.identifier,
+                public_key: coordinate.public_key,
+                kind: u32::from(coordinate.kind.as_u16()),
+                relays,
+            },
+            None => Nip19::Nevent {
+                id: event.id,
+                relays,
+                author: Some(event.pubkey),
+                kind: Some(u32::from(event.kind.as_u16())),
+            },
+        };
+        encode(&value)
+    }
+
+    /// Encodes a public key as a shareable reference: `npub` when `relays` is empty, `nprofile`
+    /// carrying the hints, in the order given, otherwise.
+    ///
+    /// Fails if a relay hint is longer than the TLV format's 255 bytes.
+    pub fn encode_pubkey<R: Into<String>>(
+        public_key: &PublicKey,
+        relays: impl IntoIterator<Item = R>,
+    ) -> Result<String, Error> {
+        let relays: Vec<String> = relays.into_iter().map(Into::into).collect();
+        let value = if relays.is_empty() {
+            Nip19::Npub(*public_key)
+        } else {
+            Nip19::Nprofile {
+                public_key: *public_key,
+                relays,
+            }
+        };
+        encode(&value)
+    }
 }
 
 /// Decodes NIP-19 text, checking the original Bech32 checksum and payload structure.

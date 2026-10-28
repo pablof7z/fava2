@@ -1,0 +1,393 @@
+//! Where lines and prompt answers come from and where results go.
+//!
+//! The engine talks to one [`Console`]: a handle on one request channel. The other end is a
+//! server, the terminal [`screen`](crate::screen) for a person or [`serve_input`] for an
+//! [`Input`] such as a script on standard input. Requests are served in order, one at a time, so
+//! an answer never lands in the next command line, and fava2's own tasks keep running while a
+//! request waits.
+
+use std::io::{BufRead, Write};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+
+use crate::widget::Shown;
+
+/// What the engine has to show.
+pub(crate) enum Printed {
+    /// Help text, printed as it is.
+    Help(String),
+    /// A result, printed as one JSON value, then `note` if any.
+    Json {
+        shown: serde_json::Value,
+        note: Option<String>,
+    },
+    /// A failure; `line` is the line of the script the failed statement starts on.
+    Error { line: usize, message: String },
+}
+
+/// Which stream a plain print goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stream {
+    Out,
+    Err,
+}
+
+impl Printed {
+    /// The text a server without a screen prints, and where.
+    pub(crate) fn plain(&self, interactive: bool) -> (Stream, String) {
+        match self {
+            Self::Help(help) => (Stream::Out, help.trim_end().to_owned()),
+            Self::Json { shown, note } => {
+                let mut text = shown.to_string();
+                if let Some(note) = note {
+                    text.push('\n');
+                    text.push_str(note);
+                }
+                (Stream::Out, text)
+            }
+            Self::Error { message, .. } if interactive => {
+                (Stream::Err, format!("error: {message}"))
+            }
+            Self::Error { line, message } => (Stream::Err, format!("line {line}: {message}")),
+        }
+    }
+}
+
+/// One request to a console's server. Each question carries its own reply, so a question the
+/// engine abandons leaves the server running.
+pub(crate) enum Ask {
+    /// The next command line; a terminal shows `label` as its prompt.
+    Line {
+        label: String,
+        reply: oneshot::Sender<Option<String>>,
+    },
+    /// One answer to a prompt for `name`.
+    Answer {
+        name: String,
+        reply: oneshot::Sender<Option<String>>,
+    },
+    /// One secret answer, typed without echo.
+    Password {
+        reply: oneshot::Sender<Option<String>>,
+    },
+    /// Output.
+    Print(Printed),
+    /// A live value to draw with its widget, at a terminal (A85).
+    Show(Shown),
+    /// `/show` (`visible`) or `/hide` for widget `id`. The reply is why it cannot, if it cannot.
+    Visibility {
+        id: u64,
+        visible: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Everything before this is served; the server ends.
+    Finish { reply: oneshot::Sender<()> },
+}
+
+/// Time spent waiting for passwords, which no command deadline counts.
+#[derive(Default)]
+struct Waited {
+    completed: Duration,
+    since: Option<Instant>,
+}
+
+struct Waiting<'a>(&'a Mutex<Waited>);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        let mut waited = self.0.lock().unwrap();
+        if let Some(since) = waited.since.take() {
+            waited.completed += since.elapsed();
+        }
+    }
+}
+
+/// The engine's handle on its server.
+#[derive(Clone)]
+pub(crate) struct Console {
+    interactive: bool,
+    asks: mpsc::UnboundedSender<Ask>,
+    waited: Arc<Mutex<Waited>>,
+}
+
+impl Console {
+    /// A console and the receiver its server serves. `interactive` says a person types: prompts
+    /// are asked, not failed.
+    pub(crate) fn new(interactive: bool) -> (Self, mpsc::UnboundedReceiver<Ask>) {
+        let (asks, requests) = mpsc::unbounded_channel();
+        let console = Self {
+            interactive,
+            asks,
+            waited: Arc::default(),
+        };
+        (console, requests)
+    }
+
+    pub(crate) fn interactive(&self) -> bool {
+        self.interactive
+    }
+
+    async fn request(
+        &self,
+        ask: impl FnOnce(oneshot::Sender<Option<String>>) -> Ask,
+    ) -> Option<String> {
+        let (reply, answer) = oneshot::channel();
+        self.asks.send(ask(reply)).ok()?;
+        answer.await.ok().flatten()
+    }
+
+    /// The next command line, or `None` at the end of input.
+    pub(crate) async fn line(&self, label: &str) -> Option<String> {
+        self.request(|reply| Ask::Line {
+            label: label.to_owned(),
+            reply,
+        })
+        .await
+    }
+
+    /// One answer to a prompt for `name`, or `None` when the person gives none.
+    pub(crate) async fn answer(&self, name: &str) -> Option<String> {
+        self.request(|reply| Ask::Answer {
+            name: name.to_owned(),
+            reply,
+        })
+        .await
+    }
+
+    /// One password, or `None` when the person cancels or the input ends.
+    pub(crate) async fn password(&self) -> Option<String> {
+        self.waited.lock().unwrap().since = Some(Instant::now());
+        let _waiting = Waiting(&self.waited);
+        self.request(|reply| Ask::Password { reply }).await
+    }
+
+    /// Password waiting so far, finished and in progress.
+    pub(crate) fn waited(&self) -> Duration {
+        let waited = self.waited.lock().unwrap();
+        waited.completed + waited.since.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
+    pub(crate) fn print(&self, printed: Printed) {
+        let _ = self.asks.send(Ask::Print(printed));
+    }
+
+    pub(crate) fn show(&self, shown: Shown) {
+        let _ = self.asks.send(Ask::Show(shown));
+    }
+
+    /// Puts widget `id` back on the screen or takes it off; the server says why it cannot.
+    pub(crate) async fn set_visible(&self, id: u64, visible: bool) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        let gone = || "the terminal is gone".to_owned();
+        self.asks
+            .send(Ask::Visibility { id, visible, reply })
+            .map_err(|_| gone())?;
+        answer.await.unwrap_or_else(|_| Err(gone()))
+    }
+
+    /// Returns once the server has served everything sent before.
+    pub(crate) async fn finish(&self) {
+        let (reply, finished) = oneshot::channel();
+        if self.asks.send(Ask::Finish { reply }).is_ok() {
+            let _ = finished.await;
+        }
+    }
+}
+
+/// Whether a statement's text ends inside a construct the next line finishes.
+pub(crate) type Unfinished = fn(&str) -> bool;
+
+/// A blocking source of lines and answers: a script on standard input, or a test's.
+pub(crate) trait Input: Send + 'static {
+    /// Whether a person is typing: prompts are asked, not failed.
+    fn interactive(&self) -> bool;
+    /// The next command line, or `None` at the end of input.
+    fn line(&mut self) -> Option<String>;
+    /// One answer to a prompt for `name`.
+    fn answer(&mut self, name: &str) -> Option<String>;
+    /// One secret answer; `None` when cancelled or when this input cannot ask.
+    fn password(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// A script piped to standard input: never interactive.
+pub(crate) struct Script<R> {
+    lines: R,
+    unfinished: Unfinished,
+}
+
+impl<R> Script<R> {
+    pub(crate) fn new(lines: R, unfinished: Unfinished) -> Self {
+        Self { lines, unfinished }
+    }
+}
+
+impl<R: BufRead + Send + 'static> Input for Script<R> {
+    fn interactive(&self) -> bool {
+        false
+    }
+
+    fn line(&mut self) -> Option<String> {
+        let mut text = String::new();
+        loop {
+            let mut line = String::new();
+            match self.lines.read_line(&mut line) {
+                Ok(0) | Err(_) => return (!text.is_empty()).then_some(text),
+                Ok(_) => {}
+            }
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(line.trim_end_matches(['\n', '\r']));
+            // The statement continues while the parser reports unfinished input; input that
+            // ends first is handed over as it is, and the engine reports it.
+            if !(self.unfinished)(&text) {
+                return Some(text);
+            }
+        }
+    }
+
+    fn answer(&mut self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
+/// How a script echoes a statement it reads: each line after `> `. Blank lines and comments are
+/// not echoed.
+fn script_echo(text: &str) -> Option<String> {
+    let trimmed = text.trim_start();
+    (!trimmed.is_empty() && !trimmed.starts_with('#'))
+        .then(|| text.split('\n').map(|line| format!("> {line}\n")).collect())
+}
+
+/// Serves `asks` from `input` until `Finish` or until every sender is gone, writing results to
+/// `out` and failures to `err`; a script's statements are echoed to `out`. Blocks its thread.
+pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
+    mut input: I,
+    mut out: O,
+    mut err: E,
+    mut asks: mpsc::UnboundedReceiver<Ask>,
+) -> (O, E) {
+    let interactive = input.interactive();
+    // What a person typed for a request the engine had stopped waiting for (the command
+    // deadline ended it): it is the next line, so it is not swallowed.
+    let mut stranded: Option<String> = None;
+    while let Some(ask) = asks.blocking_recv() {
+        match ask {
+            Ask::Line { reply, .. } => {
+                let line = stranded.take().or_else(|| input.line());
+                if let (false, Some(echo)) = (interactive, line.as_deref().and_then(script_echo)) {
+                    let _ = out.write_all(echo.as_bytes());
+                }
+                if let Err(Some(line)) = reply.send(line) {
+                    stranded = Some(line);
+                }
+            }
+            Ask::Answer { name, reply } => {
+                if let Err(Some(answer)) = reply.send(input.answer(&name)) {
+                    stranded = Some(answer);
+                }
+            }
+            Ask::Password { reply } => {
+                let _ = reply.send(input.password());
+            }
+            Ask::Print(printed) => {
+                let (stream, text) = printed.plain(interactive);
+                let _ = match stream {
+                    Stream::Out => writeln!(out, "{text}"),
+                    Stream::Err => writeln!(err, "{text}"),
+                };
+                let _ = out.flush();
+                let _ = err.flush();
+            }
+            // Without a screen nothing is drawn; the engine asks neither here (A85).
+            Ask::Show(_) => {}
+            Ask::Visibility { reply, .. } => {
+                let _ = reply.send(Err("there is no terminal screen".to_owned()));
+            }
+            Ask::Finish { reply } => {
+                let _ = reply.send(());
+                break;
+            }
+        }
+    }
+    (out, err)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    #[test]
+    fn a_script_joins_lines_while_the_statement_is_unfinished() {
+        let mut script = Script::new(
+            std::io::Cursor::new(
+                "# c\n$a = f({\n  \"k\": [\n1]\n})\n\n$b = g(1) \\\n  .h()\n$c = \"open\nstill\"\n$d = f({\n",
+            ),
+            crate::syntax::unfinished,
+        );
+        let mut next = || script.line();
+        assert_eq!(next().as_deref(), Some("# c"));
+        assert_eq!(next().as_deref(), Some("$a = f({\n  \"k\": [\n1]\n})"));
+        assert_eq!(next().as_deref(), Some(""));
+        assert_eq!(next().as_deref(), Some("$b = g(1) \\\n  .h()"));
+        assert_eq!(next().as_deref(), Some("$c = \"open\nstill\""));
+        // Input that ends inside a container is handed over as it is.
+        assert_eq!(next().as_deref(), Some("$d = f({"));
+        assert_eq!(next(), None);
+    }
+
+    #[test]
+    fn only_statements_are_echoed() {
+        assert_eq!(script_echo("# c"), None);
+        assert_eq!(script_echo("  "), None);
+        assert_eq!(
+            script_echo("$a = f({\n  1})").as_deref(),
+            Some("> $a = f({\n>   1})\n")
+        );
+    }
+
+    /// An input whose answers come when the test sends them.
+    struct Typed {
+        answers: std::sync::mpsc::Receiver<String>,
+        lines: VecDeque<String>,
+    }
+
+    impl Input for Typed {
+        fn interactive(&self) -> bool {
+            true
+        }
+
+        fn line(&mut self) -> Option<String> {
+            self.lines.pop_front()
+        }
+
+        fn answer(&mut self, _name: &str) -> Option<String> {
+            self.answers.recv().ok()
+        }
+    }
+
+    #[tokio::test]
+    async fn text_typed_for_an_abandoned_prompt_is_the_next_line() {
+        let (typed, answers) = std::sync::mpsc::channel();
+        let (console, asks) = Console::new(true);
+        let input = Typed {
+            answers,
+            lines: ["after".to_owned()].into(),
+        };
+        std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
+        // The command deadline ends the wait for the answer; the server still blocks on it.
+        let waited =
+            tokio::time::timeout(Duration::from_millis(50), console.answer("kind: Kind")).await;
+        assert!(waited.is_err());
+        typed.send("typed late".to_owned()).unwrap();
+        assert_eq!(console.line("> ").await.as_deref(), Some("typed late"));
+        assert_eq!(console.line("> ").await.as_deref(), Some("after"));
+    }
+}

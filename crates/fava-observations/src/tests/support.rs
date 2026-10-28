@@ -143,6 +143,13 @@ impl std::ops::Deref for TestObservations {
         &self.0
     }
 }
+/// A change listing `added` and `removed`.
+pub(super) fn observed(added: &[&Arc<Event>], removed: &[EventId]) -> ObservationChange {
+    ObservationChange {
+        added_or_updated: added.iter().map(|event| Arc::clone(event)).collect(),
+        removed: removed.iter().copied().collect(),
+    }
+}
 impl TestObservations {
     pub(super) fn observe(
         &self,
@@ -156,12 +163,12 @@ impl TestObservations {
             admitted,
             Arc::new(move |change| {
                 let mut selected: Vec<_> = output.live().snapshot().iter().cloned().collect();
-                match change {
-                    ObservationChange::AddedOrUpdated(event) => {
-                        selected.retain(|known| known.id != event.id);
-                        selected.push(event);
-                    }
-                    ObservationChange::Removed(id) => selected.retain(|event| event.id != id),
+                for id in change.removed {
+                    selected.retain(|event| event.id != id);
+                }
+                for event in change.added_or_updated {
+                    selected.retain(|known| known.id != event.id);
+                    selected.push(event);
                 }
                 selected.sort_by_key(|event| (std::cmp::Reverse(event.created_at), event.id));
                 output.set(Arc::from(selected)).unwrap();

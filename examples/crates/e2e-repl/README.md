@@ -50,11 +50,18 @@ one language every app speaks; there are no commands of an app's own.
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
   `{"authors": [$alice]}`). There are no bare words: text is a quoted string, so a relay is
   `"wss://a"`.
+- **Struct literals.** `Path { field: expr, .. }` builds a struct or a struct-like enum variant as
+  Rust writes it: `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }`. Every field is
+  written (an `Option` takes `null`), in any order, and each converts by its Rust type like an
+  argument. An unknown, repeated or missing field is an error naming it. A `{` right after a path
+  is a struct literal; a JSON object (`{"k": v}`, string keys) starts a value, so the two never
+  read alike. A tuple variant or function is called with `( )`, and writing the other form fails
+  naming the right one.
 - **Strings** decode JSON's escapes plus `\$`, may contain line breaks, and interpolate
   `${name.field}`: text as it is, a public key as hex, anything else as one line of JSON. A `$` not followed by `{` is
   text.
 - **Continuation.** A string, bracket or parenthesis left open, or a trailing `\`, continues on the
-  next line: at a terminal the line editor's validator asks the parser, and a script joins lines
+  next line: at a terminal Enter asks the parser (Alt-Enter always breaks the line), and a script joins lines
   while the statement is unfinished. A chain broken over lines continues only inside an open
   bracket or after a `\`. An error points at the line the statement starts on.
 - **`$fava`** is the app's `Fava`, the one name a session starts with. `$env.NAME` reads an
@@ -68,9 +75,9 @@ A variable holds plain data or a value of a Rust type the bindings know. A bindi
 as one JSON value: an `Event` as its serialization, an `EventBuilder` as its seven fields (`id`,
 `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, unset ones `null`), a `PublicKey` that is
 a statement's whole value as `{ npub, pubkey }` and as hex inside another value, a `LocalSigner` as
-`{ private_key, public_key, nsec, npub }`, a `PublicationState` as `{ record, signing_error }`
-(a record's `id` in hex, its `answers` a list of `{ relay, answer, message }` ordered by relay,
-`answer` being `"Accepted"` or `"Refused"`), a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
+`{ private_key, public_key, nsec, npub }`, a `PublicationState` as its serialization
+(`{ record, signing_error }`; a record's `id` is hex text, its `answers` an object keyed by relay URL
+holding `{"Accepted": {"message"}}` or `{"Refused": {"message"}}`), a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
 or `"Clear"` for a `Setting`). `.name` reads the Rust value of a public field where the type has
 one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
 `$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`,
@@ -144,7 +151,50 @@ field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to
 the callback is its collector. The `Subscription` it returns holds the events collected:
 `$sub.events` (newest first) and `$sub.event_count`, plus fava's `eose()` and `requests()`. A
 `Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds `$sub`, and `drop($sub)`
-closes it. A `Live` taken from it (`$sub.eose()`) keeps it open while that variable is bound.
+closes it once no `Live` taken from it is still bound. `$sub.close()` releases the relay REQs at
+once while such a `Live` is bound (events still reach `$sub` by other means), and `$sub.stop()`
+also stops delivery. A `Live` taken from it (`$sub.eose()`) keeps it alive while that variable is bound.
+
+## Live widgets
+
+At a terminal, a line whose value is a `Live` holding a type with a widget draws it between the
+output and the prompt, in place of its JSON, and redraws it as it changes while you type other
+lines. A live publication is drawn as a card:
+
+```text
+$s = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays(["ws://127.0.0.1:9"]))
+$p = $s.publication($s.publish(EventBuilder::new().kind(1).content("hello").finalize($k.public_key())))
+```
+
+```text
+  SENDING   Publication  kind 1                                   ⠋ 1.1 s
+
+  “hello”
+  ✓ signed   event 6fa07be0…3cbac705
+
+  ◌ 127.0.0.1:9   sending
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━  0 of 1 relays answered
+
+esc select a widget
+fava>
+```
+
+When the value is over the widget leaves, and its summary (`$p: delivered to 1 of 1 relays`)
+goes into the output at that moment and scrolls with it. Esc selects a row, ↑ and ↓ move, and the
+keys the hint lists run an ordinary line on the value's variable as if you typed it: `s` runs
+`$fava.default().stop_publication($p.record.id)`, and `r` on a relay that refused publishes the
+signed event again to that relay only. A line that binds nothing gets a name for its widget
+(`not bound: its widget names it $w1`).
+
+`/show $p` brings a widget back, live, until `/hide $p` takes it away and prints its summary. These
+two are instructions to the terminal, not statements: a script rejects them. A script draws
+nothing and prints the value as JSON.
+
+A widget belongs to a value type: the type's binding supplies it with
+`TypeBinding::with_widget(widget)`, where `widget` implements `Widget` (its height, its drawing
+with `ratatui`, its selectable rows and their `Action` lines, whether it is over, its summary).
+The card is `fava_publications`' widget for `PublicationState`.
 
 ## An app's own module
 
@@ -171,15 +221,16 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`) |
+| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`, `close`, `stop`) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
+| `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` are read by `decode`, the grammar cannot write their fields, A75 item 15) |
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`) |
 | `fava_relay` | `Relay` (`connected`, `subscriptions`, `nip11`) |
 | `fava_follows` | `follow`, `unfollow` |
-| `fava_publications` | `PublicationState` (the `record` field), `PublicationRecord` (`is_terminal`, `accepted_relays`) |
+| `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and, after `use ` and
@@ -188,7 +239,12 @@ hexadecimal public key) or `fava`.
 
 ## Running
 
-Interactive input is a terminal (`reedline`: line editing, history for the session). Any other
+Interactive input is a terminal: a `ratatui` inline viewport under the shell's own scrollback with
+emacs-style line editing (`ratatui-textarea`), multi-line statements, session history on Up and
+Down, bracketed paste, and Tab, which completes and cycles a list of choices. Echoed commands,
+results, help and errors stay in the terminal's scrollback after the program ends. Keys typed while
+a command runs wait for the next prompt; Ctrl-C then ends the program. The viewport follows window
+resizes and its own height changes; `e2e-terminal` drives it in the tests. Any other
 input runs as a script: each statement is echoed as `> line`, results print on standard output, the
 run stops at the first failing statement. No pty is involved. Every statement fails after 30
 seconds.
