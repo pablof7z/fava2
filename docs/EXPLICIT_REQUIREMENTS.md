@@ -349,6 +349,13 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > this should be implemented in fava-nip19, not on fava-primitives; and it should support ALL fucking encodings... not just a couple.... ffs
 
   Current Codex conversation; exact session and UTC time unavailable.
+- On 2026-10-28 an agent showed the user that encoding an event as `nevent`/`naddr` means
+  copying its fields into `Nip19::Nevent { id, relays, author, kind }` by hand. The user
+  answered:
+
+  > yes: Nip19::encode_event(&event, relays) -- Nip19::encode_event determines whether to use nevent1 or naddr1 (3xxxx kind), hence the name instead of Nip19::nevent()
+
+  Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact time unavailable.
 
 ## fava-nip49
 

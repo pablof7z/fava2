@@ -643,6 +643,13 @@ referenced transcript's latest request is an Opus-reviewed plan for a shared nam
 workflow. This extends that design request to a NIP-19 REPL; the command spellings above are
 illustrative.
 
+> yes: Nip19::encode_event(&event, relays) -- Nip19::encode_event determines whether to use nevent1 or naddr1 (3xxxx kind), hence the name instead of Nip19::nevent()
+
+2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact time unavailable.
+Answers an agent who showed that encoding an event as `nevent`/`naddr` in this REPL meant copying
+its fields into `Nip19::Nevent { id, relays, author, kind }` by hand. It is a `fava-nip19` change
+([fava-nip19](nip19.md) A7), and the REPL's way to encode an event (A85).
+
 ### Relay pool inspection
 
 > we also need a way to see the state of the relay pool and inspect that kind of stuff
@@ -870,45 +877,33 @@ A11.
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
   [`examples/e2e/nip19/README.md`](../../examples/e2e/nip19/README.md). The app mounts shared
-  account and event commands (including `/event sign`) and owns only NIP-19 input projections and result records.
-  The NIP-19 app itself and its whole-object codec inputs are not implemented. A42 to A47 predate
-  the object-shaped REPL (A67): under it `/encode` and `/decode` become the `fava_nip19` module's
-  `encode` and `decode`, and the proposal is rewritten as A77 step 6. No second object registry
-  or variable language is introduced by this proposal.
-- A43. **Proposed codec commands.** `/encode <value> <format> [--relay <hint>...]` returns a
-  scalar string. `/decode <text>` returns an ordinary `Output::Record` containing `prefix` and
-  format-specific fields. Formats are the canonical bare prefixes `npub`, `nsec`, `note`,
-  `nprofile`, `nevent`, `naddr` and deprecated `nrelay`, without aliases ending in `1`. Both
-  commands delegate to `fava-nip19`. The existing result binding, scalar field access, rendering
-  and assertion paths serve decoded records; no typed NIP-19 variable or inspection operation
-  is added.
-- A44. **Proposed object projections.** Whole event inputs resolve to their current stored
-  `Event`, not to an event rebuilt from displayed output. `note` uses its stored id; `nevent`
-  uses its stored id, public key and kind; `naddr` uses `Event::coordinate()` and fails if none
-  exists. A draft is an input error. Deliberately edited completed events retain their stored
-  fields; encoding does not finalize, sign, rehash, verify or repair them. Neither codec command
-  fetches or publishes. Account/public-key
-  references supply the public key for `npub`/`nprofile`. Events and accounts are values (A68).
-- A45. **Proposed scalar inputs and metadata.** Public-key formats accept key hex or
-  `npub`/`nprofile`; event-id formats accept id hex or `note`/`nevent`; `naddr` accepts an encoded
-  address or `Coordinate::from_str` text. `nsec` accepts private-key hex or `nsec` from explicit
-  key data, including `/key generate`, without account private-key export. `nrelay` accepts raw
-  relay text or encoded `nrelay`. Conversion stays within these identity families and retains
-  metadata the destination format represents. Only `nprofile`, `nevent` and `naddr` take
-  repeated `--relay` hints: supplied hints replace carried hints, and omission preserves them
-  or starts empty. Relay hints remain raw strings in order, including duplicates; they are
-  never inferred from routing or account state.
-- A46. **Proposed decoded records.** In addition to `prefix`, `npub` yields `public_key`;
-  `nsec` yields `private_key`; `note` yields `id`; `nprofile` yields `public_key` and `relays`;
-  `nevent` yields `id`, `relays`, `author` and `kind`; `naddr` yields `identifier`, `public_key`,
-  `kind` and `relays`; `nrelay` yields `relay`. Keys and ids render as lowercase hex; reference
-  kinds preserve `u32` through `Output::Number(u64)`. Absent `nevent` author/kind render as
-  `null`. These records are snapshots, not synthesized events or live object bindings.
-- A47. **Proposed delivery sequence.** Converge the shared reference contract with this command
-  design, then land the shared named-event/account workflow as a bounded change. Add a thin
-  real account/event-to-encode-to-decode vertical, then complete all seven formats, command
-  errors, help/completion and scripted replay/assertions. Codec projections can be developed
-  independently, but scalar-only coverage does not complete the requested whole-object flow.
+  account and event commands and owns only NIP-19 input projections and result records.
+  A42 to A47 were the 2026-10-27 design in the slash-command language, which A67 deleted; A85
+  records what replaced each. No second object registry or variable language was introduced.
+- A43. **Codec commands, replaced.** The proposed `/encode <value> <format> [--relay ..]` and
+  `/decode <text>` are `encode(Nip19::..)`, `Nip19::encode_event($event, [..])` and `decode(..)`
+  of the `fava_nip19` module (A85); `/decode`'s record is the printed `Nip19` (A85). Formats were
+  bare prefixes without `1`; they are now `Nip19` variant names, since a line calls fava's own
+  names (A67).
+- A44. **Object projections, replaced.** "Encoding leaves the event as it was, and never
+  finalizes, signs, rehashes or verifies it" holds: `Nip19::encode_event` reads a finished
+  `Event` (a draft where an `Event` is expected fails naming `EventBuilder`, A70) and `naddr`
+  comes from `Event::coordinate()`. The choice between `nevent` and `naddr` is `fava-nip19`'s,
+  by kind, not the REPL's ([fava-nip19](nip19.md) A7). The proposed `/encode $bob npub` over an
+  account is `encode(Nip19::Npub($bob))`.
+- A45. **Scalar inputs and relay hints, partly dropped.** Keys and ids convert from hex or their
+  NIP-19 text (A70), which is what the proposal said for the one-field values. Not built: the
+  `naddr` input from `kind:pubkey:identifier` text, re-encoding with replaced hints, and any
+  `--relay` flag; the first two had no fava function behind them, and writing `nprofile`, `nevent`
+  or `naddr` from loose fields needs struct syntax the grammar lacks (A75 item 15). Relay hints
+  stay raw strings in order, duplicates kept, never inferred.
+- A46. **Decoded records, replaced.** `decode` prints the `Nip19` in serde's externally tagged
+  form (A68) rather than a record with `prefix`: `{ "Nevent": { "id", "relays", "author",
+  "kind" } }`, `{ "Npub": "<hex>" }`. Fields keep the proposal's names; keys and ids are hex,
+  kinds are numbers, an absent `nevent` author or kind is `null`; the variant name is the old
+  `prefix`. A script reads `$d.Nevent.id`, so a field of another variant fails instead of
+  reading `null`.
+- A47. **Delivery sequence, done.** Superseded by A77 step 6 (A85).
 
 - A41. **Key input and output (2026-10-27).** Shared `e2e-repl` renders public keys as
   lowercase hex. A `LocalSigner` (`/key generate` on master) renders `private_key` and
@@ -1412,6 +1407,17 @@ A11.
   13. A script asks which relays a routed read reached by waiting on `requests().count` and the
       pool's REQs: `requests()` is ordered by URL, which the fixture's random ports make
       unpredictable, and the REPL has no list-membership operation (fava has none to bind).
+  15. Writing `Nip19::Nprofile { public_key, relays }`, `Nip19::Nevent { .. }` or
+      `Nip19::Naddr { .. }`: the grammar (A11) has no struct-literal syntax, and the REPL adds no
+      helper in its place (a positional `Nip19::Nprofile($key, [..])` would not be Rust). So no line
+      builds an `nprofile` with relay hints, which the user's first request named ("/encode $bob
+      [npub|nprofile]"), or an `nevent` or `naddr` from loose fields; `decode` reads them and
+      `Nip19::encode_event` writes the last two from an event. Candidates: a struct-literal form
+      in the grammar (`Nip19::Nprofile { public_key: $bob, relays: [..] }`), or a
+      `Nip19::nprofile(public_key, relays)` constructor in `fava-nip19`, which is a second way
+      to build the variant the enum already builds, and the user's ruling for events chose the
+      function that does the job (`encode_event`) over per-variant constructors. A user decision.
+      (Item 14, the id serialization, is closed by publications A42, A83.)
 - A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
   omitted; Design shows them. `R` is a relay URL, `K` a public key.
 
@@ -1483,7 +1489,7 @@ A11.
      `parse_object` are deleted, along with `Session::signers`, `add_signer`, `signer` and
      `accounts` in `examples/crates/e2e-repl/src/run.rs`, which existed only for slash commands
      naming accounts by public key, and `e2e-repl`'s README is rewritten. Done.
-  6. The NIP-19 proposal (A42 to A47) is rewritten as a `fava_nip19` module.
+  6. The NIP-19 proposal (A42 to A47) is rewritten as a `fava_nip19` module (landed, A85).
 - A78. **Open: the user's decisions (2026-10-28).**
   - Whether waiting stays the REPL's `wait!` (A71) or becomes a fava method, as the user's
     `$sub1.wait_until_eose(500)` sketched; the user kept wait combinators out of fava-live on
@@ -1710,6 +1716,28 @@ that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it a
   or routers that chose no relay) it reads `Waiting` and stays so. Per-relay displays
   (`$sub.requests()`, `event-samples`' per-relay outcome) read `requests()`, since they show each
   relay.
+- A85. **Step 6 as built: the `nip19` app (2026-10-28).** It mounts `fava`, `fava_signer_local`,
+  `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
+  own, needs no relay, and has two checked scripts (`events.txt`, `decode.txt`) and Cargo and
+  Bazel `e2e` tests like the other apps. Replaces the design-only README of A42 to A47.
+  - `fava_nip19` binds `encode(&Nip19)`, `decode(&str)`, `Nip19::encode_event(&Event, relays)` (the
+    user's ruling, under "NIP-19 REPL", Requested) and the one-field values as functions named for
+    their variants, `Nip19::Npub(key)`, `Nsec(key)`, `Note(id)`, `Nrelay(text)`, the way Rust
+    writes a tuple variant. Their keys and ids convert as everywhere (A70). `Nprofile`, `Nevent`
+    and `Naddr` have no constructor: A75 item 15.
+  - A `Nip19` is a value (`Native::Nip19`) printed in serde's externally tagged form (A68, A46).
+    `Nip19` has no `Serialize`; the REPL renders it by hand, as it does `Eose`, which `fava-nip19`
+    gains no dependency for.
+  - Errors are `fava-nip19`'s `Display` text (`NIP-19 text has invalid Bech32 encoding or
+    checksum`), not the `Debug` form `Failure::call` would print (`Error("..")`), which names no
+    variant for this one-string error type. A script captures them with `$e =` like fava's own.
+  - Interpretations. (1) `Nip19::encode_event` is an associated function of `Nip19`, the user's
+    spelling, returning the text ([fava-nip19](nip19.md) A7). (2) The user's "3xxxx" is kind
+    30000 to 39999, so a replaceable kind such as 0 or 10002 is an `nevent`. (3) A missing `d` tag
+    is the empty identifier. (4) The ruling is about events only; keys and ids keep `encode`.
+    (5) The proposed `--relay` replacement of carried hints and `kind:pubkey:identifier` input of
+    A45 are not rebuilt, since each needs either struct syntax (A75 item 15) or a `fava-nip19`
+    function nobody asked for.
 
 ## Design
 
@@ -1723,11 +1751,11 @@ narrow what a feature allows, or carry state (such as the current account) fava2
 
 ### The apps
 
-The proposed `nip19` REPL is defined in A42–A47 and its consumer README. It is not one of the
-implemented apps listed below.
+The `nip19` REPL is built (A85); its README and checked scripts are the consumer description.
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
+| `nip19` | `fava-nip19` as an app calls it: `encode`, `decode`, `Nip19::encode_event` for events, all seven formats decoded, errors by message (A85). |
 | `account` | Key generation, signer attachment, named-account signing through the shared `/event sign`, publication of the signed event object, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |

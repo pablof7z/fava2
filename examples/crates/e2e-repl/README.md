@@ -177,6 +177,7 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
+| `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` are read by `decode`, the grammar cannot write their fields, A75 item 15) |
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`) |
 | `fava_relay` | `Relay` (`connected`, `subscriptions`, `nip11`) |

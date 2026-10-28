@@ -1,0 +1,28 @@
+# Decoding text from outside: the NIP-19 published nprofile, a deprecated nrelay, and text that
+# is not NIP-19.
+use fava_nip19::{Nip19, encode, decode}
+
+# An nprofile: a public key and the relays that serve it (from the NIP-19 text).
+$profile = decode("nprofile1qqsrhuxx8l9ex335q7he0f09aej04zpazpl0ne2cgukyawd24mayt8gpp4mhxue69uhhytnc9e3k7mgpz4mhxue69uhkg6nzv9ejuumpv34kytnrdaksjlyr9p")
+assert_eq!($profile.Nprofile.public_key, "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d")
+assert_eq!($profile.Nprofile.relays, ["wss://r.x.com", "wss://djbas.sadkb.com"])
+
+# An npub from the NIP-19 text decodes to its key and encodes back to the same text.
+$npub = decode("npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg")
+assert_eq!($npub.Npub, "7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e")
+assert_eq!(encode($npub), "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg")
+
+# nrelay is deprecated and still round-trips.
+$nrelay = encode(Nip19::Nrelay("wss://relay.example"))
+assert_eq!(decode($nrelay).Nrelay, "wss://relay.example")
+
+# Text that is not valid NIP-19 fails the call; a binding captures it.
+$bad = decode("npub1notvalid")
+assert_eq!($bad.error, true)
+assert_eq!($bad.message, "NIP-19 text has invalid Bech32 encoding or checksum")
+$unknown = decode("hello")
+assert_eq!($unknown.error, true)
+
+# A valid checksum with a prefix NIP-19 does not define is refused by name.
+$other = decode("abcdef1qpzry9x8gf2tvdw0s3jn54khce6mua7lmqqqxw")
+assert_eq!($other.message, "unknown NIP-19 prefix")

@@ -57,6 +57,13 @@ pub(crate) fn event_id(value: &Value) -> Converted<EventId> {
     }
 }
 
+pub(crate) fn nip19(value: &Value) -> Converted<&Nip19> {
+    match value {
+        Value::Native(Native::Nip19(value)) => Ok(value),
+        other => expected("Nip19", other),
+    }
+}
+
 pub(crate) fn signature(value: &Value) -> Converted<fava_primitives::Signature> {
     match value {
         Value::Text(text) => {

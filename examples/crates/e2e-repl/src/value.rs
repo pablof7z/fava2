@@ -141,6 +141,7 @@ pub enum Native {
     Signer(LocalSigner),
     Builder(EventBuilder),
     Event(Event),
+    Nip19(Nip19),
     /// `fava::Subscription` with the events the REPL collected for it. Not `Clone`: it is moved.
     Subscription(Arc<Collected>),
     Live(LiveView),
@@ -166,6 +167,7 @@ impl Native {
             Self::Signer(_) => "LocalSigner",
             Self::Builder(_) => "EventBuilder",
             Self::Event(_) => "Event",
+            Self::Nip19(_) => "Nip19",
             Self::Subscription(_) => "Subscription",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
@@ -246,6 +248,7 @@ impl Native {
                 serde_json::to_value(record).expect("a publication record serializes")
             }
             Self::Outbox(_) => json!("Outbox"),
+            Self::Nip19(value) => crate::bindings::render_nip19(value),
             Self::Fallback(_) => json!("Fallback"),
             Self::App(object) => object.render(),
             _ => self.render_fava(whole),

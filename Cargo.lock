@@ -1201,6 +1201,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava2-nip19"
+version = "0.1.0"
+dependencies = [
+ "e2e-repl",
+ "fava-nip19",
+ "fava-primitives",
+ "serde_json",
+]
+
+[[package]]
 name = "fava2-publication-progress"
 version = "0.1.0"
 dependencies = [
