@@ -1,4 +1,4 @@
-//! `/account add-signer` with an `ncryptsec1` key, driven through a real terminal.
+//! `LocalSigner::from_private_key_bytes` with an `ncryptsec1` key, driven through a real terminal.
 #![cfg(unix)]
 use std::path::Path;
 
@@ -71,12 +71,14 @@ fn quoted(text: &str) -> String {
     format!("\"{text}\"")
 }
 
+/// The call that imports `key`, which a password-protected key asks a password for.
+fn import(key: &str) -> String {
+    format!("fava_signer_local::LocalSigner::from_private_key_bytes(\"{key}\")")
+}
+
 pub fn import_masks_the_password(binary: &Path) {
     let mut terminal = start(binary);
-    enter(
-        &mut terminal,
-        &format!("/account add-signer {}", ncryptsec()),
-    );
+    enter(&mut terminal, &import(&ncryptsec()));
     expect(&mut terminal, "Password: ");
     terminal.send(PASSWORD).unwrap();
     terminal.flush().unwrap();
@@ -91,56 +93,47 @@ pub fn import_masks_the_password(binary: &Path) {
     expect(&mut terminal, "> ");
     terminal.send("\x1b[A").unwrap();
     terminal.flush().unwrap();
-    let recalled = expect(&mut terminal, "add-signer ncryptsec1");
+    let recalled = expect(&mut terminal, "from_private_key_bytes(\"ncryptsec1");
     assert!(!recalled.contains(PASSWORD));
     terminal.send_control('c').unwrap();
     // Cancelling the recalled edit draws a fresh prompt; only then is the next line typed.
     expect(&mut terminal, "> ");
 
-    // Ordinary command entry works after the password prompt.
-    enter(&mut terminal, "/status");
-    expect(&mut terminal, &quoted(&public_key()));
+    // Ordinary line entry works after the password prompt.
+    enter(&mut terminal, "$fava.default().account()");
+    expect(&mut terminal, "null");
 }
 
-pub fn cancelling_attaches_nothing(binary: &Path) {
+pub fn cancelling_returns_the_error(binary: &Path) {
     let mut terminal = start(binary);
-    enter(
-        &mut terminal,
-        &format!("/account add-signer {}", ncryptsec()),
-    );
+    enter(&mut terminal, &import(&ncryptsec()));
     expect(&mut terminal, "Password: ");
     terminal.send("ab").unwrap();
     terminal.send_control('c').unwrap();
     expect(&mut terminal, "password entry cancelled");
     expect(&mut terminal, "> ");
-    enter(&mut terminal, "/status");
-    expect(&mut terminal, "\"accounts\"\x1b[0m: []");
+    enter(&mut terminal, "$fava.default().account()");
+    expect(&mut terminal, "null");
 }
 
-pub fn a_wrong_password_attaches_nothing(binary: &Path) {
+pub fn a_wrong_password_returns_the_error(binary: &Path) {
     let mut terminal = start(binary);
-    enter(
-        &mut terminal,
-        &format!("/account add-signer {}", ncryptsec()),
-    );
+    enter(&mut terminal, &import(&ncryptsec()));
     expect(&mut terminal, "Password: ");
     terminal.send("wrong").unwrap();
     terminal.send("\r").unwrap();
     terminal.flush().unwrap();
     expect(&mut terminal, "password is wrong or ncryptsec was modified");
     expect(&mut terminal, "> ");
-    enter(&mut terminal, "/status");
-    expect(&mut terminal, "\"accounts\"\x1b[0m: []");
+    enter(&mut terminal, "$fava.default().account()");
+    expect(&mut terminal, "null");
 }
 
 /// Decryption succeeds only if spaces, `$name` and quotes arrive exactly as typed.
 pub fn a_password_is_taken_verbatim(binary: &Path) {
     const VERBATIM: &str = "  $name \"q\" 'r'  ";
     let mut terminal = start(binary);
-    enter(
-        &mut terminal,
-        &format!("/account add-signer {}", ncryptsec_for(VERBATIM)),
-    );
+    enter(&mut terminal, &import(&ncryptsec_for(VERBATIM)));
     expect(&mut terminal, "Password: ");
     terminal.send(VERBATIM).unwrap();
     terminal.send("\r").unwrap();
@@ -153,7 +146,7 @@ pub fn hex_and_nsec_keys_ask_for_no_password(binary: &Path) {
     let nsec = encode(&Nip19::Nsec(KEY)).unwrap();
     for key in [hex, nsec] {
         let mut terminal = start(binary);
-        enter(&mut terminal, &format!("/account add-signer {key}"));
+        enter(&mut terminal, &import(&key));
         let before_account = expect(&mut terminal, &quoted(&public_key()));
         assert!(!before_account.contains("Password"));
     }

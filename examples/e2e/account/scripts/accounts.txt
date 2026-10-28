@@ -1,23 +1,38 @@
-# Signing uses the named account; selecting one makes it the default signer. Nothing is published.
-$alice = /key generate
-$bob = /key generate
-$attached = /account add-signer $alice.private_key
-/expect $attached.pubkey == $alice.public_key
-/expect $attached.npub == $alice.npub
-$attached_nsec = /account add-signer $alice.nsec
-/expect $attached_nsec.pubkey == $attached.pubkey
-/expect $attached_nsec.npub == $attached.npub
-/account add-signer $bob.private_key
-$note = /event from {"kind": 1, "content": "hello world"}
-$u = /event sign $note
-/expect $u.error == true
-/expect $u.message == "no account to finalize the draft: /event sign <event> <account>"
-/account select $alice.public_key
-$status = /status
-/expect $status.current == $alice.public_key
-/expect $status.accounts.count == 2
-/event sign $note $bob.public_key
-/expect $note.pubkey == $bob.public_key
-/expect $note.content == "hello world"
-$after = /status
-/expect $after.current == $alice.public_key
+# Signing uses the named account; applying a scope with a signer makes it the default. Nothing is published.
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+
+# A key imported from hex or nsec is the same account.
+$from_hex = LocalSigner::from_private_key_bytes($alice_signer.private_key_bytes())
+assert_eq!($from_hex.public_key(), $alice)
+assert_eq!($from_hex.npub, $alice_signer.npub)
+$from_nsec = LocalSigner::from_private_key_bytes($alice_signer.nsec)
+assert_eq!($from_nsec.public_key(), $alice)
+
+# With no default signer, signing through the default scope fails.
+$note = EventBuilder::try_from({"kind": 1, "content": "hello world"})
+$u = $fava.default().sign($note.finalize($alice))
+assert_eq!($u.error, true)
+assert_eq!($u.message, "NoSigner")
+assert_eq!($fava.default().account(), null)
+
+# Applying a scope with a signer selects the account; a named account signs without changing it.
+$fava.apply(Scope::new().with_signer($alice_signer))
+assert_eq!($fava.default().account(), $alice)
+$by_default = $fava.default().sign($note.finalize($fava.default().account()))
+assert_eq!($by_default.pubkey, $alice.pubkey)
+$by_bob = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($note.finalize($bob))
+assert_eq!($by_bob.pubkey, $bob.pubkey)
+assert_eq!($by_bob.content, "hello world")
+assert_eq!($by_bob.verify(), null)
+assert_eq!($fava.default().account(), $alice)
+
+# A signer rejects an event of another author.
+$wrong = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($note.finalize($alice))
+assert_eq!($wrong.error, true)

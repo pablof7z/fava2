@@ -147,7 +147,8 @@ let fallback = Fallback::new();
 fava.routing().install(Routers::new().with(outbox.clone()).with(fallback.clone()));
 ```
 
-The module keeps the two handles, which `outbox()` and `fallback()` return.
+`configure` keeps the two handles with `state.set(..)`; `outbox()` and `fallback()` return them
+from `call.state()`.
 
 Public surface exercised includes `Fava::{new, relays, routing, scoped, default, apply}`,
 `FavaRelayPools::{relay, relays}`, `Scoped::{sign, publish, publication, subscribe}`,

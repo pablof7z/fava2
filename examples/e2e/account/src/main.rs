@@ -1,141 +1,57 @@
-//! Account selection, signing, publication and reactive account-scoped reads.
-use std::collections::{BTreeMap, BTreeSet};
+//! Account selection, signing, publication and a read whose author follows account selection.
+//!
+//! The session is fava's own API, evaluated at a prompt or from a script. This app adds one
+//! module of its own, `account`, with `follow`: a live read needs a `Live::map` closure, which
+//! no REPL line can write.
+use std::collections::BTreeSet;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::Subcommand;
-use e2e_repl::{
-    AccountCommand, Binding, CommandError, Commands, EventCommand, KeyCommand, ObjectId, Output,
-    Session, event_output, live_author_filters, parse_object, stored_event, subscribe_on,
-    wait_for_events,
-};
-use fava::{FilterInput, Scope, Subscription};
-use fava_primitives::{EventId, Filter, Kind, RelayUrl};
+use e2e_repl::{App, Collected, Function, Module, Native, Value, collect_events, params};
+use fava::Scope;
+use fava_primitives::{Kind, RelayUrl};
 
-#[derive(Subcommand)]
-enum AccountApp {
-    #[command(subcommand)]
-    Key(KeyCommand),
-    #[command(subcommand)]
-    Account(AccountCommand),
-    #[command(subcommand)]
-    Event(EventCommand),
-    /// The default account and the accounts the session holds signers for.
-    Status,
-    /// Publishes a signed event object to these relays.
-    Publish {
-        /// The event, such as `$event1`.
-        #[arg(value_parser = parse_object)]
-        event: ObjectId,
-        #[arg(long = "relay", required = true)]
-        relays: Vec<RelayUrl>,
-    },
-    /// Reads this exact event from a relay.
-    Read {
-        event: EventId,
-        #[arg(long)]
-        relay: RelayUrl,
-    },
-    /// Opens a live read whose author follows current account selection.
-    Follow {
-        #[arg(long)]
-        kind: u16,
-        #[arg(long)]
-        relay: RelayUrl,
-    },
-    /// Waits until this retained read shows the named event.
-    Changed { watch: u64, event: EventId },
-}
+struct AccountApp;
 
-type CollectedRead = (
-    Subscription,
-    fava_live::Live<Arc<[Arc<fava_primitives::Event>]>>,
-);
-
-#[derive(Default)]
-struct State {
-    watches: BTreeMap<u64, CollectedRead>,
-    next: u64,
-}
-
-impl Commands for AccountApp {
-    async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
-        match self {
-            Self::Key(command) => command.run(session).await,
-            Self::Account(command) => command.run(session).await,
-            Self::Event(command) => command.run(session).await,
-            Self::Status => {
-                let current = session.fava().defaults().snapshot().account();
-                Ok(Output::record([
-                    ("current", current.into()),
-                    (
-                        "accounts",
-                        Output::List(
-                            session
-                                .accounts()
-                                .map(|account| Output::record([("public_key", account.into())]))
-                                .collect(),
-                        ),
-                    ),
-                ])
-                .into())
-            }
-            Self::Publish { event, relays } => {
-                let signed = stored_event(session, event)?;
-                let event_id = signed.id;
-                let id = session
-                    .fava()
-                    .scoped(Scope::new().with_exclusive_relays(relays))
-                    .publish(Arc::new(signed))
-                    .map_err(|e| CommandError::from_error(&e))?;
-                Ok(Output::record([
-                    ("event_id", event_id.into()),
-                    ("publication", id.to_string().into()),
-                ])
-                .into())
-            }
-            Self::Read { event, relay } => {
-                let (subscription, mut records) =
-                    subscribe_on(session.fava(), relay.clone(), Filter::new().id(event));
-                let found = wait_for_events(&subscription, &mut records, |records, _| {
-                    records.iter().any(|record| record.id == event)
-                })
-                .await?;
-                let record = found
-                    .value()
-                    .iter()
-                    .find(|record| record.id == event)
-                    .unwrap();
-                Ok(event_output(record).into())
-            }
-            Self::Follow { kind, relay } => {
-                let authors = session
-                    .fava()
-                    .defaults()
-                    .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
-                let request: FilterInput = live_author_filters(Kind::from(kind), authors);
-                let collection = subscribe_on(session.fava(), relay, request);
-                let state = session.state::<State>();
-                state.next += 1;
-                state.watches.insert(state.next, collection);
-                Ok(Output::record([("watch", state.next.into())]).into())
-            }
-            Self::Changed { watch, event } => {
-                let (subscription, records) = session
-                    .state::<State>()
-                    .watches
-                    .get_mut(&watch)
-                    .ok_or_else(|| CommandError::new(format!("no watch {watch}")))?;
-                let level = wait_for_events(subscription, records, |records, _| {
-                    records.len() == 1 && records[0].id == event
-                })
-                .await?;
-                Ok(event_output(&level.value()[0]).into())
-            }
-        }
+impl App for AccountApp {
+    fn modules() -> Vec<Module> {
+        vec![
+            e2e_repl::fava(),
+            e2e_repl::fava_signer_local(),
+            e2e_repl::fava_event_builder(),
+            e2e_repl::fava_primitives(),
+            account(),
+        ]
     }
 }
 
+fn account() -> Module {
+    Module::new("account").function(Function::sync(
+        "follow",
+        None,
+        params![("kind", "Kind"), ("relay", "RelayUrl")],
+        "pub fn follow(kind: Kind, relay: RelayUrl) -> Subscription",
+        "A subscription to one kind on one relay whose author is the default scope's current account; `$fava.apply(..)` with another signer changes the authors of the same subscription and its relay demand.",
+        |call| {
+            let kind: Kind = call.kind(0)?;
+            let relay: RelayUrl = call.relay_url(1)?;
+            let authors = call
+                .fava()
+                .defaults()
+                .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
+            let (subscription, events) = collect_events(
+                &call
+                    .fava()
+                    .scoped(Scope::new().with_exclusive_relays([relay])),
+                e2e_repl::live_author_filters(kind, authors),
+            );
+            Ok(Value::Native(Native::Subscription(Arc::new(
+                Collected::new(subscription, events),
+            ))))
+        },
+    ))
+}
+
 fn main() -> ExitCode {
-    e2e_repl::run_commands::<AccountApp>()
+    e2e_repl::run::<AccountApp>()
 }

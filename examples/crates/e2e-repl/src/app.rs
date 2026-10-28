@@ -14,7 +14,7 @@ use fava_transport_websocket::WebSocketTransport;
 use crate::complete::LanguageCompleter;
 use crate::engine::{Bindings, Engine};
 use crate::input::{Reader, Script, Terminal};
-use crate::module::{Module, Registry};
+use crate::module::{Module, Registry, Session, State};
 use crate::run::{drive_with, execute, memory_cache};
 use crate::syntax;
 
@@ -29,8 +29,11 @@ pub trait App: 'static {
         Ok(memory_cache())
     }
 
-    /// Completes the session's `Fava` while it is built. The default keeps it unchanged.
-    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
+    /// Completes the session's `Fava` while it is built, and keeps in `state` what the app's
+    /// module functions read through `Call::state`. The default keeps the `Fava` unchanged and
+    /// the state empty. A module function reaches the `Fava` and the event cache through
+    /// `Call::fava` and `Call::event_cache`, so neither needs keeping.
+    fn configure(fava: Fava, _state: &mut State) -> Result<Fava, Box<dyn Error>> {
         Ok(fava)
     }
 }
@@ -38,15 +41,21 @@ pub trait App: 'static {
 /// Assembles the session's `Fava` through its normal construction path. Call it within Tokio:
 /// fava2 starts its tasks when it is built.
 pub(crate) fn engine<A: App>(bindings: Bindings) -> Result<Engine, Box<dyn Error>> {
+    let event_cache = A::event_cache()?;
     let fava = Fava::new(
         MemoryPublicationStore::new(),
-        A::event_cache()?,
+        Arc::clone(&event_cache),
         Arc::new(WebSocketTransport::new()),
         [],
     )?;
-    let fava = A::configure(fava)?;
+    let mut state = State::default();
+    let fava = A::configure(fava, &mut state)?;
     Ok(Engine::new(
-        fava,
+        Arc::new(Session {
+            fava,
+            event_cache,
+            state,
+        }),
         Arc::new(Registry::new(A::modules())),
         bindings,
     ))
@@ -747,6 +756,92 @@ pub(crate) mod tests {
         .await;
         assert!(
             outcome.err.contains("`Counter` has no method `nope`"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    struct Greeting(&'static str);
+
+    struct Configured;
+
+    impl App for Configured {
+        fn modules() -> Vec<Module> {
+            use crate::bindings::params;
+            use crate::module::Function;
+            use crate::value::Value;
+            vec![
+                Module::new("configured")
+                    .function(Function::sync(
+                        "greeting",
+                        None,
+                        params![],
+                        "pub fn greeting() -> String",
+                        "What configure kept.",
+                        |call| Ok(Value::Text(call.state::<Greeting>()?.0.to_owned())),
+                    ))
+                    .function(Function::sync(
+                        "relays",
+                        None,
+                        params![],
+                        "pub fn relays() -> usize",
+                        "How many relays the session's Fava holds.",
+                        |call| {
+                            Ok(Value::Number(
+                                call.fava().relays().relays().snapshot().len().into(),
+                            ))
+                        },
+                    ))
+                    .function(Function::sync(
+                        "missing",
+                        None,
+                        params![],
+                        "pub fn missing() -> String",
+                        "Reads state configure never kept.",
+                        |call| Ok(Value::Text(call.state::<u8>()?.to_string())),
+                    ))
+                    .function(Function::sync(
+                        "cached",
+                        None,
+                        params![],
+                        "pub fn cached() -> usize",
+                        "How many events the session's cache holds.",
+                        |call| {
+                            Ok(Value::Number(
+                                call.event_cache()
+                                    .query(&[fava_primitives::Filter::new()])
+                                    .len()
+                                    .into(),
+                            ))
+                        },
+                    )),
+            ]
+        }
+
+        fn configure(fava: Fava, state: &mut State) -> Result<Fava, Box<dyn Error>> {
+            state.set(Greeting("hello"));
+            Ok(fava)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_module_function_reaches_the_session_fava_cache_and_state() {
+        let outcome = play_in::<Configured>(
+            Bindings::default(),
+            false,
+            &[
+                "assert_eq!(configured::greeting(), \"hello\")",
+                "assert_eq!(configured::relays(), 0)",
+                "assert_eq!(configured::cached(), 0)",
+                "configured::missing()",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.contains("the app's configure kept no `u8`"),
             "{}",
             outcome.err
         );

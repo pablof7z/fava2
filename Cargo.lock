@@ -979,10 +979,8 @@ dependencies = [
 name = "fava2-account"
 version = "0.1.0"
 dependencies = [
- "clap",
  "e2e-repl",
  "fava",
- "fava-live",
  "fava-nip19",
  "fava-nip49",
  "fava-primitives",

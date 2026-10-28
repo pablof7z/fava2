@@ -1047,7 +1047,8 @@ A11.
   own `/status`, `/publish`, `/read`, `/follow` and `/changed`. It also mounts the shared
   `/event` commands (A73): signing names the account that signs. Publishing takes a signed event
   object (`/publish $event --relay URL...`). The user's `/login new alice`, `/login switch` were
-  illustrations, not fixed command spellings.
+  illustrations, not fixed command spellings. Under the object-shaped REPL the app mounts fava's
+  modules and its own `account` module with `follow` only (A81).
 - A20. A read with no `--relay` asks no relay; a publishing command requires at least one
   `--relay`, because the REPL's `Fava` installs no routers unless the app does (A29).
 - A21. The account app follows the user's 2026-08-30 scope (account and what is immediately
@@ -1270,7 +1271,8 @@ A11.
     line for help and completion. A change to fava's API breaks the forward when it compiles, so a
     binding cannot drift from fava.
   - An app lists the modules it mounts, beside its `event_cache` and `configure`; that list
-    replaces its clap command enum. `use module::Item` or `use module::{A, B}` brings items into
+    replaces its clap command enum. An app's module function reaches the session without a
+    global (A80). `use module::Item` or `use module::{A, B}` brings items into
     the session's scope; `module::Item::f()` works without `use`. Either fails when the module is
     not mounted: `fava_router_outbox is not mounted in this app`. A script starts with only
     `$fava`, `$env`, `drop` and the macros (A71).
@@ -1418,8 +1420,8 @@ A11.
   | `/help`, `/help P`, `/help $x` | `help!()`, `help!(P)`, `help!($x)` |
   | `/close $sub` | `drop($sub)` |
   | `/read $id --relay R` (`account`) | `$r = $fava.scoped(Scope::new().with_exclusive_relays([R])).subscribe({"ids": [$id]})`, `wait!($r.event_count == 1)` |
-  | `/follow --kind 1` (`account`) | `$f = follow(1)` (`account` module, A75 item 4) |
-  | `/changed $f $e` (`account`) | `wait!($f.events.0.id == $e.id)` |
+  | `/follow --kind 1 --relay R` (`account`) | `$f = follow(1, R)` (`account` module, A75 item 4, A81) |
+  | `/changed $f $e` (`account`) | `wait!($f.events == [$e])` (A81; `$f.events.0.id` fails on an empty list) |
   | `/publish $e --relay R` (`account`) | `$id = $fava.scoped(Scope::new().with_exclusive_relays([R])).publish($e)` |
   | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c").finalize(K))`, `$id = $s.publish($e)`, `wait!($s.publication($id).snapshot().record.is_terminal() == true)` |
   | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))` with the author's signer in the scope: without it `publish` fails at once with `NoSigner` |
@@ -1449,7 +1451,7 @@ A11.
      (`seed`, `sent`, `occurrences`, `query`, `outbox`, `fallback`). `/subscribe`, `/wait`,
      `/close`, `/relay` and `/router` are deleted, with `Native::Once`, which existed to test
      moves until `Subscription` did. See A79 for how it was built.
-  3. `account`, with its module's `follow`.
+  3. `account`, with its module's `follow` (landed, A81).
   4. `replaceable-update`, with `fava_follows` bindings; `/scope` is deleted.
   5. `publication-progress`, with the publication bindings. Then the shared `/key`, `/account`
      and `/event` commands, clap, `Commands`, `Objects`, `ObjectRef` and `parse_object` are
@@ -1522,14 +1524,54 @@ A11.
     `{"Ok": document}` or `{"Err": reason}`.
   - An app's module is built with `Module::new`, `.function`, `.with_type`; a function converts
     its arguments with the `Call` accessors, and a value of a type the app defines is an
-    `AppObject`, which is how the explorer's `query(..)` returns its `Query`. The explorer keeps
-    the session's `Fava`, its routers and its event cache in statics set by `App::configure` and
-    `App::event_cache`, since a module function receives only its call. That is the app's
-    plumbing, not the REPL's.
+    `AppObject`, which is how the explorer's `query(..)` returns its `Query`. The first cut kept
+    the session's `Fava`, the routers and the event cache in statics, because a function received
+    only its call; A80 replaces that.
   - `seed(signer, relay, draft)` takes the signing key and the draft as values and returns the
     signed event; `sent(relay, filters)` and `occurrences(id)` are the cache reads of A75 item 5.
   - A `wait!` that finds the comparison false and no `Live` read fails at once with `nothing in
     this line can change`, and the 30 s deadline error ends with the last value it found.
+- A80. **An app module function gets the session (2026-10-28 design).** The step-2 explorer kept
+  its `Fava`, routers and event cache in statics because a function received only its call. That
+  is ceremony the REPL forced on apps (the product's no-boilerplate rule), so the call carries
+  the session:
+  - `Call::fava()` is the `Fava` behind `$fava`, as `configure` returned it.
+  - `Call::event_cache()` is the event cache `App::event_cache` gave that `Fava`.
+  - `Call::state::<T>()` is the app's value of type `T`. `App::configure(fava, state)` receives
+    an empty `State` and puts in it (`state.set(value)`) what its module functions read: one
+    value per type, shared by every call of the session. Reading a type `configure` never kept
+    is the REPL's error `the app's configure kept no `T``.
+  - A value an app defines (`AppObject`) still carries its own state; `Call::state` is for what
+    belongs to the session, such as the routers `configure` installed.
+
+  Interpreted: the cache is session-wide because the explorer's `occurrences` and `sent` read
+  the cache the session's `Fava` was built with, and `Fava` exposes no accessor to it. No app
+  keeps the cache itself. The state is built before the session, so no function can run
+  before it exists, and no lock guards it.
+- A81. **Step 3 as built (2026-10-28).** The `account` app is the object-shaped REPL with one
+  module of its own:
+  - `account::follow(kind, relay)` returns a `Subscription` (A74) on that relay whose authors are
+    the default scope's current account: `fava.defaults().map(|d| d.account())` into
+    `live_author_filters`. `$fava.apply(Scope::new().with_signer($bob_signer))` changes the
+    authors of the same subscription and its relay demand. A76 wrote `follow(1)`; the relay is a
+    parameter because the old `/follow` took `--relay` and the REPL's `Fava` installs no routers
+    (A20), so the read has no other way to name one.
+  - `wait!($f.events == [$e])` replaces `/changed`: the old command waited for the read to hold
+    that one event and no other, and an index (`$f.events.0.id`) fails while the list is empty,
+    which it is between the old author's event leaving and the new one arriving (A75 item 11).
+  - `/status` is deleted with its `accounts` list, which only existed for slash commands naming
+    accounts by public key. The script holds its signers in variables (A73), and
+    `$fava.default().account()` reads the selection. The password terminal tests call
+    `LocalSigner::from_private_key_bytes("ncryptsec1…")` (A60); the two tests that checked that
+    a cancelled or wrong password "attaches nothing" now check that the call returns the error
+    and the session reads the next line, since there is nothing to attach.
+  - Publishing a signed event needs no signer in the scope: `$on_relay.publish($signed)` with
+    `Scope::new().with_exclusive_relays([R])` is accepted by the relay.
+  - Deleted with the app's use of them: the shared `/event` commands (`EventCommand`,
+    `stored_event`, `src/event.rs` in `e2e-repl`), whose last consumer was this app.
+    `/key` and `/account` stay for `publication-progress` until step 5. `Call::kind` converts a
+    number to a `Kind` for an app's module function (A70).
+  - Fava gap: none new. The reactive filter is A75 item 4.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
