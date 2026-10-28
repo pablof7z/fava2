@@ -112,6 +112,8 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
         ),
     );
     terminal.wait_for("1 OF 1 CONNECTED");
+    // The subscriptions have cards of their own (A88); this test is about the pool's.
+    enter(&mut terminal, "/hide $sub");
     enter(
         &mut terminal,
         &format!(
@@ -120,6 +122,7 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
     );
     terminal.wait_for("1 OF 2 CONNECTED");
     terminal.wait_for("1 failed");
+    enter(&mut terminal, "/hide $bad");
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();
     println!("--- one relay connected, one failed\n{screen}");

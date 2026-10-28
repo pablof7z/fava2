@@ -37,6 +37,7 @@ pub(crate) use publication_progress::publication_card;
 pub use relays::{fava_relay, fava_relay_pools};
 pub use replaceable_update::fava_follows;
 pub use routing::{fava_router_fallback, fava_router_outbox};
+pub(crate) use subscriptions::{Ending, SubscriptionCard};
 
 use crate::app::App;
 use crate::module::{Module, State};

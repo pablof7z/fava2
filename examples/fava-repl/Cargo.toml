@@ -56,6 +56,10 @@ path = "modules/routing/tests/scripts.rs"
 name = "subscriptions"
 path = "modules/subscriptions/tests/scripts.rs"
 
+[[test]]
+name = "subscriptions_terminal"
+path = "modules/subscriptions/tests/terminal.rs"
+
 [dependencies]
 e2e-support.workspace = true
 fava-event-store-sqlite.workspace = true

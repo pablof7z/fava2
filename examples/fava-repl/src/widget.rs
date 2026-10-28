@@ -97,6 +97,14 @@ pub trait Widget: Send + Sync + 'static {
     /// How the state reads in one line, printed after the widget's variable once it is over.
     fn summary(&self, state: &Self::State) -> Vec<Span<'static>>;
 
+    /// For a type whose value owns a resource the card must not keep open, such as a
+    /// `Subscription`, whose relay REQs close when its last holder drops: the value the screen
+    /// holds in place of the one a line gave. The screen keeps and draws this value, and
+    /// [`state`](Self::state) reads it. None by default: the screen holds the line's value.
+    fn kept(&self, _value: &Value) -> Option<Value> {
+        None
+    }
+
     /// For a type that is not held in a `Live` but changes through `Live`s of its own, such as
     /// a `Relay`: the cursors that wake when what the widget draws changes. A line whose value
     /// is of such a type shows the widget as it would a `Live`. It can name more than the
@@ -134,6 +142,7 @@ pub(crate) trait Drawing: Send + Sync {
     fn done(&self, value: &Value) -> bool;
     fn summary(&self, value: &Value) -> Vec<Span<'static>>;
     fn changes(&self, value: &Value) -> Vec<Changes>;
+    fn kept(&self, value: &Value) -> Option<Value>;
 }
 
 impl<W: Widget> Drawing for W {
@@ -168,5 +177,9 @@ impl<W: Widget> Drawing for W {
 
     fn changes(&self, value: &Value) -> Vec<Changes> {
         W::state(value).map_or_else(Vec::new, |state| Widget::changes(self, state))
+    }
+
+    fn kept(&self, value: &Value) -> Option<Value> {
+        Widget::kept(self, value)
     }
 }

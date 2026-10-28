@@ -27,7 +27,7 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 | [`nip19`](modules/nip19/) | A client shares profile, note and article links, links to what a reply answers, and opens a pasted link. Binds `fava_nip19`. |
 | [`publication_progress`](modules/publication_progress/) | A post goes out: signed, each relay's answer, a retry after a refusal, routed targets, a cancel. Binds `fava_publications` and draws a live publication as a card. |
 | [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
-| [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`, and a live query whose authors change. The REPL's `subscriptions::query`. |
+| [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`, and a live query whose authors change; a `Subscription` is drawn as a card. The REPL's `subscriptions::query`. |
 | [`relays`](modules/relays/) | Reads the relay pool: which relays it holds, their REQs, their holders and EOSE, and a relay's NIP-11 document. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
 
@@ -215,6 +215,28 @@ runs `$fava.relays().relay("wss://relay.example", null)`, whose `Relay` has its 
 connection, the NIP-11 document once fetched (showing the card fetches it), and each REQ with its
 id, state, EOSE, holders and filters. Neither ends, so each stays until `/hide` or its `x hide`.
 
+A `Subscription` is a card too, and a `subscribe` line that binds nothing keeps it open under its
+widget's name (`$w1`) instead of dropping it at once:
+
+```text
+$fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5})
+```
+
+```text
+  EOSE RECEIVED   Subscription  1 relay request                                      5 events
+
+  ● relay.damus.io   active   EOSE ✓   [{"kinds":[1],"limit":5}]
+
+  Events  newest first
+  kind 1     4a30235a…345a1a22  4s ago   gm
+```
+
+The badge is the subscription's `eose()`; a row per relay shows its REQ's state, EOSE, connection
+error and the filters sent to it; the events are the ones `$w1.events` holds. `c` runs
+`$w1.close()`, `s` runs `$w1.stop()`, `d` runs `drop($w1)`, and `o` on a relay row opens that
+relay's card. `drop($w1)` closes the REQs and ends the card with its summary
+(`$w1: dropped, 5 events, EOSE received, 1 relay request`).
+
 ```text
   1 OF 2 CONNECTED   Relay pool  2 relays · 1 failed                       2 REQs
 
@@ -241,7 +263,9 @@ with `ratatui`, its selectable rows and their `Action` lines, whether it is over
 A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
 names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
 The cards are `fava_publications`' widget for `PublicationState`, `fava_relay_pools`' for
-`RelayMap` and `fava_relay`'s for `Relay`.
+`RelayMap`, `fava_relay`'s for `Relay` and `fava`'s for `Subscription`. A type whose value owns a
+resource the card must not keep open, as a `Subscription` closes its REQs when its last holder
+drops, names the value the screen holds instead (`Widget::kept`).
 
 ## A module of the REPL's own
 
@@ -268,7 +292,7 @@ is from, so `$fava.scoped(..)` works without a `use`.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`, `close`, `stop`) |
+| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
