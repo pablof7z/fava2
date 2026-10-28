@@ -2,7 +2,7 @@
 
 The values Nostr is made of: events, ids, keys, signatures, kinds, tags, timestamps, filters and
 relay URLs, and the pure rules over them. fava2 owns these itself; no crate depends on the external
-`nostr` crate. Who signs is in [fava-accounts](accounts.md); how events are stored and interpreted
+`nostr` crate. Who signs is in [fava-signer](signer.md); how events are stored and interpreted
 is in [fava-event-store](event-store.md) and [fava-events](events.md); who owns what is in
 [Boundaries](boundaries.md).
 
@@ -17,9 +17,9 @@ types.
 > signing should be an explicit .sign() action imo and event builder shouldn't be involved imo; it should be fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer
 
 2026-10-25, current conversation; exact session and UTC time unavailable. Answers the plan for the
-owned `EventBuilder`. *Adjacent* (fava-accounts): signing is one operation that takes an event.
+owned `EventBuilder`. *Adjacent* (fava-signer): signing is one operation that takes an event.
 The 2026-10-27 plan the user directed be implemented changes which signer: the scope's account, not
-`raw_event.pubkey` ([fava-accounts](accounts.md#signing-names-its-account)).
+`raw_event.pubkey`; the 2026-10-28 ruling makes it the scope's signer ([fava-signer](signer.md#signers-belong-to-scopes)).
 
 > don't call it .custom_created_at -- just .created_at(<val>)
 
@@ -27,8 +27,8 @@ The 2026-10-27 plan the user directed be implemented changes which signer: the s
 
 > tests should use fava-signer-local to sign their shit, yes. And introducing a different signing pathway via `Keys` is not good; things should always sign in the intended way via fava.sign(....)
 
-2026-10-25, current conversation; exact session and UTC time unavailable. *Adjacent* (fava-accounts,
-Verification): tests sign through `fava.sign` with `fava-signer-local`; there is no `Keys` type.
+2026-10-25, current conversation; exact session and UTC time unavailable. *Adjacent* (fava-signer,
+Verification): tests sign through the signer with `fava-signer-local`; there is no `Keys` type.
 
 An agent noted that tests which sign through `fava.sign` are asynchronous; the user answered "ok, I
 think that's fine".
@@ -76,9 +76,9 @@ contract are in [fava-event-builder](event-builder.md).
   the id and the BIP-340 signature with `secp256k1`. Verification happens once, at the input edge
   ([Boundaries](boundaries.md)); `fava-primitives` only provides it.
 - A5. **Signing.** `fava-signer-local` owns the private key, key generation and BIP-340 signing.
-  `Signer::sign` takes `&Event` and returns a `Signature`. `FavaAccounts::sign` takes an optional
-  account and an `Event`, uses that account's signer and returns the signed `Event`
-  ([fava-accounts](accounts.md) A24). `Scoped::sign(event)` passes its scope's account to it.
+  `Signer::sign` takes `&Event` and returns a future of the `Signature`
+  ([fava-signer](signer.md) A2). `Scoped::sign(event)` asks its scope's signer and returns the
+  signed `Event`.
 - A6. **Dependencies.** `secp256k1`, `sha2`, `serde_json`, `serde` and `url`. Hex encoding is
   hand-written. NIP-19 encoding belongs to [fava-nip19](nip19.md).
 - A7. **Difference from `nostr`: coordinates.** An `a` tag splits into at most three parts
@@ -108,8 +108,8 @@ contract are in [fava-event-builder](event-builder.md).
   ingest in `fava-relay`; its id and missing-signature branches are covered in `fava-primitives`.
 - A18. **Relay URL edge.** A relay URL containing `://` more than once is rejected, as `nostr` does.
   Parse errors are one `ParseError` carrying a fixed message.
-- A14. **Tests sign through `fava.sign`.** `fava-test-support` has `TestAccount::new(name)`: a
-  `FavaAccounts` with a `fava-signer-local` signer, and `.note(content, timestamp).await`. Tests
+- A14. **Tests sign through the signer.** `fava-test-support` has `TestAccount::new(name)`: a
+  `fava-signer-local` signer, `.signer()` and `.note(content, timestamp).await`. Tests
   that sign are `#[tokio::test] async`.
 - A15. **Deletions that come with this.** `event_references` in `fava-routing` (every caller
   passes `[]` and nothing reads it) and `experiments/communication-broadcast`.
@@ -136,10 +136,10 @@ let event = EventBuilder::new()
     .tags([])
     .created_at(Timestamp::from_secs(1_700_000_000))
     .finalize(author)?;              // sig == None
-let signed = fava.scoped(Scope::new().with_account(author))
-    .sign(event).await?; // the scope's account signs
+let signed = fava.scoped(Scope::new().with_signer(signer))
+    .sign(event).await?; // the scope's signer signs
 fava.publish(Arc::new(signed))?;
 ```
 
 Signing is the only way a signature is made. The private key lives in one `fava-signer-local`
-signer, which `FavaAccounts` holds (A5). Tests take the same path (A14).
+signer, which the app holds and tells the scope (A5). Tests take the same path (A14).

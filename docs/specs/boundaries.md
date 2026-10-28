@@ -2,7 +2,7 @@
 
 Who owns what in fava2, and the rules that keep each crate to its own job. One rule cuts across
 every area: [Product](product.md) has the product rules; each owner's behavior is in its own spec
-([fava-live](live-values.md), [fava-accounts](accounts.md), [Authentication](authentication.md),
+([fava-live](live-values.md), [fava-signer](signer.md), [Authentication](authentication.md),
 [fava-relay and fava-relay-pools](relays.md), [fava-event-store](event-store.md), [fava-events](events.md),
 [fava-subscriptions](subscriptions.md), [fava-publications](publications.md), [fava-routing](routing.md),
 [fava-scope](scope.md), [fava](fava.md), [Protocols](protocols.md)). How the boundaries are proved is in
@@ -380,7 +380,7 @@ authenticator using the existing connection in [Authentication](authentication.m
 
 The user named a duplicate path ("one way", "two ways", "second path", "two doors") in at least 28
 messages between 2026-05-19 and 2026-09-03. The ledger keeps their latest answer: `Fava::log_in` is
-a second door (2026-09-24, see [fava](fava.md) and [fava-accounts](accounts.md)).
+a second door (2026-09-24, see [fava](fava.md) and [fava-signer](signer.md)).
 
 ### No invented abstractions, machinery or checks
 
@@ -1101,7 +1101,7 @@ input toward ordinary events from sources, including the cache. No replacement A
 > no, our own signer's signature shouldn't be checked! you keep trying to add WAY more pre-emptive checks across boundaries that needed! you should ALWAYS default to LESS checks, err on the side of NOT checking things rather than on pre-emptive checking/validating things.
 
 2026-10-10 09:31 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2` ([Product](product.md),
-[fava-events](events.md), [fava-event-store](event-store.md), [fava-accounts](accounts.md) and
+[fava-events](events.md), [fava-event-store](event-store.md), [fava-signer](signer.md) and
 [fava-publications](publications.md) have the rest of the same message, each against its own concrete
 example). General, not limited to the example it was given against: a crate's own business logic
 is not to be enforced by another crate's type, and a check belongs to the boundary that owns what
@@ -1319,10 +1319,10 @@ owns Bech32 conversion; `fava-signer-local` owns private-key signing.
   needed by the language or the design (2026-08-26); each cap is undecided.
 - A11. Publication intent owns its lifecycle, destinations and answers. `fava-event-builder` owns
   event finalization and calls the canonical id calculation owned by `fava-primitives`;
-  fava-accounts owns signer selection and waiting. fava-publications
+  the signer owns its own waiting. fava-publications
   does not re-finalize payloads or re-check those owners' outputs. Verification of external input
   remains with its ingest owner; the exact local/signer source trust boundary is open in
-  [fava-accounts](accounts.md) A8 and [fava-publications](publications.md) A8.
+  [fava-signer](signer.md) A6 and [fava-publications](publications.md) A8.
 - A12. Open: how the existing owners' public contracts compose for relay builders as well as
   clients. The user's 2026-10-07 request does not authorize a separate relay product or choose
   replacement owners. The owner map below records current code, not a limit on possible consumers.
@@ -1351,8 +1351,8 @@ entries used only in tests.
 | `fava-event-store-memory` | one configurable memory LRU and associated retained facts | `fava-event-model`, `fava-event-store` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-events` | Nostr replacement/deletion/expiry interpretation on its processing worker ([fava-events](events.md)) | `fava-event-model`, `fava-event-store` | reader membership, relay work, input validation |
 | `fava-observations` | membership, affected-reader matching and event-change delivery ([fava-observations](observations.md)) | `fava-event-model`, `fava-events`, `fava-live` | physical storage, signing, wire frames |
-| `fava-accounts` | accounts, current account, signers, signing ([fava-accounts](accounts.md)) | `fava-live`, `fava-primitives` | storage of private keys, login policy |
-| `fava-signer-local` | one local private key as a `Signer`: key generation and BIP-340 signing | `fava-accounts`, `fava-primitives` | account selection |
+| `fava-signer` | the `Signer` trait and signing errors ([fava-signer](signer.md)) | `fava-primitives` | a registry of signers, a current account, availability, storage of private keys, login policy |
+| `fava-signer-local` | one local private key as a `Signer`: key generation and BIP-340 signing | `fava-signer`, `fava-primitives` | account selection |
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
 | `fava-relay-pools` | one `Relay` per `(URL, required account)` | `fava-relay` | a relay's transport or protocol |
@@ -1360,11 +1360,11 @@ entries used only in tests.
 | `fava-router-app`, `fava-router-fallback` | fixed relay sets | `fava-routing` | discovery |
 | `fava-router-hints` | provided relay hints and referenced cached event provenance | `fava-event-store`, `fava-event-model`, `fava-routing` | relay connections, pending publications |
 | `fava-router-outbox` | NIP-65 relay lists | `fava`, `fava-live`, `fava-routing` | relay connections |
-| `fava-scope` | `Scope`, `ResolvedScope` ([fava-scope](scope.md)) | none | any owner |
-| `fava-publications` | durable publication intent, signing wait, destinations ([fava-publications](publications.md)) | `fava-accounts`, `fava-events`, `fava-event-model`, `fava-relay`, `fava-relay-pools`, `fava-routing`, `fava-scope` | how a protocol builds its events (see below) |
+| `fava-scope` | `Scope`, `ResolvedScope`, carrying the signer ([fava-scope](scope.md)) | `fava-primitives`, `fava-signer` | any owner |
+| `fava-publications` | durable publication intent, signing by the author's signer, destinations ([fava-publications](publications.md)) | `fava-signer`, `fava-events`, `fava-event-model`, `fava-relay`, `fava-relay-pools`, `fava-routing`, `fava-scope` | how a protocol builds its events (see below) |
 | `fava-publications-store-json` | per-publication JSON files and terminal-file deletion | `fava-publications`, `fava-relay` | publication transitions, signer availability, `fava-routing` |
-| `fava-subscriptions` | routes and per-relay demand/progress ([fava-subscriptions](subscriptions.md)) | `fava-live`, `fava-relay`, `fava-routing`, `fava-scope` | event records, matching, signing, `fava-accounts` |
-| `fava` | assembly and delegation, `FavaHandle` ([fava](fava.md)) | `fava-accounts`, `fava-events`, `fava-event-store`, `fava-publications`, `fava-relay`, `fava-relay-pools`, `fava-routing`, `fava-scope`, `fava-subscriptions`, `fava-transport-websocket` | any protocol, any domain state |
+| `fava-subscriptions` | routes and per-relay demand/progress ([fava-subscriptions](subscriptions.md)) | `fava-live`, `fava-relay`, `fava-routing`, `fava-scope` | event records, matching, signing; it reads the scope's relay settings and account, never its signer |
+| `fava` | assembly, the default scope (and its signer) and delegation, `FavaHandle` ([fava](fava.md)) | `fava-signer`, `fava-events`, `fava-event-store`, `fava-publications`, `fava-relay`, `fava-relay-pools`, `fava-routing`, `fava-scope`, `fava-subscriptions`, `fava-transport-websocket` | any protocol, any domain state |
 | `fava-follows`, `fava-simple-groups` | one protocol each: kinds, decoders, builders, live values ([Protocols](protocols.md)) | `fava`, live; `fava-simple-groups` also publications | verification, storage, relays, routing, signing, publishing |
 
 `fava-follows` owns kind 3. The pending `fava-simple-groups` implementation is assigned kinds 39000 to 39005, the 9000-range group
@@ -1384,8 +1384,8 @@ Observation limits bound stored backfills; matching live arrivals grow the view 
 fava connects them. The owner map's dependency inventory describes
 current Rust; the parsed SQLite representation stays within the adapter (A20).
 
-- `fava-live`, `fava-primitives` and `fava-scope` depend on no other fava crate; `fava-event-model` depends only on `fava-primitives`; `fava-accounts`
-  depends only on `fava-live` and `fava-primitives`.
+- `fava-live` and `fava-primitives` depend on no other fava crate; `fava-event-model` and `fava-signer`
+  depend only on `fava-primitives`; `fava-scope` depends only on `fava-primitives` and `fava-signer`.
 - Owners do not import each other except where the table says so. `fava` is the only crate that
   connects them.
 - `fava` does not import protocol crates or fava-router-outbox. fava-router-hints receives the existing fava-event-store provider and reads cached

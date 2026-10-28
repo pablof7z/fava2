@@ -549,9 +549,9 @@ Modules:",
     /// The shortened current account, or `fava`.
     pub(crate) fn prompt_text(&self) -> String {
         self.fava
-            .accounts()
+            .defaults()
             .snapshot()
-            .current()
+            .account()
             .map(|account| account.to_hex())
             .map_or_else(
                 || "fava".to_owned(),

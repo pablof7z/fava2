@@ -1,0 +1,10 @@
+[package]
+name = "fava-signer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The Signer trait and signing errors for fava2"
+
+[dependencies]
+fava-primitives.workspace = true

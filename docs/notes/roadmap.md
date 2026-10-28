@@ -262,7 +262,7 @@ Platforms: web and TUI skipped, wasm out of v1, Android slowed.
 
 2026-08-15 11:45, Pi session `01a004d2-23ed-71c4-899e-fe38cde3653f`. Predecessor.
 
-Also parked in fava2, quoted in the specs (see the "Requested, not met by master" lists): signer encryption and NIP-46 "are not to be done yet" (2026-09-24), which holds back the per-capability signer checks and NIP-04/NIP-44 in [fava-accounts](../specs/accounts.md), and direct messages, private lists and drafts in [Protocols](../specs/protocols.md).
+Also parked in fava2, quoted in the specs (see the "Requested, not met by master" lists): signer encryption and NIP-46 "are not to be done yet" (2026-09-24), which holds back the per-capability signer checks and NIP-04/NIP-44 in [fava-signer](../specs/signer.md), and direct messages, private lists and drafts in [Protocols](../specs/protocols.md).
 
 ### 2.3 Not wanted, delete
 
@@ -335,8 +335,8 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 2. `Events::query` (fava-events review). Basis: "remove" (2026-09-14 16:24). Master: present in `crates/fava-events/src/lib.rs`. `Events::count` is gone with all counting (2026-10-22).
 3. NIP-50 leftovers in the store's conformance suite and benchmark, and the strips in `fava-events` and `fava-subscriptions` (event-store, events, fava-subscriptions reviews). Basis: "completely remove from everything anything related to nip-50 search" (2026-09-15 15:06).
 4. `RelayReply::eose` and the per-relay status rework (subscriptions and relays reviews; M for the status rework). Basis: repo rule "add no compatibility code" (AGENTS.md). Master: `pub eose: bool` is present in `crates/fava-subscriptions/src/lib.rs`.
-5. `Fava::log_in` and the eleven other account passthroughs (fava-accounts, fava, e2e-apps reviews). Basis: "remove the seocnd door, fine" (2026-09-24) and one way of doing a thing. Master: `Fava::log_in` is present in `crates/fava/src/lib.rs`.
-6. `AccountError` becomes an `Error` with `Display` (fava-accounts review). Master: no `Display` or `Error` impl for `AccountError` was found in `crates/fava-accounts/src`.
+5. Done: `Fava::log_in` and the other account passthroughs, and `fava-accounts` itself, are gone (2026-10-28): scopes carry the signer ([fava-signer](../specs/signer.md)).
+6. Done: `AccountError` went with `fava-accounts`; `SignError` and `SignerError` implement `Display` and `Error`.
 7. `Scope::resolve`, `Scope::new` and their tests; `SqliteEventStore::open` and its refusal tests (scope, fava-event-store reviews). Basis: no API kept for tests. Master: `Scope::resolve` is present.
 8. Old-format refusal tests, the fixture and the `"reasons"` assertion (product, verification, fava-publications reviews). Basis: "I said no more schema versions" (2026-09-01 14:49, above).
 
@@ -345,7 +345,7 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 2. One signing door: `FavaAccounts::sign` returns one owned future, forwarded by `Scoped::sign`.
    The builder input resolves its author before finalization; a finalized unsigned input keeps its
    author, fields and ID. This replaces the former immediate call and retained-request interface
-   ([fava-accounts](../specs/accounts.md) A6, A21–A22; 2026-10-23).
+   ([fava-signer](../specs/signer.md); 2026-10-23, then 2026-10-28).
 3. Done: `Fava::builder(Stores { event_cache, unpublished_queue }).transport(..).auth_policy(..).build()` is the one constructor; `Fava` has no store type parameter; `Fava::publications()` returns the snapshot. Left for item 5: `auth_policy` takes one policy; the ordered list (asked one by one, first decision wins) needs the chain there, and item 5 must walk it inside `fava-relay` and give `Relay::with_authentication` the ordered policies, not add a public chain type beside the builder.
 4. Protocol helpers take the scoped handle, so a scope reaches nested reads (protocols, scope, fava-subscriptions reviews). Basis: 2026-09-10 08:57. The mechanism is open (section 4, item 8).
 5. Shipped auth policies and the policy chain (authentication review, item 7; independent, any time). Master: only `Decline` exists.

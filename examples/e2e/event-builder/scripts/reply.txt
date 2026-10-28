@@ -4,12 +4,15 @@ use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice = $fava.accounts().add_signer(LocalSigner::generate())
-$bob = $fava.accounts().add_signer(LocalSigner::generate())
-$carol = $fava.accounts().add_signer(LocalSigner::generate())
-$as_alice = $fava.scoped(Scope::new().with_account($alice))
-$as_bob = $fava.scoped(Scope::new().with_account($bob))
-$as_carol = $fava.scoped(Scope::new().with_account($carol))
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$carol_signer = LocalSigner::generate()
+$carol = $carol_signer.public_key()
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
+$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
+$as_carol = $fava.scoped(Scope::new().with_signer($carol_signer))
 
 $note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello", "tags": [["p", "${carol.pubkey}"]]}).finalize($alice))
 

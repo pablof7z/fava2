@@ -1023,7 +1023,7 @@ in `docs/specs/authentication.md`. Current account and publishing examples do no
 
 **Applies to fava2:** yes.
 
-**On master today:** `fava-accounts`: known accounts, current selection, signer attachment and availability. The app persists public keys, the selection and signer restoration; the crate never persists secrets. Create-account that publishes kind 0 and 10002: not on master (searched `Metadata` in `fava-accounts`, no hit). Example: `examples/e2e/account`.
+**On master today:** `fava-signer`: the `Signer` trait only; scopes carry the signer and `Fava`'s default scope is the default signer. The app holds its signers and persists public keys and signer restoration; no crate persists secrets. Create-account that publishes kind 0 and 10002: not on master (searched `Metadata` in `fava-signer`, no hit). Example: `examples/e2e/account`.
 
 ## Offline-first and sync
 
@@ -1481,7 +1481,7 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 | Relay management and outbox | yes | `fava-routing`, four routers, `fava-relay`, `fava-relay-pools` | localhost and private-range policy absent |
 | Authentication | yes | challenge/policy implementation absent | connection-owned behavior still required |
 | Signing | yes; NIP-46 and encryption parked | `fava-signer-local` | parked on 2026-09-24 |
-| Accounts | yes | `fava-accounts` | create-account that publishes kind 0 and 10002: not met |
+| Accounts | yes | `fava-signer` | create-account that publishes kind 0 and 10002: not met |
 | Offline-first and sync | yes; negentropy parked | `fava-publications`, JSON file store; negentropy: none | negentropy never automatic |
 | Storage and cache | yes | `fava-event-store`, `fava-event-store-sqlite`, `fava-events` | verify once at ingest |
 | Publishing | yes | `fava-publications`, `fava-scope`, `fava::publish` | rebase onto a newer replaceable event: not met |

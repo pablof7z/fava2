@@ -205,7 +205,7 @@ impl Completer for LanguageCompleter {
 
 #[cfg(test)]
 mod tests {
-    use fava_accounts::Signer;
+    use fava::Signer;
     use fava_signer_local::LocalSigner;
 
     use super::*;
@@ -276,7 +276,7 @@ mod tests {
             words("$d = fava_event_builder::EventBuilder::r"),
             ["fava_event_builder::EventBuilder::reply("]
         );
-        assert!(words("use fava_accounts").is_empty());
+        assert!(words("use fava_nope").is_empty());
         assert_eq!(words("/ex"), ["/expect"]);
     }
 }

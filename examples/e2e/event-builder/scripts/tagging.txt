@@ -3,9 +3,11 @@ use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice = $fava.accounts().add_signer(LocalSigner::generate())
-$bob = $fava.accounts().add_signer(LocalSigner::generate())
-$as_alice = $fava.scoped(Scope::new().with_account($alice))
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 
 $note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello"}).finalize($alice))
 $article = $as_alice.sign(EventBuilder::try_from({"kind": 30023, "tags": [["d", "my-article"]]}).finalize($alice))
@@ -51,5 +53,5 @@ $again = $draft.tag_event($article)
 /expect $again.tags.count == 5
 
 # The tagged draft signs like any other.
-$final = $fava.scoped(Scope::new().with_account($bob)).sign($draft.finalize($bob))
+$final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft.finalize($bob))
 $final.verify()

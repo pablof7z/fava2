@@ -3,9 +3,9 @@
 A REPL for building, signing, verifying and inspecting Nostr events with fava2's own API. You write
 the calls an app writes: `EventBuilder` drafts, `Scoped::sign`, `Event::verify`. Keep several events
 and accounts at once, sign each event as the account you choose, and look at the result. Drafts use
-`fava-event-builder`; signing goes through the account owner `fava-accounts`. The app needs no
-relay and publishes nothing, and it defines no function of its own: it mounts the modules of
-`fava`, `fava-accounts`, `fava-signer-local`, `fava-event-builder` and `fava-primitives`.
+`fava-event-builder`; signing asks the signer a scope carries. The app needs no relay and publishes
+nothing, and it defines no function of its own: it mounts the modules of `fava`,
+`fava-signer-local`, `fava-event-builder` and `fava-primitives`.
 
 Run it with `cargo run -p fava2-event-builder`, or replay a script:
 
@@ -20,10 +20,12 @@ use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice = $fava.accounts().add_signer(LocalSigner::generate())
-$bob = $fava.accounts().add_signer(LocalSigner::generate())
-$as_alice = $fava.scoped(Scope::new().with_account($alice))
-$as_bob = $fava.scoped(Scope::new().with_account($bob))
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
+$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
 $draft1 = EventBuilder::new().kind(1).content("hello world").tags([["t", "nostr"], ["client", "repl"]])
 $draft2 = EventBuilder::new().kind(1)
@@ -33,17 +35,17 @@ $event2 = $as_bob.sign($draft2.finalize($bob))
 $event1.verify()
 ```
 
-`add_signer(LocalSigner::generate())` makes a key, attaches it as a local signer and returns the
-account, which prints as `{"npub":"npub1…","pubkey":"3bf0…"}`; it selects nothing. A draft prints
-its seven fields, with the unset ones `null`:
+`LocalSigner::generate()` makes a key held in memory and `public_key()` returns its account, which
+prints as `{"npub":"npub1…","pubkey":"3bf0…"}`. A scope carries the signer it signs with; nothing
+looks one up. A draft prints its seven fields, with the unset ones `null`:
 
 ```json
 {"content":"hello world","created_at":null,"id":null,"kind":1,"pubkey":null,"sig":null,"tags":[["t","nostr"],["client","repl"]]}
 ```
 
 Signing is two steps, as in fava. `$draft.finalize($alice)` returns the unsigned `Event` (it fails
-`MissingKind` without a kind) and leaves the draft as it was. `$as_alice.sign(..)` awaits the
-signer of the scope's account and returns the event signed. The two events are independent:
+`MissingKind` without a kind) and leaves the draft as it was. `$as_alice.sign(..)` asks the
+scope's signer and returns the event signed. The two events are independent:
 `$event1` is signed by `$alice` and `$event2` by `$bob`. `$event.verify()` is `Event::verify`: it
 prints `null` when the event is valid and otherwise fails with `Id` (the id is not the hash of the
 fields), `Unsigned` (no signature) or `Signature` (the signature is not the author's over the id).
@@ -55,11 +57,11 @@ $v = $event_with_a_wrong_id.verify()
 ```
 
 A value of a Rust type prints as one JSON value; read its fields with `.name`: `$event1.id`,
-`$event1.tags.0.1`, `$alice.pubkey`. `$alice.npub` is the bech32 form. A public key is always hex
+`$event1.tags.0.1`, `$alice.pubkey`. `$alice.npub` is the bech32 form of the account. A public key is always hex
 inside another value.
 
-The default scope has no account in this app, so `$fava.default().sign($event1)` fails with
-`NoAccount`. An app that puts an account in the default scope (`$fava.apply(Scope::new().with_account(..))`)
+The default scope has no signer in this app, so `$fava.default().sign($event1)` fails with
+`NoSigner`. An app that puts a signer in the default scope (`$fava.apply(Scope::new().with_signer(..))`)
 signs through `$fava.default()` and finalizes with `$fava.default().account()`.
 
 ## Methods take the draft by value

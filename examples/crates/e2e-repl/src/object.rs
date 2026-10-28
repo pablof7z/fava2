@@ -1,7 +1,7 @@
 //! Objects: values a command returns by reference and later lines read and edit.
 //!
 //! A result is a snapshot ([`Output`]) or a reference to an object that lives on. An account is
-//! owned by `fava-accounts`. Any other object lives in a module's state in the [`Session`] and is
+//! a public key the [`Session`] holds a signer for. Any other object lives in a module's state in the [`Session`] and is
 //! reached through the module's [`Objects`] implementation, which the engine finds from the
 //! object's id; an app that mounts a module defines no routing of its own.
 
@@ -16,10 +16,10 @@ use crate::run::Session;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObjectId(u64);
 
-/// An account owned by `fava-accounts`, or an object in a module's state in the [`Session`].
+/// An account a public key the [`Session`] holds a signer for, or an object in a module's state in the [`Session`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectRef {
-    /// An account known to `fava-accounts`.
+    /// An account: a public key whose signer the session holds (`Session::add_signer`).
     Account(PublicKey),
     /// An object a module made with [`Session::new_object`].
     App(ObjectId),

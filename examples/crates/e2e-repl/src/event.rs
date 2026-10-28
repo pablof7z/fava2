@@ -95,7 +95,10 @@ async fn sign(
     account: Option<PublicKey>,
 ) -> Result<Binding, CommandError> {
     let scoped = match account {
-        Some(account) => session.fava().scoped(Scope::new().with_account(account)),
+        Some(account) => {
+            let signer = session.signer(account)?;
+            session.fava().scoped(Scope::new().with_signer(signer))
+        }
         None => session.fava().default(),
     };
     let event = session
@@ -185,7 +188,7 @@ impl Objects for EventObjects {
 mod tests {
     use std::time::Duration;
 
-    use fava_accounts::Signer;
+    use fava::Signer;
     use fava_primitives::Kind;
     use fava_signer_local::LocalSigner;
 
@@ -207,12 +210,22 @@ mod tests {
         }
     }
 
+    /// A remote signer that never comes online.
+    struct OfflineSigner(PublicKey);
+
+    impl Signer for OfflineSigner {
+        fn public_key(&self) -> PublicKey {
+            self.0
+        }
+
+        fn sign(&self, _: &Event) -> fava_signer::SignFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
     /// A session holding one signed event, and its object.
     async fn signed_event(session: &mut Session) -> (ObjectId, PublicKey) {
-        let author = session
-            .fava()
-            .accounts()
-            .add_signer(std::sync::Arc::new(LocalSigner::generate()));
+        let author = session.add_signer(std::sync::Arc::new(LocalSigner::generate()));
         let id = session.new_object::<EventObjects>();
         session
             .state::<EventObjects>()
@@ -277,9 +290,8 @@ mod tests {
     #[tokio::test]
     async fn a_timed_out_signing_keeps_the_finalized_event_for_the_retry() {
         let mut session = Session::new::<Mount>().unwrap();
-        // Known, but nothing can sign for it: signing waits.
-        let waiting = account();
-        session.fava().accounts().add_account(waiting);
+        // An offline remote signer: its sign request stays pending.
+        let waiting = session.add_signer(std::sync::Arc::new(OfflineSigner(account())));
         let id = session.new_object::<EventObjects>();
         let mut draft = EventBuilder::new().kind(1);
         draft = draft.content("keep me");
@@ -320,14 +332,8 @@ mod tests {
     async fn a_pubkey_mismatch_comes_from_the_signer() {
         let mut session = Session::new::<Mount>().unwrap();
         let signer = LocalSigner::generate();
-        let author = session
-            .fava()
-            .accounts()
-            .add_signer(std::sync::Arc::new(signer));
-        let other = session
-            .fava()
-            .accounts()
-            .add_signer(std::sync::Arc::new(LocalSigner::generate()));
+        let author = session.add_signer(std::sync::Arc::new(signer));
+        let other = session.add_signer(std::sync::Arc::new(LocalSigner::generate()));
         let id = session.new_object::<EventObjects>();
         session
             .state::<EventObjects>()
@@ -352,7 +358,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signing_a_finished_event_without_an_account_fails_with_no_account() {
+    async fn signing_a_finished_event_without_an_account_fails_with_no_signer() {
         let mut session = Session::new::<Mount>().unwrap();
         let id = session.new_object::<EventObjects>();
         let finished = EventBuilder::new().kind(1).finalize(account()).unwrap();
@@ -361,7 +367,7 @@ mod tests {
             .0
             .insert(id, EventObject::Event(finished.clone()));
         let error = sign(&mut session, id, None).await.unwrap_err();
-        assert_eq!(error.message(), "NoAccount");
+        assert_eq!(error.message(), "NoSigner");
         assert_eq!(current(&mut session, id), finished);
     }
 
@@ -388,11 +394,9 @@ mod tests {
 
     /// Attaches a signer and makes it the default scope's account.
     fn default_account(session: &mut Session) -> PublicKey {
-        let default = session
-            .fava()
-            .accounts()
-            .add_signer(std::sync::Arc::new(LocalSigner::generate()));
-        session.fava().apply(Scope::new().with_account(default));
+        let signer = std::sync::Arc::new(LocalSigner::generate());
+        let default = session.add_signer(signer.clone());
+        session.fava().apply(Scope::new().with_signer(signer));
         default
     }
 
@@ -436,10 +440,7 @@ mod tests {
     async fn a_named_account_overrides_the_default_scope_account() {
         let mut session = Session::new::<Mount>().unwrap();
         let default = default_account(&mut session);
-        let named = session
-            .fava()
-            .accounts()
-            .add_signer(std::sync::Arc::new(LocalSigner::generate()));
+        let named = session.add_signer(std::sync::Arc::new(LocalSigner::generate()));
         let id = new_draft_object(&mut session);
         sign(&mut session, id, Some(named)).await.unwrap();
         let event = current(&mut session, id);

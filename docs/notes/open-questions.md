@@ -180,7 +180,7 @@ is itself "code that ensures that seeing a wrong schema fails". The JSON file st
 - **Misquote.** `scope.md:127` puts "no local-only publication" in quote marks. His text reads "there is "local-only"
   publication" (2026-09-18 14:10, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`), almost certainly a typo for
   "no". Fix the quote before it reaches a spec.
-- **Account vs session.** fava-accounts says OPEN. fava-scope says `Scope::account` is a key (SETTLED, the type). These don't
+- **Account vs session.** fava-signer (formerly fava-accounts) says OPEN. fava-scope says `Scope::account` is a key (SETTLED, the type). These don't
   conflict: one is about the name, the other about the type. His words on the name do conflict with each other: Q6.
 - **Items reviews left OPEN that his words or the rules decide:**
   - fava-event-store A3 (store gets the scope or only the source set): RULE-DECIDED, keep the source set. His "I think the

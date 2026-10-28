@@ -15,7 +15,7 @@ use e2e_repl::{
     parse_public_key, wait_for_events,
 };
 use e2e_support::MemoryPublicationStore;
-use fava::{Fava, RelayRequest, Scope, Subscription};
+use fava::{Fava, RelayRequest, Scope, Signer, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -100,7 +100,7 @@ impl EventCommand {
             builder = builder.created_at(Timestamp::from_secs(created_at));
         }
         let scope = Scope::new()
-            .with_account(publish.account)
+            .with_signer(session.signer(publish.account)?)
             .with_exclusive_relays([publish.relay.clone()]);
         let fava = session.fava().clone();
         let scoped = fava.scoped(scope);
@@ -234,6 +234,7 @@ impl Seed {
             MemoryPublicationStore::new(),
             Arc::clone(&cache),
             Arc::new(WebSocketTransport::new()),
+            [],
         )
         .map_err(|error| fail(&error))?;
         self.run_with_fava(seeder).await
@@ -252,10 +253,10 @@ impl Seed {
             }
             let signer = LocalSigner::from_private_key_bytes(self.private_key)
                 .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
-            let author = seeder.accounts().add_signer(Arc::new(signer));
+            let author = signer.public_key();
             let scoped = seeder.scoped(
                 Scope::new()
-                    .with_account(author)
+                    .with_signer(Arc::new(signer))
                     .with_exclusive_relays([self.relay.clone()]),
             );
             let event = scoped
@@ -606,6 +607,7 @@ mod tests {
             MemoryPublicationStore::new(),
             Arc::clone(&cache),
             Arc::new(AcceptingTransport(Arc::clone(&accepted))),
+            [],
         )
         .unwrap();
         let seed = Seed {

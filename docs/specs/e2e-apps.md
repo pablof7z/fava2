@@ -4,7 +4,7 @@ The runnable apps under `examples/` that use fava2 the way an app does: to prove
 against real relays, to show where fava2's developer experience is poor, and to give a person or
 an agent a real program to try fava2 with. How the build and test gates run them is in
 [Verification](verification.md); the rules every area shares are in [Product](product.md). What
-each app exercises is specified in its own area: [fava-accounts](accounts.md),
+each app exercises is specified in its own area: [fava-signer](signer.md),
 [fava-publications](publications.md), [fava-subscriptions](subscriptions.md),
 [Authentication](authentication.md), [fava-routing](routing.md), [Protocols](protocols.md).
 
@@ -558,7 +558,7 @@ $event2.kind = 1
 ```
 
 Editing a completed event changes only the assigned field, so its id and signature stay even
-when the event becomes invalid. Its signing section is in [fava-accounts](accounts.md).
+when the event becomes invalid. Its signing section is in [fava-signer](signer.md).
 
 > Keep master’s error capture and /expect; apply it to the shared executor (Recommended)
 
@@ -878,7 +878,7 @@ A11.
   The older proposals that this replaces: the optional author belonging to a named draft (the
   account is an argument of `/event sign`), `/builder finalize` (signing finalizes a draft), a draft
   view with invented author, id and signature fields (a draft shows only the builder's four
-  fields), and signing by `event.pubkey` with no `/account new` ([fava-accounts](accounts.md)
+  fields), and signing by `event.pubkey` with no `/account new` ([fava-signer](signer.md)
   A24).
 
 - A36. **Finish the current example surface (2026-10-18).** Keep the four meaningful REPLs supported
@@ -1014,7 +1014,7 @@ A11.
   2026-08-27. Readback names the relay explicitly and checks its observed relay fact.
 - A16. Every command fails after 30 seconds, not counting time spent waiting for a password (A60).
 - A17. App-owned numbers retain event subscriptions across lines. A current-account author input
-  is derived from fava-accounts' live state, rather than maintained as an app copy of account selection.
+  is derived from `Fava::defaults()`' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its
   own `/status`, `/publish`, `/read`, `/follow` and `/changed`. It also mounts the shared
   `/event` commands (A73): signing names the account that signs. Publishing takes a signed event
@@ -1165,7 +1165,7 @@ A11.
     bound. `drop` is Rust's one way to end a value, so fava gains no `close()` (the user's
     `$sub1.close()` sketch is answered by it, A75 item 3).
   - `$y = $x` clones a `Clone` value and moves any other, as `let y = x` does. A clone of a
-    handle (`Scoped`, `FavaAccounts`, a `Live`) shares its owner's state, as in Rust.
+    handle (`Scoped`, a `Live`) shares its owner's state, as in Rust.
 - A70. **Arguments convert to the parameter's type (2026-10-28 design).** The user: "yes, we
   don't need to make it super verbose on the repl". Each parameter's binding converts its
   argument:
@@ -1185,7 +1185,7 @@ A11.
   - an array of strings to a `Tag`; an array to `Vec<T>` or `impl IntoIterator<Item = T>`, item
     by item;
   - a value of the parameter's type, or one its `impl Into<T>` accepts, passes as it is; `Arc<T>`
-    and `Arc<dyn Trait>` wrap it, so `add_signer(LocalSigner::generate())` needs no `Arc::new`
+    and `Arc<dyn Trait>` wrap it, so `with_signer($signer)` needs no `Arc::new`
     (A75 item 1);
   - `null` to an `Option<T>` parameter is `None`; anything else is `Some` of its conversion.
 
@@ -1226,17 +1226,17 @@ A11.
     not mounted: `fava_router_outbox is not mounted in this app`. A script starts with only
     `$fava`, `$env` and `drop`.
   - Mounting decides only which paths `use` and `Path::` reach. A value's methods are callable
-    whatever crate its type is from, as inherent methods are in Rust, so `$fava.accounts()` works
+    whatever crate its type is from, as inherent methods are in Rust, so `$fava.scoped(..)` works
     in every app.
   - Help and completion come from the bindings (A14, A71).
 - A73. **Keys, accounts and events (2026-10-28 design).** These replace the shared `/key`,
   `/account` and `/event` commands, the field edits and their tagging rules. The behaviour is
   fava's:
-  - `LocalSigner::generate()` makes a key. `$fava.accounts().add_signer(LocalSigner::generate())`
-    makes an account and returns its `PublicKey`;
-    `add_signer(LocalSigner::from_private_key_bytes(<hex, nsec or ncryptsec1>))` imports one;
-    `$fava.accounts().select_account($alice)` selects one. Adding selects nothing and changes no
-    default scope.
+  - `LocalSigner::generate()` makes a key and its signer; `.public_key()` is its account, a
+    `PublicKey`. `LocalSigner::from_private_key_bytes(<hex, nsec or ncryptsec1>)` imports one.
+    fava keeps no registry of accounts: the script holds its signers in variables.
+    `$fava.apply(Scope::new().with_signer($alice_signer))` makes one the default signer and
+    changes the default scope; nothing else selects an account.
   - `EventBuilder::new()`, `EventBuilder::try_from(<json>)`, `EventBuilder::from($event)` and
     `EventBuilder::reply($parent)` make drafts; `.kind`, `.content`, `.created_at`, `.id`,
     `.pubkey`, `.sig`, `.tag`, `.tags`, `.tag_pubkey` and `.tag_event` build them, and the
@@ -1245,22 +1245,22 @@ A11.
     `from` with an object is not a second spelling.
   - Signing is fava's two steps: `$d.finalize($pubkey)` returns the unsigned `Event` (failing
     `MissingKind` without a kind, A22) and `$scoped.sign($event)` returns it signed. As a named
-    account: `$fava.scoped(Scope::new().with_account($alice)).sign($d.finalize($alice))`. Through
+    account: `$fava.scoped(Scope::new().with_signer($alice_signer)).sign($d.finalize($alice))`. Through
     the default scope (the user, 2026-10-27: "obviously when no account is provided it uses the
     default fava scope (i.e. fava.default().sign(event))"): `$s = $fava.default()`, then
     `$s.sign($d.finalize($s.account()))`, so finalizing and signing read one handle
-    ([fava](fava.md) A22). With no default account, `finalize(null)` fails to convert and signing
-    a finished event fails `NoAccount`. A failed signing leaves the bound unsigned event as it was,
+    ([fava](fava.md) A22). With no default signer, `finalize(null)` fails to convert and signing
+    a finished event fails `NoSigner`. A failed signing leaves the bound unsigned event as it was,
     so a retry signs it unchanged. The signer rejects an event of another author
-    ([fava-accounts](accounts.md) A24).
+    ([fava-signer](signer.md) A3).
   - `$e.verify()` is `Event::verify`: `null` when valid, else `Id`, `Unsigned` or `Signature`
     (`$v = $e.verify()`, `/expect $v.message == "Id"`).
 - A74. **Scopes, subscriptions, relays, routers and publications (2026-10-28 design).** These
   replace `/scope`, `/subscribe`, `/wait $sub`, `/close`, `/relay`, `/router` and the apps'
   publishing commands.
-  - A scope is `Scope::new()` with `with_account`, `with_on_relays`, `with_exclusive_relays` and
+  - A scope is `Scope::new()` with `with_signer`, `with_on_relays`, `with_exclusive_relays` and
     the rest of [fava-scope](scope.md) A24 and A25, and prints from its getters: `use_relays` and
-    `on_relays` are `Option`, `null` where inherited; `account` and `exclusive_relays` are
+    `on_relays` are `Option`, `null` where inherited; `signer` (its public key) and `exclusive_relays` are
     `Setting`, printed by A68's enum rule as `"Inherit"`, `{ "Set": .. }` or `"Clear"`. `$fava.apply($scope)` changes the defaults; `$fava.scoped($scope)` and
     `$fava.default()` return `Scoped` handles.
   - `$scoped.subscribe(<filters>)` takes one argument where Rust takes two: `Scoped::subscribe`
@@ -1291,8 +1291,8 @@ A11.
 - A75. **Fava gaps the REPL shows (2026-10-28).** Under the user's rule that what is uncomfortable
   here is feedback for the fava crates (Requested), each item is what a REPL line, or the Rust an
   app writes, has to carry. None is filled with a REPL operation; each waits on a fava decision.
-  1. `FavaAccounts::add_signer` takes `Arc<dyn Signer>`, so every app writes `Arc::new(..)`; the
-     REPL's conversion hides it (A70). Candidate: `add_signer(impl Signer + 'static)`.
+  1. `Scope::with_signer` takes `Arc<dyn Signer>`, so every app writes `Arc::new(..)`; the
+     REPL's conversion hides it (A70). Candidate: `with_signer(impl Signer + 'static)`.
   2. Waiting on a `Live`: fava-live has no wait (the user kept combinators out on 2026-09-15);
      the REPL spells the app's loop `/wait` (A71). The user's `wait_until_eose(500)` is open
      (A78).
@@ -1326,11 +1326,11 @@ A11.
   | Current line | New line |
   | --- | --- |
   | `$k = /key generate` | `$k = LocalSigner::generate()` |
-  | `$a = /account new` | `$a = $fava.accounts().add_signer(LocalSigner::generate())` |
-  | `$a = /account add-signer $k.private_key` | `$a = $fava.accounts().add_signer($k)` |
-  | `/account add-signer ncryptsec1…`, `Password:` | `$fava.accounts().add_signer(LocalSigner::from_private_key_bytes("ncryptsec1…"))`, `Password:` |
-  | `/account select $a.pubkey` | `$fava.accounts().select_account($a)` |
-  | `/status` (`account`) | `$fava.accounts().snapshot()` |
+  | `$a = /account new` | `$a_signer = LocalSigner::generate()`, `$a = $a_signer.public_key()` |
+  | `$a = /account add-signer $k.private_key` | `$a_signer = $k`, `$a = $a_signer.public_key()` |
+  | `/account add-signer ncryptsec1…`, `Password:` | `LocalSigner::from_private_key_bytes("ncryptsec1…")`, `Password:` |
+  | `/account select $a.pubkey` | `$fava.apply(Scope::new().with_signer($a_signer))` |
+  | `/status` (`account`) | `$fava.defaults().account()` and the script's own variables |
   | `$e = /event new` | `$e = EventBuilder::new()` |
   | `$e = /event from {..}` | `$e = EventBuilder::try_from({..})` |
   | `$e.kind = 1`, `$e.content = "hi"` | `$e = $e.kind(1).content("hi")` |
@@ -1340,11 +1340,11 @@ A11.
   | `$e.tags = [..]`, `$e.kind = null` (a draft) | none: `EventBuilder` has no method that replaces tags or clears a kind; the script builds the draft again |
   | `$event.id = ..`, `$event.sig = null` (a finished event) | none: build the event with the fields preset, `EventBuilder::try_from({"id": X, "kind": 1}).finalize(K)` or `EventBuilder::new().kind(1).sig($other.sig).finalize(K)`; an unsigned event is one never signed; `EventBuilder::from($event)` derives a new event from one ([fava-event-builder](event-builder.md) A16 to A19) |
   | `$r = /event reply $note` | `$r = EventBuilder::reply($note)` |
-  | `/event sign $e $alice` | `$e = $fava.scoped(Scope::new().with_account($alice)).sign($e.finalize($alice))` |
+  | `/event sign $e $alice` | `$e = $fava.scoped(Scope::new().with_signer($alice_signer)).sign($e.finalize($alice))` |
   | `/event sign $e` | `$s = $fava.default()`, `$e = $s.sign($e.finalize($s.account()))` |
   | `/event validate $e`; `$v = /event validate $e` | `$e.verify()`; `$v = $e.verify()` |
   | `/scope apply --relay R` | `$fava.apply(Scope::new().with_on_relays([R]))` |
-  | `$s = /scope new --exclusive-relay R --account K` | `$s = Scope::new().with_exclusive_relays([R]).with_account(K)` |
+  | `$s = /scope new --exclusive-relay R --account K` | `$s = Scope::new().with_exclusive_relays([R]).with_signer($k_signer)` |
   | `$sub = /subscribe --scope $s {..}`; without `--scope` | `$sub = $fava.scoped($s).subscribe({..})`; `$fava.default().subscribe({..})` |
   | `/wait $sub` | `/wait $sub.eose() == "Received"` |
   | `/wait $sub --event-count 2` | `/wait $sub.eose() == "Received"`, then `/wait $sub.event_count == 2` |
@@ -1354,7 +1354,7 @@ A11.
   | `/follow --kind 1` (`account`) | `$f = follow(1)` (`account` module, A75 item 4) |
   | `/changed $f $e` (`account`) | `/wait $f.events.0.id == $e.id` |
   | `/publish $e --relay R` (`account`) | `$id = $fava.scoped(Scope::new().with_exclusive_relays([R])).publish($e)` |
-  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_account(K).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c").finalize(K))`, `$id = $s.publish($e)`, `/wait $s.publication($id).snapshot().record.is_terminal() == true` |
+  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c").finalize(K))`, `$id = $s.publish($e)`, `/wait $s.publication($id).snapshot().record.is_terminal() == true` |
   | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))`, unsigned until a signer exists |
   | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
   | `/publication wait N` | `/wait` on the condition the next line checks |
@@ -1406,8 +1406,8 @@ A11.
   - The `not bound:` hint (A69) prints on standard output, on the line after the result.
   - A script prints each key sorted, so a draft prints `{content, created_at, id, kind, pubkey,
     sig, tags}` whatever order `EventBuilder` serializes in.
-  - `Fava` prints as `"Fava"`, `FavaAccounts` as `"FavaAccounts"`, `Scoped` as `{ account }`,
-    `AccountsSnapshot` as `{ current, accounts }`; `LocalSigner::private_key_bytes()` returns hex
+  - `Fava` prints as `"Fava"`, `Scoped` as `{ account }`;
+    `LocalSigner::private_key_bytes()` returns hex
     text, and `from_private_key_bytes` of a key the curve rejects returns `null` (`None`).
   - There is no `/inspect` (A71): a bare expression line prints the same thing. Of `/`
     lines, only `/expect` and `/help` exist, and neither is bindable: A11 puts built-ins outside
@@ -1445,7 +1445,7 @@ A11.
   `Password:` and decrypts with `fava-nip49`. Hex and nsec convert as in A41. The prompt exists
   only at a terminal. In a script the conversion fails with `a password is needed but this input
   cannot ask for one`, and, unlike other conversion failures (A49), a capturing binding
-  (`$e = $fava.accounts().add_signer(LocalSigner::from_private_key_bytes("ncryptsec1…"))`)
+  (`$e = LocalSigner::from_private_key_bytes("ncryptsec1…")`)
   receives that error and the script continues, as it did before; no following line is read as a
   password. A bound call at a terminal prompts as usual. Typing is masked with `*`; Backspace erases, Enter accepts, Ctrl-C or Ctrl-D
   cancels (`password entry cancelled`). The password is read outside the line grammar (A59): it
@@ -1510,10 +1510,11 @@ use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice = $fava.accounts().add_signer(LocalSigner::generate())
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
 # {"npub":"npub1…","pubkey":"3bf0…"}
 $relay = $env.FAVA_E2E_RELAY_URL
-$as_alice = $fava.scoped(Scope::new().with_account($alice).with_exclusive_relays([$relay]))
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$relay]))
 
 $d = EventBuilder::new().kind(1).content("hello")
 $d.tag_pubkey($alice)

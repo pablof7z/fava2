@@ -11,7 +11,6 @@ impl App for EventBuilderApp {
     fn modules() -> Vec<Module> {
         vec![
             e2e_repl::fava(),
-            e2e_repl::fava_accounts(),
             e2e_repl::fava_signer_local(),
             e2e_repl::fava_event_builder(),
             e2e_repl::fava_primitives(),

@@ -10,7 +10,7 @@ members = [
     "examples/e2e/replaceable-update",
     "examples/e2e/publication-progress",
     "crates/fava",
-    "crates/fava-accounts",
+    "crates/fava-signer",
     "crates/fava-event-model",
     "crates/fava-primitives",
     "crates/fava-event-builder",
@@ -67,7 +67,7 @@ crossterm = "0.29.0"
 rexpect = "0.7.1"
 winnow = "1.0.4"
 
-fava-accounts = { path = "crates/fava-accounts" }
+fava-signer = { path = "crates/fava-signer" }
 fava = { path = "crates/fava" }
 fava-event-model = { path = "crates/fava-event-model" }
 fava-primitives = { path = "crates/fava-primitives" }

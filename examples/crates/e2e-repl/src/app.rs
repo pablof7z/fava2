@@ -42,6 +42,7 @@ pub(crate) fn engine<A: App>(bindings: Bindings) -> Result<Engine, Box<dyn Error
         MemoryPublicationStore::new(),
         A::event_cache()?,
         Arc::new(WebSocketTransport::new()),
+        [],
     )?;
     let fava = A::configure(fava)?;
     Ok(Engine::new(
@@ -97,11 +98,29 @@ pub(crate) mod tests {
         fn modules() -> Vec<Module> {
             vec![
                 crate::fava(),
-                crate::fava_accounts(),
                 crate::fava_signer_local(),
                 crate::fava_event_builder(),
                 crate::fava_primitives(),
+                hang(),
             ]
+        }
+    }
+
+    /// A module whose one function never finishes, like a call on a signer that is offline.
+    fn hang() -> Module {
+        use crate::bindings::params;
+        use crate::module::Function;
+        Module {
+            name: "hang",
+            types: Vec::new(),
+            functions: vec![Function::asynchronous(
+                "forever",
+                None,
+                params![],
+                "fn forever()",
+                "Never finishes.",
+                |_| std::future::pending(),
+            )],
         }
     }
 
@@ -471,7 +490,7 @@ pub(crate) mod tests {
         for text in [
             "Forms:",
             "fava_event_builder",
-            "pub const fn with_account(self, account: PublicKey) -> Self",
+            "pub fn with_signer(self, signer: Arc<dyn Signer>) -> Self",
             "pub fn scoped(&self, scope: Scope) -> Scoped",
         ] {
             assert!(outcome.out.contains(text), "{text}: {}", outcome.out);
@@ -488,23 +507,12 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_statement_that_never_finishes_fails_naming_the_deadline() {
-        // A signer for an account nothing can sign for: signing waits.
-        let outcome = script(&[
-            "use fava_event_builder::EventBuilder",
-            "use fava::Scope",
-            "use fava_signer_local::LocalSigner",
-            "$k = LocalSigner::generate().public_key()",
-            "$a = $fava.accounts().add_account($k)",
-            "$s = $fava.scoped(Scope::new().with_account($k))",
-            "$s.sign(EventBuilder::new().kind(1).finalize($k))",
-            "$fava",
-        ])
-        .await;
+        let outcome = script(&["hang::forever()", "$fava"]).await;
         assert!(!outcome.passed);
         assert!(
             outcome
                 .err
-                .starts_with("line 7: did not finish within the 30 s command deadline"),
+                .starts_with("line 1: did not finish within the 30 s command deadline"),
             "{}",
             outcome.err
         );

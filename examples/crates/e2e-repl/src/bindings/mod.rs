@@ -2,13 +2,11 @@
 //! or method: it converts the arguments (A70), calls the item and renders the result (A68). No
 //! fava crate knows the REPL.
 
-mod accounts;
 mod event_builder;
 mod fava;
 mod primitives;
 mod signer;
 
-pub use accounts::fava_accounts;
 pub use event_builder::fava_event_builder;
 pub use fava::fava;
 pub use primitives::fava_primitives;
@@ -20,7 +18,6 @@ use crate::module::Module;
 pub(crate) fn all() -> Vec<Module> {
     vec![
         fava(),
-        fava_accounts(),
         fava_signer_local(),
         fava_event_builder(),
         fava_primitives(),

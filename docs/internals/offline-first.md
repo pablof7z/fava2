@@ -74,8 +74,8 @@ state.answers;                                   // relay -> Accepted{..} | Refu
 ```
 
 `publication(id)` is a fresh read each time, not a handle that pushes updates — call it again to
-see what changed. Signing proceeds independently of the call that admitted the record: fava-accounts
-is asked for a signature and keeps waiting while no signer answers, with the event visible,
+see what changed. Signing proceeds independently of the call that admitted the record: the author's signer
+is asked for a signature and keeps the request pending while it cannot answer, with the event visible,
 unsigned, in every matching read that names no relay meanwhile (a read limited to named relays
 shows it once one of them accepts it). The same holds for destinations: they start from the
 scope and grow as routing resolves, as many as there are and whenever each lookup finds one
@@ -122,7 +122,7 @@ Authentication belongs to the connection that was challenged, not to whatever is
 only a REQ or a send the relay actually refuses with an `auth-required:` message waits on
 that challenge, with no deadline; anything else already open on the connection keeps running
 unaffected. The design the architecture overview lays out (§6) has the connection build its AUTH
-event, ask the app's policy which account (if any) should answer, sign through fava-accounts, and let
+event, ask the app's policy which account (if any) should answer, sign with the signer the policy returns, and let
 the relay's own answer settle it — on success, every open REQ and every waiting send on that
 connection is written again; on failure, only what was waiting on that one challenge ends, with
 the relay's message. A reconnect starts this over from the top: the connection has no memory of a

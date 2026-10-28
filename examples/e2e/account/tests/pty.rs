@@ -2,9 +2,9 @@
 #![cfg(unix)]
 use std::path::Path;
 
-use fava_accounts::Signer;
 use fava_nip19::{Nip19, encode};
 use fava_nip49::{KeySecurity, encrypt};
+use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 use rexpect::session::PtySession;
 

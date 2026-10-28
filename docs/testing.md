@@ -63,7 +63,7 @@ Executable Gherkin scenarios run with `cucumber` (cucumber-rs). Layout, per crat
 - a `bdd` test target in the crate's `BUILD.bazel`, and a `[[test]] name = "bdd"` with
   `harness = false` in its `Cargo.toml`.
 - `crates/fava-test-support`: deterministic accounts and signed events (`TestAccount`) shared by
-  scenarios and tests. It signs through `fava-accounts` with `fava-signer-local`, so a crate under
+  scenarios and tests. It signs with `fava-signer-local`, so a crate under
   test other than those and `fava-primitives` may use it.
 
 Run the selected deletion-authorship scenarios with

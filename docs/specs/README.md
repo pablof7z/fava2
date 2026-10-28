@@ -12,7 +12,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [fava-nip19](nip19.md): encoding and decoding every NIP-19 key, id and shareable reference.
 - [fava-nip49](nip49.md): password encryption and decryption of private keys as `ncryptsec`.
 - [fava-live](live-values.md): `Live<T>`, the changed-then-reread signal, and derived values.
-- [fava-accounts](accounts.md): known accounts, the current account, signers, and signing.
+- [fava-signer](signer.md): the `Signer` trait and its errors; scopes carry the signer.
 - [Authentication](authentication.md): NIP-42 AUTH, the app's policy, and connection identity per account.
 - [fava-relay and fava-relay-pools](relays.md): connections, REQ sharing and coverage, sends, and relay documents.
 - [fava-event-store](event-store.md): read-visible cache state, physical storage, fava-event-store-sqlite and fava-event-store-memory.

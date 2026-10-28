@@ -2,7 +2,7 @@
 
 The `fava` crate: how an app builds fava2 and the one entry point it then calls. What the shared
 defaults and `FavaHandle` carry is in [fava-scope](scope.md); each owner behind the entry point has its
-own spec: [fava-accounts](accounts.md), [fava-events](events.md), [fava-publications](publications.md),
+own spec: [fava-signer](signer.md), [fava-events](events.md), [fava-publications](publications.md),
 [fava-subscriptions](subscriptions.md), [fava-routing](routing.md), [fava-relay and fava-relay-pools](relays.md) and
 [Authentication](authentication.md). Rules that span every crate are in [Product](product.md).
 
@@ -296,7 +296,8 @@ asking for it.
 2026-09-24 19:55, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. An agent had dropped
 the e2e REPL's `/account log-in` command, because it "would call the `Fava::log_in` passthrough, a
 second door, or need a two-step command", and recommended keeping it dropped until the library
-gets `FavaAccounts::log_in`. The other passthroughs went by the one-way rule (A7). *Adjacent* (e2e-apps, accounts).
+gets `FavaAccounts::log_in`. The other passthroughs went by the one-way rule. `FavaAccounts` has since
+been removed (2026-10-28, below). *Adjacent* (e2e-apps, signer).
 
 > let's start high level in terms of requirements of what fava should provide as public facing UX, the goal is not to create a completely separate product but rather for fava2 to align itself more with providing a robust set of primitives that are so composable that even a relay can be created without rearchitecting things explicitly to support that goal but rather to make fava less coupled with the intent of creating clients exclusively
 
@@ -397,6 +398,19 @@ of reshaping the e2e REPL to expose fava's public methods one to one. Told that 
 subscription's relay requests by hand to learn whether it had caught up, the user approved making
 it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
 
+### Signers belong to scopes
+
+> I would say most of those responsibilities are YAGNI; I'm not sure if there's a point of having a "fava-accounts" concept at all
+
+> fava can be told "use this signer by default"
+
+> scopes are told "use this signer", so there's no "lookup" and "waits if that signer is missing or unavailable" only makes sense for when a signer is a remote signer that can't sign, but the remote signer CAN receive a .sign() order, but it can't fulfill it until the remote signer comes online, but that's something the remote signer should own anyway
+
+2026-10-28, current conversation; exact session and UTC time unavailable. The full set of words is in
+[fava-signer](signer.md#signers-belong-to-scopes). They remove `Fava::accounts()`: the default
+scope's signer is the default signer (A6), and restored publications get their signers from
+`Fava::new` (A7).
+
 ## Assumptions
 
 - A23. **Subscription EOSE forwarding (2026-10-28 agent API choice; implemented).**
@@ -412,11 +426,9 @@ it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
   the snapshot that handle signs and publishes with. An app that finalizes a draft for the
   default scope's account reads it from the same handle it then signs with
   ([e2e-apps](e2e-apps.md) A73), so the two cannot disagree if the defaults change in between.
-  Rejected: `Fava::defaults()` (a separate read of the whole snapshot that can differ from the
-  signing handle), `Scoped::sign(EventBuilder)` (makes `fava-event-builder` a normal dependency of
+  Rejected: `Scoped::sign(EventBuilder)` (makes `fava-event-builder` a normal dependency of
   `fava` and cannot return the finalized event for storing before the await), and an app-side copy
-  of the default account (a second owner). It is not an accounts passthrough (A6, A7): it reads the
-  scope, not `FavaAccounts`.
+  of the default account (a second owner). It reads the scope's signer.
 
 - A21. **Publication progress forwarding (2026-10-24 agent API choice; implemented 2026-10-25).**
   `Scoped::publication(id)` forwards `Option<Live<PublicationState>>` from fava-publications
@@ -439,9 +451,9 @@ it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
   fava-observations retains scoped admission and membership. fava owns only this wiring.
 
 - A18. **Event-flow assembly (2026-10-17).** fava requires the supplied event cache, assembles
-  fava-events, fava-observations, fava-subscriptions, fava-publications, fava-accounts and fava-routing, and injects their
+  fava-events, fava-observations, fava-subscriptions, fava-publications and fava-routing, and injects their
   callbacks without a forwarding queue. Scoped reads delegate to fava-observations, publishing to
-  fava-publications and signing to fava-accounts. Reverse callbacks do not create owning cycles. This
+  fava-publications and signing to the scope's signer. Reverse callbacks do not create owning cycles. This
   replaces A10/A16's drain, optional cache and read delegation to fava-events. A1/A2 remain historical
   descriptions of replaced constructor proposals; the current constructor keeps direct inputs.
   fava-events owns the quick handoff and targeted metadata (fava-events A40/A44); fava owns
@@ -451,8 +463,8 @@ it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
   `Stores { event_cache, publication_store }` value. The user's 2026-09-07 `.stores(...)` sketch
   remains in Requested with its explicit "just wild ideas" qualification; `Stores { .. }` was an
   agent spelling, not a settled public type. Current assembly is
-  `Fava::new(publication_store, event_cache, transport)`, where `event_cache` is
-  `Option<Arc<dyn EventCache>>` (A16). fava builds fava-accounts, fava-events, fava-routing, fava-publications,
+  `Fava::new(publication_store, event_cache, transport, signers)`, where `event_cache` is
+  `Option<Arc<dyn EventCache>>` (A16). fava builds fava-events, fava-routing, fava-publications,
   relay runtimes and fava-subscriptions from those direct inputs.
 - A2. **Replaced assembly assumption (2026-10-14).** This previously prescribed
   `Fava::builder(stores)` and follow-up configuration methods. The direct constructor in A1 and
@@ -464,20 +476,22 @@ it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
   router construction boundary exists.
 - A4. The builder's defaults are the WebSocket transport and a policy that declines every AUTH
   challenge; `transport` and `auth_policy` replace them. `fava-relay` builds the AUTH event; an adapter inside
-  `fava` signs that builder as the required account through fava-accounts and waits for the
-  account's signer. That adapter is the only adapter `fava` keeps; `FavaHandle` passes its
+  `fava` signs that builder with the signer the policy returns
+  ([Authentication](authentication.md)). That adapter is the only adapter `fava` keeps; `FavaHandle` passes its
   fixed `ResolvedScope` directly to fava-publications and fava-subscriptions, without relay-selection logic.
 - A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `Fava` has no
   drop behaviour of its own.
-- A6. `Fava` exposes `accounts()` as the one door to account operations. It has no account
-  passthroughs; its own `sign` is the scoped signing door (A8).
-- A7. The user's "remove the seocnd door, fine" (2026-09-24 19:55) named `Fava::log_in`. The other
-  eleven passthroughs (`switch_account`, `log_out`, `current_account`, `account_state`,
-  `add_account`, `add_signer`, `replace_signer`, `remove_account`, `select_account`,
-  `clear_current_account`, `can_sign_as`) were second doors by the same rule (one way of doing a
-  thing), so all twelve were deleted, and `FavaAccounts::replace_signer` and `FavaAccounts::can_sign_as`
-  went with them (`add_signer` reattaches; a snapshot's `Account::can_sign()` answers availability). Callers use `fava.accounts()`; what `log_in` did is
-  `add_signer` then `select_account` ([fava-accounts](accounts.md) A18).
+- A6. `Fava` holds no accounts and no registry of signers. Its default scope carries the default
+  signer: `fava.apply(Scope::new().with_signer(signer))` is the one way to tell fava which signer to
+  use by default, and switching it is the same call. `Fava::defaults()` returns the default scope
+  as a `Live<ResolvedScope>`, so values that follow the current account (an author set mapped from
+  `defaults()`) see a switch. Which accounts the app knows and offers, and how it persists them, is
+  app state ([fava-signer](signer.md) A4).
+- A7. `Fava::new`'s `signers` (`impl IntoIterator<Item = Arc<dyn Signer>>`) bind only the unsigned
+  publications restored from the publication store, each to the signer whose key is its event's
+  author ([fava-publications](publications.md)). They do not become the default signer. The app
+  restores its signers, an offline remote signer included, before constructing `Fava`. A restored
+  publication with no signer here sits with `SignError::SignerUnavailable(pubkey)`.
 - A8. `Fava` exposes no direct `sign`, `publish`, `query`, `watch` or `subscribe` methods.
   An app performs those operations through a handle made from an explicit scope or
   `fava.default()`, which returns the currently configured scope's handle. Exact signatures beyond
@@ -508,17 +522,17 @@ it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
   event is useful without making source handling product-visible. This does not approve r33's two
   independent semantic reducers, a Feed framework, a delivery channel, or an API signature.
 - A16. **Optional cache assembly decision (2026-10-14).** `Fava::new(publication_store,
-  event_cache, transport)` receives `Option<Arc<dyn EventCache>>` and passes it unchanged to
+  event_cache, transport, signers)` receives `Option<Arc<dyn EventCache>>` and passes it unchanged to
   `FavaEvents::new`. `FavaEvents` alone selects that cache for reads and submits its already-selected
   updates for asynchronous persistence. `Fava` neither
   selects cache data nor supplies a separate read-only assembly: all reads use the ordinary
   `Scoped` handle. A scope with cache off excludes only cache reads; it does not suppress the
   cache's automatic writes. The cache boundary is the existing `fava_event_store::EventCache`,
   which `EventStore<B>` implements; no wrapper or parallel store trait exists.
-  `Fava` explicitly starts fava-accounts, fava-events, fava-routing, fava-publications and the internal full-record
-  drain. It gives fava-publications the existing fava-accounts, fava-routing, relay constructor and that drain's
+  `Fava` explicitly starts fava-events, fava-routing, fava-publications and the internal full-record
+  drain. It gives fava-publications the app's signers, fava-routing, relay constructor and that drain's
   ordinary `EventWithRelays` sender. Apps take operation handles only through `fava.scoped(scope)` or
-  `fava.default()`; each handle carries a resolved scope to its owner: signing to fava-accounts,
+  `fava.default()`; each handle carries a resolved scope to its owner: signing to the scope's signer,
   publishing to fava-publications, and reads/subscriptions to fava-events. The read handles pass that
   scope's cache choice and admitted-relay projection directly to fava-events; fava adds no selection or
   admission rule. Scoped subscription demand and fava-publications delivery acquire a relay with the
@@ -556,13 +570,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         JsonPublicationStore::new("publications"),
         event_cache,
         Arc::new(WebSocketTransport::new()),
+        [], // the signers of restored unsigned publications
     )?;
     Ok(())
 }
 ```
 
 The app supplies its required cache and publication store at assembly (A18). `Fava::new`
-builds fava-accounts, fava-events, fava-observations, fava-routing, fava-publications and fava-subscriptions. It connects fava-relay
+builds fava-events, fava-observations, fava-routing, fava-publications and fava-subscriptions. It connects fava-relay
 and fava-publications to fava-events' nonblocking handoff; its callback invocation is synchronous, but
 fava-events processes the record on its own worker before sending resolved changes to fava-observations.
 Observation
@@ -586,8 +601,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
 
 - Operations: `sign`, `publish`, `query` and `subscribe` are handle operations
   ([fava-scope](scope.md)); fava itself has no second direct door (A8). `Scoped::sign(event)`
-  forwards the scope's account to `FavaAccounts::sign`; a scope without an account fails with
-  `NoAccount` ([fava-accounts](accounts.md) A24). `Scoped::account()` reads the account the
+  asks the scope's signer; a scope without a signer fails with `NoSigner`
+  ([fava-signer](signer.md)). `Scoped::account()` reads the account (its signer's public key) the
   handle signs and publishes with (A22).
 - Publication progress: scoped `publication(id)` reads the live state and
   `stop_publication(id)` cancels delivery ([fava-publications](publications.md), A21).
@@ -595,7 +610,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
   `fava.default()` before operating. Later convenience methods remain out for now.
 - Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url, required_account)` returns that exact managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
-- fava-accounts: `accounts()` only (A6, A7; [fava-accounts](accounts.md)).
+- Defaults: `apply(scope)` changes them, including the default signer, and `defaults()` follows
+  them live (A6).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
 subscription types (`Subscription`, `FilterInput`, `RelayRequest`, `Eose`) used by normal scoped operations (A11).

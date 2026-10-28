@@ -29,7 +29,7 @@ mod value;
 mod wait;
 
 pub use app::{App, run};
-pub use bindings::{fava, fava_accounts, fava_event_builder, fava_primitives, fava_signer_local};
+pub use bindings::{fava, fava_event_builder, fava_primitives, fava_signer_local};
 pub use collect::collect_events;
 pub use event::{EventCommand, stored_event};
 pub use foundation::{

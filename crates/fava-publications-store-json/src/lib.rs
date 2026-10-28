@@ -80,6 +80,11 @@ mod tests {
         Arc::new(|_| {})
     }
 
+    /// Alice's scope, which signs the unsigned events these tests only store.
+    fn alices_scope() -> ResolvedScope {
+        ResolvedScope::from(Scope::new().with_signer(TestAccount::new("alice").signer()))
+    }
+
     /// An event nobody has signed yet; these tests only store it.
     fn unsigned(content: &str) -> Event {
         EventBuilder::new()
@@ -90,23 +95,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reloads_the_full_record_and_resolved_scope() {
+    async fn reloads_the_full_record_and_connection_account() {
         let directory =
             std::env::temp_dir().join(format!("fava-publications-json-{}", std::process::id()));
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = ResolvedScope::from(Scope::new().with_on_relays([relay.clone()]));
-        let event = TestAccount::new("alice").note("offline", 7).await;
+        let alice = TestAccount::new("alice");
+        let scope = ResolvedScope::from(
+            Scope::new()
+                .with_signer(alice.signer())
+                .with_on_relays([relay.clone()]),
+        );
+        let event = alice.note("offline", 7).await;
         let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         publications.on_event(discarded());
-        let id = publications
-            .publish(Arc::new(event), scope.clone())
-            .unwrap();
+        let id = publications.publish(Arc::new(event), scope).unwrap();
         drop(publications);
 
         let reopened = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         reopened.on_event(discarded());
         let publication = reopened.publication(id).unwrap().snapshot().record.clone();
-        assert_eq!(publication.scope, scope);
+        assert_eq!(publication.account, Some(alice.public_key()));
         assert_eq!(publication.targets, BTreeSet::from([relay]));
 
         std::fs::remove_dir_all(directory).unwrap();
@@ -134,10 +142,10 @@ mod tests {
                 .clone()
         };
         let unfinished = publications
-            .publish(Arc::new(unsigned("waiting")), Default::default())
+            .publish(Arc::new(unsigned("waiting")), alices_scope())
             .unwrap();
         let stopped = publications
-            .publish(Arc::new(unsigned("stopped")), Default::default())
+            .publish(Arc::new(unsigned("stopped")), alices_scope())
             .unwrap();
         publications.stop(stopped).unwrap();
         let (unfinished, terminal) = (record_of(unfinished), record_of(stopped));

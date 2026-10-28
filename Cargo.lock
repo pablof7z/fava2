@@ -535,7 +535,6 @@ dependencies = [
  "crossterm",
  "e2e-support",
  "fava",
- "fava-accounts",
  "fava-event-builder",
  "fava-event-model",
  "fava-event-store",
@@ -548,6 +547,7 @@ dependencies = [
  "fava-router-fallback",
  "fava-router-outbox",
  "fava-routing",
+ "fava-signer",
  "fava-signer-local",
  "fava-test-support",
  "fava-transport-websocket",
@@ -596,13 +596,13 @@ name = "event-samples"
 version = "0.1.0"
 dependencies = [
  "fava",
- "fava-accounts",
  "fava-event-builder",
  "fava-event-store",
  "fava-event-store-memory",
  "fava-primitives",
  "fava-publications",
  "fava-relay",
+ "fava-signer",
  "fava-signer-local",
  "fava-test-support",
  "fava-transport-websocket",
@@ -633,7 +633,6 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "fava"
 version = "0.1.0"
 dependencies = [
- "fava-accounts",
  "fava-event-builder",
  "fava-event-model",
  "fava-event-store",
@@ -649,19 +648,11 @@ dependencies = [
  "fava-relay-pools",
  "fava-routing",
  "fava-scope",
+ "fava-signer",
+ "fava-signer-local",
  "fava-subscriptions",
  "fava-test-support",
  "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "fava-accounts"
-version = "0.1.0"
-dependencies = [
- "fava-event-builder",
- "fava-live",
- "fava-primitives",
  "tokio",
 ]
 
@@ -817,7 +808,6 @@ dependencies = [
 name = "fava-publications"
 version = "0.1.0"
 dependencies = [
- "fava-accounts",
  "fava-event-builder",
  "fava-event-model",
  "fava-live",
@@ -825,6 +815,7 @@ dependencies = [
  "fava-relay",
  "fava-routing",
  "fava-scope",
+ "fava-signer",
  "fava-test-support",
  "serde",
  "serde_json",
@@ -923,18 +914,26 @@ name = "fava-scope"
 version = "0.1.0"
 dependencies = [
  "fava-primitives",
+ "fava-signer",
  "fava-test-support",
- "serde",
+]
+
+[[package]]
+name = "fava-signer"
+version = "0.1.0"
+dependencies = [
+ "fava-primitives",
 ]
 
 [[package]]
 name = "fava-signer-local"
 version = "0.1.0"
 dependencies = [
- "fava-accounts",
  "fava-event-builder",
  "fava-primitives",
+ "fava-signer",
  "secp256k1",
+ "tokio",
 ]
 
 [[package]]
@@ -954,9 +953,9 @@ dependencies = [
 name = "fava-test-support"
 version = "0.1.0"
 dependencies = [
- "fava-accounts",
  "fava-event-builder",
  "fava-primitives",
+ "fava-signer",
  "fava-signer-local",
 ]
 
@@ -981,11 +980,11 @@ dependencies = [
  "clap",
  "e2e-repl",
  "fava",
- "fava-accounts",
  "fava-live",
  "fava-nip19",
  "fava-nip49",
  "fava-primitives",
+ "fava-signer",
  "fava-signer-local",
  "rexpect",
 ]
@@ -1006,13 +1005,13 @@ dependencies = [
  "clap",
  "e2e-repl",
  "fava",
- "fava-accounts",
  "fava-event-builder",
  "fava-live",
  "fava-primitives",
  "fava-publications",
  "fava-router-fallback",
  "fava-routing",
+ "fava-signer",
  "fava-test-support",
  "tokio",
 ]

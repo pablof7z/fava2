@@ -4,7 +4,7 @@ How an app publishes an event: admission of one exact event, signing that may wa
 from explicit relays or routers, each relay's answer, stopping, and restart. `fava-publications`
 owns this and hands its state to an app-provided publication store. Encoding, files and retention
 belong to that adapter. Which account, relays and routing one operation
-uses is in [fava-scope](scope.md); signers and signing are in [fava-accounts](accounts.md); how a retained
+uses is in [fava-scope](scope.md); signers and signing are in [fava-signer](signer.md); how a retained
 publication shows in reads is in [fava-subscriptions](subscriptions.md); how routers choose relays is in
 [fava-routing](routing.md); how a relay sends, resends and answers `OK` is in [fava-relay and fava-relay-pools](relays.md), and
 its AUTH in [Authentication](authentication.md). How protocol crates build their events is in
@@ -203,7 +203,9 @@ three uses an app has for a publication.
 > the app also needs to fucking know if the event is failing to be signed (i.e. a remote signer is not reachable) so that's also something we need to know -- this is what you should be doing, help me go through the corner cases to idnetify what's not captured from my requirements you piece of shit
 
 2026-08-17 15:38, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.* On
-master the app reads the signer's availability from [fava-accounts](accounts.md) (A6).
+master a signer that cannot answer leaves the sign request pending in the signer, which shows its
+own reachability ([fava-signer](signer.md) A2); a restored publication whose author's signer was
+not provided shows `SignerUnavailable` (A40).
 
 > 1. apps need to be able to show exactly what the relay responded both with ok=true and ok=false
 > 2. no need for ack time on when the relay answered …
@@ -550,7 +552,7 @@ description to be checked against the code base, not followed literally.
 > there can be different types of signers, each in their own crate, signers can take time to answer or they might be temporarily unavailable
 
 2026-09-03 07:45, Claude Code session `6f0b5ae4-8f99-4a14-b831-3ec9d7d8ee74`. *Predecessor.*
-*Adjacent* ([fava-accounts](accounts.md)): publishing waits for a slow or unavailable signer (A6).
+*Adjacent* ([fava-signer](signer.md)): publishing waits for a slow or unavailable signer (A6).
 
 > mention in spec the idea of higher level order builders like
 >
@@ -891,7 +893,7 @@ finding. `PublishError::NoDeliveryPath` (A17).
 > …
 
 2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. *Adjacent*
-([fava-accounts](accounts.md)): no remote signer yet; publishing still treats signing as something that
+([fava-signer](signer.md)): no remote signer yet; publishing still treats signing as something that
 may wait.
 
 ### Signing before publishing
@@ -910,9 +912,9 @@ architecture. Unsure; changed by the messages below.
 2026-09-10 08:35, Codex session `01a084f9-a50f-7081-bf8f-e82609065468`.
 
 - An agent then proposed revisions including that waiting for a signer and signing belong to
-  fava-accounts rather than a new crate; the user answered "update the spec" (2026-09-10 09:21, Codex
+  fava-accounts (since removed, 2026-10-28) rather than a new crate; the user answered "update the spec" (2026-09-10 09:21, Codex
   session `01a084f9-a50f-7081-bf8f-e82609065468`). This changes the `fava-sign` crate idea:
-  fava-accounts owns waiting and signing. The 2026-10-23 single-operation direction is A37.
+  fava-accounts owned waiting and signing. The 2026-10-23 single-operation direction is A37.
 
 > unsigned publications need to be included (i.e. I should be able to publish something while offline and see it as an unsigned event because my signer is not available right now) …
 
@@ -1220,7 +1222,7 @@ type and a three-way restoration split are an unapproved draft's own proposal, n
 On restart, load the saved event and progress and resume missing work: signing, routing or
 unsettled sends. The example adds no separate admission-proof phase or crash-position taxonomy.
 Offering a restored event for observation does not authorize rechecking the builder's id or our
-own signer's signature ([fava-events](events.md), [fava-accounts](accounts.md)). A20's historical admission
+own signer's signature ([fava-events](events.md), [fava-signer](signer.md)). A20's historical admission
 wording must not be used to reintroduce that machinery; the replacement interface remains unapproved.
 
 > 1. is RelayFact really needed? the intended bool is kinda redundant; if it's in the EventRecord as a relay and has a observed_at of null, then obviously that means it is inteded to be published, isn't it?
@@ -1367,14 +1369,29 @@ that `fava-publications` receives. Id calculation remains in `fava-primitives`.
 2026-10-27, current conversation; exact session and UTC time unavailable. The plan, an agent's,
 which the user directed be implemented, has unsigned publication signing forward the record's scope
 account to `FavaAccounts::sign`; a scope without an account yields `NoAccount`, and neither the
-event's author nor the current account supplies one (A37, [fava-accounts](accounts.md) A24).
+event's author nor the current account supplies one. The 2026-10-28 ruling (below) changes this: an
+unsigned event is signed by the signer of its author (A37).
+
+### Signers belong to scopes
+
+> we would expect publications that have a signer need on a signer that is not available to just sit there with a "signer for x unavailable" type of error or something
+
+> Don't we always know the public key that we want to publish something with?
+
+> I do care about republications of other people's events.
+
+2026-10-28, current conversation; exact session and UTC time unavailable. The full set of words is in
+[fava-signer](signer.md#signers-belong-to-scopes). An unsigned event always has its author, so the
+signer to use is the signer of that key; a publication whose author has no signer sits with
+`SignerUnavailable(pubkey)` (A37, A40). Republishing other people's events goes through your own
+connection, so the record keeps the connection account apart from the author (A41).
 
 ## Assumptions
 
 - A39. **Live progress (2026-10-24 agent API decision; implemented 2026-10-25).** `publish` continues to
   return `PublicationId`. The sole `publication(id)` read returns
   `Option<Live<PublicationState>>`, with public `record: PublicationRecord` and
-  `signing_error: Option<fava_accounts::SignError>` fields. The live state contains the owner's
+  `signing_error: Option<fava_signer::SignError>` fields. The live state contains the owner's
   canonical record; there is no second mutable record or independently maintained progress
   copy. Callers receive read-only snapshots. Each changed state is committed before readers
   are notified, outside the records lock; ordinary fava-live change signals mean reread the
@@ -1404,15 +1421,26 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   hold an `Accepted`. The publication JSON format changes with no compatibility code. An app asks
   `targets` "to which relays will this publication be sent?"; the cache does not know.
 
-- A37. **Single signing operation (2026-10-25; account 2026-10-27).** fava-publications awaits
-  `FavaAccounts::sign(record.scope.account(), event)` for its unsigned event (accounts A21, A22,
-  A24). The operation attaches a signature to that same author, fields and ID, and the result
-  replaces the retained event. The author is whoever finalized the event; the scope does not change
-  it. The recorded scope supplies delivery destinations and the account that signs, which is also
-  the relay connection's account. A record whose scope names no account records
-  `SignError::NoAccount` as its signing error; the event's author and the current account never
-  stand in. No mismatch check, publication rejection or alternate signing path is added here; a
-  signer that refuses the event reports through the same signing error.
+- A37. **Who signs (2026-10-28).** An unsigned event is signed by the signer whose key is its
+  author (`event.pubkey`). The signer is asked once, directly (`Signer::sign(&event)`); the
+  signature attaches to that same author, fields and ID, and the result replaces the retained
+  event. `publish` of an unsigned event takes that signer from the publishing scope: with no
+  scope signer it fails with `PublishError::NoSigner`, and with a scope signer that is not the
+  author it fails with `PublishError::SignerMismatch { signer, author }`, immediately and before
+  anything is saved. A signed event needs no signer. A signer that refuses the event reports through
+  the signing error; one that cannot answer yet leaves its sign request pending, and the
+  publication waits on it with no timeout.
+- A40. **Signers after a restart (2026-10-28).** The signer of an unsigned publication lives in
+  memory beside the record: from `publish`, or after restart matched by `record.event.pubkey`
+  against the signers given to `start_delivery` (`Fava::new`'s `signers`). The app restores its
+  sessions' signer objects, offline remote ones included, before constructing `Fava`. With no
+  matching signer (account logged out) the record stays saved and unsigned and the state shows
+  `SignError::SignerUnavailable(pubkey)`; it signs on a later start that passes that signer.
+- A41. **The connection account (2026-10-28).** `PublicationRecord.account: Option<PublicKey>` is
+  the publishing scope's account (its signer's key), and only names which `(relay, account)`
+  connection delivers the record. It can differ from the event's author: republishing someone
+  else's signed event goes through your own connection. The record stores nothing else of the
+  scope: whether routers run is already `routing_finished` and the destinations are `targets`.
 
 - A33. **Terminal persistence reconciliation (2026-10-23).** `PublicationRecord::is_terminal()`
   exposes the complement of the existing unfinished-query predicate: stopped, or signed with
@@ -1470,10 +1498,10 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   event to the single signing operation. Any signed input goes straight to fava-events acceptance
   and is never signed again; its signature is not
   checked at admission; the source trust boundary is open in A8.
-- A6. An unsigned `Event` admits whether or not its scope account's signer is attached yet (A37);
-  fava-publications awaits `FavaAccounts::sign` for it, waiting until
-  one answers. A publication exposes no signing state of its own: waiting shows as an absent
-  signature (`sig: None`), and whether the signer is available is read from [fava-accounts](accounts.md).
+- A6. An unsigned `Event` admits whether or not its signer can answer yet (A37);
+  fava-publications asks that signer for it and waits until it answers. A publication exposes no
+  signing state of its own: waiting shows as an absent signature (`sig: None`); whether the signer
+  can answer is the signer's own business ([fava-signer](signer.md) A2).
   An older ledger quote agrees that publishing through a read-only session fails immediately (an
   agent asked; the user agreed, 2026-09-07) — later, by date, than the offline-first material
   current code actually follows (the event "becomes immediately visible (as unsigned if the signer
@@ -1482,12 +1510,12 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   rather than on pre-emptive checking/validating things", 2026-10-10, named as applying to
   fava-publications) push the other way. That three-dated tension is open, not decided here; nothing new
   is invented to close it, and "read-only session" is not redefined beyond the ledger's own words.
-- A7. fava-publications asks fava-accounts for the fixed payload's signature and continues when it arrives;
+- A7. fava-publications asks the signer for the fixed payload's signature and continues when it arrives;
   it does not compare returned payload fields or verify the signature again. A signing error is
   visible through `PublicationState::signing_error` (A39). The old returned-event comparison is
   replaced by the 2026-10-01 ruling. A signer
-  returns only its signature string; fava-accounts attaches it to the fixed payload
-  ([fava-accounts](accounts.md) A8).
+  returns only its signature string; fava-publications attaches it to the fixed payload
+  ([fava-signer](signer.md) A6).
 - A8. **Producer integration (2026-10-14), emission points narrowed by A38.** fava-publications
   emits its event with its accepted relays (`EventWithRelays`)
   to the assembly-provided sender on admission, signing and each new acceptance. fava's existing drain forwards that event
@@ -1500,7 +1528,7 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
 - A9. A publication owns its destinations and each destination's factual relay result: `Accepted`
   or `Refused` with the relay's exact message. These factual
   per-intent results remain separate from the full-event relay observations it
-  emits (A29). For each send, fava-publications supplies the retained scope account to the assembly's
+  emits (A29). For each send, fava-publications supplies the record's `account` (A41) to the assembly's
   relay factory, so delivery uses the same account-specific relay runtime as other scoped work.
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
   exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it
@@ -1583,7 +1611,7 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   implementation decision within the alternatives the user authorized.
   If an adapter retains terminal records, they must not resurrect unfinished work on restart.
 - A20. On restart, `FavaPublications::new` loads the saved event and publication progress and resumes
-  missing work. A missing signature is requested from fava-accounts; unfinished routing is requested
+  missing work. A missing signature is requested from the author's signer (A40); unfinished routing is requested
   again while keeping recorded destinations; events are sent again to unsettled destinations.
   The 2026-10-10 ruling removes a separate admission-proof/restoration classification: neither the
   builder's id nor our own signer's signature is rechecked to restore observation. The replacement
@@ -1635,10 +1663,10 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
   relay is sent, with the full event; intended relays stay in `targets`. There is no redundant
   intended bool and no id-only update: the cache needs the event when that relay first arrives.
 - A30. **Producer implementation decision (2026-10-14).** fava-publications retains the ordinary
-  event with the resolved scope that directed each intent (A38). It emits the event with its accepted relays through the ordinary event input;
+  event with the connection account and destinations that directed each intent (A38, A41). It emits the event with its accepted relays through the ordinary event input;
   signing and relay delivery remain independent producers and do not call a concrete fava-events instance.
 - A31. **Producer execution decision (2026-10-14).** Opening fava-publications with its assembled
-  signing, routing and relay producers resumes saved intents immediately. The saved scope supplies
+  signing, routing and relay producers resumes saved intents immediately. The saved targets are the
   explicit targets and routing adds targets as it resolves; observed relays are never made
   into targets. A completed signature replaces the retained event, and an accepted relay answer
   adds that relay to the relays emitted with the event.
@@ -1653,7 +1681,7 @@ event's author nor the current account supplies one (A37, [fava-accounts](accoun
 
 An app publishes an `Arc<Event>` through its scoped/default handle. The event already has its
 author, fields and ID; it may await a signature. `FavaPublications::publish` receives the event
-and resolved scope, checks its delivery path and initial store save (A17), then returns a
+and resolved scope, checks its delivery path, the signer of an unsigned event (A37) and the initial store save (A17), then returns a
 `PublicationId`. Delivery proceeds as signing, routing and connections permit. The scoped
 `publication(id)` read forwards the owner's live progress view (A39).
 
@@ -1678,7 +1706,7 @@ by the scoped API as `stop_publication(id)`.
 
 ### Signing and acceptance
 
-For an unsigned event, fava-publications awaits `FavaAccounts::sign` with the recorded scope's account and the event, and keeps waiting while that account's signer is unavailable (A6, A37). The returned signature
+For an unsigned event, fava-publications asks the author's signer to sign it and keeps waiting while that signer cannot answer (A6, A37); with no signer for the author it records `SignerUnavailable` (A40). The returned signature
 completes that same event (A7). The
 retained full record is updated in fava-publications; relay delivery and any fava-events composition consume
 that producer independently. An event already signed at admission skips signing (A5). Each

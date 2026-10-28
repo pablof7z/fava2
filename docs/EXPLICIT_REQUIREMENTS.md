@@ -19,7 +19,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   > signing should be an explicit .sign() action imo and event builder shouldn't be involved imo; it should be fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer
 
-  The signer choice was changed on 2026-10-27 (see fava-accounts).
+  The signer choice was changed on 2026-10-27 (see fava-signer).
 
   On naming, the user said:
 
@@ -122,12 +122,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   Explicitly general, not only about that example: "don't think that this feedback applies only to
   this VerifiedEvent -- what I'm pointing at is that responsibilities need to be owned much more
   cleanly by the different crates" (2026-10-10 09:31 UTC, Pi session
-  `01a11608-2203-76b7-adb6-4872f2b835b2`; see Boundaries, fava-events, fava-event-store, fava-accounts and
+  `01a11608-2203-76b7-adb6-4872f2b835b2`; see Boundaries, fava-events, fava-event-store, fava-signer and
   fava-publications for where this was found applying). The same message generalizes checking across
   boundaries, not only for one signer: "you keep trying to add WAY more pre-emptive checks across
   boundaries that needed! you should ALWAYS default to LESS checks, err on the side of NOT checking
   things rather than on pre-emptive checking/validating things" (same source; see Boundaries,
-  fava-accounts). The correction applies broadly: "Don't narrowly take all this feedback specifically to
+  fava-signer). The correction applies broadly: "Don't narrowly take all this feedback specifically to
   the areas I'm correcting; understand the underlying current because you are keeping WAY too much
   complexity that's absolutely no warranted at all! KISS!" (same source).
 - Crates: neither one crate doing twenty things nor many crates that are "faking bullshit
@@ -208,7 +208,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   weakness" (2026-09-03); an app should be able to guess (an agent's principle, agreed 2026-09-03).
   No special vocabulary where existing types serve (2026-08-23). Idea, not settled: "maybe this is
   bikeshedding and we can just go with Routing* names?" (2026-08-23). Bech32 is only for people (see
-  fava-accounts).
+  fava-signer).
 - Name approval: the signing of names, Symbol Gate, and what holds now (see Verification).
 - Naming audit: the user called `Core` obscure because it "can mean a million things", then
   asked to identify bad or generic names throughout the entire codebase and recommend improvements
@@ -416,7 +416,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   accessors; the user declined: "no, we can keep the combinators thing out" (2026-09-15).
 - Live relay sets were floated and then removed; the removal holds (see fava-scope).
 
-## fava-accounts
+## fava-signer
 
 - An event is signed with the current account ("the active signer") unless the app names another;
   the app never has to supply the author itself (2026-07-28, 2026-08-12, 2026-08-17: "apps DO need
@@ -507,7 +507,7 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   that is told a signature is needed and signals when it is ready or rejected; the same morning the
   user relayed a critique that fava-accounts already signs, an agent proposed putting waiting for a
   signature in fava-accounts instead, with no `fava-sign` crate, and the user said "update the spec". The
-  later holds: waiting for a signature is in fava-accounts, with no `fava-sign` crate.
+  later held until 2026-10-28, when waiting for a signature moved into the signer (see fava-signer); there is no `fava-sign` crate.
 - Signer encryption and NIP-46 support "are not to be done yet" (2026-09-24).
 - An agent called `Fava::log_in` a second door beside fava-accounts, and the user asked for it to be
   removed (2026-09-24, see fava).
@@ -519,6 +519,25 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   checks" direction (2026-10-01, see Publications) and "always err on the side of validating LESS
   than OVER-validating" (2026-08-26, see Protocols) specifically against our own signer's own
   produced output (see fava-events and fava-publications for where such a check would otherwise sit).
+- Signers belong to scopes, not to a registry (2026-10-28, Pablo), changing the earlier design of
+  known accounts, a current account, signer attachment, availability and a wait for an attached
+  signer. On a review of that design the user said: "I would say most of those responsibilities are
+  YAGNI; I'm not sure if there's a point of having a "fava-accounts" concept at all"; "a signer can be
+  created (could be a local (always available) signer, or a remote (might not be available right
+  now) signer), regardless, the signer object is always available, even if actual operations from the
+  signer are not immediately available"; "fava can be told "use this signer by default""; "scopes
+  are told "use this signer", so there's no "lookup" and "waits if that signer is missing or
+  unavailable" only makes sense for when a signer is a remote signer that can't sign, but the remote
+  signer CAN receive a .sign() order, but it can't fulfill it until the remote signer comes online,
+  but that's something the remote signer should own anyway"; "we would expect publications that have
+  a signer need on a signer that is not available to just sit there with a "signer for x
+  unavailable" type of error or something"; "Don't we always know the public key that we want to
+  publish something with?"; "I do care about republications of other people's events." This changes
+  the 2026-10-14 choice to keep "account" only in that no registry of accounts exists. The earlier
+  entries on how the signer is chosen (2026-07-28 to 2026-10-27) are superseded where they name the
+  current account, a lookup of the signer by account, or a wait for an attached signer; the
+  rulings on not checking our own signer's output, one signing operation and private-key encoding
+  stand.
 
 ## Authentication
 
@@ -1205,7 +1224,7 @@ explanations of the other three proposals:
   a nostr event, that's it, we don't need to check it hashes to the right id... whatever ingested it
   has already done the checks if it was pertinent to do so -- we don't need to relitigate ids all the
   time" (same source). Checking our own signer's own produced signature is explicitly out (see
-  fava-accounts).
+  fava-signer).
 - `EventRecord`'s `imported` and `claims` fields, and an `Origin` type distinct from `Source`, read
   to the user as more complexity than they could follow, none of them something the user asked for:
   "Similarly, I trired to undertsand what EventRecord's types are for, the "imported", "claims",
@@ -1589,7 +1608,7 @@ explanations of the other three proposals:
   it demands the kind; apps can set created_at and arbitrary tags, "ANYTHING" (2026-07-28,
   predecessor). Apps can bring in any event payload, tags, content and created_at included
   (2026-09-03, predecessor).
-- Who the author is, and how the account is named, are in fava-accounts and fava-scope (see fava-accounts).
+- Who the author is, and how the account is named, are in fava-signer and fava-scope (see fava-signer).
 - An app can publish any exact signed event as it is, including someone else's, to a relay it
   chooses (2026-07-28, predecessor); a publish takes an event builder or an already signed event
   (2026-08-17, predecessor).
@@ -1678,7 +1697,7 @@ explanations of the other three proposals:
   Apps show exactly what the relay answered, OK true and OK false, accepted or not, with no answer
   time (2026-08-17, predecessor). A "sent" state is "kinda worthless" (2026-08-17, predecessor); the
   user asked whether a write that was evicted would be "no found" when looked up (2026-08-17,
-  predecessor). Knowing that signing is failing is in fava-accounts.
+  predecessor). Knowing that signing is failing is in fava-signer.
 - The user rejected adding an `intended` boolean to a relay entry and rejected id-only
   `Intended`/`Observed` reports:
 
@@ -2111,7 +2130,7 @@ fava-scope).
   .scoped() is for?" (2026-09-15).
 - Naming: an agent proposed a cloneable scoped handle called "View" and said the name was open; the
   user rejected "View" as "such a generic name", the agent recommended `FavaHandle`, and the user
-  chose it (2026-09-14). The account in a scope names an account by its public key (see fava-accounts).
+  chose it (2026-09-14). The account in a scope names an account by its public key (see fava-signer).
 - Changeable defaults: the user proposed treating the handle as "current configuration" the app can
   change (`fava.default.use_relays = false`, 2026-09-17), then asked whether it could be
   `fava.scoped({ .... }).apply()` or `fava.apply(fava.scoped(...))`. An agent recommended
@@ -2262,7 +2281,7 @@ fava-scope).
 - What every event needs (filling in what is missing, such as `created_at`, pubkey or id, and the
   app saying "use the active signer" or "use this explicit signer") is not a protocol crate's
   concern: "this is not particular to nip29 in anyway" (2026-07-28). Protocol crates do not pick the
-  author (see fava-accounts); builders must not pin an author: an invite need not carry one (2026-08-29),
+  author (see fava-signer); builders must not pin an author: an invite need not carry one (2026-08-29),
   "eventbuilder shouldn't pin any fucking author on new()" (2026-08-29), and the NIP-02 and bookmark
   crates should not pin one either (2026-08-29).
 - A protocol crate may supply where its events go: a NIP-17 crate the DM relays, a wiki crate the
@@ -2334,7 +2353,7 @@ fava-scope).
 - Lists may mix public and encrypted items; existing encrypted content may use NIP-04 or NIP-44,
   both are supported, and a list is re-encrypted with NIP-44 when saved; encrypting event payloads
   is a reusable primitive beyond lists (2026-08-12). Signer encryption is not to be done yet (see
-  fava-accounts).
+  fava-signer).
 - The first list, when none exists, is "just an empty event" with the addition, encoded by the crate
   (2026-08-14).
 - Recording an edit whose protocol code is unavailable is "a stupid requirement that IS NOT NEEDED";
@@ -2496,7 +2515,7 @@ fava-scope).
   typed, their tagging rules are left to `fava-event-builder` and are not built now; relay
   publishing experiments are deferred; `EventBuilder` gains output-only `Serialize` for `kind`,
   `content`, `tags` and `created_at`; the new package is `fava2-event-builder`. The plan's signing
-  section is recorded under fava-accounts. The plan retained `/expect-failure`; that was changed
+  section is recorded under fava-signer. The plan retained `/expect-failure`; that was changed
   by the user's answer below.
 - The user answered the question of which expected-failure interface the merged result should
   use. The question was: "A concurrent change on master removed `/expect-failure`, adding

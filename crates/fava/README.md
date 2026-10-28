@@ -5,43 +5,47 @@ It assembles the domain owners and operation defaults behind `Fava` and its `Sco
 
 ## How it works
 
-`Fava` assembles `fava-accounts`, `fava-relay-pools`, `fava-routing`, `fava-publications`,
+`Fava` assembles `fava-relay-pools`, `fava-routing`, `fava-publications`,
 `fava-events`, `fava-observations` and `fava-subscriptions`.
 Relay arrivals and publication updates feed the same `fava-events` input. `fava-events` resolves
 event changes; `fava-observations` selects events for queries and live subscriptions.
 
-An operation handle carries resolved defaults and overrides. Its methods delegate signing to
-`fava-accounts`, publication to `fava-publications`, and subscription work to `fava-observations`
-and `fava-subscriptions`.
+An operation handle carries resolved defaults and overrides, including the signer
+(`fava-signer`'s `Signer`, carried by `fava-scope`). Signing asks that signer directly; publication
+goes to `fava-publications` and subscription work to `fava-observations` and `fava-subscriptions`.
 
 ## Construct the SDK
 
-`Fava::new(publication_store, event_cache, transport)` takes three application-supplied dependencies:
+`Fava::new(publication_store, event_cache, transport, signers)` takes four application-supplied dependencies:
 
-- `PublicationStore` persists publication intent: event, resolved scope, destinations and answers.
+- `PublicationStore` persists publication intent: event, connection account, destinations and answers.
 - `Arc<dyn EventCache>` supplies stored events and accepts interpreted event changes.
 - `Arc<dyn Transport>` supplies relay connections and relay-information documents.
+- `signers` (`impl IntoIterator<Item = Arc<dyn Signer>>`) bind only the unsigned publications
+  restored from the store, each by its event's author. They do not become the default signer.
 
 ```rust
 # use std::sync::Arc;
-# use fava::Fava;
+# use fava::{Fava, Signer};
 # use fava_event_store::EventCache;
 # use fava_publications::{PublicationStore, StoreFailure};
 # use fava_relay::Transport;
-# fn example(store: impl PublicationStore, cache: Arc<dyn EventCache>, transport: Arc<dyn Transport>) -> Result<Fava, StoreFailure> {
-let fava = Fava::new(store, cache, transport)?;
+# fn example(store: impl PublicationStore, cache: Arc<dyn EventCache>, transport: Arc<dyn Transport>, signers: Vec<Arc<dyn Signer>>) -> Result<Fava, StoreFailure> {
+let fava = Fava::new(store, cache, transport, signers)?;
 # Ok(fava)
 # }
 ```
 
 Construction loads retained publications silently, connects their event and stop callbacks, then
-resumes delivery. Stored events come from the supplied cache. Restored publications keep their
-saved scopes. The application restores accounts, signers and operation defaults separately on
-each launch.
+resumes delivery. Stored events come from the supplied cache. The application restores its signers
+(an offline remote signer included, since a signer object always exists) and operation defaults
+on each launch, before constructing `Fava`. A restored unsigned publication whose author has no
+signer in `signers` waits, saved and unsigned, with `SignError::SignerUnavailable(pubkey)`, and
+signs on a later start that passes that signer.
 
-`accounts()`, `routing()` and `relays()` return the shared `FavaAccounts`, `FavaRouting` and
-`FavaRelayPools` owners. Account management, router installation and direct relay lookup go through
-those owners.
+`routing()` and `relays()` return the shared `FavaRouting` and `FavaRelayPools` owners. Router
+installation and direct relay lookup go through those owners. Which accounts an app knows and
+offers is app state: the app holds its signers.
 
 ```rust
 # use fava::Fava;
@@ -53,49 +57,56 @@ let relay = fava.relays().relay(url, Some(account));
 
 ## Choose an operation scope
 
-`apply(scope)` updates defaults for later handles. `default()` captures those defaults;
-`scoped(scope)` applies overrides to them. A handle's scope stays fixed, and setting its account
-leaves the current account selection unchanged.
+`apply(scope)` updates defaults for later handles; `Scope::new().with_signer(signer)` is the one way
+to tell fava which signer to use by default. `defaults()` returns the defaults as a
+`Live<ResolvedScope>`, so something that follows the current account (a query on its own notes)
+sees a switch. `default()` captures those defaults; `scoped(scope)` applies overrides to them. A
+handle's scope stays fixed. The scope's account is its signer's public key.
 
 ```rust
-# use fava::{Fava, Scope};
-# use fava_primitives::{PublicKey, RelayUrl};
-# fn example(fava: &Fava, account: PublicKey, relay: RelayUrl) {
-let scoped = fava.scoped(Scope::new().with_account(account).with_exclusive_relays([relay]));
+# use std::sync::Arc;
+# use fava::{Fava, Scope, Signer};
+# use fava_primitives::RelayUrl;
+# fn example(fava: &Fava, signer: Arc<dyn Signer>, relay: RelayUrl) {
+fava.apply(Scope::new().with_signer(signer.clone()));
+let scoped = fava.scoped(Scope::new().with_signer(signer).with_exclusive_relays([relay]));
 # }
 ```
 
 ## Sign an event
 
 `Scoped::sign(event)` takes a `fava_primitives::Event` and returns a future yielding the same event
-with its signature; await it within Tokio. It forwards the scope's account to the single
-`FavaAccounts::sign` operation. The scope alone chooses the signer: a scope with no account fails
-with `SignError::NoAccount`, whatever the event's author or the current account. `Scoped::account()`
-returns that account (`None` when the scope has none), for an app that must finalize a draft for
-the account it is about to sign with.
+with its signature; await it within Tokio. It asks the scope's signer. The scope alone chooses the
+signer: a scope with no signer fails with `SignError::NoSigner`, whatever the event's author.
+`Scoped::account()` returns the signer's public key (`None` when the scope has none), for an app
+that must finalize a draft for the account it is about to sign with.
 
 ```rust
-# use fava::{Fava, Scope};
+# use std::sync::Arc;
+# use fava::{Fava, Scope, SignError, Signer};
 # use fava_event_builder::EventBuilder;
 # use fava_primitives::Kind;
-# async fn example(fava: &Fava, author: fava_primitives::PublicKey) -> Result<(), fava_accounts::SignError> {
+# async fn example(fava: &Fava, signer: Arc<dyn Signer>) -> Result<(), SignError> {
+let author = signer.public_key();
 let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap();
-let scoped = fava.scoped(Scope::new().with_account(author));
+let scoped = fava.scoped(Scope::new().with_signer(signer));
 let event = scoped.sign(event).await?;
 println!("{} signed {}", event.pubkey, event.id);
 # Ok(())
 # }
 ```
 
-Signing waits for the scope account's signer to be attached and available. Waiting yields, and
-`fava-accounts` runs the blocking signer call in background work. Later account changes cannot
-retarget the event. The future returns one result; dropping it releases its unfinished wait.
+A signer that cannot answer right now (a remote signer that is offline) keeps the future pending
+and owns that waiting; `Err` is its final refusal. Later default changes cannot retarget the event.
+The future returns one result; dropping it abandons the request.
 
 ## Publish an event
 
 `publish(event)` admits an `Arc<Event>` and returns its `PublicationId`. An event with an absent
-signature is admitted too; `fava-publications` retains it and uses `fava-accounts` to await signing
-before relay delivery.
+signature is admitted when the scope's signer is its author (`PublishError::NoSigner` and
+`PublishError::SignerMismatch` otherwise); `fava-publications` retains it and signs it with that
+signer before relay delivery. A signed event goes through the scope's account connection whoever
+authored it, which is how you republish someone else's event.
 
 ```rust
 # use std::sync::Arc;

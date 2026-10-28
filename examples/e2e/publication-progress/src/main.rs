@@ -72,11 +72,11 @@ impl Commands for App {
                 relays,
             }) => {
                 let author = account
-                    .or_else(|| session.fava().accounts().current_account())
+                    .or_else(|| session.fava().defaults().snapshot().account())
                     .ok_or_else(|| {
                         CommandError::new("no current account; supply --as or select an account")
                     })?;
-                let mut scope = Scope::new().with_account(author);
+                let mut scope = Scope::new().with_signer(session.signer(author)?);
                 if !relays.is_empty() {
                     scope = scope.with_exclusive_relays(relays);
                 }
@@ -202,10 +202,10 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_accounts::{FavaAccounts, Signer, SignerAvailability, SignerError};
-    use fava_primitives::{Event, Signature};
+    use fava_primitives::Event;
     use fava_publications::{FavaPublications, PublicationRecord, PublicationStore, StoreFailure};
     use fava_routing::FavaRouting;
+    use fava_signer::{SignFuture, Signer, SignerError};
     use fava_test_support::TestAccount;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -228,11 +228,8 @@ mod tests {
         fn public_key(&self) -> PublicKey {
             self.0
         }
-        fn availability(&self) -> SignerAvailability {
-            SignerAvailability::Available
-        }
-        fn sign(&self, _: &Event) -> Result<Signature, SignerError> {
-            Err(SignerError::new("Alice declined signing"))
+        fn sign(&self, _: &Event) -> SignFuture {
+            Box::pin(async { Err(SignerError::new("Alice declined signing")) })
         }
     }
 
@@ -247,8 +244,7 @@ mod tests {
                 .unwrap(),
         );
         let owner = FavaPublications::open(Store::default()).unwrap();
-        let accounts = FavaAccounts::new();
-        owner.start_delivery(accounts.clone(), FavaRouting::new(), |_, _| {
+        owner.start_delivery(Vec::new(), FavaRouting::new(), |_, _| {
             panic!("an unsigned event must not send")
         });
         let id = owner
@@ -256,7 +252,7 @@ mod tests {
                 event,
                 fava::ResolvedScope::from(
                     Scope::new()
-                        .with_account(author)
+                        .with_signer(Arc::new(DecliningSigner(author)))
                         .with_exclusive_relays([RelayUrl::parse("wss://failure.example").unwrap()]),
                 ),
             )
@@ -267,7 +263,6 @@ mod tests {
                 .render()
                 .contains("\"awaiting_signature\":true")
         );
-        accounts.add_signer(Arc::new(DecliningSigner(author)));
         tokio::time::timeout(Duration::from_secs(1), wait_for_change(&mut progress))
             .await
             .unwrap()

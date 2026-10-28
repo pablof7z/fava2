@@ -33,7 +33,8 @@ pub enum ScopeCommand {
         /// from these relays (`Scope::exclusive_relays`, which also clears `relays`). Repeat.
         #[arg(long = "exclusive-relay")]
         exclusive_relays: Vec<RelayUrl>,
-        /// The account whose connections the scope's operations use (`Scope::account`).
+        /// The account whose signer the scope's operations use (`Scope::with_signer`); the session
+        /// must hold its signer.
         #[arg(long, value_parser = parse_public_key)]
         account: Option<PublicKey>,
     },
@@ -56,7 +57,7 @@ impl ScopeCommand {
             } => {
                 let mut scope = Scope::new();
                 if let Some(account) = account {
-                    scope = scope.with_account(account);
+                    scope = scope.with_signer(session.signer(account)?);
                 }
                 if !relays.is_empty() {
                     scope = scope.with_on_relays(relays);
@@ -88,7 +89,10 @@ fn setting<T>(setting: Setting<T>, shown: impl FnOnce(T) -> Output) -> Output {
 /// `/inspect`'s record for a scope, read from what the scope was given.
 fn shown(scope: &Scope) -> Output {
     Output::record([
-        ("account", setting(scope.account(), Output::from)),
+        (
+            "account",
+            setting(scope.signer(), |signer| signer.public_key().into()),
+        ),
         ("relays", scope.on_relays().map_or(Output::Null, relay_list)),
         (
             "exclusive_relays",

@@ -1,6 +1,6 @@
 # account
 
-An account REPL using current fava operations: attach signers, select an account, make and sign
+An account REPL using current fava operations: keep signers, select the default account, make and sign
 events with the shared `/event` commands, publish the exact signed event, and keep a read whose
 author follows account selection.
 
@@ -38,20 +38,21 @@ Password: *****
 ```
 
 A script cannot answer the prompt, so an `ncryptsec1` line fails there. `/account new` makes a key
-and attaches it the same way, without `/key generate`; neither selects the account.
+and keeps it the same way, without `/key generate`; neither selects the account. The session holds
+the signers (fava keeps no registry); `/account select` makes one the default scope's signer.
 
 `/event new|from|sign|validate` are the shared event commands. `/event sign <event> <account>`
 finalizes a draft for the named account and signs it with that account's signer; selecting an
 account does not choose the signer. Without an account the command signs through the default
-scope, which has no account in this app, so a draft fails with `no account to finalize the draft:
-/event sign <event> <account>` and a finished event fails with `NoAccount`. Signing does not enter
+scope, whose signer is the selected account, so with none selected a draft fails with `no account
+to finalize the draft: /event sign <event> <account>` and a finished event fails with `NoSigner`. Signing does not enter
 event storage. `/publish <event> --relay <url>...` takes a signed event object and retains it through
 `Scoped::publish(Arc<Event>)`; a draft fails with `a draft is not an event; /event sign finalizes it`.
 `/read` collects incremental changes and waits for the named event in its relay-scoped
 subscription. Its output describes that event, without asserting a relay acknowledgment.
 
 `/follow --kind 1 --relay <url>` returns a watch number. `/changed <watch> <event-id>` waits for
-that event to be the retained read's only result. The request uses `FavaAccounts::live()` mapped into
-`FilterInput::live` filters, so changing the selected account (`/account select`) updates the existing
-read and relay demand; selection drives `/follow` only. It performs no event validation or
+that event to be the retained read's only result. The request uses `Fava::defaults()` (a
+`Live<ResolvedScope>`) mapped into `FilterInput::live` filters, so changing the selected account
+(`/account select`) updates the existing read and relay demand; selection drives `/follow` only. It performs no event validation or
 account-specific filtering outside fava.
