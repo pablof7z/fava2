@@ -120,14 +120,12 @@ default is a scope the app did not have to spell out again.
 | `account` | who signs, publishes, and answers a relay's AUTH challenge for this operation | the *current* account is a separate fact; a scoped account never changes it |
 | `relays` | whether the operation does any relay work at all | — |
 | `on_relays` | relays to use in addition to whatever the routers discover | additive |
-| `exclusive_relays` | the entire network work set for this operation, with routers off | read admission is this set together with `on_relays` |
+| `exclusive_relays` | the entire relay set for this operation, with routers off | setting it clears `on_relays`; read admission is this set |
 
-An exclusive set means two different things by direction. For a publish it is the complete
-destination list. For a read it is the complete *network demand* — the relays this read will ask.
-
-Admission is a separate set: which already-known records may appear in the result. For a read it is
-the exclusive set together with `on_relays`, because a read can admit a record it already holds
-locally without having asked a relay for it.
+An exclusive set is the whole relay set in both directions. For a publish it is the complete
+destination list. For a read it is the complete *network demand* — the relays this read will ask —
+and its admission: an already-known record appears in the result only if a relay in the set
+accepted it or returned it on a REQ.
 
 ### A scope reaches the reads an operation causes
 

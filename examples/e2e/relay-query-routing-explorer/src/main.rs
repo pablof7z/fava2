@@ -358,8 +358,7 @@ impl QueryCommand {
                 live_author,
                 viewer,
             }) => {
-                let scope =
-                    fava.scoped(Scope::new().on_relays([]).exclusive_relays([relay.clone()]));
+                let scope = fava.scoped(Scope::new().exclusive_relays([relay.clone()]));
                 let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
                 let author = Value::new(live_author);
                 let authors = Live::fixed(BTreeSet::from([direct]))

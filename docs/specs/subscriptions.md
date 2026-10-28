@@ -803,7 +803,9 @@ Adjacent to [fava-relay and fava-relay-pools](relays.md): subscriptions observe 
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
 Adjacent to [fava-scope](scope.md): the exclusive set determines read relay demand and suppresses
-router requests, while attribution from either set qualifies. No routing parameter remains.
+router requests, while attribution from either set qualifies. No routing parameter remains. The
+read mixing rule was dropped on 2026-10-28: an exclusive set clears on-relays and is the whole
+admission ([fava-scope](scope.md) A22).
 
 > right, so in that sense "RetainedEvents" is a too narrowly defined concept; fava-subscriptions multiplexer doesn't care what's the source of an event coming in; so in whatever mechanism an event that comes from wire -> fava-relay -> ..... -> fava-subscriptions and then gets multiplexed into the relevant observers, then the event cache should behave in the same way; not a different "Retained" event type... it's just an event being loaded from a place, isnt it?
 

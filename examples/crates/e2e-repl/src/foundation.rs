@@ -136,7 +136,7 @@ pub fn subscribe_on(
     filter_input: impl Into<FilterInput>,
 ) -> (Subscription, Live<Arc<[Arc<Event>]>>) {
     collect_events(
-        &fava.scoped(Scope::new().on_relays([]).exclusive_relays([relay])),
+        &fava.scoped(Scope::new().exclusive_relays([relay])),
         filter_input,
     )
 }

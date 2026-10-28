@@ -224,10 +224,12 @@ defaults to returning the `Fava` unchanged. See
   [--exclusive-relay URL]... [--account KEY]` makes a scope object. A flag is named for the
   `fava::Scope` method it calls and means that one thing wherever it appears: `--relay` is
   `Scope::on_relays` (additive to the routers' picks, as in `/scope apply`), `--exclusive-relay`
-  is `Scope::exclusive_relays` (the complete relay set, no routers; a read admits events seen on
-  these relays and the `--relay` ones), `--account` is `Scope::account`. A flag left out inherits
-  the default scope when the scope is used. The object reads as `{ account, relays,
-  exclusive_relays }`, `null` for an inherited field, and is not edited.
+  is `Scope::exclusive_relays` (the complete relay set, no routers; a read admits only events seen
+  on these relays; it clears on-relays, so `--relay` and `--exclusive-relay` together are
+  refused), `--account` is `Scope::account`. A flag left out inherits the default scope when the
+  scope is used. The object keeps only the `fava::Scope` and reads as `{ account, relays,
+  exclusive_relays }` from its `get_*` methods, `null` for an inherited field (`relays` reads `[]`
+  under `--exclusive-relay`), and is not edited.
 - `SubscribeCommand` — `/subscribe [--scope $scope] <filters>` opens a real `Scoped::subscribe`
   `Subscription` and returns it as an object. `<filters>` is one NIP-01 filter object or an array
   of them (`ids`, `authors`, `kinds`, `since`, `until`, `limit`, `#<letter>`); any other key is an

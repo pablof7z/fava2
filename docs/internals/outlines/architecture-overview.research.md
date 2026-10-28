@@ -71,7 +71,7 @@ guide. The user chose `FavaHandle` (`scope.md:394-398`, 2026-09-14); master writ
   semantics, including that an exclusive set is the whole network work set and suppresses routers,
   and that read demand and read admission are deliberately different sets.
 - [current] `crates/fava-scope/src/lib.rs` — `Scope` over `ResolvedScope`; `work_relays()`,
-  `uses_routers()`, `admitted_relays()` derived from it.
+  `uses_routers()` derived from it; `exclusive_relays()` is also read admission.
 - [current] `crates/fava/src/lib.rs:145-180, 285-308` — `apply`/`scoped`/`default`.
 - [target behavior, landed] `crates/fava-follows/src/lib.rs:16`:
   `follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>)` opens its own subscription on the

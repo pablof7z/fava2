@@ -703,7 +703,8 @@ router destinations. The message does not change read admission or read relay de
 This replaces the prior routing parameter, default-off normalization, and exclusive/routing
 rejection. Reads request the exclusive set and admit the union of both sets when both are
 present; publications use only the exclusive set. Otherwise explicit relays add to incremental
-router destinations. The `relays` switch still controls whether work asks the network.
+router destinations. The `relays` switch still controls whether work asks the network. The
+read-admission union was dropped on 2026-10-28 ([below](#exclusive-set-clears-on-relays-scope-getters)).
 
 > the event verification when cache is false.... jesus christ, that's such a mundane detail, but sure, yes, it can check the cache to see if the event was already validated, but ffs, this is such an irrelevant detail...
 
@@ -763,6 +764,22 @@ the current account never substitute. This changes, for signing, the 2026-08-17 
 "without a choice the current account is used" and the former A12 rule that signing takes the
 event's own `pubkey` ([fava-accounts](accounts.md) A24).
 
+### Exclusive set clears on-relays; scope getters
+
+Asked whether "only this relay" should keep needing `on_relays([]).exclusive_relays([relay])`:
+
+> yes, exclusive_relays should clear on_relays, the "only ask relays A, B, C but also accept events from relays A, B, C, D" is YAGNI, we can drop that support
+
+Asked about `Scope` having no getters, so the e2e REPL kept its own copy of what `/scope new` was
+given:
+
+> add getters, clean the repl
+
+2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`. The first changes the
+2026-10-07 mixing rule for reads ("if something comes attributed to one of the relays in on_relays
+… accept it"): reads under an exclusive set admit only that set (A22). The second replaces A21's
+"`Scope` is write-only" (A23). [e2e apps](e2e-apps.md) is constrained by both.
+
 ## Assumptions
 
 - A20. **Always-read storage (2026-10-17).** Remove the source `cache` field and its resolved
@@ -778,12 +795,34 @@ event's own `pubkey` ([fava-accounts](accounts.md) A24).
   `on_relays(relays)` and `exclusive_relays(relays)` set one setting each, and
   `clear_account()` and `clear_exclusive_relays()` remove an inherited value. The methods are
   the only way to build a scope (agent decision, one way to do a thing): its fields are private,
-  `Sources` and `Update` are removed, and `Scope` has no `Default` and no serde. `Scope` is
-  write-only; a caller that shows what it set keeps that itself. `on_relays([])` clears inherited
+  `Sources` and `Update` are removed, and `Scope` has no `Default` and no serde. Its getters are
+  A23. `on_relays([])` clears inherited
   on-relays because an empty set is their root default; `exclusive_relays([])` is still an empty
   exclusive set that suppresses routers (A4), so only `clear_exclusive_relays()` restores
   routing. This replaces the `{ account, sources: {...} }` shape of A1 and A2 and the user's
   earlier object-literal sketches of a scope.
+- A22. **An exclusive set clears on-relays and is the whole read admission (2026-10-28).** The
+  user: "exclusive_relays should clear on_relays, the "only ask relays A, B, C but also accept
+  events from relays A, B, C, D" is YAGNI, we can drop that support". `Scope::exclusive_relays(..)`
+  also sets `on_relays` to the empty set, so "only this relay" is
+  `Scope::new().exclusive_relays([relay])`, and an inherited on-relay set does not come back when
+  an inner scope later calls `clear_exclusive_relays()`. Under an exclusive set, reads admit only
+  events a relay in that set accepted or showed (A6); on-relays take no part in work, publication
+  or admission. An `on_relays(..)` given after `exclusive_relays(..)` is kept and has no effect
+  until the exclusive set is cleared (agent decision: last write wins per setting, and
+  `on_relays` does not clear the exclusive set, which the user did not ask for). There is no
+  separate admission projection: `ResolvedScope::exclusive_relays()` is both the network work set
+  and read admission, and `admitted_relays()` is removed. This replaces the 2026-10-07 read
+  admission union (A6, A19) and A4's "without rewriting either relay set".
+- A23. **`Scope` getters (2026-10-28).** The user: "add getters, clean the repl". A `Scope`
+  reads back what it sets: `get_account() -> Setting<PublicKey>`, `get_use_relays() ->
+  Option<bool>`, `get_on_relays() -> Option<&BTreeSet<RelayUrl>>` and `get_exclusive_relays() ->
+  Setting<&BTreeSet<RelayUrl>>`. `Setting<T>` is `Inherit`, `Set(T)` or `Clear`; it is also the
+  scope's own storage for the two clearable settings, so there is one representation. The
+  non-clearable two use `Option` (`None` inherits), since a `Clear` there could not happen. The
+  `get_` prefix is an agent decision: the builder methods own the bare names (A21). Callers that
+  show a scope read these instead of keeping a copy; the e2e REPL keeps only the `Scope`
+  ([e2e apps](e2e-apps.md) A63). This replaces A21's "`Scope` is write-only".
 - A1. `Scope` holds an account key (`PublicKey`), whether relay work is on, and `on_relays` and
   `exclusive_relays` (sets of `RelayUrl`), set through its methods (A21).
   There is no routing parameter, relay type, policy type, session, signer or recent-check field
@@ -793,25 +832,26 @@ event's own `pubkey` ([fava-accounts](accounts.md) A24).
   give (A21).
 - A3. The root defaults are: no account override, `relays` true, empty `on_relays`, no
   `exclusive_relays`. A scope with no account names none, and signing under it fails (A12).
-- A4. fava-scope applies supplied values without rewriting either relay set. `on_relays` is
+- A4. fava-scope applies supplied values as given; the only implied change is that setting an
+  exclusive set clears on-relays (A22). `on_relays` is
   additive for reads and writes. `exclusive_relays` suppresses routers, including when empty. The 2026-10-07
   answers replace the previous default-off normalization.
-- A6. With `exclusive_relays`, reads admit an event that a relay in the union of the exclusive and
-  on-relay sets has accepted (`OK` true) or shown (returned it on a REQ). An event no relay has
+- A6. With `exclusive_relays`, reads admit an event that a relay in the exclusive set has
+  accepted (`OK` true) or shown (returned it on a REQ) (A22). An event no relay has
   accepted or shown does not qualify: the app's own unpublished event, a publication awaiting its
   first acceptance, or one only intended for a listed relay, is not shown until a relay in the set
   accepts or shows it. This is the 2026-10-23 answer ("show the post once the relay sees it"),
-  which overturns the 2026-09-30 intended-destination rule; the 2026-10-07 mixed-set union stays.
+  which overturns the 2026-09-30 intended-destination rule; the 2026-10-07 mixed-set union was
+  dropped on 2026-10-28 (A22).
   Intended relays are not relay facts: fava-publications alone keeps them (`targets`), and the
   event cache and fava-observations see only the relays that accepted or showed an event. The
-  rule affects only reads that name relays (an exclusive or on-relay set). Ending a publication's
+  rule affects only reads with an exclusive set. Ending a publication's
   own retention does not withdraw the event's relays; deletion, expiry and each holder's
   retention still apply (agent assumption). For publication,
   `exclusive_relays` is the
   complete destination set: it overrides `on_relays` and consults no routers, per the user's
   2026-10-07 correction. With no exclusive set, `on_relays` supplements destinations routers
-  discover incrementally. `on_relays` need not be inside
-  `exclusive_relays`; an empty exclusive publication set is `PublishError::NoDeliveryPath` (A10).
+  discover incrementally. An empty exclusive publication set is `PublishError::NoDeliveryPath` (A10).
   fava-scope owns this selection policy; the facade delegates the canonical `ResolvedScope`.
 - A7. Replaced by A20.
 - A8. fava-publications contributes matching ordinary query records alongside the cache, subject to A6's
@@ -853,8 +893,10 @@ event's own `pubkey` ([fava-accounts](accounts.md) A24).
   consult routers. Merging two Scopes replaces the supplied set. The user's 2026-08-17 sketch had the group crate publish itself; how protocol
   crates look is [Protocols](protocols.md)'.
 - A16. Relay sets in a scope are fixed values, never `Live`.
-- A17. A read with an empty exclusive set opens no REQ and no router, and still observes
-  matching events admitted under A6. An empty exclusive publication set has no delivery path.
+- A17. A read with an empty exclusive set opens no REQ and no router and admits no event (A22).
+  A read that observes events from given relays without asking them is
+  `use_relays(false).exclusive_relays(relays)` (A9). An empty exclusive publication set has no
+  delivery path.
 
 - A18. The 2026-10-07 answers settle the shared policy for reads and writes: remove the
   routing parameter, make explicit relays additive, and let exclusive relays suppress routers.
@@ -864,10 +906,10 @@ event's own `pubkey` ([fava-accounts](accounts.md) A24).
   separate copies of its account/relay fields are removed. fava-scope derives one work set
   (exclusive when supplied, otherwise on), router participation (relay work enabled and no
   exclusive set), delivery path (relay work enabled and either a non-empty work set or router
-  participation; the input to A10's refusal), and read admission (unrestricted without
-  exclusive, otherwise the union).
-  The facade passes the admission projection to fava-observations, which matches the relays that
-  accepted or showed an event against it.
+  participation; the input to A10's refusal); read admission is the exclusive set itself
+  (unrestricted without one; A22).
+  The facade passes `exclusive_relays()` to fava-observations as admission, which matches the
+  relays that accepted or showed an event against it.
   Applying a `Scope` and creating a scoped fava handle are infallible. Converting a partial `Scope`
   to a resolved `Scope` applies it over root defaults; no normalization history is retained.
 
@@ -886,14 +928,27 @@ impl Scope {
     pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
     pub fn exclusive_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
     pub fn clear_exclusive_relays(self) -> Self;
+
+    pub const fn get_account(&self) -> Setting<PublicKey>;
+    pub const fn get_use_relays(&self) -> Option<bool>;
+    pub const fn get_on_relays(&self) -> Option<&BTreeSet<RelayUrl>>;
+    pub const fn get_exclusive_relays(&self) -> Setting<&BTreeSet<RelayUrl>>;
 }
+
+pub enum Setting<T> { Inherit, Set(T), Clear }
 ```
 
 - `account`: who publishes and answers relay AUTH for this operation (A12).
 - `use_relays`: whether the operation does relay work at all (A9).
 - `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
-- `exclusive_relays`: the complete network work set, with no router discovery. Read admission also
-  includes `on_relays` attribution; publication ignores that on-relay set (A6).
+- `exclusive_relays`: the complete relay set: network work, publication destinations and read
+  admission, with no router discovery. Setting it clears `on_relays` (A6, A22).
+- `get_*`: what the scope sets, `Inherit` / `None` for a setting it leaves to the outer scope (A23).
+
+```rust
+// Illustrative: only this relay.
+let only_relay1 = fava.scoped(Scope::new().exclusive_relays([relay1]));
+```
 
 A `ResolvedScope` starts at the root defaults (A3)
 and is read through `account()`, `uses_relays()`,
@@ -901,7 +956,7 @@ and is read through `account()`, `uses_relays()`,
 `ResolvedScope::apply(&Scope)`.
 `work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
 `has_delivery_path()` derives whether a publish has anywhere to go (A10);
-`admitted_relays()` derives the optional read admission union. fava-scope applies supplied values directly,
+`exclusive_relays()` is also read admission (A22). fava-scope applies supplied values directly,
 without normalization or rejection (A4, A19). `fava-scope` depends only on
 `fava-primitives` and owns no runtime.
 
@@ -932,7 +987,7 @@ the canonical `ResolvedScope` to fava-subscriptions.
 `subscribe` asks fava-scope's work relays and, without exclusivity, routers' incremental destinations.
 A passive live read uses `subscribe` with relay work disabled. `query`
 reads the current event level without opening relay work.
-Results use the admission union under exclusivity (A6); all reads include available stored matches
+Results under exclusivity are limited to the exclusive set (A6, A22); all reads include available stored matches
 and unfinished publications (A20). A scoped account's reads use relay connections
 that require that account, one connection per (relay URL, required account)
 ([Authentication](authentication.md)).
@@ -963,5 +1018,5 @@ fava.scoped(fava_simple_groups::scope([&group]))
 
 Routers build their own handles with
 `scoped` like any app code: the outbox router watches cached relay lists with relay work off and
-asks its indexers through a handle with an exclusive indexer set and cleared inherited on-relays
-([fava-routing](routing.md)).
+asks its indexers through a handle with an exclusive indexer set, which clears inherited
+on-relays itself (A22) ([fava-routing](routing.md)).

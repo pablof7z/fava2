@@ -1813,6 +1813,8 @@ writes:
 > Exclusive relays win; remove the rejection (Recommended)
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
+The mixing rule for reading was changed on 2026-10-28: an exclusive set clears on-relays (see
+fava-scope).
 
 - An admission/restoration "three cases" split and a `Body`/`Body::Unsigned` type, proposed in an
   unmerged draft, are rejected as overcomplex: "why is there even a `Body` type or a `Body::Unsigned`
@@ -2138,6 +2140,20 @@ writes:
   to improve the fava crates" (2026-10-28, Claude Code session
   `db811207-3f40-4f03-ae87-698c2e5b1d16`). The user approved building a scope with methods,
   `Scope::new().account(bob).on_relays([relay1])`, in place of nested struct literals (same session).
+- Exclusive relays clear on-relays (2026-10-28, Claude Code session
+  `db811207-3f40-4f03-ae87-698c2e5b1d16`). Asked whether "only this relay" should keep needing
+  `on_relays([]).exclusive_relays([relay])`, the user answered:
+
+  > yes, exclusive_relays should clear on_relays, the "only ask relays A, B, C but also accept events from relays A, B, C, D" is YAGNI, we can drop that support
+
+  This changes the 2026-10-07 mixing rule for reading ("if something comes attributed to one of
+  the relays in on_relays … accept it", quoted under fava): a read with an exclusive set no longer
+  also accepts events from on-relays. It also ends the 2026-09-17 case of giving both sets "for the
+  very very rare case where they are different".
+- Scope getters (2026-10-28, same session). Asked about `Scope` having no getters, so the e2e REPL
+  kept its own copy of what a scope was given, the user answered:
+
+  > add getters, clean the repl
 
 ## fava
 
