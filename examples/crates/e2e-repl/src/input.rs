@@ -389,14 +389,22 @@ impl Reader {
         let styled = input.styled();
         let (asks, requests) = mpsc::channel::<Ask>();
         std::thread::spawn(move || {
+            // What a person typed for a request the engine had stopped waiting for (the command
+            // deadline ended it): it is the next line, so it is not swallowed.
+            let mut stranded: Option<String> = None;
             // Ends when every sender is gone.
             while let Ok(ask) = requests.recv() {
                 match ask {
                     Ask::Line { label, reply } => {
-                        let _ = reply.send(input.line(&label));
+                        let line = stranded.take().or_else(|| input.line(&label));
+                        if let Err(Some(line)) = reply.send(line) {
+                            stranded = Some(line);
+                        }
                     }
                     Ask::Answer { name, reply } => {
-                        let _ = reply.send(input.answer(&name));
+                        if let Err(Some(answer)) = reply.send(input.answer(&name)) {
+                            stranded = Some(answer);
+                        }
                     }
                     Ask::Password { reply } => {
                         let _ = reply.send(input.password());
@@ -504,6 +512,42 @@ mod tests {
         // Input that ends inside a container is handed over as it is.
         assert_eq!(next().as_deref(), Some("/d {"));
         assert_eq!(next(), None);
+    }
+
+    /// An input whose answers come when the test sends them.
+    struct Typed {
+        answers: mpsc::Receiver<String>,
+        lines: std::collections::VecDeque<String>,
+    }
+
+    impl Input for Typed {
+        fn interactive(&self) -> bool {
+            true
+        }
+
+        fn line(&mut self, _label: &str) -> Option<String> {
+            self.lines.pop_front()
+        }
+
+        fn answer(&mut self, _name: &str) -> Option<String> {
+            self.answers.recv().ok()
+        }
+    }
+
+    #[tokio::test]
+    async fn text_typed_for_an_abandoned_prompt_is_the_next_line() {
+        let (typed, answers) = mpsc::channel();
+        let mut reader = Reader::spawn(Typed {
+            answers,
+            lines: ["after".to_owned()].into(),
+        });
+        // The command deadline ends the wait for the answer; the input thread still blocks on it.
+        let waited =
+            tokio::time::timeout(Duration::from_millis(50), reader.answer("kind: Kind")).await;
+        assert!(waited.is_err());
+        typed.send("typed late".to_owned()).unwrap();
+        assert_eq!(reader.line("> ").await.as_deref(), Some("typed late"));
+        assert_eq!(reader.line("> ").await.as_deref(), Some("after"));
     }
 
     #[test]

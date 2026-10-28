@@ -164,7 +164,6 @@ binding.
 | `use module::Item`, `use module::{A, B}` | Brings items of a mounted module into scope. |
 | `$x = <expression>` | Binds the value and prints it. |
 | `/expect <a> == <b>`, `!=` | Fails unless the comparison holds, comparing the JSON each side prints. |
-| `/inspect <expr>` | Prints what the expression shows now. |
 | `/help`, `/help <path>`, `/help $x` | Lists the forms and modules, an item's functions, or a value's methods. |
 | `drop($x)` | Ends a value. |
 

@@ -146,6 +146,17 @@ pub(crate) mod tests {
         answers: &[&str],
         passwords: &[&str],
     ) -> Outcome {
+        play_in::<Mounts>(Bindings::default(), interactive, lines, answers, passwords).await
+    }
+
+    /// Plays a session of app `A` whose variables start as `bindings`.
+    pub(crate) async fn play_in<A: App>(
+        bindings: Bindings,
+        interactive: bool,
+        lines: &[&str],
+        answers: &[&str],
+        passwords: &[&str],
+    ) -> Outcome {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let reader = Reader::spawn(Lines {
             lines: lines.iter().map(|line| (*line).to_owned()).collect(),
@@ -155,7 +166,7 @@ pub(crate) mod tests {
             asked: Arc::clone(&asked),
         });
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let engine = engine::<Mounts>(Bindings::default()).unwrap();
+        let engine = engine::<A>(bindings).unwrap();
         let passed = drive_with(engine, reader, &mut out, &mut err).await;
         Outcome {
             passed,
@@ -234,7 +245,15 @@ pub(crate) mod tests {
     async fn only_fava_env_and_drop_are_in_scope_at_the_start() {
         let outcome = script(&["EventBuilder::new()"]).await;
         assert!(
-            outcome.err.contains("EventBuilder is not mounted"),
+            outcome
+                .err
+                .contains("`use fava_event_builder::EventBuilder` first"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["/help Scope"]).await;
+        assert!(
+            outcome.err.contains("`use fava::Scope` first"),
             "{}",
             outcome.err
         );
@@ -490,5 +509,246 @@ pub(crate) mod tests {
             outcome.err
         );
         assert!(!outcome.out.contains("\"Fava\"\n"));
+    }
+
+    /// An app with one function that takes a `Once` by value and one by reference, both of which
+    /// return `Err`.
+    struct Takes;
+
+    impl App for Takes {
+        fn modules() -> Vec<Module> {
+            use crate::bindings::params;
+            use crate::module::{Failure, Function};
+            vec![Module {
+                name: "takes",
+                types: Vec::new(),
+                functions: vec![
+                    Function::sync(
+                        "by_value",
+                        None,
+                        params![("once", "Once")],
+                        "pub fn by_value(once: Once) -> Result<(), E>",
+                        "Takes it and fails.",
+                        |_| Err(Failure::Call("E".to_owned())),
+                    ),
+                    Function::sync(
+                        "by_ref",
+                        None,
+                        params![("once", "&Once")],
+                        "pub fn by_ref(once: &Once) -> Result<(), E>",
+                        "Borrows it and fails.",
+                        |_| Err(Failure::Call("E".to_owned())),
+                    ),
+                ],
+            }]
+        }
+    }
+
+    #[tokio::test]
+    async fn a_by_value_argument_is_moved_even_when_the_call_returns_err() {
+        let bindings = Bindings::default();
+        bindings.bind(
+            "once",
+            crate::value::Value::Native(crate::value::Native::Once(7)),
+        );
+        let outcome = play_in::<Takes>(
+            bindings,
+            false,
+            &[
+                "$e = takes::by_ref($once)",
+                "/expect $e.error == true",
+                "$e = takes::by_value($once)",
+                "/expect $e.message == \"E\"",
+                "$once",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.starts_with("line 5: $once was moved on line 3"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    const SECRET: [u8; 32] = [7; 32];
+
+    fn secret_hex() -> String {
+        use fava_accounts::Signer;
+        fava_signer_local::LocalSigner::from_private_key_bytes(SECRET)
+            .unwrap()
+            .public_key()
+            .to_hex()
+    }
+
+    fn import_ncryptsec(password: &str) -> String {
+        let ncryptsec =
+            fava_nip49::encrypt(SECRET, password, 4, fava_nip49::KeySecurity::Untracked).unwrap();
+        format!("$s = LocalSigner::from_private_key_bytes(\"{ncryptsec}\")")
+    }
+
+    #[tokio::test]
+    async fn an_ncryptsec_argument_asks_for_its_password_and_imports_the_key() {
+        let outcome = play(
+            true,
+            &[
+                "use fava_signer_local::LocalSigner",
+                &import_ncryptsec("pw"),
+                &format!("/expect $s.public_key == \"{}\"", secret_hex()),
+            ],
+            &[],
+            &["pw"],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.asked, ["Password"]);
+    }
+
+    #[tokio::test]
+    async fn an_ncryptsec_with_the_wrong_password_returns_err_and_a_binding_captures_it() {
+        let line = import_ncryptsec("pw").replacen("$s =", "$e =", 1);
+        let outcome = play(
+            true,
+            &[
+                "use fava_signer_local::LocalSigner",
+                &line,
+                "/expect $e.error == true",
+            ],
+            &[],
+            &["not pw"],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome
+                .out
+                .contains("password is wrong or ncryptsec was modified"),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ncryptsec_without_a_person_or_a_password_fails_as_the_call() {
+        let line = import_ncryptsec("pw").replacen("$s =", "$e =", 1);
+        // A script cannot ask.
+        let outcome = script(&[
+            "use fava_signer_local::LocalSigner",
+            &line,
+            "/expect $e.message == \"a password is needed but this input cannot ask for one\"",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(outcome.asked.is_empty());
+        // A person who cancels the entry.
+        let outcome = play(
+            true,
+            &["use fava_signer_local::LocalSigner", &line],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains("password entry cancelled"),
+            "{}",
+            outcome.out
+        );
+        // An argument that is not any private key is the REPL's own error.
+        let outcome = script(&[
+            "use fava_signer_local::LocalSigner",
+            "$e = LocalSigner::from_private_key_bytes(\"abc\")",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.contains("argument `bytes: [u8; 32]`"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn accounts_signers_and_scopes_work_through_every_binding() {
+        let outcome = script(&[
+            "use fava::Scope",
+            "use fava_signer_local::LocalSigner",
+            // LocalSigner
+            "$signer = LocalSigner::generate()",
+            "$pk = $signer.public_key()",
+            "/expect $signer.public_key == $pk",
+            "$bytes = $signer.private_key_bytes()",
+            "/expect $bytes == $signer.private_key",
+            "$again = LocalSigner::from_private_key_bytes($bytes)",
+            "/expect $again.public_key == $pk",
+            "$nsec = LocalSigner::from_private_key_bytes($signer.nsec)",
+            "/expect $nsec.public_key == $pk",
+            // FavaAccounts
+            "$accounts = $fava.accounts()",
+            "/expect $accounts.current_account() == null",
+            "/expect $accounts.add_signer($signer) == $pk",
+            "$other = LocalSigner::generate().public_key()",
+            "$accounts.add_account($other)",
+            "$accounts.select_account($pk)",
+            "/expect $accounts.current_account() == $pk",
+            "$snapshot = $accounts.snapshot()",
+            "/expect $snapshot.current() == $pk",
+            "/expect $snapshot.accounts().count == 2",
+            "$account = $snapshot.account($pk)",
+            "/expect $account.public_key() == $pk",
+            "/expect $account.can_sign() == true",
+            "/expect $account.signer_availability() == \"Available\"",
+            "/expect $snapshot.account($other).can_sign() == false",
+            "/expect $snapshot.account($other).signer_availability() == null",
+            "$accounts.refresh_signer_availability($pk)",
+            "$accounts.clear_current_account()",
+            "/expect $accounts.current_account() == null",
+            "$accounts.remove_account($other)",
+            "/expect $accounts.snapshot().accounts().count == 1",
+            // Scope, Scoped and Fava
+            "/expect Scope::new().account() == \"Inherit\"",
+            "/expect Scope::new().use_relays() == null",
+            "/expect Scope::new().on_relays() == null",
+            "/expect Scope::new().exclusive_relays() == \"Inherit\"",
+            "/expect Scope::new().with_on_relays([\"wss://a.example\"]).on_relays() == [\"wss://a.example\"]",
+            "$scope = Scope::new().with_account($pk).with_use_relays(false).with_exclusive_relays([\"wss://b.example\"])",
+            "/expect $scope.account() == {\"Set\": \"${pk}\"}",
+            "/expect $scope.use_relays() == false",
+            "/expect $scope.exclusive_relays() == {\"Set\": [\"wss://b.example\"]}",
+            "$cleared = $scope.clear_account().clear_exclusive_relays()",
+            "/expect $cleared.account() == \"Clear\"",
+            "/expect $cleared.exclusive_relays() == \"Clear\"",
+            "/expect Scope::root().use_relays() != null",
+            "$scoped = $fava.scoped($scope)",
+            "/expect $scoped.account() == $pk",
+            "/expect $scoped.query({\"kinds\": [1]}) == []",
+            "$fava.apply(Scope::new().with_account($pk))",
+            "/expect $fava.default().account() == $pk",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_field_read_of_an_event_gives_the_public_key_it_holds() {
+        let outcome = script(&[
+            "use fava_event_builder::EventBuilder",
+            "use fava_signer_local::LocalSigner",
+            "$pk = LocalSigner::generate().public_key()",
+            "$e = EventBuilder::new().kind(1).finalize($pk)",
+            "/expect $e.pubkey == $pk",
+            "/expect $e.pubkey.to_hex() == \"${pk}\"",
+            "/expect $e.pubkey.npub == $pk.npub",
+            "/expect $e.kind == 1",
+            "/expect $e.tags.count == 0",
+            "$d = EventBuilder::from($e)",
+            "/expect $d.pubkey == null",
+        ])
+        .await;
+        // `pubkey` is the `PublicKey` the event holds, so it has methods; the rendering of a
+        // key has none.
+        assert!(outcome.passed, "{}", outcome.err);
     }
 }

@@ -60,7 +60,9 @@ impl Param {
         Self { name, ty }
     }
 
-    /// Whether the call passes its argument by reference, so a variable is not consumed.
+    /// Whether the call passes its argument by reference, so a variable is not consumed. A
+    /// forward is a closure, so nothing can read its use of an argument; `ty` is checked against
+    /// the item's signature by `bindings::tests`, so this cannot drift from it unnoticed.
     pub(crate) fn by_reference(&self) -> bool {
         self.ty.starts_with('&')
     }
@@ -191,6 +193,25 @@ impl Registry {
         self.mounted.get(name)
     }
 
+    /// Why `name`, the first name of a path, reaches nothing: a mounted module has an item of
+    /// that name that `use` would bring in, or no module of that name is mounted.
+    pub(crate) fn not_mounted(&self, name: &str) -> String {
+        let owner = self.mounted.values().find(|module| {
+            module.types.iter().any(|binding| binding.name == name)
+                || module
+                    .functions
+                    .iter()
+                    .any(|function| function.name == name)
+        });
+        match owner {
+            Some(module) => format!(
+                "{name} is not in scope; `use {}::{name}` first, or write `{}::{name}::..`",
+                module.name, module.name
+            ),
+            None => format!("{name} is not mounted in this app"),
+        }
+    }
+
     /// The method `name` of the Rust type `type_name`.
     pub(crate) fn method(&self, type_name: &str, name: &str) -> Option<&Function> {
         self.methods
@@ -215,7 +236,7 @@ impl Registry {
             [] => return Err("an empty path".to_owned()),
         };
         let Some(found) = self.mounted.get(module.as_str()) else {
-            return Err(format!("{module} is not mounted in this app"));
+            return Err(self.not_mounted(module));
         };
         match rest {
             [function] => found

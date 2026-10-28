@@ -57,3 +57,49 @@ macro_rules! native {
 }
 
 pub(crate) use {native, params, this};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module::Receiver;
+
+    /// What a binding is called with (its receiver, and which arguments a call moves) comes from
+    /// its `receiver` and `params`; the signature help prints is the Rust item's. They are typed
+    /// apart, so this holds them to each other.
+    #[test]
+    fn every_binding_declares_what_its_signature_says() {
+        for module in all() {
+            let functions = module
+                .types
+                .iter()
+                .flat_map(|binding| &binding.functions)
+                .chain(&module.functions);
+            for function in functions {
+                let signature = function.signature;
+                let arguments = signature
+                    .split_once('(')
+                    .unwrap_or_else(|| panic!("{signature}: no parameter list"))
+                    .1;
+                let by_value = arguments.starts_with("self") || arguments.starts_with("mut self");
+                let by_reference =
+                    arguments.starts_with("&self") || arguments.starts_with("&mut self");
+                let expected = if by_value {
+                    Some(Receiver::Value)
+                } else if by_reference {
+                    Some(Receiver::Ref)
+                } else {
+                    None
+                };
+                assert_eq!(function.receiver, expected, "{signature}: receiver");
+                for param in function.params {
+                    assert!(
+                        signature.contains(&format!("{}: {}", param.name, param.ty)),
+                        "{signature}: does not declare `{}: {}`",
+                        param.name,
+                        param.ty
+                    );
+                }
+            }
+        }
+    }
+}

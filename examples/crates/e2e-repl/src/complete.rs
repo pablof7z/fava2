@@ -10,7 +10,7 @@ use crate::engine::{Bindings, Slot};
 use crate::module::{Function, Registry};
 use crate::value::Value;
 
-const BUILTINS: [&str; 3] = ["/expect", "/inspect", "/help"];
+const BUILTINS: [&str; 2] = ["/expect", "/help"];
 
 /// Completes the word before the cursor.
 pub(crate) struct LanguageCompleter {
