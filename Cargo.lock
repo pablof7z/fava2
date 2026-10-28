@@ -862,6 +862,7 @@ name = "fava-relay-pools"
 version = "0.1.0"
 dependencies = [
  "fava-event-model",
+ "fava-live",
  "fava-primitives",
  "fava-relay",
  "fava-test-support",

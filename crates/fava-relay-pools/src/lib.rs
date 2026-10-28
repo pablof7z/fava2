@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use fava_event_model::EventCallback;
+use fava_live::{Live, Value};
 use fava_primitives::{PublicKey, RelayUrl};
 use fava_relay::{Relay, Transport};
 
@@ -17,8 +18,12 @@ pub struct FavaRelayPools {
 struct Inner {
     transport: Arc<dyn Transport>,
     on_record: EventCallback,
-    relays: Mutex<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>,
+    relays: Value<Arc<RelayMap>>,
+    /// Serializes creation so two lookups of one key share one relay.
+    creating: Mutex<()>,
 }
+
+type RelayMap = BTreeMap<(RelayUrl, Option<PublicKey>), Relay>;
 
 impl FavaRelayPools {
     /// Supplies transport and accepted-event delivery for every relay created here.
@@ -27,27 +32,41 @@ impl FavaRelayPools {
             inner: Arc::new(Inner {
                 transport,
                 on_record,
-                relays: Mutex::new(BTreeMap::new()),
+                relays: Value::new(Arc::new(BTreeMap::new())),
+                creating: Mutex::new(()),
             }),
         }
+    }
+
+    /// Every relay this pool holds, keyed by URL and required account. It
+    /// grows as `relay` creates relays and never shrinks. Reading it creates
+    /// nothing.
+    pub fn relays(&self) -> Live<Arc<RelayMap>> {
+        self.inner.relays.live()
     }
 
     /// Returns the relay for this exact key, creating it on first use.
     /// Creation requires a Tokio runtime; requests and sends own connection demand.
     pub fn relay(&self, url: RelayUrl, required_account: Option<PublicKey>) -> Relay {
-        self.inner
-            .relays
+        let _creating = self
+            .inner
+            .creating
             .lock()
-            .expect("relay registry lock poisoned")
-            .entry((url.clone(), required_account))
-            .or_insert_with(|| {
-                Relay::new(
-                    url,
-                    Arc::clone(&self.inner.transport),
-                    Arc::clone(&self.inner.on_record),
-                )
-            })
-            .clone()
+            .expect("relay registry lock poisoned");
+        let key = (url.clone(), required_account);
+        let held = self.inner.relays.snapshot();
+        if let Some(relay) = held.get(&key) {
+            return relay.clone();
+        }
+        let relay = Relay::new(
+            url,
+            Arc::clone(&self.inner.transport),
+            Arc::clone(&self.inner.on_record),
+        );
+        let mut grown = RelayMap::clone(&held);
+        grown.insert(key, relay.clone());
+        let _ = self.inner.relays.set(Arc::new(grown));
+        relay
     }
 }
 
@@ -89,6 +108,47 @@ mod tests {
         let reused = pools.clone().relay(url, account);
         assert!(state.ptr_eq(&reused.connected()));
         assert!(!*state.snapshot());
+    }
+
+    #[tokio::test]
+    async fn relays_lists_created_relays_and_reading_creates_none() {
+        let pools = registry();
+        let mut relays = pools.relays();
+        assert!(relays.snapshot().is_empty());
+
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+        let account = TestAccount::new("alice").public_key();
+        let first = pools.relay(url.clone(), Some(account));
+        relays.changed().await.unwrap();
+        assert_eq!(
+            relays.snapshot().keys().cloned().collect::<Vec<_>>(),
+            vec![(url.clone(), Some(account))]
+        );
+
+        // A repeat lookup and a read publish nothing new.
+        let again = pools.clone().relay(url.clone(), Some(account));
+        assert!(first.connected().ptr_eq(&again.connected()));
+        let revision = relays.revision();
+        let _ = pools.relays().snapshot();
+        assert_eq!(relays.revision(), revision);
+
+        pools.relay(url.clone(), None);
+        relays.changed().await.unwrap();
+        assert_eq!(relays.snapshot().len(), 2);
+        assert!(
+            relays.snapshot()[&(url, Some(account))]
+                .connected()
+                .ptr_eq(&first.connected())
+        );
+    }
+
+    #[tokio::test]
+    async fn relays_keeps_a_relay_after_every_handle_is_dropped() {
+        let pools = registry();
+        let url = RelayUrl::parse("wss://relay.example").unwrap();
+        drop(pools.relay(url.clone(), None));
+        tokio::task::yield_now().await;
+        assert!(pools.relays().snapshot().contains_key(&(url, None)));
     }
 
     #[tokio::test]

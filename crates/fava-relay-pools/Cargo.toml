@@ -8,6 +8,7 @@ description = "Shared relay identity and reuse by URL and required account"
 
 [dependencies]
 fava-event-model.workspace = true
+fava-live.workspace = true
 fava-relay.workspace = true
 fava-primitives.workspace = true
 

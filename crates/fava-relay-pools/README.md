@@ -45,5 +45,20 @@ println!("request progress: {:?}", request.progress().snapshot());
 
 Requests and sends on the returned `Relay` drive its connection work and expose its progress.
 
+## List the relays
+
+`relays()` returns a `Live` map of every relay the registry holds, keyed by
+`(RelayUrl, Option<PublicKey>)`. It republishes when `relay` creates a relay, and the map never
+shrinks. Reading it creates nothing and opens no connection.
+
+```rust
+# use fava_relay_pools::FavaRelayPools;
+# fn example(pools: FavaRelayPools) {
+for ((url, account), relay) in pools.relays().snapshot().iter() {
+    println!("{url} {account:?} connected={}", relay.connected().snapshot());
+}
+# }
+```
+
 The registry retains each created relay until its last `FavaRelayPools` handle is dropped.
 Returned relay handles and their retained work can outlive the registry.
