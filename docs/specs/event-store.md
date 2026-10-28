@@ -825,7 +825,50 @@ matching semantics and public cache interfaces remain unchanged.
 2026-10-23, current Codex conversation; exact UTC message time unavailable. Remove the unused
 cache result envelope and reconcile current documentation with the implemented targeted reads.
 
+### Limits, relay admission and expiry in the cache's query
+
+> the backfill should limit at 500 or something like that, and ideally it would be the cache direcetly sending the newest it has so, if the cache supports sorting via an index, we can benefit from that.
+
+> an explicit limit wins over a hard cap
+
+> the limit should not be applied by fava-observation, it should be applied by the event cache store instead of by the consumer of it
+
+> it's ok for the event cache to return less on these cases; doesn't need to be perfect -- it should not send invalid events that don't match because of expiration/wrong relays, but the event cache's query is not a hard guarantee that if you ask for x and you get < x that there are no more events. that said, yes, event cache should not return expired events (the cache could be told when an event has expired fairly simply and just delete it, couldn't it?), and yes, the event cache should be told the relays, but the event cache sqlite adapter shouldn't do an expensive join; it should simply return less events.
+
+2026-10-28, Claude Code session; exact UTC times and session identifier unavailable. Recorded as
+this spec's A49; the observation side is [fava-observations](observations.md)
+A13–A15.
+
 ## Assumptions
+
+- A49. **The cache's query limits, admits relays and drops expired events (2026-10-28, user
+  rulings quoted above), implemented.** `EventCache::query(filters, admitted_relays)` takes
+  `Option<&BTreeSet<RelayUrl>>` (the exclusive-relay set a scope passes; `None` admits every
+  event).
+  - **Limit.** Each filter's `limit` applies; a filter without one gets `DEFAULT_QUERY_LIMIT`
+    (500, an agent-chosen number for the user's "500 or something like that"). An explicit limit
+    wins even when larger, and the default applies to every query, one-shot queries included. The
+    default counts events, not IDs: a filter naming more than 500 IDs without a limit gets 500.
+  - **Ordered, limited read.** `StoreBackend::read` honours each filter's `limit`: the newest
+    matches, `created_at` descending. The SQLite backend reads
+    `... WHERE <conditions> ORDER BY created_at DESC, seq DESC LIMIT ?`, which `events_time`,
+    `events_kind_time` and `events_author_kind_time` serve without a sort when the filter fixes
+    one kind (or author and kind) or only bounds time; `seq` is the rowid every index carries, so
+    it breaks ties inside the index order (an `id` tie-break would force a full scan and sort of
+    the unconditioned case). A filter with several kinds or authors, or a tag condition, takes a
+    temporary sort. The memory backend sorts matches and truncates.
+  - **Fewer is fine.** The limited read comes first; the cache then drops non-current versions,
+    expired events and events seen on none of `admitted_relays`, and reads nothing more to fill
+    the vacated places. The answer is not a guarantee that fewer than `limit` means no more
+    matching events exist. Relay admission is a set test on the associations the read already
+    loaded: no SQL join, no extra read. Unflushed writes that match join the read's result before
+    limits apply, so a result can hold more than the backend returned.
+  - **Expiry.** The cache never returns an event expired at the query's clock (`Timestamp::now()`,
+    NIP-40 `expired`), and submits `EventChange { deletes }` for the ones its read found, so an
+    event that expired while the app was closed is deleted rather than lingering.
+    [fava-events](events.md) still schedules a deadline for every event it returns or accepts and
+    deletes the event then; both deletes are idempotent.
+  `versions` reads without a limit.
 
 - A48. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
   showed an event (2026-10-23; see [fava-events](events.md) A51), implemented.**
@@ -856,8 +899,8 @@ cache result envelope and reconcile current documentation with the implemented t
 - A46. **Cache owns version selection (2026-10-23, user-agreed; see [fava-events](events.md) A48).**
   `EventCache::query` returns the final answer: current versions for filters without `ids`, the
   exact version for filters naming an ID (a replaced version keeps its row; `coordinates.latest_id`
-  is the pointer), no removed event, newest first, each filter's limit applied. Nothing above the
-  cache re-checks deletion or replacement; fava-events only drops expired events. Implemented in
+  is the pointer), no removed event, newest first, each filter's limit applied (A49 adds the default, relay
+  admission and expiry). Nothing above the cache re-checks deletion or replacement. Implemented in
   `EventStore::query` over the plain `StoreBackend::read`.
 
 - A45. **Obsolete result removal (2026-10-23).** The cache returns matching `EventWithRelays`
@@ -881,7 +924,8 @@ cache result envelope and reconcile current documentation with the implemented t
   Bound SQL selects parsed event fields using the existing filter predicates: dimensions are ANDed, alternatives
   and filters are ORed, and each single-letter tag condition uses its name and first value from
   the same tag position. Empty scalar collections stay unconstrained; empty tag alternatives
-  match nothing. Backend reads ignore `limit` and `search`, return the complete matching union,
+  match nothing. Backend reads ignore `search`, apply each filter's `limit` as the newest matches (A49), return
+  the union,
   and reconstruct only matching events, tags and associations. Event ID, author/kind/time and
   tag-value indexes support candidate rejection. Candidate queries collect each event's fields
   and full ordered tags once; associations are then loaded in sets by internal sequence number. All selection and hydration
@@ -1094,7 +1138,7 @@ pending writes. `EventCache::latest(coordinate)` returns compact winner/cutoff s
 The cache query returns the answer ([fava-events](events.md) A48): it selects the version (a filter
 without `ids` gets the coordinate's current version, the one `latest(coordinate)` names; a filter
 naming an ID gets that stored version, replaced or not), never returns a removed event, orders
-results by descending `created_at` then ascending ID, and applies each filter's `limit`. A
+results by descending `created_at` then ascending ID, and applies each filter's `limit` (500 when it has none; A49). A
 filter without `ids` never returns a version at or before the coordinate's `deleted_before` cutoff,
 pointer or not; otherwise a coordinate record with no `latest` pointer is returned. If an event or
 metadata read fails, the query returns nothing for that call and counts a read failure. `EventStore` does this once above
@@ -1145,9 +1189,9 @@ tag's first value are indexed, as `(name, value, seq)` rows with no positions an
 its tag rows explicitly from its stored tags instead of through a cascading foreign key, which
 would scan the tag key per removal. Indexed SQL collects matching event fields and tags by
 author/kind/time, ID or tag value, then loads relay associations in sets within the same read
-transaction. Results are ordered by event ID, independent of indexes. Backend
-matching returns every match without applying result limits; fava-events and fava-observations
-retain coherent selection and per-operation limits.
+transaction. A limited read orders by `created_at` descending so a time index serves the limit
+(A49); otherwise results are unordered. The cache selects versions and applies the final limit,
+relay admission and expiry.
 
 Event–relay associations have their own table. An arrival inserts the immutable event and tags
 once, upgrades a missing signature when supplied, and merges each supplied relay association

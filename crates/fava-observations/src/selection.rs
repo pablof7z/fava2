@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -8,9 +7,7 @@ use fava_primitives::{Event, EventId, Filter, PreparedEvent, RelayUrl};
 
 struct Candidate {
     event: Arc<Event>,
-    held: bool,
     replaced: bool,
-    backfill_admitted: bool,
 }
 
 /// Which filter set a selection holds. Only `Selection::next_generation` mints one, so routing
@@ -31,28 +28,30 @@ pub(super) struct Selection {
     unsigned: BTreeSet<EventId>,
 }
 impl Selection {
+    /// Held IDs the backfill does not contain: events the cache's limited read missed.
+    pub fn missed(&self, backfill: &[EventWithRelays]) -> Vec<EventId> {
+        let returned: BTreeSet<_> = backfill.iter().map(EventWithRelays::id).collect();
+        self.held.difference(&returned).copied().collect()
+    }
+    /// Selects what the cache returned, which already applied limits and relay admission,
+    /// together with the held events among `backfill`.
     pub fn backfilled(
         &self,
         generation: Generation,
         filters: Vec<Arc<Filter>>,
         backfill: Vec<EventWithRelays>,
-        admitted: Option<&BTreeSet<RelayUrl>>,
         held_event: impl Fn(&EventId) -> Option<Arc<Event>>,
     ) -> (Self, BTreeMap<EventId, Arc<Event>>) {
         let mut candidates = BTreeMap::<EventId, Candidate>::new();
         for record in backfill {
-            let eligible = admits(&record, admitted);
             candidates
                 .entry(record.event.id)
-                .and_modify(|known| known.backfill_admitted |= eligible)
                 .or_insert_with(|| Candidate {
-                    held: self.held.contains(&record.event.id),
                     replaced: self.replaced.contains(&record.event.id),
                     event: record.event,
-                    backfill_admitted: eligible,
                 });
         }
-        // Held events the source did not return (ephemeral or evicted) are rematched when some
+        // Held events the cache did not return (ephemeral, never stored) are rematched when some
         // holder still has them alive; otherwise they are dropped.
         for id in &self.held {
             if !candidates.contains_key(id)
@@ -62,9 +61,7 @@ impl Selection {
                     *id,
                     Candidate {
                         event,
-                        held: true,
                         replaced: self.replaced.contains(id),
-                        backfill_admitted: false,
                     },
                 );
             }
@@ -74,37 +71,15 @@ impl Selection {
             filters,
             ..Default::default()
         };
-        let mut counts = vec![0; selected.filters.len()];
-        let mut candidates: Vec<_> = candidates.into_values().collect();
-        candidates
-            .sort_by_key(|candidate| (Reverse(candidate.event.created_at), candidate.event.id));
         let mut events = BTreeMap::new();
-        for candidate in candidates {
+        for candidate in candidates.into_values() {
             let event = candidate.event;
-            let is_replaced = candidate.replaced;
             let prepared = PreparedEvent::new(&event);
-            let slots: Vec<_> = selected
-                .filters
-                .iter()
-                .enumerate()
-                .filter_map(|(slot, filter)| {
-                    ((!is_replaced || exact(filter, event.id)) && prepared.matches(filter))
-                        .then_some(slot)
-                })
-                .collect();
-            let mut included = candidate.held && !slots.is_empty();
-            for slot in &slots {
-                if candidate.backfill_admitted
-                    && selected.filters[*slot]
-                        .limit
-                        .is_none_or(|limit| counts[*slot] < limit)
-                {
-                    counts[*slot] += 1;
-                    included = true;
-                }
-            }
-            if included {
-                selected.add(&event, is_replaced);
+            let matched = selected.filters.iter().any(|filter| {
+                (!candidate.replaced || exact(filter, event.id)) && prepared.matches(filter)
+            });
+            if matched {
+                selected.add(&event, candidate.replaced);
                 events.insert(event.id, event);
             }
         }

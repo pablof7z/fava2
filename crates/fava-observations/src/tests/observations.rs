@@ -2,6 +2,7 @@ use super::support::{CollectedObservation, Source, TestCache, observations, obse
 use crate::*;
 use fava_event_builder::EventBuilder;
 use fava_event_model::CoordinateState;
+use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
 use fava_primitives::{Coordinate, Event, Kind, PublicKey, Tag, Timestamp};
 use fava_test_support::TestAccount;
@@ -531,8 +532,12 @@ struct GatedReads {
     cache: Arc<TestCache>,
 }
 impl EventCache for GatedReads {
-    fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
-        let records = self.cache.query(filters);
+    fn query(
+        &self,
+        filters: &[Filter],
+        admitted: Option<&BTreeSet<RelayUrl>>,
+    ) -> Vec<EventWithRelays> {
+        let records = self.cache.query(filters, admitted);
         self.captured.send(()).unwrap();
         self.resume.lock().unwrap().recv().unwrap();
         records

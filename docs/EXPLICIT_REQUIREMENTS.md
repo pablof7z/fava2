@@ -1036,6 +1036,27 @@ user answered (2026-10-28, current conversation; exact session and UTC message t
 
   2026-10-19, current conversation.
 
+- Cache queries limit, admit relays and drop expired events themselves (2026-10-28, Claude Code
+  session; exact UTC times and session identifier unavailable). On the size of an observation's
+  backfill, the user said:
+
+  > the backfill should limit at 500 or something like that, and ideally it would be the cache direcetly sending the newest it has so, if the cache supports sorting via an index, we can benefit from that.
+
+  On an explicit limit against a cap:
+
+  > an explicit limit wins over a hard cap
+
+  On who applies the limit:
+
+  > the limit should not be applied by fava-observation, it should be applied by the event cache store instead of by the consumer of it
+
+  On what the cache's answer guarantees:
+
+  > it's ok for the event cache to return less on these cases; doesn't need to be perfect -- it should not send invalid events that don't match because of expiration/wrong relays, but the event cache's query is not a hard guarantee that if you ask for x and you get < x that there are no more events. that said, yes, event cache should not return expired events (the cache could be told when an event has expired fairly simply and just delete it, couldn't it?), and yes, the event cache should be told the relays, but the event cache sqlite adapter shouldn't do an expensive join; it should simply return less events.
+
+  This changes where the 2026-10-21 observation limit is applied (see fava-observations): the limit
+  still bounds only the stored backfill, but the cache applies it.
+
 ## fava-observations
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user corrected observation output:
@@ -1084,6 +1105,11 @@ user answered (2026-10-28, current conversation; exact session and UTC message t
   returned for the `ids` filter can also match the broad one), he had said:
 
   > yes, this is a vey niche case though, so would be ok to leave either for later; if it adds a lot of machinery for this check we can simply not fix that corner case. Pragmatism.
+
+- Where the backfill limit is applied (2026-10-28): the cache applies it, not fava-observations;
+  the ruling is under fava-event-store ("Cache queries limit, admit relays and drop expired events
+  themselves"). It changes who applies the limit that the 2026-10-21 correction above settled, not
+  what the limit bounds.
 
 ### One change per store step
 

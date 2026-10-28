@@ -1026,6 +1026,20 @@ quoting the agent's "Dropping the times still leaves a per-relay "confirmed or o
 flag." Replaces the 2026-10-12
 "observed_at: null means intended" ruling for the cache (A51).
 
+### Limits, relay admission and expiry in the cache's query
+
+> the backfill should limit at 500 or something like that, and ideally it would be the cache direcetly sending the newest it has so, if the cache supports sorting via an index, we can benefit from that.
+
+> an explicit limit wins over a hard cap
+
+> the limit should not be applied by fava-observation, it should be applied by the event cache store instead of by the consumer of it
+
+> it's ok for the event cache to return less on these cases; doesn't need to be perfect -- it should not send invalid events that don't match because of expiration/wrong relays, but the event cache's query is not a hard guarantee that if you ask for x and you get < x that there are no more events. that said, yes, event cache should not return expired events (the cache could be told when an event has expired fairly simply and just delete it, couldn't it?), and yes, the event cache should be told the relays, but the event cache sqlite adapter shouldn't do an expensive join; it should simply return less events.
+
+2026-10-28, Claude Code session; exact UTC times and session identifier unavailable. Recorded as
+[fava-event-store](event-store.md) A49; the observation side is [fava-observations](observations.md)
+A13–A15.
+
 ## Assumptions
 
 - A51. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
@@ -1117,11 +1131,14 @@ flag." Replaces the 2026-10-12
     filter only if it is newer than the coordinate's deletion cutoff: a version at or before the
     cutoff never is, pointer or not. An `ids` filter ignores the cutoff (a removed row is gone).
   - The cache also orders results (`created_at` descending, then ID ascending) and applies each
-    filter's `limit`, which `select_records` did before. Relay admission stays in
-    fava-observations (it removes limits for its backfill and applies admission before the limit).
-  - fava-events still leaves expired events out and registers deadlines for the rest: the cache has
-    no NIP-40 knowledge. A limit is counted before expired events are dropped, so a limited query
-    can return fewer events once, until the due deadline removes the expired one.
+    filter's `limit`, which `select_records` did before. Relay admission and the
+    default limit of 500 are the cache's too (2026-10-28, [fava-event-store](event-store.md) A49):
+    `FavaEvents::query(filters, admitted_relays)` passes the relay set through.
+  - fava-events registers deadlines for the events it returns; the cache drops expired events
+    itself and deletes them (2026-10-28, [fava-event-store](event-store.md) A49), so
+    `FavaEvents::query` filters nothing. A limit is counted before expired events are dropped, so
+    a limited query can return fewer events. A deadline for an event the cache already deleted
+    finds nothing to remove.
   - Deleted with the re-check: `decisions`, `QueryResult`, the publications merge and its
     read-failure fallback, `fava_event_model::select_records`, `DeletionTarget::applies` and
     `FavaPublications::query`. The test-harness oracle in fava-observations keeps its own copy of
@@ -1435,12 +1452,13 @@ callback and expiration schedule.
 
 ### Implemented query and input boundary
 
-`FavaEvents::query(filters) -> Vec<EventWithRelays>` is the required cache's
-`query(filters) -> Vec<EventWithRelays>` (A48). The cache combines same-ID records (signatures and
+`FavaEvents::query(filters, admitted_relays) -> Vec<EventWithRelays>` is the required cache's
+`query(filters, admitted_relays) -> Vec<EventWithRelays>` (A48). The cache combines same-ID records (signatures and
 relays merge), serves a coordinate's current version to filters without `ids` and the
 exact version to filters naming it, never returns a deleted event, sorts by descending creation
-time and ascending ID and applies each filter's limit. fava-events only leaves out expired events
-and registers deadlines for the rest (A46, A51).
+time and ascending ID and applies each filter's limit (500 when it has none), admits only the given relays and leaves
+out and deletes expired events ([fava-event-store](event-store.md) A49). fava-events registers
+deadlines for the events it returns (A46, A51).
 
 The cache's targeted metadata lookups return `Some` on success, including absent state, and `None`
 on failure. A failed metadata or event read makes a cache query return nothing for that call and is

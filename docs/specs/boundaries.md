@@ -1226,6 +1226,20 @@ The DSL and JSON draft input are implemented in `fava-event-builder`.
 The shared vocabulary is specified in [Product](product.md#key-terminology). `fava-nip19`
 owns Bech32 conversion; `fava-signer-local` owns private-key signing.
 
+### Limits, relay admission and expiry in the cache's query
+
+> the backfill should limit at 500 or something like that, and ideally it would be the cache direcetly sending the newest it has so, if the cache supports sorting via an index, we can benefit from that.
+
+> an explicit limit wins over a hard cap
+
+> the limit should not be applied by fava-observation, it should be applied by the event cache store instead of by the consumer of it
+
+> it's ok for the event cache to return less on these cases; doesn't need to be perfect -- it should not send invalid events that don't match because of expiration/wrong relays, but the event cache's query is not a hard guarantee that if you ask for x and you get < x that there are no more events. that said, yes, event cache should not return expired events (the cache could be told when an event has expired fairly simply and just delete it, couldn't it?), and yes, the event cache should be told the relays, but the event cache sqlite adapter shouldn't do an expensive join; it should simply return less events.
+
+2026-10-28, Claude Code session; exact UTC times and session identifier unavailable. Recorded as
+[fava-event-store](event-store.md) A49; the observation side is [fava-observations](observations.md)
+A13–A15.
+
 ## Assumptions
 
 - A20. **Parsed SQLite boundary (2026-10-23 approved adapter design).** fava-event-store-sqlite
@@ -1242,9 +1256,12 @@ owns Bech32 conversion; `fava-signer-local` owns private-key signing.
   order events only when their task needs it. The callback API and finite matching computation
   cache are specified in [fava-observations](observations.md) A15–A16.
 
-- A18. **Backfill-only observation limits (2026-10-21 user correction; implemented).**
-  fava-observations applies each supplied limit to stored backfill candidates and accepts later
-  matching arrivals beyond that count. Refiltering preserves still-matching held events rather
+- A18. **Backfill-only observation limits (2026-10-21 user correction; implemented; limits applied
+  by the cache since 2026-10-28).**
+  The event cache applies each supplied limit to the stored backfill it returns (500 when a
+  filter has none), with relay admission and expiry, and fava-observations accepts later matching
+  arrivals beyond that count. The consumer never applies the limit
+  ([fava-event-store](event-store.md) A49). Refiltering preserves still-matching held events rather
   than capping them to a new backfill limit ([fava-observations](observations.md) A13–A14). No owner turns EOSE into an event
   delivery barrier, and deletion does not request a replacement to refill the backfill count.
 
@@ -1259,7 +1276,7 @@ owns Bech32 conversion; `fava-signer-local` owns private-key signing.
 - A16. **Scoped event query correction (2026-10-20, replaced 2026-10-23 by events A48), implemented.**
   fava installs the cache in fava-events; `FavaEvents::query` is the cache's query, projected to
   timestamp-free events with expired ones left out. The cache owns version selection, deletion,
-  ordering, limits and additive storage merging; fava-events does not re-check its answer, does
+  ordering, limits, relay admission, expiry and additive storage merging; fava-events does not re-check its answer, does
   not read fava-publications, and submits arrival contributions without stored-history premerge.
   Scope admission and live state remain with fava-observations. Unfinished publications are
   ordinary cache contents ([fava-events](events.md) A48). This replaces A14's backfill-only
