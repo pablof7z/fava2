@@ -1,6 +1,6 @@
 Feature: Tagging a public key
   tag_pubkey adds a p tag unless the draft already references that key. `tag`, `tags` and
-  `EventBuilder::from` keep every row they are given, duplicates included. Each table line is one
+  `EventBuilder::try_from` keep every row they are given, duplicates included. Each table line is one
   tag as a JSON array.
 
   Scenario: Tagging the same key twice adds one p tag

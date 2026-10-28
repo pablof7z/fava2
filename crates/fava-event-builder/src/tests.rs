@@ -1,4 +1,4 @@
-use fava_primitives::{Kind, PublicKey, Tag, Timestamp};
+use fava_primitives::{EventId, Kind, PublicKey, Signature, Tag, Timestamp, VerifyError};
 use serde_json::json;
 
 use crate::{BuildError, EventBuilder};
@@ -7,15 +7,106 @@ fn author() -> PublicKey {
     PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798").unwrap()
 }
 
+fn other() -> PublicKey {
+    PublicKey::from_byte_array([2; 32])
+}
+
 #[test]
 fn json_input_is_an_object() {
-    assert!(EventBuilder::from(json!([1, "hello", [], 10000])).is_err());
-    assert!(EventBuilder::from(json!("{\"kind\":1}")).is_err());
+    assert!(EventBuilder::try_from(json!([1, "hello", [], 10000])).is_err());
+    assert!(EventBuilder::try_from(json!("{\"kind\":1}")).is_err());
+}
+
+#[test]
+fn json_id_that_is_not_an_event_id_is_an_error() {
+    assert!(EventBuilder::try_from(json!({ "id": "invalid-id", "kind": 1 })).is_err());
+}
+
+#[test]
+fn preset_id_is_kept_and_fails_verification() {
+    let wrong = "0000000000000000000000000000000000000000000000000000000000000000";
+    let event = EventBuilder::try_from(json!({ "id": wrong, "kind": 1 }))
+        .unwrap()
+        .finalize(author())
+        .unwrap();
+    assert_eq!(event.id, EventId::from_hex(wrong).unwrap());
+    assert_eq!(event.verify(), Err(VerifyError::Id));
+
+    let event = EventBuilder::new()
+        .kind(1)
+        .id(EventId::from_hex(wrong).unwrap())
+        .finalize(author())
+        .unwrap();
+    assert_eq!(event.verify(), Err(VerifyError::Id));
+}
+
+#[test]
+fn preset_signature_is_kept_and_the_id_is_still_computed() {
+    let sig = Signature::from_byte_array([7; 64]);
+    let event = EventBuilder::new()
+        .kind(1)
+        .sig(sig)
+        .finalize(author())
+        .unwrap();
+    assert_eq!(event.sig, Some(sig));
+    assert_eq!(event.id, event.compute_id());
+    assert_eq!(event.verify(), Err(VerifyError::Signature));
+}
+
+#[test]
+fn preset_author_wins_over_the_finalize_argument() {
+    let event = EventBuilder::new()
+        .kind(1)
+        .pubkey(other())
+        .finalize(author())
+        .unwrap();
+    assert_eq!(event.pubkey, other());
+    assert_eq!(event.id, event.compute_id());
+}
+
+#[test]
+fn an_event_json_round_trips_to_the_same_event() {
+    let event = EventBuilder::new()
+        .kind(1)
+        .content("hello")
+        .sig(Signature::from_byte_array([7; 64]))
+        .finalize(author())
+        .unwrap();
+    let draft = EventBuilder::try_from(serde_json::to_value(&event).unwrap()).unwrap();
+    assert_eq!(draft.finalize(other()).unwrap(), event);
+}
+
+#[test]
+fn a_draft_from_an_event_keeps_kind_tags_and_content_only() {
+    let original = EventBuilder::new()
+        .kind(30023)
+        .content("article")
+        .tag(Tag::identifier("intro"))
+        .created_at(Timestamp::from_secs(10000))
+        .sig(Signature::from_byte_array([7; 64]))
+        .finalize(other())
+        .unwrap();
+
+    let copy = EventBuilder::from(&original)
+        .tag(Tag::hashtag("new-tag"))
+        .finalize(author())
+        .unwrap();
+
+    assert_eq!(copy.kind, original.kind);
+    assert_eq!(copy.content, original.content);
+    assert_eq!(
+        copy.tags.iter().cloned().collect::<Vec<_>>(),
+        vec![Tag::identifier("intro"), Tag::hashtag("new-tag")]
+    );
+    assert_eq!(copy.pubkey, author());
+    assert_ne!(copy.created_at, original.created_at);
+    assert_eq!(copy.id, copy.compute_id());
+    assert_eq!(copy.sig, None);
 }
 
 #[test]
 fn json_draft_reports_missing_kind_then_finalizes_after_editing() {
-    let builder = EventBuilder::from(json!({
+    let builder = EventBuilder::try_from(json!({
         "content": "hello world",
         "created_at": 10000,
         "tags": [["hello"]]
@@ -68,10 +159,10 @@ fn dsl_finalization_preserves_explicit_time_and_ordered_tags() {
 }
 
 #[test]
-fn an_empty_draft_serializes_its_four_fields_with_nulls() {
+fn an_empty_draft_serializes_every_event_field_with_nulls() {
     assert_eq!(
-        serde_json::to_value(EventBuilder::new()).unwrap(),
-        json!({ "kind": null, "content": "", "tags": [], "created_at": null })
+        serde_json::to_string(&EventBuilder::new()).unwrap(),
+        r#"{"id":null,"pubkey":null,"created_at":null,"kind":null,"tags":[],"content":"","sig":null}"#
     );
 }
 
@@ -86,14 +177,17 @@ fn a_populated_draft_serializes_and_reloads_to_the_same_event() {
     assert_eq!(
         value,
         json!({
+            "id": null,
+            "pubkey": null,
+            "created_at": 10000,
             "kind": 1,
-            "content": "hello world",
             "tags": [["t", "nostr"]],
-            "created_at": 10000
+            "content": "hello world",
+            "sig": null
         })
     );
     assert_eq!(
-        EventBuilder::from(value).unwrap().finalize(author()),
+        EventBuilder::try_from(value).unwrap().finalize(author()),
         builder.finalize(author())
     );
 }
