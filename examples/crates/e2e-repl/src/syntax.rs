@@ -1,4 +1,4 @@
-//! The object-shaped input grammar (`docs/specs/e2e-apps.md`, A11): `use`, `/` built-ins,
+//! The object-shaped input grammar (`docs/specs/e2e-apps.md`, A11): `use`, `name!(..)` macros,
 //! calls, methods, fields and JSON literals whose members may be expressions.
 //!
 //! A `winnow` parser reads a statement into an [`Expr`] tree. Nothing after parsing re-reads
@@ -11,7 +11,7 @@ use winnow::combinator::{
     alt, cut_err, delimited, dispatch, empty, eof, not, opt, peek, preceded, repeat, separated,
     terminated,
 };
-use winnow::error::{ContextError, ErrMode, ModalResult, Needed};
+use winnow::error::{ErrMode, ModalResult, Needed};
 use winnow::prelude::*;
 use winnow::token::{any, one_of, take_while};
 
@@ -42,17 +42,31 @@ pub(crate) enum Kind {
         path: Vec<String>,
         items: Vec<String>,
     },
-    /// `/name operands`.
-    Builtin(Builtin),
+    /// `name!(args)`.
+    Macro(Macro),
     /// `[ $name = ] expr`.
     Expr { binding: Option<String>, expr: Expr },
 }
 
-/// A built-in and its operands; `None` is an operand the line left out.
+/// A macro with its arguments, unevaluated. A macro is a statement of its own: it is not bound,
+/// chained or passed.
 #[derive(Debug, PartialEq)]
-pub(crate) enum Builtin {
-    Expect(Option<Comparison>),
+pub(crate) enum Macro {
+    /// `assert_eq!(a, b)`, `assert_ne!(a, b)`, `assert!(a == b)` and `assert!(a != b)`.
+    Assert(Comparison),
+    /// `assert!(expr)`: the value is `true`.
+    AssertTrue(Expr),
+    /// `help!()`, `help!(Path)` and `help!($x)`.
     Help(Option<HelpTarget>),
+}
+
+/// One argument of a macro, read before the macro's name says which shape it takes.
+#[derive(Debug, PartialEq)]
+enum MacroArg {
+    /// `EventBuilder`, `fava::Scope`: a path with no call.
+    Path(Vec<String>),
+    Expr(Expr),
+    Comparison(Comparison),
 }
 
 /// `left == right` or `left != right`.
@@ -228,7 +242,7 @@ fn statement(input: &mut Input<'_>) -> ModalResult<Option<Kind>> {
         *input = "";
         return Ok(None);
     }
-    let kind = alt((builtin, use_statement, expression_statement)).parse_next(input)?;
+    let kind = alt((macro_call, use_statement, expression_statement)).parse_next(input)?;
     gap(input)?;
     terminated_by_end(input, "the end of the statement")?;
     Ok(Some(kind))
@@ -272,52 +286,77 @@ fn use_statement(input: &mut Input<'_>) -> ModalResult<Kind> {
     })
 }
 
-/// `builtin = "/" name [ ws operands ]`
-fn builtin(input: &mut Input<'_>) -> ModalResult<Kind> {
-    let command = preceded('/', builtin_name).parse_next(input)?;
+/// `macro = name "!" "(" [ marg { "," marg } [ "," ] ] ")"`. The name says what the macro is and
+/// how many arguments, and of what shape, it takes; the arguments are not evaluated here.
+fn macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
+    let macro_name = terminated(name, '!').parse_next(input)?;
+    if !matches!(macro_name, "assert_eq" | "assert_ne" | "assert" | "help") {
+        return label("unknown macro; `help!()` lists them");
+    }
     gap(input)?;
-    let built = match command {
-        "expect" => Builtin::Expect(opt_operand(comparison).parse_next(input)?),
-        "help" => Builtin::Help(opt_operand(help_target).parse_next(input)?),
-        _ => return label("unknown built-in; `/help` lists them"),
+    alt(('('.void(), |_: &mut Input<'_>| {
+        cut("`(` after the macro name")
+    }))
+    .parse_next(input)?;
+    let args = list(input, ')', "`,` or `)`", macro_argument)?;
+    shape(macro_name, args).map(Kind::Macro)
+}
+
+/// Checks the arguments against the macro's shape.
+fn shape(macro_name: &str, mut args: Vec<MacroArg>) -> ModalResult<Macro> {
+    match (macro_name, args.len()) {
+        ("assert_eq" | "assert_ne", 2) => {
+            let (Some(MacroArg::Expr(right)), Some(MacroArg::Expr(left))) =
+                (args.pop(), args.pop())
+            else {
+                return label("`assert_eq!` and `assert_ne!` compare two expressions");
+            };
+            Ok(Macro::Assert(Comparison {
+                left,
+                equal: macro_name == "assert_eq",
+                right,
+            }))
+        }
+        ("assert_eq", _) => label("`assert_eq!` takes two expressions: `assert_eq!(left, right)`"),
+        ("assert_ne", _) => label("`assert_ne!` takes two expressions: `assert_ne!(left, right)`"),
+        ("assert", 1) => match args.pop() {
+            Some(MacroArg::Comparison(comparison)) => Ok(Macro::Assert(comparison)),
+            Some(MacroArg::Expr(expr)) => Ok(Macro::AssertTrue(expr)),
+            _ => label("`assert!` takes an expression or a comparison"),
+        },
+        ("assert", _) => label("`assert!` takes one expression: `assert!($x == 1)`"),
+        ("help", 0) => Ok(Macro::Help(None)),
+        ("help", 1) => match args.pop() {
+            Some(MacroArg::Path(path)) => Ok(Macro::Help(Some(HelpTarget::Path(path)))),
+            Some(MacroArg::Expr(expr)) => Ok(Macro::Help(Some(HelpTarget::Value(expr)))),
+            _ => label("`help!` takes a path or a value: `help!(EventBuilder)`, `help!($x)`"),
+        },
+        _ => label("`help!` takes at most one argument"),
+    }
+}
+
+/// `marg = path !"(" / expr [ ( "==" / "!=" ) expr ]`: a path with no call is only for `help!`.
+fn macro_argument(input: &mut Input<'_>) -> ModalResult<MacroArg> {
+    let start = *input;
+    let mut probe = start;
+    if keyword(&mut probe).is_err() {
+        let mut probe = start;
+        if let Ok(found) = path(&mut probe)
+            && blank(&mut probe).is_ok()
+            && probe.starts_with([',', ')'])
+        {
+            *input = probe;
+            return Ok(MacroArg::Path(found));
+        }
+    }
+    let left = require(expr(input, true), "an argument")?;
+    blank(input)?;
+    let Some(equal) = opt(alt(("==".value(true), "!=".value(false)))).parse_next(input)? else {
+        return Ok(MacroArg::Expr(left));
     };
-    Ok(Kind::Builtin(built))
-}
-
-fn builtin_name<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
-    require(name(input), "a built-in name")
-}
-
-/// An operand, or nothing when the line ends.
-fn opt_operand<'i, T>(
-    operand: impl FnMut(&mut Input<'i>) -> ModalResult<T>,
-) -> impl Parser<Input<'i>, Option<T>, ErrMode<ContextError>> {
-    alt((eof.map(|_| None), operand.map(Some)))
-}
-
-/// `expr ( "==" / "!=" ) expr`
-fn comparison(input: &mut Input<'_>) -> ModalResult<Comparison> {
-    let left = require(expr(input, false), "an expression")?;
-    gap(input)?;
-    let equal = require(
-        alt(("==".value(true), "!=".value(false))).parse_next(input),
-        "`==` or `!=`",
-    )?;
-    gap(input)?;
-    let right = require(expr(input, false), "an expression")?;
-    Ok(Comparison { left, equal, right })
-}
-
-/// A `$` value, or a path.
-fn help_target(input: &mut Input<'_>) -> ModalResult<HelpTarget> {
-    alt((
-        peek('$')
-            .flat_map(|_| |input: &mut Input<'_>| expr(input, false))
-            .map(HelpTarget::Value),
-        (|input: &mut Input<'_>| require(path(input), "a path or a `$` value"))
-            .map(HelpTarget::Path),
-    ))
-    .parse_next(input)
+    blank(input)?;
+    let right = require(expr(input, true), "an expression")?;
+    Ok(MacroArg::Comparison(Comparison { left, equal, right }))
 }
 
 /// `[ item { "," item } [ "," ] ] close`, after the opening bracket. Line breaks are free, and
@@ -718,27 +757,93 @@ mod tests {
     }
 
     #[test]
-    fn built_ins_take_comparisons_and_paths() {
-        let Kind::Builtin(Builtin::Expect(Some(comparison))) = kind("/expect $a.b != \"x\"") else {
+    fn macros_take_their_arguments_unevaluated() {
+        let Kind::Macro(Macro::Assert(comparison)) = kind("assert_ne!($a.b, \"x\")") else {
             panic!()
         };
         assert!(!comparison.equal);
+        let Kind::Macro(Macro::Assert(equal)) = kind("assert_eq!($a, 1,)") else {
+            panic!()
+        };
+        assert!(equal.equal);
+        assert_eq!(kind("assert!($a == null)"), kind("assert_eq!($a, null)"),);
+        assert_eq!(kind("assert!($a != 1)"), kind("assert_ne!($a, 1)"));
         assert!(matches!(
-            kind("/help fava::Scope"),
-            Kind::Builtin(Builtin::Help(Some(HelpTarget::Path(_))))
+            kind("assert!($a.is_ok())"),
+            Kind::Macro(Macro::AssertTrue(_))
         ));
         assert!(matches!(
-            kind("/help $a"),
-            Kind::Builtin(Builtin::Help(Some(HelpTarget::Value(_))))
+            kind("help!(fava::Scope)"),
+            Kind::Macro(Macro::Help(Some(HelpTarget::Path(_))))
         ));
         assert!(matches!(
-            kind("/expect"),
-            Kind::Builtin(Builtin::Expect(None))
+            kind("help!( EventBuilder )"),
+            Kind::Macro(Macro::Help(Some(HelpTarget::Path(_))))
         ));
-        assert!(matches!(kind("/help"), Kind::Builtin(Builtin::Help(None))));
-        assert!(parse("/expect $a").is_err());
-        assert!(parse("/nope").is_err());
-        assert!(parse("/inspect $a").is_err());
+        assert!(matches!(
+            kind("help!($a)"),
+            Kind::Macro(Macro::Help(Some(HelpTarget::Value(_))))
+        ));
+        assert!(matches!(kind("help!()"), Kind::Macro(Macro::Help(None))));
+        assert!(matches!(kind("assert_eq! (1, 1)"), Kind::Macro(_)));
+    }
+
+    #[test]
+    fn a_macro_with_the_wrong_name_or_shape_is_an_error() {
+        for input in [
+            "nope!($a)",
+            "assert_eq!($a)",
+            "assert_eq!($a, 1, 2)",
+            "assert_eq!($a == 1, 2)",
+            "assert_eq!(EventBuilder, 1)",
+            "assert!(EventBuilder)",
+            "assert!()",
+            "assert!($a, $b)",
+            "help!($a, $b)",
+            "help!(a == b)",
+            "assert_eq",
+            "assert_eq!",
+            "$x = assert!($a == 1)",
+            "assert!($a == 1).x()",
+            "$a.assert!($b)",
+            "$a.assert_eq($b)!",
+            "/expect $a == 1",
+            "/help",
+        ] {
+            assert!(
+                parse(input).is_err() || unfinished(input),
+                "{input}: {:?}",
+                parse(input)
+            );
+        }
+        // A `!` call is never a method, whichever way it is read.
+        assert!(!unfinished("$a.assert!($b)"));
+    }
+
+    #[test]
+    fn an_unclosed_macro_is_unfinished() {
+        for input in [
+            "assert_eq!(",
+            "assert_eq!($a,",
+            "assert!($a ==",
+            "assert!($a == \"x",
+            "help!(EventBuilder",
+            "assert_eq!($a, [1,",
+        ] {
+            assert!(unfinished(input), "{input}");
+        }
+    }
+
+    #[test]
+    fn a_macro_may_break_lines_inside_its_parentheses() {
+        assert!(matches!(
+            kind("assert_eq!(\n  $a.b,\n  {\"k\": 1}\n)"),
+            Kind::Macro(Macro::Assert(_))
+        ));
+        assert!(matches!(
+            kind("assert!(\n  $a\n    .b() == 1\n)"),
+            Kind::Macro(Macro::Assert(_))
+        ));
     }
 
     #[test]

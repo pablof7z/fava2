@@ -14,43 +14,43 @@ $article = $as_alice.sign(EventBuilder::try_from({"kind": 30023, "tags": [["d", 
 
 # An account becomes one p row, once.
 $draft = EventBuilder::new().kind(1).tag_pubkey($bob)
-/expect $draft.tags.count == 1
-/expect $draft.tags.0.0 == "p"
-/expect $draft.tags.0.1 == $bob.pubkey
+assert_eq!($draft.tags.count, 1)
+assert_eq!($draft.tags.0.0, "p")
+assert_eq!($draft.tags.0.1, $bob.pubkey)
 $draft = $draft.tag_pubkey($bob)
-/expect $draft.tags.count == 1
+assert_eq!($draft.tags.count, 1)
 
 # A p row written by hand already references the account.
 $written = EventBuilder::new().tag(["p", "${alice.pubkey}"]).tag_pubkey($alice)
-/expect $written.tags.count == 1
+assert_eq!($written.tags.count, 1)
 
 # A written duplicate is kept: only tag_pubkey and tag_event skip rows.
 $written = $written.tag(["p", "${alice.pubkey}"])
-/expect $written.tags.count == 2
+assert_eq!($written.tags.count, 2)
 
 # A signed regular event becomes an e row with its author and a p row for the author.
 $draft = $draft.tag_event($note)
-/expect $draft.tags.count == 3
-/expect $draft.tags.1.0 == "e"
-/expect $draft.tags.1.1 == $note.id
-/expect $draft.tags.1.3 == $alice.pubkey
-/expect $draft.tags.2.0 == "p"
-/expect $draft.tags.2.1 == $alice.pubkey
+assert_eq!($draft.tags.count, 3)
+assert_eq!($draft.tags.1.0, "e")
+assert_eq!($draft.tags.1.1, $note.id)
+assert_eq!($draft.tags.1.3, $alice.pubkey)
+assert_eq!($draft.tags.2.0, "p")
+assert_eq!($draft.tags.2.1, $alice.pubkey)
 $tagged = $draft
 $draft = $draft.tag_event($note)
-/expect $draft.tags.count == 3
+assert_eq!($draft.tags.count, 3)
 
 # An addressable event adds an a row first; its author is already tagged here.
 $draft = $draft.tag_event($article)
-/expect $draft.tags.count == 5
-/expect $draft.tags.3.0 == "a"
-/expect $draft.tags.4.0 == "e"
-/expect $draft.tags.4.1 == $article.id
+assert_eq!($draft.tags.count, 5)
+assert_eq!($draft.tags.3.0, "a")
+assert_eq!($draft.tags.4.0, "e")
+assert_eq!($draft.tags.4.1, $article.id)
 $both = $draft
 
 # Tagging again changes nothing.
 $again = $draft.tag_event($article)
-/expect $again.tags.count == 5
+assert_eq!($again.tags.count, 5)
 
 # The tagged draft signs like any other.
 $final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft.finalize($bob))

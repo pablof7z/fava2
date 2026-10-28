@@ -2767,6 +2767,21 @@ fava-scope).
   - An agent built a prototype of the REPL on the Rune scripting language; the user parked it:
     "let's park this rune experiment for now, let's stay with the exploration we were doing
     before" (e2e-apps A11, A67 to A78).
+  - Later on 2026-10-28 (Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC
+    message times unavailable) the user changed the REPL's own commands: "can't we remove /expect,
+    /wait and that stuff in favor of a repl module so it would be expect(....) ? wouldn't that be
+    cleaner? I might be wrong". The agent explained that a plain function cannot work (a wait must
+    evaluate its condition again on every change of a live value, and an assertion must see both
+    sides of a comparison) and proposed Rust-style macros. Asked "what do you recommend?", the
+    agent recommended macros and the user answered "ok, cool". This changes "slash-commands are
+    repl stuff, /expect, /inspect, etc" above: the REPL's own operations are macros, not slash
+    commands. The agent's shape, which the user agreed to: `assert_eq!($sub.event_count, 2)`,
+    `assert_ne!($me.pubkey, $bob.public_key)`, `assert!($e.verify().is_ok())`,
+    `wait!($sub.eose() == "Received")` and `help!(EventBuilder)`; `name!(...)` takes its arguments
+    as unevaluated expressions; the macros are always available without `use`, as Rust's standard
+    macros are; `assert_eq!`, `assert_ne!` and `assert!` follow Rust's names and `wait!` and
+    `help!` are the REPL's own; a `!` call is never a fava method; the slash built-ins are removed
+    from the new language entirely (e2e-apps A11, A67, A71, A77, A79).
 
 ## Verification
 

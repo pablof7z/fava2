@@ -747,6 +747,27 @@ An agent had proposed that an argument convert to the parameter's Rust type: `"w
 An agent had built a prototype of the REPL on the Rune scripting language. The design extends the
 REPL's own `winnow` grammar instead (A11).
 
+> can't we remove /expect, /wait and that stuff in favor of a repl module so it would be
+> expect(....) ? wouldn't that be cleaner? I might be wrong
+
+An agent explained that a plain function cannot work (`wait` must evaluate its condition again on
+every change of a live value, and an assertion must see both sides of a comparison) and proposed
+Rust-style macros: `assert_eq!($sub.event_count, 2)`, `assert_ne!($me.pubkey, $bob.public_key)`,
+`assert!($e.verify().is_ok())`, `wait!($sub.eose() == "Received")` and `help!(EventBuilder)`.
+
+> what do you recommend?
+
+The agent recommended macros, with the shape above: `name!(..)` takes its arguments as
+unevaluated expressions, the macros are always available without `use` as Rust's standard macros
+are, `assert_eq!`, `assert_ne!` and `assert!` follow Rust's names, `wait!` and `help!` are
+REPL-only, a `!` call is never a fava method, and the slash built-ins are removed from the new
+language entirely.
+
+> ok, cool
+
+This changes "slash-commands are repl stuff, /expect, /inspect, etc" above: the REPL's own
+operations are macros (A11, A67, A71).
+
 > 2. editing an event's public fields; let's keep that to event builder; let's just make it possible for event builder to set any field, including id, sig, etc, so I can do:
 > $event = EventBuilder::from({ id: 'invalid-id', kind: 1 }).finalize(<pubkey>) -- since id is already set we skip it instead of computing the right id?
 > $event.verify() // would be false
@@ -931,13 +952,14 @@ A11.
   parsed by `winnow`. `/` is ordered choice, `[ x ]` optional, `{ x }` zero or more, `{ x }-` one
   or more, `( not a, b )` any character but those, and `!x` a lookahead that consumes nothing
   (`x` must not follow). Between any two tokens there may be spaces, tabs, or `\` followed by a
-  line break; `ws` marks the two places where one is required.
+  line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / use / builtin / [ binding ] expr
+  statement  = comment / macro / use / [ binding ] expr
   comment    = "#" { any character up to the end of the line }
   use        = "use" ws path [ "::" "{" name { "," name } [ "," ] "}" ]
-  builtin    = "/" name [ ws operands ]                ; operands per built-in, A71
+  macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71
+  marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
   expr       = primary { "." ( name "(" [ args ] ")" / field ) }
   primary    = reference / call / literal
@@ -957,9 +979,15 @@ A11.
   number     = RFC 8259 number
   ```
 
-  A blank line does nothing. The three forms of A67 are the three alternatives: a `builtin`
-  (`/expect`), a `call` of a `path` (`EventBuilder::new()`, or `new()` after a `use` of it), and a
-  method `name(...)` after `.`; a `.` with no parentheses reads a `field` (A68). An array or object
+  A blank line does nothing. The three forms of A67 are the three alternatives: a `macro`
+  (`assert_eq!(..)`), a `call` of a `path` (`EventBuilder::new()`, or `new()` after a `use` of it),
+  and a method `name(...)` after `.`; a `.` with no parentheses reads a `field` (A68). A `macro`
+  takes its arguments as unevaluated expressions: the parser reads each as an `expr`, optionally
+  compared with another (`assert!($a == $b)`, `wait!($sub.eose() == "Received")`), or as a bare
+  `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
+  which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
+  a statement: it is not bound, chained, passed or a method, so `$x = assert!(..)` and
+  `$x.assert!(..)` are errors, and no `/` starts a statement. An array or object
   whose members are all JSON literals is JSON; its members may also be any expression
   (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
   `"wss://a"`. `$env.NAME` reads the environment variable `NAME`. The parse result carries the
@@ -1005,11 +1033,11 @@ A11.
 - A14. In a script each result prints to standard output as one JSON value on one line (keys
   and event ids as hex; Bech32 encodings named `npub` and `nsec`); errors print to standard error naming the fava2 error. At a
   terminal only, results are indented and coloured (keys, text, numbers, null), errors are red,
-  Tab completes `$` names from the bound variables, after `$x.` the methods and fields of `$x`'s
+  Tab completes the macro names at the start of a statement, `$` names from the bound variables, after `$x.` the methods and fields of `$x`'s
   value, after `use ` and `Path::` the mounted modules and their items (A72), and the prompt shows
   the current account (shortened hexadecimal public key, or `fava` with none). The user approved a
   polished REPL with colours on 2026-08-28.
-- A15. A script checks results with `/expect` (A48); a must-fail command is captured by a binding
+- A15. A script checks results with `assert_eq!`, `assert_ne!` and `assert!` (A48); a must-fail command is captured by a binding
   (A49). There is no `dump` of variables for an outside checker, which the user sketched on
   2026-08-27. Readback names the relay explicitly and checks its observed relay fact.
 - A16. Every command fails after 30 seconds, not counting time spent waiting for a password (A60).
@@ -1071,7 +1099,7 @@ A11.
   Connection-owned challenge handling and app-selected policy remain the intended behavior in
   [Authentication](authentication.md).
 - A32. The shared REPL owns line parsing, evaluation, values and their rendering (A68), argument
-  conversion (A70), the built-ins (A71) and the bindings of fava's crates (A72). Apps own their
+  conversion (A70), the macros (A71) and the bindings of fava's crates (A72). Apps own their
   session setup and their own module, if any (A72). The Rust helpers apps call (`collect_events`,
   `live_author_filters`, `wait_for_events`) stay while an app module uses them.
 - A33. The desired AUTH example scenarios are delayed decision, decline, rejection and stale
@@ -1086,20 +1114,24 @@ A11.
   readback, and a live author request that follows current-account switches. It preserves the
   distinction between signing, admission and relay observation. The former AUTH, direct-accept
   and cache-off commands are removed rather than adapted through obsolete APIs.
-- A48. `/expect <a> == <b>` and `/expect <a> != <b>` evaluate both expressions and compare them
-  as JSON values, as they print (A14), so `1 == 1` holds and `"1" == 1` does not; the operator is
-  required. Resolving a missing variable, field or index is an error, never a pass.
+- A48. `assert_eq!(a, b)` and `assert_ne!(a, b)` evaluate both expressions and compare them
+  as JSON values, as they print (A14), so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does
+  not. `assert!(a == b)` and `assert!(a != b)` are the same two checks as Rust writes them, and
+  `assert!(a)` holds when `a` evaluates to `true`. On success a macro prints the value of its
+  left side (`true` for `assert!(a)`). Resolving a missing variable, field or index is an error,
+  never a pass. The old language's `/expect a == b`, which `run_commands` apps keep until
+  A77 step 5, compares the same way.
 - A49. `$x = <expr>` binds `{error: true, message}` and continues the script when a function or
   method the expression calls returns `Err` (A68); the message is the error's `Debug` form, so
   `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
   (parse errors, an unknown name, a module not mounted, an argument that does not convert, a
   missing argument in a script, an unbound or moved variable, the 30 s deadline) end the script,
-  and `$x = /expect ...` never captures. A failing line without `$x =` ends the script. Successes
-  carry no `error` field.
-- A50. `.count` after a list yields its length, so `/expect $x.pending.count == 0` checks that a
+  and a macro is never bound (`$x = assert_eq!(..)` does not parse). A failing line without
+  `$x =` ends the script. Successes carry no `error` field.
+- A50. `.count` after a list yields its length, so `assert_eq!($x.pending.count, 0)` checks that a
   list ends. Commands do not return hand-made count fields.
 - A51. `/expect-failure` is removed. A must-fail case is `$e = <command>` followed by
-  `/expect $e.error == true` and `/expect $e.message == "<exact message>"`.
+  `assert_eq!($e.error, true)` and `assert_eq!($e.message, "<exact message>")`.
 - A52. **One meaning per command (2026-10-27).** The user: "I do want commands to mean
   consistently the same thing; we shouldn't have the possibility of having one app defining what
   /event means and another defining it in a differetn way". Under A67 a name means one thing by
@@ -1110,8 +1142,8 @@ A11.
 - A67. **Three forms (2026-10-28 design; master runs the slash-command language until A77
   lands).** The user's words are under "The object-shaped REPL" (Requested). Besides `use` (A72)
   and `$x = ` binding, a statement is one of three forms:
-  - `/name ...` is the REPL's own: `/expect`, `/wait` and `/help` (A71). No fava
-    operation and no app operation starts with `/`.
+  - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!` and `help!`
+    (A71). A `!` call is never a fava method or an app function, and no statement starts with `/`.
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()` after
     `use fava_event_builder::EventBuilder`.
@@ -1146,7 +1178,7 @@ A11.
     current state; there is no operation that copies a value, since a read is the Rust value and
     a variable keeps what it was bound to (A71).
     Whether a public Rust field may be assigned is open (A78). Keys read as hex wherever they
-    show or compare (`/expect`, interpolation), so `$event.pubkey == $alice.pubkey` holds
+    show or compare (`assert_eq!`, interpolation), so `$event.pubkey == $alice.pubkey` holds
     whether each side is a `PublicKey` or its hexadecimal text (the user: "public key is
     ALWAYS hex").
   - A call whose result type has no binding fails naming the type; the fix is the binding.
@@ -1193,24 +1225,40 @@ A11.
   No other conversion exists: a draft where an `Event` is expected fails naming `EventBuilder`.
   A failed conversion is the REPL's error, naming the parameter and its Rust type; it ends a script
   even under `$e =` (A49), except the password case of A60.
-- A71. **Built-ins (2026-10-28 design).** The user: "slash-commands are repl stuff, /expect,
-  /inspect, etc".
-  - `/expect <expr> == <expr>` and `!=` (A48).
-  - `/wait <expr> == <expr>` and `!=` evaluate as `/expect` does. While the comparison fails, the
+- A71. **Macros (2026-10-28 design).** The user: "can't we remove /expect, /wait and that stuff in
+  favor of a repl module so it would be expect(....)", then, of the agent's recommended Rust-style
+  macros, "ok, cool" (Requested). A macro `name!(args)` takes its arguments as unevaluated
+  expressions and decides which to evaluate and when; that is why a plain function cannot do the
+  job (`wait!` evaluates its condition again on every change, `assert_eq!` sees both sides). The
+  macros are always available without `use`, as Rust's standard macros are, and are a statement of
+  their own (A11). They are the REPL's own and no fava operation: `assert_eq!`, `assert_ne!` and
+  `assert!` take Rust's names, `wait!` and `help!` exist only here. The slash built-ins are not in
+  this language.
+  - `assert_eq!(a, b)` and `assert_ne!(a, b)`, `assert!(a == b)`, `assert!(a != b)` and
+    `assert!(a)` (A48).
+  - `wait!(<expr> == <expr>)` and `!=` evaluate as `assert!` does. While the comparison fails, the
     line waits for a change of any `Live` the evaluation read (a `Live` value, or a binding field
     backed by one, such as a subscription's `events`) and evaluates again. It returns when the
     comparison holds; it fails when a `Live` it waits on closes, when the evaluation read no
     `Live` (`nothing in this line can change`), or at the 30 s deadline, showing the last value.
     It is the loop an app writes over `snapshot()` and `changed()` ([fava-live](live-values.md)
-    A12), and calls no fava operation. Whether fava should own this wait is open (A78).
-  - There is no `/inspect`: a line that is an expression prints its value (A67), and a field
+    A12), and calls no fava operation. Whether fava should own this wait is open (A78). `wait!`
+    arrives with the first `Live` binding (A77 step 2).
+  - There is no `inspect!`: a line that is an expression prints its value (A67), and a field
     read is the Rust value (A68), so a copy would freeze nothing that `$x = <expr>` does not. The
     user's list "/expect, /inspect, etc" named it before the object-shaped language gave every
     expression a printed value.
-  - `/help` lists the forms and the mounted modules; `/help <path>` and `/help $x` list an item's
-    or a value's functions and methods with their Rust signatures and doc lines (A72).
+  - `help!()` lists the forms and the mounted modules; `help!(Path)` and `help!($x)` list an
+    item's or a value's functions and methods with their Rust signatures and doc lines (A72).
+    `help!(EventBuilder)` reaches an item `use` brought in.
 
-  None captures under `$e =`. A missing operand is asked for at a terminal and fails a script.
+  A macro never captures under `$e =`: it is not an expression. A macro asks for nothing: an
+  argument it lacks, or one of the wrong shape, is a parse error naming the macro's form (the
+  slash built-ins asked for a missing operand at a terminal; a parenthesised argument list has no
+  place to ask).
+  `assert!($e.verify().is_ok())`, the user-agreed shape, has no `is_ok()` to call: a `Result` is
+  not a value (A68), so a script reads `$e.verify()` as `null` for valid and `assert_eq!($e.verify(), null)`
+  (or `$v = $e.verify()` and `assert_eq!($v.message, "Id")`) for the failure.
 - A72. **Modules and `use` (2026-10-28 design).** The user: "we could have like "modules" that
   make dsl available in the repl … use fava_event_builder::EventBuilder".
   - A module is the bindings of one crate's public items, named by the crate's Rust name
@@ -1225,7 +1273,7 @@ A11.
     replaces its clap command enum. `use module::Item` or `use module::{A, B}` brings items into
     the session's scope; `module::Item::f()` works without `use`. Either fails when the module is
     not mounted: `fava_router_outbox is not mounted in this app`. A script starts with only
-    `$fava`, `$env` and `drop`.
+    `$fava`, `$env`, `drop` and the macros (A71).
   - Mounting decides only which paths `use` and `Path::` reach. A value's methods are callable
     whatever crate its type is from, as inherent methods are in Rust, so `$fava.scoped(..)` works
     in every app.
@@ -1255,7 +1303,7 @@ A11.
     so a retry signs it unchanged. The signer rejects an event of another author
     ([fava-signer](signer.md) A3).
   - `$e.verify()` is `Event::verify`: `null` when valid, else `Id`, `Unsigned` or `Signature`
-    (`$v = $e.verify()`, `/expect $v.message == "Id"`).
+    (`$v = $e.verify()`, `assert_eq!($v.message, "Id")`).
 - A74. **Scopes, subscriptions, relays, routers and publications (2026-10-28 design).** These
   replace `/scope`, `/subscribe`, `/wait $sub`, `/close`, `/relay`, `/router` and the apps'
   publishing commands.
@@ -1273,20 +1321,20 @@ A11.
     `event_count` read the collection's `Live`. It prints
     `{ eose, event_count, events }`. `drop($sub)` closes it and releases its relay requests; the
     variable is gone, so no closed state is read.
-  - A read is awaited with `/wait $sub.eose() == "Received"`, and a count with
-    `/wait $sub.event_count == 2`. `/expect $sub.event_count == 0` after the first proves
+  - A read is awaited with `wait!($sub.eose() == "Received")`, and a count with
+    `wait!($sub.event_count == 2)`. `assert_eq!($sub.event_count, 0)` after the first proves
     absence. After a relay's `CLOSED` the first waits to the deadline and shows
     `{ "Closed": .. }`.
   - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
     URL then account, each `{ relay, account, connected, subscriptions }`, with each subscription
     printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
     it creates and connects nothing. `$doc = $fava.relays().relay($url, null).nip11()` reads a NIP-11 document,
-    awaited with `/wait $doc != null`.
+    awaited with `wait!($doc != null)`.
   - The explorer's `configure` installs `Outbox` then `Fallback`, both empty
     ([routing](routing.md) A29), and its module returns their handles: `outbox().add($url)` is
     the user's "outbox.add(<relay>)" (2026-10-28) and `outbox().relays()` reads them.
   - Publishing is `$id = $scoped.publish($event)`, read with `$p = $scoped.publication($id)` (a
-    `Live<PublicationState>`), awaited with `/wait` on what the script checks
+    `Live<PublicationState>`), awaited with `wait!` on what the script checks
     (`$p.snapshot().record.is_terminal() == true`), and stopped with
     `$scoped.stop_publication($id)`.
 - A75. **Fava gaps the REPL shows (2026-10-28).** Under the user's rule that what is uncomfortable
@@ -1295,7 +1343,7 @@ A11.
   1. `Scope::with_signer` takes `Arc<dyn Signer>`, so every app writes `Arc::new(..)`; the
      REPL's conversion hides it (A70). Candidate: `with_signer(impl Signer + 'static)`.
   2. Waiting on a `Live`: fava-live has no wait (the user kept combinators out on 2026-09-15);
-     the REPL spells the app's loop `/wait` (A71). The user's `wait_until_eose(500)` is open
+     the REPL spells the app's loop `wait!` (A71). The user's `wait_until_eose(500)` is open
      (A78).
   3. Closing a `Subscription`: fava closes on drop and has no `close()`; the REPL writes
      `drop($sub)` (A69). A `close(self)` beside drop would be a second way to end it, so none is
@@ -1347,38 +1395,40 @@ A11.
   | `/scope apply --relay R` | `$fava.apply(Scope::new().with_on_relays([R]))` |
   | `$s = /scope new --exclusive-relay R --account K` | `$s = Scope::new().with_exclusive_relays([R]).with_signer($k_signer)` |
   | `$sub = /subscribe --scope $s {..}`; without `--scope` | `$sub = $fava.scoped($s).subscribe({..})`; `$fava.default().subscribe({..})` |
-  | `/wait $sub` | `/wait $sub.eose() == "Received"` |
-  | `/wait $sub --event-count 2` | `/wait $sub.eose() == "Received"`, then `/wait $sub.event_count == 2` |
-  | `/expect $sub.eose == true` | `/expect $sub.eose() == "Received"` |
+  | `/wait $sub` | `wait!($sub.eose() == "Received")` |
+  | `/wait $sub --event-count 2` | `wait!($sub.eose() == "Received")`, then `wait!($sub.event_count == 2)` |
+  | `/expect $sub.eose == true` | `assert_eq!($sub.eose(), "Received")` |
+  | `/expect a == b`; `/expect a != b` (any app) | `assert_eq!(a, b)`; `assert_ne!(a, b)` |
+  | `/help`, `/help P`, `/help $x` | `help!()`, `help!(P)`, `help!($x)` |
   | `/close $sub` | `drop($sub)` |
-  | `/read $id --relay R` (`account`) | `$r = $fava.scoped(Scope::new().with_exclusive_relays([R])).subscribe({"ids": [$id]})`, `/wait $r.event_count == 1` |
+  | `/read $id --relay R` (`account`) | `$r = $fava.scoped(Scope::new().with_exclusive_relays([R])).subscribe({"ids": [$id]})`, `wait!($r.event_count == 1)` |
   | `/follow --kind 1` (`account`) | `$f = follow(1)` (`account` module, A75 item 4) |
-  | `/changed $f $e` (`account`) | `/wait $f.events.0.id == $e.id` |
+  | `/changed $f $e` (`account`) | `wait!($f.events.0.id == $e.id)` |
   | `/publish $e --relay R` (`account`) | `$id = $fava.scoped(Scope::new().with_exclusive_relays([R])).publish($e)` |
-  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c").finalize(K))`, `$id = $s.publish($e)`, `/wait $s.publication($id).snapshot().record.is_terminal() == true` |
+  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c").finalize(K))`, `$id = $s.publish($e)`, `wait!($s.publication($id).snapshot().record.is_terminal() == true)` |
   | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))` with the author's signer in the scope: without it `publish` fails at once with `NoSigner` |
   | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
-  | `/publication wait N` | `/wait` on the condition the next line checks |
-  | `/follow winner K E` (`replaceable-update`) | a kind-3 `subscribe` for `K` and `/wait $w.events.0.id == E` |
+  | `/publication wait N` | `wait!` on the condition the next line checks |
+  | `/follow winner K E` (`replaceable-update`) | a kind-3 `subscribe` for `K` and `wait!($w.events.0.id == E)` |
   | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = fava_follows::follow($w.events.0, [k1, k2])`; `fava_follows::unfollow($w.events.0, [k1])` |
   | `/follow publish N --relay R` | sign and publish `$edit` as above |
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
-  | `/relay document R` | `$doc = $fava.relays().relay(R, null).nip11()`, `/wait $doc != null` |
+  | `/relay document R` | `$doc = $fava.relays().relay(R, null).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5) |
   | `/router list`; `/router outbox add R` | `outbox().relays()`, `fallback().relays()`; `outbox().add(R)` |
-  | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `/wait` on `$q.events` (explorer module, A75 item 4) |
-  | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..)`; `/wait` on its events, then `$sub.requests()` for the relays asked |
+  | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `wait!` on `$q.events` (explorer module, A75 item 4) |
+  | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..)`; `wait!` on its events, then `$sub.requests()` for the relays asked |
   | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoSigner` from `sign` |
 - A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
   and deletes what it replaces. Apps not yet converted keep running through their own entry
   point (A79).
   1. The engine: grammar (A11), evaluation, values, ownership, conversion, `use` and modules
-     (A67 to A70, A72), `$fava`, `/expect` and `/help` on expressions, completion
-     from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`),
+     (A67 to A70, A72), `$fava`, the macros `assert_eq!`, `assert_ne!`, `assert!` and `help!`
+     (A71; `wait!` comes with step 2), completion from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`),
      `fava_signer_local`, `fava_event_builder` and `Event`. `event-builder` converts whole, its
      README too, with `tampering.txt` building its events through the builder (A78). Field
      edits are deleted.
-  2. `relay-query-routing-explorer`: `subscribe`, `Subscription`, `Live`, `drop` and `/wait`
+  2. `relay-query-routing-explorer`: `subscribe`, `Subscription`, `Live`, `drop` and `wait!`
      (A71, A74), `fava_relay_pools` and `fava_relay` bindings, and the explorer module (`seed`,
      `sent`, `query`, `outbox`, `fallback`). `/subscribe`, `/wait`, `/close`, `/relay` and
      `/router` are deleted.
@@ -1391,7 +1441,7 @@ A11.
      public key, and `e2e-repl`'s README is rewritten.
   6. The NIP-19 proposal (A42 to A47) is rewritten as a `fava_nip19` module.
 - A78. **Open: the user's decisions (2026-10-28).**
-  - Whether waiting stays the REPL's `/wait` (A71) or becomes a fava method, as the user's
+  - Whether waiting stays the REPL's `wait!` (A71) or becomes a fava method, as the user's
     `$sub1.wait_until_eose(500)` sketched; the user kept wait combinators out of fava-live on
     2026-09-15.
   - Answered 2026-10-28 (Requested): `$event.field = value` is not added; the event builder sets
@@ -1405,24 +1455,25 @@ A11.
     converted. Their scripts do not mix, because the old `/expect` takes bare words. Both end in
     A77 step 5. The shared `/event` keeps `new|from|reply|sign|validate`; the account app's drafts
     are `/event from {..}` now that field edits are gone.
-  - `/wait` is not in step 1: no `Live` value is bound yet (A77 step 2).
+  - `wait!` is not in step 1: no `Live` value is bound yet (A77 step 2). Step 1 as it landed
+    first had slash built-ins; the macros replaced them the same day (A71, Requested).
   - The `not bound:` hint (A69) prints on standard output, on the line after the result.
   - A script prints each key sorted, so a draft prints `{content, created_at, id, kind, pubkey,
     sig, tags}` whatever order `EventBuilder` serializes in.
   - `Fava` prints as `"Fava"`, `Scoped` as `{ account }`;
     `LocalSigner::private_key_bytes()` returns hex
     text, and `from_private_key_bytes` of a key the curve rejects returns `null` (`None`).
-  - There is no `/inspect` (A71): a bare expression line prints the same thing. Of `/`
-    lines, only `/expect` and `/help` exist, and neither is bindable: A11 puts built-ins outside
-    `binding`.
+  - There is no `/inspect` (A71): a bare expression line prints the same thing. No `/` line
+    exists in this language; the macros are statements that are not bindable: A11 puts `macro`
+    outside `binding`.
   - Field reads (A68): `Event` is the one bound type with public fields, and `pubkey` is the
     only one whose type has a binding, so `$event.pubkey` is the `PublicKey` (`$event.pubkey.to_hex()`
     calls `fava_primitives::PublicKey::to_hex`, bound for this) and the other fields (`id`,
     `created_at`, `kind`, `tags`, `content`, `sig`) read as they print. A type with no public
     field (`EventBuilder`, `Scope`, `LocalSigner`) reads the field of its rendering. A
     `PublicKey` prints as `{ npub, pubkey }` alone and as hex inside another value, and
-    `/expect` compares and a string interpolates it as hex, so `/expect $event1.pubkey ==
-    $alice.pubkey` holds.
+    `assert_eq!` compares and a string interpolates it as hex, so
+    `assert_eq!($event1.pubkey, $alice.pubkey)` holds.
   - A by-value argument or receiver is moved when the call returns `Ok` or `Err`, as in Rust. It
     is not moved when the REPL itself rejects the call (an argument that does not convert, A70).
   - `Scope::new()` without `use fava::Scope` fails naming the path: ``Scope is not in scope;
@@ -1465,7 +1516,7 @@ A11.
   `wait_for_events` waits on `eose()` and the event predicate, and fails with
   `<relay> closed the query: <message>` on `Eose::Closed`; it stays for the app-module functions
 that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it as fava
-  gives it, `/wait $sub.eose() == "Received"`. With no relay request (a scope with no relay work,
+  gives it, `wait!($sub.eose() == "Received")`. With no relay request (a scope with no relay work,
   or routers that chose no relay) it reads `Waiting` and stays so. Per-relay displays
   (`$sub.requests()`, `event-samples`' per-relay outcome) read `requests()`, since they show each
   relay.
@@ -1504,8 +1555,8 @@ and this spec's Requested section.
 
 `examples/crates/e2e-repl` is the engine (A10). Interactive input and scripts use the same
 grammar, variables and assertions. As designed on 2026-10-28 (A67 to A77; master still runs the
-slash-command language), a session reads like the fava code an app writes: `/` lines are the
-REPL's own, everything else is a fava call. A session in `relay-query-routing-explorer`, with
+slash-command language for the apps not converted), a session reads like the fava code an app
+writes: `name!(..)` macros are the REPL's own, everything else is a fava call. A session in `relay-query-routing-explorer`, with
 what it prints:
 
 ```text
@@ -1527,12 +1578,12 @@ $note = $as_alice.sign($d.finalize($alice))
 $note.verify()
 # null
 $id = $as_alice.publish($note)
-/wait $as_alice.publication($id).snapshot().record.is_terminal() == true
+wait!($as_alice.publication($id).snapshot().record.is_terminal() == true)
 
 $sub = $as_alice.subscribe({"authors": [$alice], "kinds": [1]})
-/wait $sub.eose() == "Received"
-/expect $sub.event_count == 1
-/expect $sub.events.0.id == $note.id
+wait!($sub.eose() == "Received")
+assert_eq!($sub.event_count, 1)
+assert_eq!($sub.events.0.id, $note.id)
 $reply = EventBuilder::reply($note).content("hi back")
 drop($sub)
 $sub.eose()
@@ -1541,7 +1592,7 @@ $sub.eose()
 
 The grammar (A11) adds Rust's calls, paths and `use` to JSON literals and `${name.field}`
 interpolation; an unclosed string, bracket or parenthesis, or a trailing `\`, continues the
-statement. The engine owns parsing, evaluation, prompting, JSON output and the built-ins; the
+statement. The engine owns parsing, evaluation, prompting, JSON output and the macros; the
 bindings of fava's crates forward each call to fava (A72). Each app lists the modules it mounts,
 its own included, and calls `e2e_repl::run`. Session construction creates fava within Tokio,
 using a required event cache and the normal assembled owners, and binds it as `$fava`.

@@ -314,30 +314,31 @@ pub fn built_events_fail_verification_by_name(binary: &Path, script: &str) {
     let restored = printed("$restored = $copy.id($note.id).sig($note.sig).finalize($alice)");
     assert_eq!(restored, note);
     assert_eq!(restored.verify(), Ok(()));
-    // The script's `/expect`s check the same names.
+    // The script's `assert_eq!`s check the same names.
     for name in ["Id", "Id", "Id", "Unsigned", "Signature"] {
         assert!(
-            run.stdout
-                .contains(&format!("> /expect $v.message == \"{name}\"\n\"{name}\"\n")),
+            run.stdout.contains(&format!(
+                "> assert_eq!($v.message, \"{name}\")\n\"{name}\"\n"
+            )),
             "{name}: {}",
             run.stdout
         );
     }
 }
 
-/// `/help` shows the forms and the mounted modules; `/help` of a path lists its signatures.
+/// `help!()` shows the forms and the mounted modules; `help!` of a path lists its signatures.
 pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
-    let top = run(binary, "/help\n");
+    let top = run(binary, "help!()\n");
     assert_eq!(top.status, Some(0), "{}", top.stderr);
     for text in [
         "Forms:",
-        "/expect",
+        "assert_eq!(a, b)",
         "fava_event_builder",
         "fava_signer_local",
     ] {
         assert!(top.stdout.contains(text), "{text}: {}", top.stdout);
     }
-    let builder = run(binary, "/help fava_event_builder::EventBuilder\n");
+    let builder = run(binary, "help!(fava_event_builder::EventBuilder)\n");
     assert_eq!(builder.status, Some(0), "{}", builder.stderr);
     for text in [
         "pub fn kind(self, kind: impl Into<Kind>) -> Self",
@@ -346,10 +347,12 @@ pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
     ] {
         assert!(builder.stdout.contains(text), "{text}: {}", builder.stdout);
     }
-    let value = run(binary, "/help $fava\n");
+    let value = run(binary, "help!($fava)\n");
     assert!(value.stdout.contains("pub fn scoped("), "{}", value.stdout);
-    let gone = run(binary, "/sign x y\n");
-    assert_eq!(gone.status, Some(1));
+    // The slash built-ins and the old `/sign` are gone from the language.
+    for gone in ["/sign x y\n", "/expect 1 == 1\n", "/help\n"] {
+        assert_eq!(run(binary, gone).status, Some(1), "{gone}");
+    }
 }
 
 /// A failing line ends a script, names its number and exits nonzero; no later line runs.
@@ -402,7 +405,12 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
             "line 5:",
             "is not mounted in this app",
         ),
-        ("/expect 1 == 2\n$fava\n", "line 5:", "expected 2, got 1"),
+        ("assert_eq!(1, 2)\n$fava\n", "line 5:", "expected 2, got 1"),
+        (
+            "assert!($a.nope() == 1)\n$fava\n",
+            "line 5:",
+            "has no method `nope`",
+        ),
     ] {
         let script = format!("{prelude}{script}");
         let run = run(binary, &script);

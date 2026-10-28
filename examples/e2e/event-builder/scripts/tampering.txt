@@ -21,37 +21,37 @@ $copy = EventBuilder::from($note).created_at($note.created_at)
 # An id that is not the hash of the fields fails with Id.
 $wrong_id = $copy.id("0000000000000000000000000000000000000000000000000000000000000000").finalize($alice)
 $v = $wrong_id.verify()
-/expect $v.message == "Id"
-/expect $wrong_id.id == "0000000000000000000000000000000000000000000000000000000000000000"
+assert_eq!($v.message, "Id")
+assert_eq!($wrong_id.id, "0000000000000000000000000000000000000000000000000000000000000000")
 
 # Signing signs the id as it stands, so the event still fails with Id.
 $signed_wrong = $as_alice.sign($wrong_id)
 $v = $signed_wrong.verify()
-/expect $v.message == "Id"
+assert_eq!($v.message, "Id")
 
 # Other content with the old id and signature keeps both and fails with Id.
 $edited = EventBuilder::from($note).content("edited").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
-/expect $edited.id == $note.id
-/expect $edited.sig == $note.sig
+assert_eq!($edited.id, $note.id)
+assert_eq!($edited.sig, $note.sig)
 $v = $edited.verify()
-/expect $v.message == "Id"
+assert_eq!($v.message, "Id")
 
 # An event never signed fails with Unsigned.
 $unsigned = $copy.finalize($alice)
 $v = $unsigned.verify()
-/expect $v.message == "Unsigned"
+assert_eq!($v.message, "Unsigned")
 
 # The right id with another event's signature fails with Signature.
 $other = $as_bob.sign(EventBuilder::new().kind(1).finalize($bob))
 $forged = $copy.sig($other.sig).finalize($alice)
 $v = $forged.verify()
-/expect $v.message == "Signature"
+assert_eq!($v.message, "Signature")
 
 # A preset author is kept over the one finalize is given.
 $authored = $copy.pubkey($bob).finalize($alice)
-/expect $authored.pubkey == $bob.pubkey
+assert_eq!($authored.pubkey, $bob.pubkey)
 
 # Setting every field back makes the original event valid again.
 $restored = $copy.id($note.id).sig($note.sig).finalize($alice)
 $restored.verify()
-/expect $restored == $note
+assert_eq!($restored, $note)
