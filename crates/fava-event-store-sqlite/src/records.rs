@@ -170,6 +170,12 @@ fn query(filter: &Filter) -> (String, Vec<Value>) {
         sql.push_str(" WHERE ");
         sql.push_str(&conditions.join(" AND "));
     }
+    if let Some(limit) = filter.limit {
+        // The newest `limit` matches. `seq` (the rowid every index carries) breaks ties, so a
+        // `created_at` index serves the whole order and the scan stops after `limit` rows.
+        sql.push_str(" ORDER BY created_at DESC, seq DESC LIMIT ?");
+        parameters.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+    }
     (sql, parameters)
 }
 
@@ -475,8 +481,7 @@ mod tests {
                     .kind(Kind::TEXT_NOTE)
                     .since(Timestamp::from_secs(10))
                     .until(Timestamp::from_secs(60))
-                    .hashtags(["rust", "missing"])
-                    .limit(0),
+                    .hashtags(["rust", "missing"]),
             ],
             vec![
                 Filter::new().hashtag("rust"),
@@ -547,6 +552,67 @@ mod tests {
                 .join("\n");
             assert!(plan.contains(index), "{filter:?}: {plan}");
             assert!(!plan.contains("SCAN events"), "{filter:?}: {plan}");
+        }
+    }
+
+    #[tokio::test]
+    async fn limited_reads_return_the_newest_and_use_time_indexes() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        let author = TestAccount::new("author");
+        let mut records = Vec::new();
+        for at in 1..=6 {
+            records.push(event(&author, Kind::TEXT_NOTE, at, vec![Tag::hashtag("rust")]).await);
+        }
+        put(&backend, records.clone());
+        let newest = |count: usize| {
+            records
+                .iter()
+                .rev()
+                .take(count)
+                .map(EventWithRelays::id)
+                .collect::<BTreeSet<_>>()
+        };
+        for filter in [
+            Filter::new().limit(2),
+            Filter::new().kind(Kind::TEXT_NOTE).limit(2),
+            Filter::new().hashtag("rust").limit(2),
+        ] {
+            assert_eq!(
+                ids(&backend.read(std::slice::from_ref(&filter)).unwrap()),
+                newest(2),
+                "{filter:?}"
+            );
+        }
+        assert_eq!(backend.read(&[Filter::new().limit(0)]).unwrap().len(), 0);
+        let connection = backend.connection.lock().unwrap();
+        for (filter, index) in [
+            (
+                Filter::new().limit(2),
+                "SCAN events USING INDEX events_time",
+            ),
+            (
+                Filter::new().kind(Kind::TEXT_NOTE).limit(2),
+                "events_kind_time",
+            ),
+            (
+                Filter::new()
+                    .author(author.public_key())
+                    .kind(Kind::TEXT_NOTE)
+                    .limit(2),
+                "events_author_kind_time",
+            ),
+        ] {
+            let (sql, parameters) = query(&filter);
+            let plan = connection
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map(params_from_iter(parameters), |row| row.get::<_, String>(3))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+                .join("\n");
+            assert!(plan.contains(index), "{filter:?}: {plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{filter:?}: {plan}");
         }
     }
 

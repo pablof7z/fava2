@@ -15,7 +15,7 @@ writes and final query selection.
 # use fava_primitives::Filter;
 let backend = MemoryStoreBackend::new(NonZeroUsize::new(1_000).unwrap());
 let cache = EventStore::new(backend);
-assert!(cache.query(&[Filter::new()]).is_empty());
+assert!(cache.query(&[Filter::new()], None).is_empty());
 ```
 
 ## Retention and reads
@@ -24,5 +24,5 @@ Events, coordinate state and deletion markers have separate keys, and each retai
 against the same capacity. Eviction forgets that entry. Removing an event leaves separately
 retained coordinate state and deletion markers intact.
 
-Matching reads update event recency. Named-ID reads, `latest` and `is_deleted` use direct keys;
+Reads honour each filter's `limit` as its newest matches, and matching reads update event recency. Named-ID reads, `latest` and `is_deleted` use direct keys;
 metadata reads access only the requested coordinate or author-qualified marker.

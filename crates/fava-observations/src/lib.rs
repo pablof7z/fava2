@@ -2,12 +2,11 @@
 #![doc = include_str!("../README.md")]
 
 use std::cell::OnceCell;
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use fava_event_model::{EventChange, EventWithRelays};
+use fava_event_model::EventChange;
 use fava_events::FavaEvents;
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, Filter, PreparedEvent, RelayUrl};
@@ -108,8 +107,9 @@ impl FavaObservations {
         }));
         Self { inner, events }
     }
-    /// Registers a callback before selecting a limited stored backfill. Backfill delivery
-    /// completes before this returns. Later matching events join beyond the backfill limits.
+    /// Registers a callback before backfilling from the cache, which applies each filter's
+    /// limit. Backfill delivery completes before this returns. Later matching events join
+    /// beyond the backfill limits.
     /// Relay admission is fixed for the observation's lifetime; `None` admits every relay.
     pub fn observe(
         &self,
@@ -158,24 +158,19 @@ impl FavaObservations {
         }
         Observation { inner: view }
     }
-    /// Selects stored events once, independently applying each filter's limit and ordering
-    /// results by descending `created_at`, then ascending event ID.
+    /// Reads stored events once, newest first, as the cache answers: it applies each filter's
+    /// limit (500 when a filter has none), relay admission and version selection, so the answer
+    /// can hold fewer events than a limit.
     pub fn query(
         &self,
         filters: &[Filter],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<Arc<Event>> {
-        let selection = Selection::default();
-        let (_, events) = selection.backfilled(
-            selection.next_generation(),
-            filters.iter().cloned().map(Arc::new).collect(),
-            read(&self.events, filters),
-            admitted_relays,
-            |_| None,
-        );
-        let mut events: Vec<_> = events.into_values().collect();
-        events.sort_by_key(|event| (Reverse(event.created_at), event.id));
-        events
+        self.events
+            .query(filters, admitted_relays)
+            .into_iter()
+            .map(|record| record.event)
+            .collect()
     }
 }
 
@@ -289,13 +284,20 @@ impl View {
                     &prepared_filters,
                     self.admitted_relays.as_ref(),
                 );
-            let (next, events) = selection.backfilled(
-                generation,
-                prepared_filters,
-                read(&self.source, filters),
-                self.admitted_relays.as_ref(),
-                |id| self.source.event(id),
-            );
+            let mut backfill = self.source.query(filters, self.admitted_relays.as_ref());
+            // Held events the limited read missed come back by ID, so they stay held.
+            let missed = selection.missed(&backfill);
+            if !missed.is_empty() {
+                let limit = missed.len();
+                backfill.extend(
+                    self.source
+                        .query(&[Filter::new().ids(missed).limit(limit)], None),
+                );
+            }
+            let (next, events) =
+                selection.backfilled(generation, prepared_filters, backfill, |id| {
+                    self.source.event(id)
+                });
             let delta = selection.difference(&next, &events);
             let touched = selection
                 .memberships()
@@ -405,19 +407,6 @@ fn unregister<K: Ord>(index: &mut BTreeMap<K, BTreeSet<usize>>, key: &K, view: u
             index.remove(key);
         }
     }
-}
-fn read(events: &FavaEvents, filters: &[Filter]) -> Vec<EventWithRelays> {
-    events.query(&without_limits(filters))
-}
-fn without_limits(filters: &[Filter]) -> Vec<Filter> {
-    filters
-        .iter()
-        .cloned()
-        .map(|mut filter| {
-            filter.limit = None;
-            filter
-        })
-        .collect()
 }
 #[cfg(test)]
 mod tests;

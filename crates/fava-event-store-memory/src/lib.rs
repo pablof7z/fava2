@@ -126,48 +126,42 @@ impl StoreBackend for MemoryStoreBackend {
 
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Infallible> {
         let mut entries = self.entries.lock().expect("memory cache lock poisoned");
-        if filters
-            .iter()
-            .all(|filter| filter.ids.as_ref().is_some_and(|ids| !ids.is_empty()))
-        {
-            let ids: std::collections::BTreeSet<_> = filters
-                .iter()
-                .flat_map(|filter| filter.ids.iter().flatten().copied())
-                .collect();
-            return Ok(ids
-                .into_iter()
-                .filter_map(|id| match entries.get(&Key::Record(id)) {
-                    Some(Entry::Record(record))
-                        if filters
-                            .iter()
-                            .any(|filter| matches_filter(&record.event, filter)) =>
-                    {
-                        Some(record.clone())
-                    }
-                    _ => None,
-                })
-                .collect());
+        let mut found = std::collections::BTreeMap::new();
+        for filter in filters {
+            let mut matching: Vec<EventWithRelays> = match &filter.ids {
+                Some(ids) if !ids.is_empty() => ids
+                    .iter()
+                    .filter_map(|id| match entries.get(&Key::Record(*id)) {
+                        Some(Entry::Record(record)) => Some(record.clone()),
+                        _ => None,
+                    })
+                    .filter(|record| matches_filter(&record.event, filter))
+                    .collect(),
+                _ => entries
+                    .iter()
+                    .filter_map(|(_, value)| match value {
+                        Entry::Record(record) if matches_filter(&record.event, filter) => {
+                            Some(record.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            };
+            matching.sort_by(|left, right| {
+                right
+                    .event
+                    .created_at
+                    .cmp(&left.event.created_at)
+                    .then_with(|| left.id().cmp(&right.id()))
+            });
+            matching.truncate(filter.limit.unwrap_or(usize::MAX));
+            for record in matching {
+                // Reading a record keeps it from eviction.
+                entries.promote(&Key::Record(record.id()));
+                found.entry(record.id()).or_insert(record);
+            }
         }
-        let keys: Vec<_> = entries
-            .iter()
-            .filter_map(|(key, value)| match value {
-                Entry::Record(record)
-                    if filters
-                        .iter()
-                        .any(|filter| matches_filter(&record.event, filter)) =>
-                {
-                    Some(key.clone())
-                }
-                _ => None,
-            })
-            .collect();
-        Ok(keys
-            .into_iter()
-            .filter_map(|key| match entries.get(&key) {
-                Some(Entry::Record(record)) => Some(record.clone()),
-                _ => None,
-            })
-            .collect())
+        Ok(found.into_values().collect())
     }
 
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Infallible> {
@@ -240,6 +234,39 @@ mod tests {
             event: Some(event.clone()),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn read_returns_the_newest_matches_per_filter() {
+        let backend = MemoryStoreBackend::new(NonZeroUsize::new(16).unwrap());
+        let author = TestAccount::new("author");
+        let mut ids = Vec::new();
+        for at in 1..=5 {
+            let record = event(&author, at).await;
+            ids.push(record.id());
+            backend.write(&change(&record)).unwrap();
+        }
+        let read = |filters: &[Filter]| {
+            let mut found: Vec<_> = backend
+                .read(filters)
+                .unwrap()
+                .iter()
+                .map(EventWithRelays::id)
+                .collect();
+            found.sort();
+            found
+        };
+        let mut newest = ids[3..].to_vec();
+        newest.sort();
+        assert_eq!(read(&[Filter::new().limit(2)]), newest);
+        assert_eq!(read(&[Filter::new().limit(0)]), Vec::new());
+        assert_eq!(read(&[Filter::new()]).len(), 5);
+        let mut union = vec![ids[0], ids[4]];
+        union.sort();
+        assert_eq!(
+            read(&[Filter::new().limit(1), Filter::new().id(ids[0])]),
+            union
+        );
     }
 
     #[tokio::test]

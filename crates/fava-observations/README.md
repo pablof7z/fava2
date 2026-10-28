@@ -1,8 +1,8 @@
 # fava-observations
 
 `fava-observations` keeps filtered Nostr event selections live. Each observation delivers added
-or updated events and removed event IDs, starting with a limited stored backfill. It owns filter
-matching, relay admission and event-ID membership. Callbacks supply shared `Arc<Event>` values
+or updated events and removed event IDs, starting with the cache's limited stored backfill. It owns live filter
+matching, relay admission of arrivals and event-ID membership. Callbacks supply shared `Arc<Event>` values
 for consumers to retain when they need the events later.
 
 ## How it works
@@ -34,8 +34,11 @@ Opening backfills from `FavaEvents::query` for the requested filters: the cache'
 each event's relay URLs for admission. The cache already holds back replaced and deleted events
 (a filter without `ids` sees only a coordinate's current version).
 
-Each filter's limit bounds its stored backfill. Later matching arrivals join regardless
-of that limit, including arrivals older than the backfill and observations opened with `limit(0)`.
+The cache applies each filter's limit to the backfill (500 when a filter has none; an explicit
+limit wins, even when larger) and the observation's admitted relays, and may return fewer events
+than the limit. `fava-observations` counts and trims nothing. Later matching arrivals join
+regardless of that limit, including arrivals older than the backfill and observations opened with
+`limit(0)`.
 
 ```rust
 use std::sync::Arc;
@@ -89,7 +92,8 @@ Deleting a held event does not fetch another event to refill the backfill count.
 updates the observation's registered filters, rematches held events and requests a new limited
 backfill. Still-matching held events survive, including events evicted from the cache while some
 holder (usually the app) still has them; the limit applies to the new backfill rather than their
-combined membership.
+combined membership. Held events the cache's limited read did not return are fetched by ID in
+one more query.
 
 ```rust,no_run
 use fava_live::Value;
@@ -109,9 +113,10 @@ and whose other predicates still match.
 
 ## Query events
 
-`query(filters, admitted_relays) -> Vec<Arc<Event>>` performs a one-shot selection.
-Each filter applies its own limit before results are combined by event ID. Results are ordered
-by descending `created_at`, then ascending event ID on ties.
+`query(filters, admitted_relays) -> Vec<Arc<Event>>` performs a one-shot read of the cache's
+answer: each filter's limit (500 when it has none), relay admission and expiry are the cache's, so
+the result can be shorter than a limit. Results are ordered by descending `created_at`, then
+ascending event ID on ties.
 
 ```rust
 use fava_observations::FavaObservations;

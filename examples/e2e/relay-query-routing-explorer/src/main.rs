@@ -260,7 +260,7 @@ async fn seed(
 /// The relays the session's cache saw an event on.
 fn occurrences_of(cache: &Arc<dyn EventCache>, id: EventId) -> Vec<String> {
     cache
-        .query(&[Filter::new().id(id)])
+        .query(&[Filter::new().id(id)], None)
         .first()
         .map(|held| held.relays.iter().map(ToString::to_string).collect())
         .unwrap_or_default()

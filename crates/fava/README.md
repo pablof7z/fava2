@@ -194,8 +194,8 @@ let subscription = scoped.subscribe(filter, Arc::new(|change| {
 
 The whole initial backfill arrives as one change before `subscribe` returns. Later event
 membership and signature changes use the same callback, one change per store step (a replacement
-lists the new event as added and the old ID as removed), serialized per observation. Each filter limits its one-shot query
-result. A subscription applies limits only to stored backfill at opening or refiltering;
+lists the new event as added and the old ID as removed), serialized per observation. The cache limits each filter's one-shot query
+result (500 when a filter has none). A subscription's limits bound only the stored backfill at opening or refiltering;
 matching held events survive refiltering, and later arrivals can grow beyond the limit.
 `requests()` exposes relay demand and each relay's progress independently; each `RelayRequest::relay`
 is the `Relay` connection holding the REQ, so its `connected()` and `connect_error()` say whether

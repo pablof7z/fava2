@@ -22,7 +22,8 @@ let cache = Arc::new(EventStore::new(backend));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-Use that cache's `query` for pending visibility, current-version selection and result limits.
+Use that cache's `query` for pending visibility, current-version selection, result limits (500 when a filter has none),
+expiry and relay admission.
 
 ## Write event contributions
 
@@ -63,13 +64,16 @@ backend.write(&EventChange {
 
 ## Read records
 
-`StoreBackend::read(filters)` reads physical records matching any supplied filter, ordered by event ID. IDs, authors, kinds,
+`StoreBackend::read(filters)` reads physical records matching any supplied filter. A filter with a
+`limit` reads only its newest matches: `ORDER BY created_at DESC, seq DESC LIMIT ?`, which
+the `created_at` indexes serve without a sort when the filter fixes one kind (or author and kind)
+or only bounds time. Without a limit every match is read. IDs, authors, kinds,
 inclusive `since`/`until` bounds and single-letter tag conditions select candidates through SQLite
 indexes. Values within one field are alternatives; different fields and tag names must all match.
 The returned records include their full ordered tags and accumulated relay associations.
 
-Reads return every matching stored version, leaving version selection and result limits to the
-logical cache. Empty IDs, authors or
+Reads return every matching stored version up to each filter's limit, leaving version selection,
+expiry and relay admission to the logical cache, which may return fewer events than the limit. Empty IDs, authors or
 kinds leave that field unconstrained; an empty tag-value set matches nothing.
 
 ```rust

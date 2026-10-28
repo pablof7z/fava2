@@ -168,6 +168,20 @@ main session, answering which of a shared `Arc` or a bare ID observations keep. 
 through fava-events that accompanies it is in [fava-events](events.md) A50. Recorded as A15 and
 A9.
 
+### Limits, relay admission and expiry in the cache's query
+
+> the backfill should limit at 500 or something like that, and ideally it would be the cache direcetly sending the newest it has so, if the cache supports sorting via an index, we can benefit from that.
+
+> an explicit limit wins over a hard cap
+
+> the limit should not be applied by fava-observation, it should be applied by the event cache store instead of by the consumer of it
+
+> it's ok for the event cache to return less on these cases; doesn't need to be perfect -- it should not send invalid events that don't match because of expiration/wrong relays, but the event cache's query is not a hard guarantee that if you ask for x and you get < x that there are no more events. that said, yes, event cache should not return expired events (the cache could be told when an event has expired fairly simply and just delete it, couldn't it?), and yes, the event cache should be told the relays, but the event cache sqlite adapter shouldn't do an expensive join; it should simply return less events.
+
+2026-10-28, Claude Code session; exact UTC times and session identifier unavailable. Recorded as
+[fava-event-store](event-store.md) A49; the observation side is [fava-observations](observations.md)
+A13–A15.
+
 ## Assumptions
 
 - A15. **One change per store step (2026-10-28, replaces the 2026-10-22 per-item delivery).**
@@ -182,8 +196,8 @@ A9.
   list. A consumer applies the whole change and publishes once, so it never holds neither the old
   nor the new version of a replaced event. There is no separate replace variant. Delivery is
   serialized per observation. Membership and holder indexes are committed before callbacks, which
-  run outside membership and registry locks. Closing from a callback stops further delivery. A
-  cap on the backfill's size is a separate, open decision.
+  run outside membership and registry locks. Closing from a callback stops further delivery. The backfill's size
+  is bounded by the cache's limits (A13).
   **Held state is IDs (2026-10-23, user-agreed; replaces the earlier rule that held state retained
   event Arcs).** An observation's state is its held event IDs and its filters, plus two subsets of
   the held IDs: those marked replaced and those whose event had no signature when last seen
@@ -209,20 +223,29 @@ A9.
   matching; effects and held signature updates bypass the cache. Entries retain neither events
   nor per-event relay history. Completed contexts are checked before preparing tags.
 
-- A14. **Refilter preserves matching held events (derived from backfill-only limits).** A live
-  refilter rematches held events without applying a result-count limit, preserving those still
-  eligible under the new filters, scope and resolved relationship decisions. Each supplied limit
-  bounds the stored backfill candidates read for the new filters; combining those candidates with
-  surviving held events does not trim the union back to the backfill limit. A held ID the
-  backfill does not return (an ephemeral event, never stored, or one the cache evicted) is looked
-  up with `FavaEvents::event` and rematched while any holder still has the event alive;
-  otherwise it is dropped.
+- A14. **Refilter preserves matching held events (derived from backfill-only limits; fetch by ID
+  2026-10-28).** A live refilter rematches held events without applying a result-count limit,
+  preserving those still eligible under the new filters, scope and resolved relationship
+  decisions. The cache bounds the backfill candidates read for the new filters (A13); combining
+  them with surviving held events does not trim the union back to the backfill limit. A held ID
+  the cache's limited read did not return is fetched by one `ids` query
+  (`Filter::new().ids(missed).limit(missed.len())`, no relay restriction: a held event was
+  already admitted), so a held event older than the new limit window stays. A held ID that query
+  does not return either (an ephemeral event, never stored, or one the cache evicted) is looked up
+  with `FavaEvents::event` and rematched while any holder still has the event alive; otherwise it
+  is dropped.
 
-- A13. **Backfill-only limits (2026-10-21 user correction; implemented).** Each
-  supplied filter limit bounds that filter's stored backfill results. Matching live arrivals add
-  beyond that count; they are neither rejected nor used to evict an older match merely because
-  the backfill limit was reached. Ordinary one-shot
-  queries still apply each filter's limit.
+- A13. **Backfill-only limits (2026-10-21 user correction; implemented; applied by the cache
+  2026-10-28).** Each supplied filter limit bounds that filter's stored backfill results. Matching
+  live arrivals add beyond that count; they are neither rejected nor used to evict an older match
+  merely because the backfill limit was reached. Ordinary one-shot queries apply each filter's
+  limit too. fava-observations applies none of it: it passes the filters, limits included, to
+  `FavaEvents::query`, and the cache applies each limit (500 when a filter has none; an explicit
+  limit wins), selects the newest events, drops events seen on none of the observation's admitted
+  relays and expired ones, and may return fewer than the limit
+  ([fava-event-store](event-store.md) A49). The backfill is that answer, without counting, trimming
+  or re-reading to fill a limit. An unlimited observation's backfill therefore holds at most 500
+  events per filter.
 
 - A12. **Event-only observation results (2026-10-21 user correction; implemented).**
   Observation results contain relevant events. Relay associations remain cache-owned
@@ -237,7 +260,7 @@ A9.
   IDs precede authors, then the smallest tag-value set, then kinds; unconstrained filters occupy
   the broad bucket. An arrival prepares tag values once, deduplicates candidate filter keys, and
   checks complete predicates with the shared model matcher. Held-ID indexes route
-  effects independently of incoming-event matches. A15 delivers membership changes. Backfill selection applies each filter's limit, while live additions
+  effects independently of incoming-event matches. A15 delivers membership changes. The cache applies each filter's limit to the backfill (A13), while live additions
   grow without trimming. Held version disposition survives unrelated arrivals and
   refilters, so an exact-ID-held replaced event cannot become current after source eviction.
   A16 bounds repeated matching computation. Shared-predicate interning and sharding remain
@@ -256,8 +279,8 @@ A9.
   closure stands between them. A filter set mixing an `ids` filter with a broad one can admit a
   replaced version returned for the `ids` filter into the broad slot too; the user declined to
   handle that corner ("this is a vey niche case though").
-  fava-observations applies scope relay admission and per-filter one-shot selection. A11 applies
-  the same predicates incrementally to live membership.
+  The cache applies relay admission and per-filter limits (A13). A11 applies the same predicates
+  incrementally to live membership.
   A9's direct held updates are implemented with the targeted metadata slice.
 
 - A9. **Direct live updates by resolved ID (2026-10-23, user-agreed design; replaces the
@@ -286,8 +309,8 @@ A9.
   agent mechanism choice, not an extension of the user's deletion-only ruling or a product
   guarantee.
 
-- A1. fava-observations owns filters, held membership, final relay admission, backfill limits and
-  notification.
+- A1. fava-observations owns filters, held membership, live relay admission and notification. The
+  cache applies backfill limits and relay admission to what it returns (A13).
 - A2. Incoming records use A11's indexed registrations and prepared model matcher. Replacement, deletion and expiry also find actual
   holders by event ID. Only affected views are reselected or notified. Deletion removes the held
   result without fetching another event to refill a limit.
@@ -322,7 +345,7 @@ A9.
 ## Design
 
 The app opens an observation through its scoped operation handle. fava-observations records its
-filters, queries fava-events directly (A5), applies scoped admission and selection,
+filters, queries fava-events directly (A5) with its admitted relays, applies live matching,
 and delivers relevant changes through the creation-time callback (A15). Relay
 URLs are admission inputs; relay timestamps never enter fava-observations. Provenance uses a separate mechanism whose
 API remains unspecified (A12). The cache and fava-publications expose equivalent `query(filters)`
@@ -339,9 +362,8 @@ admission contexts and indexed predicates. An observation following current vers
 when its replacement no longer matches. A view explicitly selecting that older ID retains it
 when replaced. A new relay association can admit an event to an eligible nonholder; repeated
 associations do not update a holder.
-Each filter's limit applies to its stored backfill and one-shot query results after cache and
-fava-publications candidates are combined; later matching arrivals join the live view without a
-count cap (A13).
+The cache applies each filter's limit to the stored backfill and one-shot query results
+(A13); later matching arrivals join the live view without a count cap.
 
 A held event-ID index routes `replaces` and `deletes` even when the new event matches no
 filter. fava-observations may coalesce its own work. It applies fava-events-resolved IDs to

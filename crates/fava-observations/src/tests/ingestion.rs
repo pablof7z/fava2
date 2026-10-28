@@ -3,6 +3,7 @@
 use super::support::plain_selection;
 use crate::*;
 use fava_event_builder::EventBuilder;
+use fava_event_model::EventWithRelays;
 use fava_event_model::{CoordinateState, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
@@ -133,8 +134,12 @@ struct Cache {
     progress: Arc<Progress>,
 }
 impl EventCache for Cache {
-    fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
-        self.store.query(filters)
+    fn query(
+        &self,
+        filters: &[Filter],
+        admitted: Option<&BTreeSet<RelayUrl>>,
+    ) -> Vec<EventWithRelays> {
+        self.store.query(filters, admitted)
     }
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
         self.store.latest(coordinate)

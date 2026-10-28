@@ -95,7 +95,11 @@ impl TestCache {
     }
 }
 impl EventCache for TestCache {
-    fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
+    fn query(
+        &self,
+        filters: &[Filter],
+        admitted: Option<&BTreeSet<RelayUrl>>,
+    ) -> Vec<EventWithRelays> {
         if let [filter] = filters
             && filter
                 .ids
@@ -107,7 +111,7 @@ impl EventCache for TestCache {
         }
         self.reads.fetch_add(1, Ordering::Relaxed);
         let hidden = self.hidden.lock().unwrap();
-        let mut records = self.store.query(filters);
+        let mut records = self.store.query(filters, admitted);
         records.retain(|record| !hidden.contains(&record.id()));
         records
     }
@@ -227,7 +231,7 @@ impl Source {
 
     /// Hides every stored record from later reads, as if the cache had evicted them.
     pub(super) fn evict(&self) {
-        let all = self.cache.store.query(&[Filter::new()]);
+        let all = self.cache.store.query(&[Filter::new()], None);
         self.cache
             .hidden
             .lock()

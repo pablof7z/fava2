@@ -823,7 +823,10 @@ pub(crate) mod tests {
                         |call| {
                             Ok(Value::Number(
                                 call.event_cache()
-                                    .query(&[fava_primitives::Filter::new()])
+                                    .query(
+                                        &[fava_primitives::Filter::new().limit(usize::MAX)],
+                                        None,
+                                    )
                                     .len()
                                     .into(),
                             ))

@@ -36,7 +36,7 @@ parts of this design that master does not build yet.
 | `fava-event-model` | the `Event` and `EventWithRelays` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
 | `fava-scope` | the partial `Scope`, and the resolved context derived from it, carrying the signer | fava-signer |
 | `fava-events` | event replacement/deletion/expiry decisions and coherent queries over ordinary source records. Submits each arrival contribution to the cache and emits event changes | fava-event-model, the cache boundary |
-| `fava-observations` | held event membership, relay admission, limited backfill and incremental live changes | fava-events, fava-event-model, fava-live |
+| `fava-observations` | held event membership, live relay admission, backfill from the cache and incremental live changes | fava-events, fava-event-model, fava-live |
 | `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | fava-event-model |
 | `fava-signer` | the `Signer` trait and its errors; a signer is told to the scope that uses it, never looked up | fava-primitives |
 | `fava-routing` | which relays answer a read or a publish | fava-event-model, fava-live |
@@ -196,7 +196,7 @@ app: on_change(ObservationChange { added_or_updated, removed })
 ### One selection, two owners
 
 A one-shot `query` and a live `subscribe` both go through `fava-observations`, which
-owns the complete admission model: NIP-01 matching, final relay admission, ordering and limits.
+owns live matching and held membership; the cache applies a read's limits, ordering and relay admission.
 `fava-events` sits beneath it and combines coherent query records, interpreting
 replaceable/addressable replacement, NIP-09 deletion and NIP-40 expiry. The cache and held views
 each merge their own same-ID data; fava-events submits incoming contributions without first
@@ -209,16 +209,14 @@ one-shot (query)                  live (subscribe)
         │                                │
         └──────────────┬─────────────────┘
                        ▼
-     fava-observations calls FavaEvents::query(filters):
-       · EventCache::query(filters) is the answer: current versions (exact versions for `ids`),
-         no deleted event, newest first, limits applied; unfinished publications are in it
-       · fava-events leaves out expired events and projects relay URLs
+     fava-observations calls FavaEvents::query(filters, admitted_relays):
+       · EventCache::query(filters, admitted_relays) is the answer: current versions (exact
+         versions for `ids`), no deleted or expired event, only events seen on an admitted relay,
+         newest first, each filter's limit applied (500 when none); unfinished publications are
+         in it. It can hold fewer events than a limit.
                        │
                        ▼
-       fava-observations applies relay admission to these events
-                       │
-                       ▼
-       filter limits bound backfill; matching live arrivals can grow the held set
+       the answer is the backfill; matching live arrivals can grow the held set past the limits
                        │
                        ▼
        (subscribe only) fava-subscriptions: relay demand + progress,
@@ -231,7 +229,8 @@ one-shot (query)                  live (subscribe)
 | coherent combined event query | fava-events, using the pure fava-event-model selector |
 | replaceable/addressable replacement, NIP-09 deletion, NIP-40 expiry (which version is current) | fava-events |
 | NIP-01 matching and record selection | shared pure fava-event-model helper, called by fava-events and fava-observations |
-| relay admission, driven by the resolved scope | fava-observations |
+| a read's limits (500 default), ordering, relay admission and expiry filtering | fava-event-store |
+| live relay admission, driven by the resolved scope | fava-observations |
 | a live read's demand, progress and lifetime | fava-subscriptions |
 
 An observation whose filter names an id directly keeps that exact version once a newer one
