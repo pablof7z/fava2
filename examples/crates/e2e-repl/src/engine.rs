@@ -1,0 +1,704 @@
+//! The interpreter of the object-shaped language (`docs/specs/e2e-apps.md`, A67 to A72): it
+//! evaluates statements against the session's variables and the mounted modules, with Rust's
+//! ownership (A69) and the 30 s command deadline (A16).
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use fava::Fava;
+use tokio::time::Instant;
+
+use crate::input::{Passwords, Reader};
+use crate::line::Part;
+use crate::module::{Call, Failure, Function, Receiver, Registry};
+use crate::output::CommandError;
+use crate::run::{Interpreter, Reply};
+use crate::syntax::{self, Builtin, Comparison, Expr, HelpTarget, Kind, Parsed};
+use crate::value::{Native, Value};
+
+/// No statement runs longer than this, whatever it does.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// What a name holds: a value, or the line it was moved on.
+#[derive(Clone)]
+pub(crate) enum Slot {
+    Value(Value),
+    Moved(usize),
+}
+
+/// The session's variables. Clones share one set: the engine binds and reads, the terminal's
+/// completer reads.
+#[derive(Clone, Default)]
+pub(crate) struct Bindings(Arc<Mutex<BTreeMap<String, Slot>>>);
+
+impl Bindings {
+    fn locked(&self) -> MutexGuard<'_, BTreeMap<String, Slot>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn bind(&self, name: &str, value: Value) {
+        self.locked().insert(name.to_owned(), Slot::Value(value));
+    }
+
+    fn moved(&self, name: &str, line: usize) {
+        self.locked().insert(name.to_owned(), Slot::Moved(line));
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<Slot> {
+        self.locked().get(name).cloned()
+    }
+
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.locked().keys().cloned().collect()
+    }
+}
+
+/// What evaluating an expression gave, and the bare variable it read, if it was one.
+struct Evaluated {
+    value: Value,
+    var: Option<String>,
+}
+
+impl Evaluated {
+    fn of(value: Value) -> Self {
+        Self { value, var: None }
+    }
+}
+
+/// Per-statement state.
+struct Env<'a> {
+    reader: &'a mut Reader,
+    /// The line the statement starts on.
+    line: usize,
+    /// Whether every method along the statement's chain took `self` by value.
+    by_value_chain: bool,
+}
+
+type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + 'a>>;
+
+pub(crate) struct Engine {
+    fava: Fava,
+    registry: Arc<Registry>,
+    bindings: Bindings,
+    /// Names `use` brought in, with the full path each stands for.
+    imports: BTreeMap<String, Vec<String>>,
+    passwords: Option<Passwords>,
+}
+
+impl Engine {
+    /// A session whose first name is `$fava`.
+    pub(crate) fn new(fava: Fava, registry: Arc<Registry>, bindings: Bindings) -> Self {
+        bindings.bind("fava", Value::Native(Native::Fava(fava.clone())));
+        Self {
+            fava,
+            registry,
+            bindings,
+            imports: BTreeMap::new(),
+            passwords: None,
+        }
+    }
+
+    fn read(&self, name: &str) -> Result<Value, Failure> {
+        match self.bindings.get(name) {
+            None => Err(Failure::repl(format!("`${name}` is not bound"))),
+            Some(Slot::Moved(line)) => Err(Failure::repl(format!(
+                "${name} was moved on line {line}"
+            ))),
+            Some(Slot::Value(value)) => Ok(value),
+        }
+    }
+
+    fn environment(name: &str) -> Result<Value, Failure> {
+        std::env::var(name).map(Value::Text).map_err(|_| {
+            Failure::repl(format!("environment variable `{name}` is not set"))
+        })
+    }
+
+    /// `$name.field.N` as interpolation and field reads resolve it.
+    fn read_path(&self, name: &str, fields: &[String]) -> Result<Value, Failure> {
+        if name == "env" {
+            return match fields {
+                [variable] => Self::environment(variable),
+                _ => Err(Failure::repl("`$env` is read as `$env.NAME`")),
+            };
+        }
+        let mut value = self.read(name)?;
+        for field in fields {
+            value = value.field(field).map_err(Failure::repl)?;
+        }
+        Ok(value)
+    }
+
+    fn text_of(&self, template: &crate::line::Template) -> Result<String, Failure> {
+        let mut text = String::new();
+        for part in &template.0 {
+            match part {
+                Part::Text(part) => text.push_str(part),
+                Part::Reference(path) => {
+                    text.push_str(&self.read_path(&path.name, &path.fields)?.interpolated());
+                }
+            }
+        }
+        Ok(text)
+    }
+
+    /// Marks the variable an argument read as moved when Rust would move it.
+    fn consume(&self, evaluated: &Evaluated, line: usize) {
+        if let (Some(var), Value::Native(native)) = (&evaluated.var, &evaluated.value) {
+            if !native.is_clone() {
+                self.bindings.moved(var, line);
+            }
+        }
+    }
+
+    fn eval<'a>(&'a self, expr: &'a Expr, env: &'a mut Env<'_>, spine: bool) -> Eval<'a> {
+        Box::pin(async move {
+            match expr {
+                Expr::Null => Ok(Evaluated::of(Value::Null)),
+                Expr::Bool(value) => Ok(Evaluated::of(Value::Bool(*value))),
+                Expr::Number(number) => Ok(Evaluated::of(Value::Number(number.clone()))),
+                Expr::String(template) => Ok(Evaluated::of(Value::Text(self.text_of(template)?))),
+                Expr::Array(items) => {
+                    let mut values = Vec::new();
+                    for item in items {
+                        values.push(self.eval(item, env, false).await?.value);
+                    }
+                    Ok(Evaluated::of(Value::List(values)))
+                }
+                Expr::Object(members) => {
+                    let mut object = BTreeMap::new();
+                    for (key, member) in members {
+                        let key = self.text_of(key)?;
+                        object.insert(key, self.eval(member, env, false).await?.value);
+                    }
+                    Ok(Evaluated::of(Value::Object(object)))
+                }
+                Expr::Var(name) if name == "env" => {
+                    Err(Failure::repl("`$env` is read as `$env.NAME`"))
+                }
+                Expr::Var(name) => Ok(Evaluated {
+                    value: self.read(name)?,
+                    var: Some(name.clone()),
+                }),
+                Expr::Field { receiver, name } => {
+                    if matches!(&**receiver, Expr::Var(var) if var == "env") {
+                        return Ok(Evaluated::of(Self::environment(name)?));
+                    }
+                    let receiver = self.eval(receiver, env, spine).await?;
+                    Ok(Evaluated::of(
+                        receiver.value.field(name).map_err(Failure::repl)?,
+                    ))
+                }
+                Expr::Method {
+                    receiver,
+                    name,
+                    args,
+                } => {
+                    let receiver = self.eval(receiver, env, spine).await?;
+                    let Value::Native(native) = &receiver.value else {
+                        return Err(Failure::repl(format!(
+                            "{} has no methods",
+                            receiver.value.type_name()
+                        )));
+                    };
+                    let type_name = native.type_name();
+                    let function = self.registry.method(type_name, name).ok_or_else(|| {
+                        Failure::repl(format!(
+                            "`{type_name}` has no method `{name}`; `/help $x` lists them"
+                        ))
+                    })?;
+                    if spine && function.receiver != Some(Receiver::Value) {
+                        env.by_value_chain = false;
+                    }
+                    let args = self.eval_args(args, env).await?;
+                    self.invoke(function, Some(receiver), args, env).await
+                }
+                Expr::Call { path, args } => {
+                    if path.as_slice() == ["drop"] {
+                        return self.drop_variable(args, env);
+                    }
+                    let function = self
+                        .registry
+                        .function(&self.expand(path))
+                        .map_err(Failure::repl)?;
+                    let args = self.eval_args(args, env).await?;
+                    self.invoke(function, None, args, env).await
+                }
+            }
+        })
+    }
+
+    async fn eval_args(
+        &self,
+        args: &[Expr],
+        env: &mut Env<'_>,
+    ) -> Result<Vec<Evaluated>, Failure> {
+        let mut values = Vec::new();
+        for arg in args {
+            values.push(self.eval(arg, env, false).await?);
+        }
+        Ok(values)
+    }
+
+    /// Rust's prelude `drop`: moves a variable and drops it.
+    fn drop_variable(&self, args: &[Expr], env: &Env<'_>) -> Result<Evaluated, Failure> {
+        let [Expr::Var(name)] = args else {
+            return Err(Failure::repl("drop takes one variable, such as `drop($sub)`"));
+        };
+        self.read(name)?;
+        self.bindings.moved(name, env.line);
+        Ok(Evaluated::of(Value::Null))
+    }
+
+    /// A call path with its first name replaced by what `use` brought in.
+    fn expand(&self, path: &[String]) -> Vec<String> {
+        match path.split_first() {
+            Some((first, rest)) => match self.imports.get(first) {
+                Some(full) => full.iter().chain(rest).cloned().collect(),
+                None => path.to_vec(),
+            },
+            None => Vec::new(),
+        }
+    }
+
+    /// Calls a function with its arguments, asking at a terminal for any the line left out
+    /// (A13), and moves the variables Rust would move (A69).
+    async fn invoke(
+        &self,
+        function: &Function,
+        this: Option<Evaluated>,
+        mut args: Vec<Evaluated>,
+        env: &mut Env<'_>,
+    ) -> Result<Evaluated, Failure> {
+        if args.len() > function.params.len() {
+            return Err(Failure::repl(format!(
+                "`{}` takes {} argument(s), got {}",
+                function.name,
+                function.params.len(),
+                args.len()
+            )));
+        }
+        while args.len() < function.params.len() {
+            let param = function.params[args.len()];
+            let missing = || Failure::repl(format!("missing argument `{}: {}`", param.name, param.ty));
+            if !env.reader.interactive() {
+                return Err(missing());
+            }
+            let answer = env
+                .reader
+                .answer(&format!("{}: {}", param.name, param.ty))
+                .await
+                .ok_or_else(missing)?;
+            let expr = syntax::parse_expression(&answer)
+                .map_err(|error| Failure::repl(error.message()))?;
+            args.push(self.eval(&expr, env, false).await?);
+        }
+        let call = Call {
+            this: this.as_ref().map(|this| this.value.clone()),
+            args: args.iter().map(|arg| arg.value.clone()).collect(),
+            params: function.params,
+            passwords: self.passwords.clone(),
+        };
+        let value = function.invoke(call).await?;
+        if let (Some(this), Some(Receiver::Value)) = (&this, function.receiver) {
+            self.consume(this, env.line);
+        }
+        for (arg, param) in args.iter().zip(function.params) {
+            if !param.by_reference() {
+                self.consume(arg, env.line);
+            }
+        }
+        Ok(Evaluated::of(value))
+    }
+
+    async fn value_of(
+        &self,
+        expr: &Expr,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Value, CommandError> {
+        let mut env = Env {
+            reader,
+            line,
+            by_value_chain: false,
+        };
+        self.eval(expr, &mut env, false)
+            .await
+            .map(|evaluated| evaluated.value)
+            .map_err(|failure| CommandError::new(failure.message()))
+    }
+
+    /// `use module::Item` and `use module::{A, B}`: the module must be mounted and hold the item.
+    fn import(&mut self, path: &[String], items: &[String]) -> Result<(), CommandError> {
+        let fulls: Vec<Vec<String>> = if items.is_empty() {
+            vec![path.to_vec()]
+        } else {
+            items
+                .iter()
+                .map(|item| path.iter().cloned().chain([item.clone()]).collect())
+                .collect()
+        };
+        for full in fulls {
+            if full.len() < 2 {
+                return Err(CommandError::new(
+                    "`use` names an item of a module, such as `use fava::Scope`",
+                ));
+            }
+            let module = &full[0];
+            let Some(found) = self.registry.module(module) else {
+                return Err(CommandError::new(format!("{module} is not mounted in this app")));
+            };
+            let name = &full[1];
+            let known = match full.len() {
+                2 => {
+                    found.types.iter().any(|binding| binding.name == name)
+                        || found.functions.iter().any(|function| function.name == name)
+                }
+                _ => self.registry.function(&full).is_ok(),
+            };
+            if !known {
+                return Err(CommandError::new(format!(
+                    "`{}` has no item `{}`",
+                    module,
+                    full[1..].join("::")
+                )));
+            }
+            let last = full.last().expect("a path has a name").clone();
+            self.imports.insert(last, full);
+        }
+        Ok(())
+    }
+
+    fn comparison_text(value: &Value) -> String {
+        value.to_json(true).to_string()
+    }
+
+    async fn compare(
+        &self,
+        comparison: &Comparison,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        let left = self.value_of(&comparison.left, line, reader).await?;
+        let right = self.value_of(&comparison.right, line, reader).await?;
+        let (shown_left, shown_right) = (left.to_json(true), right.to_json(true));
+        if (shown_left == shown_right) == comparison.equal {
+            Ok(Reply::Json {
+                shown: shown_left,
+                note: None,
+            })
+        } else if comparison.equal {
+            Err(CommandError::new(format!(
+                "expected {}, got {}",
+                Self::comparison_text(&right),
+                Self::comparison_text(&left)
+            )))
+        } else {
+            Err(CommandError::new(format!(
+                "expected a value other than {}, got {}",
+                Self::comparison_text(&right),
+                Self::comparison_text(&left)
+            )))
+        }
+    }
+
+    async fn builtin(
+        &mut self,
+        builtin: Builtin,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        match builtin {
+            Builtin::Expect(Some(comparison)) => self.compare(&comparison, line, reader).await,
+            Builtin::Inspect(Some(expr)) => {
+                let value = self.value_of(&expr, line, reader).await?;
+                Ok(Reply::Json {
+                    shown: value.to_json(true),
+                    note: None,
+                })
+            }
+            Builtin::Help(target) => self.help(target.as_ref(), line, reader).await,
+            Builtin::Expect(None) => self.ask_operands("expect", line, reader).await,
+            Builtin::Inspect(None) => self.ask_operands("inspect", line, reader).await,
+        }
+    }
+
+    /// A missing operand is asked for at a terminal and fails a script (A71).
+    async fn ask_operands(
+        &mut self,
+        name: &str,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        let missing = || CommandError::new(format!("/{name}: missing operand"));
+        if !reader.interactive() {
+            return Err(missing());
+        }
+        let answer = reader.answer(name).await.ok_or_else(missing)?;
+        match syntax::parse(&format!("/{name} {answer}"))? {
+            Parsed::Statement(statement) => match statement.kind {
+                Kind::Builtin(Builtin::Expect(Some(comparison))) => {
+                    self.compare(&comparison, line, reader).await
+                }
+                Kind::Builtin(Builtin::Inspect(Some(expr))) => {
+                    self.builtin(Builtin::Inspect(Some(expr)), line, reader).await
+                }
+                _ => Err(missing()),
+            },
+            _ => Err(missing()),
+        }
+    }
+
+    async fn help(
+        &self,
+        target: Option<&HelpTarget>,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        let text = match target {
+            None => self.general_help(),
+            Some(HelpTarget::Value(expr)) => {
+                let value = self.value_of(expr, line, reader).await?;
+                self.value_help(&value)
+            }
+            Some(HelpTarget::Path(path)) => self.path_help(&self.expand(path))?,
+        };
+        Ok(Reply::Help(text))
+    }
+
+    fn general_help(&self) -> String {
+        let mut text = String::from(
+            "Forms:
+  use module::Item, use module::{A, B}   brings items of a mounted module into scope
+  $x = Path::function(args)              calls a function; chains: Type::new().method(args)
+  $x = $y.method(args)                   calls a method; `self` methods return a new value
+  $x, $x.field.0, $x.list.count          prints a value
+  $e = <call>                            binds { error, message } if the call returns Err
+  \"hi ${x.field}\"                        a string interpolates `${name.field}`; `\\$` is a literal `$`
+  drop($x)                               ends a value
+  /expect <a> == <b>                     fails unless the comparison holds; `!=` also works
+  /inspect <expr>                        prints what the expression shows now
+  /help [path | $x]                      lists modules, an item's functions or a value's methods
+  An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.
+
+Modules:",
+        );
+        for module in self.registry.modules() {
+            text.push_str(&format!("\n  {}", module.name));
+        }
+        text
+    }
+
+    fn function_lines(functions: &[Function]) -> String {
+        functions
+            .iter()
+            .map(|function| format!("  {}\n      {}", function.signature, function.doc))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn value_help(&self, value: &Value) -> String {
+        let Value::Native(native) = value else {
+            return format!("{} has no methods; read its fields with `.name`", value.type_name());
+        };
+        let mut text = format!("{}:\n", native.type_name());
+        text.push_str(&Self::function_lines(self.registry.methods_of(native.type_name())));
+        if let serde_json::Value::Object(fields) = native_fields(value) {
+            let names: Vec<&str> = fields.keys().map(String::as_str).collect();
+            text.push_str(&format!("\nFields: {}", names.join(", ")));
+        }
+        text
+    }
+
+    fn path_help(&self, path: &[String]) -> Result<String, CommandError> {
+        let Some(module) = self.registry.module(&path[0]) else {
+            return Err(CommandError::new(format!("{} is not mounted in this app", path[0])));
+        };
+        match path {
+            [_] => {
+                let mut text = format!("{}:", module.name);
+                for binding in &module.types {
+                    text.push_str(&format!("\n  {}", binding.name));
+                }
+                if !module.functions.is_empty() {
+                    text.push('\n');
+                    text.push_str(&Self::function_lines(&module.functions));
+                }
+                Ok(text)
+            }
+            [_, name] => {
+                if let Some(binding) = module.types.iter().find(|binding| binding.name == name) {
+                    Ok(Self::function_lines(&binding.functions))
+                } else if let Some(function) = module.functions.iter().find(|f| f.name == name) {
+                    Ok(Self::function_lines(std::slice::from_ref(function)))
+                } else {
+                    Err(CommandError::new(format!("`{}` has no item `{name}`", module.name)))
+                }
+            }
+            _ => self
+                .registry
+                .function(path)
+                .map(|function| Self::function_lines(std::slice::from_ref(function)))
+                .map_err(|message| CommandError::new(message)),
+        }
+    }
+
+    /// The shortened current account, or `fava`.
+    pub(crate) fn prompt_text(&self) -> String {
+        self.fava
+            .accounts()
+            .snapshot()
+            .current()
+            .map(|account| account.to_hex())
+            .map_or_else(
+                || "fava".to_owned(),
+                |public_key| format!("{}…", &public_key[..12]),
+            )
+    }
+
+    /// `$x.method(..)` chains rooted at a variable, when the chain only took `self` by value and
+    /// returned the variable's type: the line shows a new value and leaves the variable.
+    fn hint(&self, expr: &Expr, value: &Value, source: &str) -> Option<String> {
+        let mut root = expr;
+        let mut methods = 0;
+        while let Expr::Method { receiver, .. } = root {
+            root = receiver;
+            methods += 1;
+        }
+        let Expr::Var(name) = root else {
+            return None;
+        };
+        let (Value::Native(shown), Some(Slot::Value(Value::Native(held)))) =
+            (value, self.bindings.get(name))
+        else {
+            return None;
+        };
+        (methods > 0 && shown.type_name() == held.type_name()).then(|| {
+            format!("not bound: ${name} is unchanged; ${name} = {source} keeps it")
+        })
+    }
+
+    async fn expression(
+        &mut self,
+        binding: Option<String>,
+        expr: Expr,
+        source: &str,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        let mut env = Env {
+            reader,
+            line,
+            by_value_chain: true,
+        };
+        let outcome = self.eval(&expr, &mut env, true).await;
+        let by_value_chain = env.by_value_chain;
+        let value = match outcome {
+            Ok(done) => done.value,
+            Err(Failure::Call(message)) if binding.is_some() => Value::from_json(
+                serde_json::json!({ "error": true, "message": message }),
+            ),
+            Err(failure) => return Err(CommandError::new(failure.message())),
+        };
+        let note = if binding.is_none() && by_value_chain {
+            self.hint(&expr, &value, source)
+        } else {
+            None
+        };
+        let shown = value.to_json(true);
+        if let Some(name) = binding {
+            // `$y = $x` moves a value that is not `Clone`.
+            if let Expr::Var(from) = &expr {
+                self.consume(
+                    &Evaluated {
+                        value: value.clone(),
+                        var: Some(from.clone()),
+                    },
+                    line,
+                );
+            }
+            self.bindings.bind(&name, value);
+        }
+        Ok(Reply::Json { shown, note })
+    }
+
+    async fn run(
+        &mut self,
+        text: &str,
+        number: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        let statement = match syntax::parse(text)? {
+            Parsed::Nothing => return Ok(Reply::Silent),
+            Parsed::Unfinished => {
+                return Err(CommandError::new(
+                    "the input ends inside a string, bracket or parenthesis, or after a trailing `\\`",
+                ));
+            }
+            Parsed::Statement(statement) => statement,
+        };
+        match statement.kind {
+            Kind::Use { path, items } => {
+                self.import(&path, &items)?;
+                Ok(Reply::Silent)
+            }
+            Kind::Builtin(builtin) => self.builtin(builtin, number, reader).await,
+            Kind::Expr { binding, expr } => {
+                self.expression(binding, expr, &statement.source, number, reader)
+                    .await
+            }
+        }
+    }
+}
+
+/// The JSON fields a native value renders with, for help and completion.
+pub(crate) fn native_fields(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Native(_) => value.to_json(true),
+        _ => serde_json::Value::Null,
+    }
+}
+
+impl Interpreter for Engine {
+    fn prompt(&self) -> String {
+        self.prompt_text()
+    }
+
+    fn attach(&mut self, passwords: Passwords) {
+        self.passwords = Some(passwords);
+    }
+
+    async fn line(
+        &mut self,
+        text: &str,
+        number: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        // Password waiting is not statement time: the deadline moves by what this one waited.
+        let passwords = self.passwords.clone();
+        let waited = || passwords.as_ref().map_or(Duration::ZERO, Passwords::waited);
+        let baseline = waited();
+        let start = Instant::now();
+        let mut work = Box::pin(self.run(text, number, reader));
+        let mut deadline = start + DEADLINE;
+        loop {
+            match tokio::time::timeout_at(deadline, &mut work).await {
+                Ok(result) => return result,
+                Err(_) => {
+                    deadline = start + DEADLINE + waited().saturating_sub(baseline);
+                    if deadline <= Instant::now() {
+                        return Err(CommandError::new(format!(
+                            "did not finish within the {} s command deadline",
+                            DEADLINE.as_secs()
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    async fn finish(self) {}
+}

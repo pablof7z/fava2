@@ -11,7 +11,7 @@ use fava::{Scope, Setting};
 use fava_primitives::{PublicKey, RelayUrl};
 
 use crate::{
-    Binding, CommandError, Edit, ObjectId, ObjectRef, Objects, Output, Session, parse_public_key,
+    Binding, CommandError, ObjectId, ObjectRef, Objects, Output, Session, parse_public_key,
 };
 
 /// `/scope`: change the default scope, or make a scope object.
@@ -112,13 +112,6 @@ impl ScopeObjects {
 impl Objects for ScopeObjects {
     fn inspect(&self, id: ObjectId) -> Result<Output, CommandError> {
         self.get(id).map(shown)
-    }
-
-    fn edit(&mut self, id: ObjectId, _: &str, _: Edit) -> Result<(), CommandError> {
-        self.get(id)?;
-        Err(CommandError::new(
-            "a scope is not edited; make another with /scope new",
-        ))
     }
 }
 

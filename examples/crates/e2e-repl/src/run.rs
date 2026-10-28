@@ -12,9 +12,9 @@ use std::time::Duration;
 use crate::foundation::account_output;
 use crate::input::{Passwords, Reader, Script, Terminal};
 use crate::line::{
-    self, Argument, Json, Parsed, Part, Path, Statement, Template, Value, Variables,
+    self, Argument, Json, Parsed, Part, Path, Statement, Template, Variables,
 };
-use crate::object::{self, Binding, Edit, ObjectId, ObjectRef, ObjectTable, Objects, Operand};
+use crate::object::{self, Binding, ObjectId, ObjectRef, ObjectTable, Objects};
 use crate::output::{CommandError, Output};
 use clap::error::ErrorKind;
 use clap::{Command, FromArgMatches, Subcommand};
@@ -154,15 +154,6 @@ impl Session {
         self.objects.inspect(object)?(self, object)
     }
 
-    fn edit_object(
-        &mut self,
-        object: ObjectId,
-        field: &str,
-        edit: Edit,
-    ) -> Result<(), CommandError> {
-        self.objects.edit(object)?(self, object, field, edit)
-    }
-
     /// The terminal prompt: the current account, shortened, or `fava`.
     fn prompt(&self) -> String {
         self.fava
@@ -211,13 +202,58 @@ enum Any<C: Subcommand> {
 }
 
 /// What a line produced.
-enum Reply {
+pub(crate) enum Reply {
     /// No result to print or bind.
     Silent,
     /// Help text, printed as it is.
     Help(String),
     /// A result: `value` is what a binding keeps, `shown` what is printed.
     Result { value: Binding, shown: Output },
+    /// A result of the object-shaped language, printed as one JSON value, then `note` if any.
+    Json {
+        shown: serde_json::Value,
+        note: Option<String>,
+    },
+}
+
+/// What the driver runs lines through: the engine of one language.
+pub(crate) trait Interpreter: Sized {
+    /// The terminal prompt.
+    fn prompt(&self) -> String;
+    /// Gives the engine the handle it asks passwords through.
+    fn attach(&mut self, passwords: Passwords);
+    /// Runs one statement, which starts on line `number` of the input.
+    fn line(
+        &mut self,
+        text: &str,
+        number: usize,
+        reader: &mut Reader,
+    ) -> impl Future<Output = Result<Reply, CommandError>>;
+    /// Ends the session.
+    fn finish(self) -> impl Future<Output = ()>;
+}
+
+impl<C: Commands> Interpreter for Repl<C> {
+    fn prompt(&self) -> String {
+        self.session.prompt()
+    }
+
+    fn attach(&mut self, passwords: Passwords) {
+        self.session.passwords = Some(passwords);
+    }
+
+    async fn line(
+        &mut self,
+        text: &str,
+        _number: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        Repl::line(self, text, reader).await
+    }
+
+    async fn finish(self) {
+        self.session.finish().await;
+    }
 }
 
 struct Repl<C> {
@@ -232,9 +268,7 @@ const LINES: &str = "Lines:
   $name = /command arguments           binds its result; an object result binds the object
   $name, $name.field.0, $list.count    prints a value; an object's fields are read now
   /command {\"json\": [1]} \"text\"        an object, an array or a string is one argument
-  $name.field = <JSON or $reference>   replaces one field of an object; its result is the value
-  $name.field << <JSON or $reference>  appends one item to an object's list field
-  $e = <command or edit>               binds { error, message } if the command or edit fails
+  $e = <command>                       binds { error, message } if the command fails
   \"hi ${name.field}\"                   a string interpolates `${reference}`; `\\$` is a literal `$`
   An open string, object or array, or a trailing `\\`, continues on the next line.";
 
@@ -285,12 +319,6 @@ impl<C: Commands> Repl<C> {
                 let value = self.read(&path)?;
                 self.result(value)?
             }
-            Statement::Edit {
-                target,
-                field,
-                append,
-                value,
-            } => self.edit(&target, &field, append, value, capture)?,
             Statement::Command { name, arguments } => {
                 self.command(name, arguments, capture, reader).await?
             }
@@ -413,69 +441,6 @@ impl<C: Commands> Repl<C> {
             Binding::Output(Output::List(_)) => {
                 Err(CommandError::new(format!("`{name}` is a list")))
             }
-        }
-    }
-
-    /// `$target.field = value` or `<<`: the object's module applies it.
-    fn edit(
-        &mut self,
-        target: &str,
-        field: &str,
-        append: bool,
-        value: Value,
-        capture: bool,
-    ) -> Result<Reply, CommandError> {
-        let (object, id) = match self.variables.get(target) {
-            None => {
-                return Err(CommandError::new(format!("`${target}` is not bound")));
-            }
-            Some(Binding::Output(_)) => {
-                return Err(CommandError::new(format!(
-                    "`${target}` holds a result; only an object's fields can be edited"
-                )));
-            }
-            Some(Binding::Reference(ObjectRef::Account(_))) => {
-                return Err(CommandError::new(format!(
-                    "`${target}` is an account; accounts have no editable fields"
-                )));
-            }
-            Some(Binding::Reference(object @ ObjectRef::App(id))) => (object, id),
-        };
-        let operand = match value {
-            Value::Json(json) => Operand::Value(self.json_of(&json)?),
-            Value::Reference(path) => match self.read(&path)? {
-                Binding::Reference(reference) => Operand::Object(reference),
-                Binding::Output(output) => Operand::Value(output.to_json()),
-            },
-        };
-        // An assignment yields what was assigned. It is made before the edit, so an operand
-        // an `Output` cannot hold fails the line with the object unchanged.
-        let assigned = if append {
-            Ok(object.into())
-        } else {
-            Self::assigned(&operand)
-        };
-        let edit = if append {
-            Edit::Append(operand)
-        } else {
-            Edit::Assign(operand)
-        };
-        let outcome = assigned.and_then(|result| {
-            self.session.edit_object(id, field, edit)?;
-            Ok(result)
-        });
-        match outcome {
-            Err(error) if capture => self.result(captured(&error)),
-            Err(error) => Err(error),
-            Ok(result) => self.result(result),
-        }
-    }
-
-    /// What an assignment yields: the value as a snapshot, or the object the operand refers to.
-    fn assigned(operand: &Operand) -> Result<Binding, CommandError> {
-        match operand {
-            Operand::Value(json) => Ok(Output::from_json(json.clone())?.into()),
-            Operand::Object(reference) => Ok((*reference).into()),
         }
     }
 
@@ -726,24 +691,20 @@ fn clap_error(error: &clap::Error) -> CommandError {
 ///
 /// A terminal runs interactively. Any other input runs as a script: each
 /// command line is echoed, and the run stops at the first failure.
-pub fn run<C: Commands>() -> ExitCode {
+pub fn run_commands<C: Commands>() -> ExitCode {
     let variables = Variables::default();
     let reader = if io::stdin().is_terminal() {
-        Reader::spawn(Terminal::new(command_tree::<C>(), variables.clone()))
+        Reader::spawn(Terminal::new(
+            Box::new(crate::input::TreeCompleter::new(
+                command_tree::<C>(),
+                variables.clone(),
+            )),
+            unfinished,
+        ))
     } else {
-        Reader::spawn(Script(io::BufReader::new(io::stdin())))
+        Reader::spawn(Script::new(io::BufReader::new(io::stdin()), unfinished))
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let passed = runtime.block_on(async {
+    execute(async {
         // fava2 starts its tasks when it is built, so it is built on the runtime.
         match Session::new::<C>() {
             Ok(session) => {
@@ -755,8 +716,27 @@ pub fn run<C: Commands>() -> ExitCode {
                 false
             }
         }
-    });
-    if passed {
+    })
+}
+
+/// Whether the text ends inside a statement the commands language continues.
+fn unfinished(text: &str) -> bool {
+    matches!(line::parse(text), Ok(Parsed::Unfinished))
+}
+
+/// Runs `work` on a new Tokio runtime and returns the exit status its result gives.
+pub(crate) fn execute(work: impl Future<Output = bool>) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if runtime.block_on(work) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
@@ -767,17 +747,26 @@ pub fn run<C: Commands>() -> ExitCode {
 async fn drive<C: Commands>(
     session: Session,
     variables: Variables,
+    reader: Reader,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> bool {
+    drive_with(Repl::<C>::new(session, variables), reader, out, err).await
+}
+
+/// Reads lines until the input ends or, in a script, a line fails, running each through `repl`.
+pub(crate) async fn drive_with<I: Interpreter>(
+    mut repl: I,
     mut reader: Reader,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> bool {
     let interactive = reader.interactive();
     let styled = reader.styled();
-    let mut repl = Repl::<C>::new(session, variables);
-    repl.session.passwords = Some(reader.passwords());
+    repl.attach(reader.passwords());
     let mut number = 0;
     let mut passed = true;
-    while let Some(text) = reader.line(&repl.session.prompt()).await {
+    while let Some(text) = reader.line(&repl.prompt()).await {
         // A statement may span lines; an error points at the line it starts on.
         let start = number + 1;
         number += text.split('\n').count();
@@ -787,7 +776,7 @@ async fn drive<C: Commands>(
                 let _ = writeln!(out, "> {line}");
             }
         }
-        match repl.line(&text, &mut reader).await {
+        match repl.line(&text, start, &mut reader).await {
             Ok(Reply::Silent) => {}
             Ok(Reply::Help(help)) => {
                 let _ = writeln!(out, "{}", help.trim_end());
@@ -797,6 +786,16 @@ async fn drive<C: Commands>(
             }
             Ok(Reply::Result { shown, .. }) => {
                 let _ = writeln!(out, "{}", shown.render());
+            }
+            Ok(Reply::Json { shown, note }) => {
+                let _ = if styled {
+                    writeln!(out, "{}", crate::render::styled(&shown))
+                } else {
+                    writeln!(out, "{shown}")
+                };
+                if let Some(note) = note {
+                    let _ = writeln!(out, "{note}");
+                }
             }
             Err(error) if styled => {
                 let _ = writeln!(err, "\x1b[1;31merror:\x1b[0m \x1b[31m{error}\x1b[0m");
@@ -815,7 +814,7 @@ async fn drive<C: Commands>(
             break;
         }
     }
-    repl.session.finish().await;
+    repl.finish().await;
     passed
 }
 
@@ -832,33 +831,13 @@ mod tests {
 
     use crate::{AccountCommand, parse_object};
 
-    /// The test module's objects: JSON records edited field by field.
+    /// The test module's objects: JSON records.
     #[derive(Default)]
     struct Records(std::collections::BTreeMap<ObjectId, serde_json::Value>);
 
     impl Objects for Records {
         fn inspect(&self, object: ObjectId) -> Result<Output, CommandError> {
             Output::from_json(self.0[&object].clone())
-        }
-
-        fn edit(&mut self, object: ObjectId, field: &str, edit: Edit) -> Result<(), CommandError> {
-            let record = self.0.get_mut(&object).unwrap();
-            let slot = record
-                .get_mut(field)
-                .ok_or_else(|| CommandError::new(format!("no field `{field}`")))?;
-            match edit {
-                Edit::Assign(Operand::Value(value)) => *slot = value,
-                Edit::Append(Operand::Value(value)) => slot
-                    .as_array_mut()
-                    .ok_or_else(|| CommandError::new("not a list"))?
-                    .push(value),
-                // Test objects link to each other by assignment, to try a reference result.
-                Edit::Assign(Operand::Object(ObjectRef::App(_))) => *slot = "linked".into(),
-                Edit::Assign(Operand::Object(object)) | Edit::Append(Operand::Object(object)) => {
-                    return Err(CommandError::new(format!("cannot take {object:?}")));
-                }
-            }
-            Ok(())
         }
     }
 
@@ -1265,217 +1244,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_object_prints_its_current_state_and_edits_replace_and_append() {
+    async fn an_object_prints_its_current_state() {
         let outcome = script(&[
             "$r = /make",
-            "$r.name = \"second\"",
-            "$r.list << 5",
-            "$r.list << [6, \"x\"]",
-            "/expect $r.list.1.1 == x",
-            "/expect $r.list.count == 2",
+            "/expect $r.list.count == 0",
             "$r",
+            "$s = /same $r",
+            "/expect $s.number == 1",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
         assert_eq!(
             outcome.out,
             "> $r = /make\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
-             > $r.name = \"second\"\n\"second\"\n\
-             > $r.list << 5\n{\"list\":[5],\"name\":\"second\",\"number\":1}\n\
-             > $r.list << [6, \"x\"]\n{\"list\":[5,[6,\"x\"]],\"name\":\"second\",\"number\":1}\n\
-             > /expect $r.list.1.1 == x\n\"x\"\n\
-             > /expect $r.list.count == 2\n\"2\"\n\
-             > $r\n{\"list\":[5,[6,\"x\"]],\"name\":\"second\",\"number\":1}\n"
+             > /expect $r.list.count == 0\n\"0\"\n\
+             > $r\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
+             > $s = /same $r\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
+             > /expect $s.number == 1\n\"1\"\n"
         );
     }
 
     #[tokio::test]
-    async fn a_reference_sees_the_current_state_and_an_inspection_stays_frozen() {
+    async fn an_inspection_is_a_copy_and_an_alias_is_the_object() {
         let outcome = script(&[
             "$r = /make",
             "$before = /inspect $r",
             "$name = $r.name",
-            "$r.name = \"changed\"",
             "/expect $before.name == first",
             "/expect $name == first",
-            "/expect $r.name == changed",
             "$alias = $r",
-            "$alias.number = 7",
-            "/expect $r.number == 7",
             "$alias = /make",
-            "/expect $r.number == 7",
-            "/expect $alias.number == 1",
-            "$same = /same $r",
-            "$same.number = 9",
-            "/expect $r.number == 9",
-        ])
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
-    }
-
-    #[tokio::test]
-    async fn an_edit_can_be_captured_and_leaves_the_object_alone() {
-        let outcome = script(&[
-            "$r = /make",
-            "$f = $r.nope = 1",
-            "/expect $f.error == true",
-            "/expect $f.message == \"no field `nope`\"",
-            "$f = $r.number << 1",
-            "/expect $f.message == \"not a list\"",
             "/expect $r.number == 1",
-            "$ok = $r.number = 2",
-            "/expect $ok == 2",
-            "/expect $r.number == 2",
+            "/expect $alias.number == 1",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
-        let outcome = script(&["$r = /make", "$r.nope = 1", "/say after"]).await;
-        assert!(!outcome.passed);
-        assert!(
-            outcome.err.starts_with("line 2: no field"),
-            "{}",
-            outcome.err
-        );
-        assert!(!outcome.out.contains("after"));
-    }
-
-    #[tokio::test]
-    async fn an_assignment_prints_and_binds_what_was_assigned() {
-        let outcome = script(&[
-            "$r = /make",
-            "$r.number = 7",
-            "$r.list = [1, \"a\"]",
-            "$x = $r.number = 8",
-            "$r.number = 9",
-            "/expect $x == 8",
-            "/expect $r.number == 9",
-            "$name = $r.name = \"second\"",
-            "/expect $name == second",
-        ])
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
-        assert_eq!(
-            outcome.out,
-            "> $r = /make\n{\"list\":[],\"name\":\"first\",\"number\":1}\n\
-             > $r.number = 7\n7\n\
-             > $r.list = [1, \"a\"]\n[1,\"a\"]\n\
-             > $x = $r.number = 8\n8\n\
-             > $r.number = 9\n9\n\
-             > /expect $x == 8\n\"8\"\n\
-             > /expect $r.number == 9\n\"9\"\n\
-             > $name = $r.name = \"second\"\n\"second\"\n\
-             > /expect $name == second\n\"second\"\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_assigned_object_reference_is_the_result() {
-        let outcome = script(&[
-            "$r = /make",
-            "$s = /make",
-            "$link = $r.name = $s",
-            "$s.number = 5",
-            "/expect $link.number == 5",
-            "/expect $r.name == linked",
-        ])
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
-    }
-
-    #[tokio::test]
-    async fn an_append_still_yields_the_object() {
-        let outcome = script(&[
-            "$r = /make",
-            "$same = $r.list << 5",
-            "$r.list << 6",
-            "/expect $same.list.count == 2",
-        ])
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
-        assert!(
-            outcome.out.contains(
-                "> $same = $r.list << 5\n{\"list\":[5],\"name\":\"first\",\"number\":1}\n"
-            ),
-            "{}",
-            outcome.out
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_assignment_changes_nothing() {
-        for line in [
-            "$f = $r.number = -1",
-            "$f = $r.number = 1.5",
-            "$f = $r.list = [1, 2.5]",
-            "$f = $r.nope = 1",
-        ] {
-            let outcome = script(&[
-                "$r = /make",
-                line,
-                "/expect $f.error == true",
-                "$after = /inspect $r",
-                "/expect $after.number == 1",
-                "/expect $after.list.count == 0",
-            ])
-            .await;
-            assert!(outcome.passed, "{line}: {}", outcome.err);
-        }
-        let outcome = script(&["$r = /make", "$r.number = 1.5", "/say after"]).await;
-        assert!(!outcome.passed);
-        assert!(outcome.err.contains("1.5"), "{}", outcome.err);
-        assert!(!outcome.out.contains("after"));
-    }
-
-    #[tokio::test]
-    async fn errors_before_the_edit_reaches_its_module_are_never_captured() {
-        for line in [
-            "$f = $nobody.x = 1",
-            "$f = $s.name = 1",
-            "$f = $a.x = 1",
-            "$f = $r.x = $nobody",
-            "$f = $r.x = hello",
-            "$f = $r.x.y = 1",
-        ] {
-            let outcome = script(&[
-                "$r = /make",
-                "$s = /inspect $r",
-                "$a = /account new",
-                line,
-                "/say after",
-            ])
-            .await;
-            assert!(!outcome.passed, "{line}");
-            assert!(
-                outcome.err.starts_with("line 4:"),
-                "{line}: {}",
-                outcome.err
-            );
-            assert!(!outcome.out.contains("after"), "{line}");
-        }
-    }
-
-    #[tokio::test]
-    async fn operands_keep_their_types_until_the_module() {
-        let outcome = script(&[
-            "$r = /make",
-            "$a = /account new",
-            "$f = $r.name = $a",
-            "/expect $f.error == true",
-            "$r.name = $a.npub",
-            "$r.list << $a.pubkey",
-            "$r.number = $a.pubkey",
-            "$r.name = \"$a\"",
-            "/expect $r.name == \"$a\"",
-        ])
-        .await;
-        assert!(outcome.passed, "{}", outcome.err);
-        let outcome = script(&["$r = /make", "$a = /account new", "$f = $r.name = $a"]).await;
-        assert!(outcome.out.contains("\"error\":true"));
-        assert!(
-            outcome.out.contains("cannot take Account("),
-            "{}",
-            outcome.out
-        );
     }
 
     #[tokio::test]
@@ -1586,11 +1389,7 @@ mod tests {
     #[tokio::test]
     async fn help_lists_the_line_forms_and_inspect() {
         let outcome = script(&["/help"]).await;
-        for text in [
-            "inspect",
-            "$name.field = <JSON or $reference>",
-            "$name.field << ",
-        ] {
+        for text in ["inspect", "$name = /command arguments", "$e = <command>"] {
             assert!(outcome.out.contains(text), "{text}: {}", outcome.out);
         }
     }
@@ -1601,8 +1400,6 @@ mod tests {
         assert!(outcome.err.contains("NOT_SET_E2E_X"), "{}", outcome.err);
         let outcome = script(&["$env"]).await;
         assert!(outcome.err.contains("$env.NAME"), "{}", outcome.err);
-        let outcome = script(&["$env.X = 1"]).await;
-        assert!(outcome.err.contains("cannot be edited"), "{}", outcome.err);
     }
 
     const KEY: [u8; 32] = [7; 32];

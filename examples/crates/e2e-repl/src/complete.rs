@@ -1,0 +1,265 @@
+//! Tab completion for the object-shaped language (A14): `$` names, the methods and fields of a
+//! value after `$x.`, and the mounted modules and their items after `use ` and `Path::`. All of
+//! it comes from the bindings and the session's variables.
+
+use std::sync::Arc;
+
+use reedline::{Completer, Span, Suggestion};
+
+use crate::engine::{Bindings, Slot};
+use crate::module::{Function, Registry};
+use crate::value::Value;
+
+const BUILTINS: [&str; 3] = ["/expect", "/inspect", "/help"];
+
+/// Completes the word before the cursor.
+pub(crate) struct LanguageCompleter {
+    registry: Arc<Registry>,
+    bindings: Bindings,
+}
+
+impl LanguageCompleter {
+    pub(crate) fn new(registry: Arc<Registry>, bindings: Bindings) -> Self {
+        Self { registry, bindings }
+    }
+
+    fn is_word(c: char) -> bool {
+        c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | ':' | '/')
+    }
+
+    /// The completions of the word that ends at `pos`, each the whole replacement word.
+    pub(crate) fn words(&self, line: &str, pos: usize) -> (usize, Vec<(String, bool)>) {
+        let before = line.get(..pos).unwrap_or(line);
+        let start = before
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !Self::is_word(c))
+            .map_or(0, |(at, c)| at + c.len_utf8());
+        let word = &before[start..];
+        let lead = before[..start].trim();
+        let words = if word.starts_with('/') {
+            if lead.is_empty() {
+                BUILTINS
+                    .iter()
+                    .filter(|name| name.starts_with(word))
+                    .map(|name| ((*name).to_owned(), true))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else if word.starts_with('$') {
+            self.variable_words(word)
+        } else if word.contains("::")
+            || word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            || (word.is_empty() && lead == "use")
+        {
+            self.path_words(word, lead == "use")
+        } else {
+            Vec::new()
+        };
+        (start, words)
+    }
+
+    fn variable_words(&self, word: &str) -> Vec<(String, bool)> {
+        let reference = &word[1..];
+        let Some((parent, partial)) = reference.rsplit_once('.') else {
+            let mut names = self.bindings.names();
+            names.push("env".to_owned());
+            names.sort();
+            return names
+                .into_iter()
+                .filter(|name| name.starts_with(reference))
+                .map(|name| (format!("${name}"), false))
+                .collect();
+        };
+        let mut segments = parent.split('.');
+        let Some(name) = segments.next() else {
+            return Vec::new();
+        };
+        let Some(Slot::Value(mut value)) = self.bindings.get(name) else {
+            return Vec::new();
+        };
+        for segment in segments {
+            let Ok(next) = value.field(segment) else {
+                return Vec::new();
+            };
+            value = next;
+        }
+        let mut candidates: Vec<(String, bool)> = Vec::new();
+        if let Value::Native(native) = &value {
+            candidates.extend(
+                self.registry
+                    .methods_of(native.type_name())
+                    .iter()
+                    .map(|function: &Function| (format!("{}(", function.name), false)),
+            );
+        }
+        match value.to_json(true) {
+            serde_json::Value::Object(fields) => {
+                candidates.extend(fields.keys().map(|key| (key.clone(), false)));
+            }
+            serde_json::Value::Array(items) => {
+                candidates.push(("count".to_owned(), false));
+                candidates.extend((0..items.len()).map(|at| (at.to_string(), false)));
+            }
+            _ => {}
+        }
+        candidates
+            .into_iter()
+            .filter(|(candidate, _)| candidate.starts_with(partial))
+            .map(|(candidate, done)| (format!("${parent}.{candidate}"), done))
+            .collect()
+    }
+
+    fn path_words(&self, word: &str, after_use: bool) -> Vec<(String, bool)> {
+        let mut segments: Vec<&str> = word.split("::").collect();
+        let partial = segments.pop().unwrap_or("");
+        let parents: Vec<String> = segments.iter().map(|segment| (*segment).to_owned()).collect();
+        let prefix = if parents.is_empty() {
+            String::new()
+        } else {
+            format!("{}::", parents.join("::"))
+        };
+        let mut found: Vec<(String, bool)> = Vec::new();
+        let names = |names: Vec<(String, bool)>, found: &mut Vec<(String, bool)>| {
+            found.extend(
+                names
+                    .into_iter()
+                    .filter(|(name, _)| name.starts_with(partial))
+                    .map(|(name, done)| (format!("{prefix}{name}"), done)),
+            );
+        };
+        match parents.as_slice() {
+            [] => {
+                names(
+                    self.registry
+                        .modules()
+                        .map(|module| (format!("{}::", module.name), false))
+                        .collect(),
+                    &mut found,
+                );
+                if !after_use {
+                    names(vec![("drop(".to_owned(), false)], &mut found);
+                }
+            }
+            [module] => {
+                if let Some(module) = self.registry.module(module) {
+                    names(
+                        module
+                            .types
+                            .iter()
+                            .map(|binding| (format!("{}::", binding.name), false))
+                            .chain(
+                                module
+                                    .functions
+                                    .iter()
+                                    .map(|function| (format!("{}(", function.name), false)),
+                            )
+                            .collect(),
+                        &mut found,
+                    );
+                }
+            }
+            [module, type_name] => {
+                if let Some(binding) = self
+                    .registry
+                    .module(module)
+                    .and_then(|module| module.types.iter().find(|b| b.name == type_name))
+                {
+                    names(
+                        binding
+                            .functions
+                            .iter()
+                            .filter(|function| function.receiver.is_none())
+                            .map(|function| (format!("{}(", function.name), false))
+                            .collect(),
+                        &mut found,
+                    );
+                }
+            }
+            _ => {}
+        }
+        found
+    }
+}
+
+impl Completer for LanguageCompleter {
+    fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion> {
+        let (start, words) = self.words(line, pos);
+        words
+            .into_iter()
+            .map(|(value, whitespace)| Suggestion {
+                value,
+                span: Span::new(start, pos),
+                append_whitespace: whitespace,
+                ..Suggestion::default()
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fava_accounts::Signer;
+    use fava_signer_local::LocalSigner;
+
+    use super::*;
+    use crate::bindings;
+    use crate::value::Native;
+
+    fn completer() -> LanguageCompleter {
+        let registry = Arc::new(Registry::new(vec![
+            bindings::fava(),
+            bindings::fava_event_builder(),
+        ]));
+        let bindings = Bindings::default();
+        bindings.bind(
+            "alice",
+            Value::Native(Native::PublicKey(LocalSigner::generate().public_key())),
+        );
+        bindings.bind("al2", Value::Text("x".into()));
+        LanguageCompleter::new(registry, bindings)
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        completer()
+            .words(line, line.len())
+            .1
+            .into_iter()
+            .map(|(word, _)| word)
+            .collect()
+    }
+
+    #[test]
+    fn a_variable_completes_its_name_methods_and_fields() {
+        assert_eq!(words("$al"), ["$al2", "$alice"]);
+        assert_eq!(words("$alice.pub"), ["$alice.pubkey"]);
+        assert_eq!(words("$alice.n"), ["$alice.npub"]);
+        assert!(words("$b").is_empty());
+        let builder = {
+            let completer = completer();
+            completer.bindings.bind(
+                "d",
+                Value::Native(Native::Builder(fava_event_builder::EventBuilder::new())),
+            );
+            completer
+        };
+        let (_, found) = builder.words("$d.ta", 5);
+        let found: Vec<String> = found.into_iter().map(|(word, _)| word).collect();
+        for expected in ["$d.tag(", "$d.tag_event(", "$d.tag_pubkey(", "$d.tags(", "$d.tags"] {
+            assert!(found.contains(&expected.to_owned()), "{expected}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn use_and_paths_complete_from_the_mounted_modules() {
+        assert_eq!(words("use fava_e"), ["fava_event_builder::"]);
+        assert_eq!(words("use fava::"), ["fava::Fava::", "fava::Scoped::", "fava::Scope::"]);
+        assert_eq!(
+            words("$d = fava_event_builder::EventBuilder::r"),
+            ["fava_event_builder::EventBuilder::reply("]
+        );
+        assert!(words("use fava_accounts").is_empty());
+        assert_eq!(words("/ex"), ["/expect"]);
+    }
+}

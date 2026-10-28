@@ -1,13 +1,10 @@
-//! `/event`: events built by assignment, signed by an account and validated.
+//! `/event`: events made from JSON, signed by an account and validated. Replaced by the
+//! `fava_event_builder` and `fava` bindings once the apps that mount it are converted
+//! (`docs/specs/e2e-apps.md`, A77).
 //!
 //! An event is an object in the session. It starts as a draft, an `EventBuilder`; signing finalizes
-//! the draft into an `Event` that stays the object's value. Every edit goes through one mechanism:
-//! the object serializes, the edit changes one top-level field of the JSON, and the object is
-//! rebuilt from it by its owner's own deserialization. The edit verifies nothing, so an edited
-//! signed event keeps its old id and signature and no longer verifies; `/event validate` says so.
-//! The one exception is an account or a finished event appended to a draft's `tags`: that is a
-//! call to the draft's `tag_pubkey` or `tag_event`, which choose the rows. `/event reply` is a call
-//! to `EventBuilder::reply` and returns the draft it makes.
+//! the draft into an `Event` that stays the object's value. `/event reply` is a call to
+//! `EventBuilder::reply` and returns the draft it makes.
 
 use std::collections::BTreeMap;
 
@@ -17,8 +14,8 @@ use fava_event_builder::EventBuilder;
 use fava_primitives::{Event, PublicKey};
 
 use crate::{
-    Binding, CommandError, Edit, ObjectId, ObjectRef, Objects, Operand, Output, Session,
-    parse_object, parse_public_key,
+    Binding, CommandError, ObjectId, ObjectRef, Objects, Output, Session, parse_object,
+    parse_public_key,
 };
 
 /// `/event`, shared event objects: make a draft, sign it, validate it.
@@ -139,25 +136,10 @@ enum EventObject {
 }
 
 impl EventObject {
-    fn noun(&self) -> &'static str {
-        match self {
-            Self::Draft(_) => "a draft",
-            Self::Event(_) => "an event",
-        }
-    }
-
     fn to_json(&self) -> Result<serde_json::Value, CommandError> {
         match self {
             Self::Draft(draft) => serde_json::to_value(draft),
             Self::Event(event) => serde_json::to_value(event),
-        }
-        .map_err(|error| CommandError::new(error.to_string()))
-    }
-
-    fn rebuilt(&self, json: serde_json::Value) -> Result<Self, CommandError> {
-        match self {
-            Self::Draft(_) => EventBuilder::from(json).map(Self::Draft),
-            Self::Event(_) => serde_json::from_value(json).map(Self::Event),
         }
         .map_err(|error| CommandError::new(error.to_string()))
     }
@@ -192,71 +174,11 @@ impl EventObjects {
         Ok(event)
     }
 
-    /// `$draft.tags << $account` and `$draft.tags << $event`: the draft's `tag_pubkey` or
-    /// `tag_event` is called with the operand and chooses the rows. Every other use of an account
-    /// or an event as an operand is refused, and a refusal changes nothing.
-    fn tag(
-        &mut self,
-        id: ObjectId,
-        field: &str,
-        append: bool,
-        operand: ObjectRef,
-    ) -> Result<(), CommandError> {
-        if !append || field != "tags" {
-            return Err(CommandError::new(
-                "an account or an event can only be appended to a draft's `tags`",
-            ));
-        }
-        let EventObject::Draft(draft) = self.get(id)? else {
-            return Err(CommandError::new(
-                "only a draft takes an account or an event; a finished event's `tags` take rows",
-            ));
-        };
-        let tagged = match operand {
-            ObjectRef::Account(account) => draft.clone().tag_pubkey(account),
-            ObjectRef::App(other) => match self.get(other)? {
-                EventObject::Event(event) => draft.clone().tag_event(event),
-                EventObject::Draft(_) => {
-                    return Err(CommandError::new(
-                        "a draft is not an event; /event sign finalizes it",
-                    ));
-                }
-            },
-        };
-        self.0.insert(id, EventObject::Draft(tagged));
-        Ok(())
-    }
 }
 
 impl Objects for EventObjects {
     fn inspect(&self, id: ObjectId) -> Result<Output, CommandError> {
         Output::from_json(self.get(id)?.to_json()?)
-    }
-
-    fn edit(&mut self, id: ObjectId, field: &str, edit: Edit) -> Result<(), CommandError> {
-        let (append, operand) = match edit {
-            Edit::Assign(operand) => (false, operand),
-            Edit::Append(operand) => (true, operand),
-        };
-        let operand = match operand {
-            Operand::Value(value) => value,
-            Operand::Object(reference) => return self.tag(id, field, append, reference),
-        };
-        let object = self.get(id)?;
-        let mut json = object.to_json()?;
-        let slot = json.get_mut(field).ok_or_else(|| {
-            CommandError::new(format!("{} has no field `{field}`", object.noun()))
-        })?;
-        if append {
-            slot.as_array_mut()
-                .ok_or_else(|| CommandError::new(format!("`{field}` is not a list")))?
-                .push(operand);
-        } else {
-            *slot = operand;
-        }
-        let rebuilt = object.rebuilt(json)?;
-        self.0.insert(id, rebuilt);
-        Ok(())
     }
 }
 
@@ -322,149 +244,16 @@ mod tests {
         (objects, id)
     }
 
-    fn assign(objects: &mut EventObjects, id: ObjectId, field: &str, value: serde_json::Value) {
-        objects
-            .edit(id, field, Edit::Assign(Operand::Value(value)))
-            .unwrap();
-    }
-
     fn text(objects: &EventObjects, id: ObjectId) -> String {
         objects.inspect(id).unwrap().render()
     }
 
     #[test]
-    fn a_failed_edit_leaves_the_object_as_it_was() {
-        let (mut objects, id) = objects();
-        assign(&mut objects, id, "content", json!("hello"));
-        let before = text(&objects, id);
-        for (field, edit) in [
-            ("kind", Edit::Assign(Operand::Value(json!("one")))),
-            ("tags", Edit::Append(Operand::Value(json!("row")))),
-            ("content", Edit::Append(Operand::Value(json!("more")))),
-            ("id", Edit::Assign(Operand::Value(json!("00")))),
-            ("tags", Edit::Append(Operand::Object(ObjectRef::App(id)))),
-        ] {
-            assert!(objects.edit(id, field, edit).is_err(), "{field}");
-            assert_eq!(text(&objects, id), before, "{field}");
-        }
-    }
-
-    #[test]
-    fn appending_an_account_or_an_event_to_tags_calls_the_drafts_tagging() {
-        let mut table = ObjectTable::default();
-        let (draft, note_id, article_id) = (
-            table.create::<EventObjects>(),
-            table.create::<EventObjects>(),
-            table.create::<EventObjects>(),
-        );
-        let (alice, bob) = (account(), account());
-        let note = EventBuilder::new().kind(1).finalize(alice).unwrap();
-        let article = EventBuilder::new()
-            .kind(30023)
-            .tag(fava_primitives::Tag::identifier("a"))
-            .finalize(alice)
-            .unwrap();
-        let mut objects = EventObjects::default();
-        objects
-            .0
-            .insert(draft, EventObject::Draft(EventBuilder::new()));
-        objects.0.insert(note_id, EventObject::Event(note.clone()));
-        objects
-            .0
-            .insert(article_id, EventObject::Event(article.clone()));
-        for operand in [
-            ObjectRef::Account(bob),
-            ObjectRef::Account(bob),
-            ObjectRef::App(note_id),
-            ObjectRef::App(article_id),
-            ObjectRef::Account(alice),
-        ] {
-            objects
-                .edit(draft, "tags", Edit::Append(Operand::Object(operand)))
-                .unwrap();
-        }
-        let expected = EventBuilder::new()
-            .tag_pubkey(bob)
-            .tag_event(&note)
-            .tag_event(&article)
-            .tag_pubkey(alice);
-        let Ok(EventObject::Draft(tagged)) = objects.get(draft) else {
-            panic!("a draft stays one");
-        };
-        assert_eq!(
-            serde_json::to_value(tagged).unwrap(),
-            serde_json::to_value(expected).unwrap()
-        );
-    }
-
-    #[test]
-    fn an_account_or_an_event_is_taken_only_by_appending_to_a_drafts_tags() {
-        let mut table = ObjectTable::default();
-        let (draft, finished) = (
-            table.create::<EventObjects>(),
-            table.create::<EventObjects>(),
-        );
-        let mut objects = EventObjects::default();
-        objects
-            .0
-            .insert(draft, EventObject::Draft(EventBuilder::new()));
-        objects.0.insert(
-            finished,
-            EventObject::Event(EventBuilder::new().kind(1).finalize(account()).unwrap()),
-        );
-        let before = (text(&objects, draft), text(&objects, finished));
-        for (target, field, edit) in [
-            (
-                draft,
-                "tags",
-                Edit::Assign(Operand::Object(ObjectRef::Account(account()))),
-            ),
-            (
-                draft,
-                "content",
-                Edit::Append(Operand::Object(ObjectRef::Account(account()))),
-            ),
-            (
-                draft,
-                "tags",
-                Edit::Append(Operand::Object(ObjectRef::App(draft))),
-            ),
-            (
-                finished,
-                "tags",
-                Edit::Append(Operand::Object(ObjectRef::Account(account()))),
-            ),
-            (
-                finished,
-                "tags",
-                Edit::Append(Operand::Object(ObjectRef::App(finished))),
-            ),
-        ] {
-            assert!(objects.edit(target, field, edit).is_err(), "{field}");
-            assert_eq!(
-                (text(&objects, draft), text(&objects, finished)),
-                before,
-                "{field}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_draft_holds_nulls_and_ordered_rows() {
-        let (mut objects, id) = objects();
+    fn a_draft_inspects_as_its_four_fields() {
+        let (objects, id) = objects();
         assert_eq!(
             text(&objects, id),
             r#"{"content":"","created_at":null,"kind":null,"tags":[]}"#
-        );
-        assign(&mut objects, id, "kind", json!(1));
-        assign(&mut objects, id, "kind", json!(null));
-        assign(&mut objects, id, "tags", json!([["a"]]));
-        objects
-            .edit(id, "tags", Edit::Append(Operand::Value(json!(["b", "c"]))))
-            .unwrap();
-        assert_eq!(
-            text(&objects, id),
-            r#"{"content":"","created_at":null,"kind":null,"tags":[["a"],["b","c"]]}"#
         );
     }
 
@@ -474,7 +263,9 @@ mod tests {
         let author = account();
         assert!(objects.prepare(id, Some(author)).is_err(), "no kind yet");
         assert!(matches!(objects.get(id), Ok(EventObject::Draft(_))));
-        assign(&mut objects, id, "kind", json!(1));
+        objects
+            .0
+            .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
         let first = objects.prepare(id, Some(author)).unwrap();
         assert!(matches!(objects.get(id), Ok(EventObject::Event(stored)) if *stored == first));
         // A retry after an error or a timeout must not finalize again, even for another account.
@@ -483,25 +274,6 @@ mod tests {
         assert_eq!(first.kind, Kind::TEXT_NOTE);
         assert_eq!(first.pubkey, author);
         assert_eq!(first.sig, None);
-    }
-
-    #[test]
-    fn editing_a_finished_event_keeps_its_id_and_signature_bytes() {
-        let (mut objects, id) = objects();
-        let signer = LocalSigner::generate();
-        assign(&mut objects, id, "kind", json!(1));
-        let mut event = objects.prepare(id, Some(signer.public_key())).unwrap();
-        event.sig = Some(signer.sign(&event).unwrap());
-        objects.0.insert(id, EventObject::Event(event.clone()));
-        assign(&mut objects, id, "content", json!("edited"));
-        let Ok(EventObject::Event(edited)) = objects.get(id) else {
-            panic!("a finished event stays one");
-        };
-        assert_eq!((edited.id, edited.sig), (event.id, event.sig));
-        assert_eq!(edited.content, "edited");
-        assert_eq!(edited.verify(), Err(fava_primitives::VerifyError::Id));
-        assign(&mut objects, id, "sig", json!(null));
-        assert_eq!(text(&objects, id).matches("\"sig\":null").count(), 1);
     }
 
     #[tokio::test]

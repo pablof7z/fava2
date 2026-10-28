@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::scope::ScopeObjects;
 use crate::{
-    Binding, CommandError, Edit, ObjectId, ObjectRef, Objects, Output, Session, collect_events,
+    Binding, CommandError, ObjectId, ObjectRef, Objects, Output, Session, collect_events,
     event_output, parse_object, parse_public_key, wait_for_events,
 };
 
@@ -160,11 +160,6 @@ impl Objects for SubscriptionObjects {
             ("event_count", (events.len() as u64).into()),
             ("events", Output::List(events)),
         ]))
-    }
-
-    fn edit(&mut self, id: ObjectId, _: &str, _: Edit) -> Result<(), CommandError> {
-        self.get(id)?;
-        Err(CommandError::new("a subscription's fields are read-only"))
     }
 }
 

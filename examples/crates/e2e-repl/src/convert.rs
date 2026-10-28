@@ -1,0 +1,334 @@
+//! Arguments convert to the parameter's Rust type (`docs/specs/e2e-apps.md`, A70). No other
+//! conversion exists; a failed one names the parameter and its type and is the REPL's error.
+
+use fava::Scope;
+use fava_event_builder::Content;
+use fava_nip19::{Nip19, decode};
+use fava_primitives::{
+    Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp,
+};
+
+use crate::module::{Call, Failure};
+use crate::value::{Native, Value};
+
+type Converted<T> = Result<T, String>;
+
+fn expected<T>(what: &str, got: &Value) -> Converted<T> {
+    Err(format!("expected {what}, got {}", describe(got)))
+}
+
+fn describe(value: &Value) -> String {
+    match value {
+        Value::Native(native) => native.type_name().to_owned(),
+        other => format!("{} {}", other.type_name(), other.to_json(false)),
+    }
+}
+
+fn prefixed(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+}
+
+pub(crate) fn public_key(value: &Value) -> Converted<PublicKey> {
+    match value {
+        Value::Native(Native::PublicKey(key)) => Ok(*key),
+        Value::Native(Native::Account(account)) => Ok(account.public_key()),
+        Value::Text(text) if prefixed(text, "npub1") || prefixed(text, "nprofile1") => {
+            match decode(text).map_err(|error| error.to_string())? {
+                Nip19::Npub(key) => Ok(key),
+                Nip19::Nprofile { public_key, .. } => Ok(public_key),
+                _ => Err("expected an npub or nprofile".to_owned()),
+            }
+        }
+        Value::Text(text) => PublicKey::from_hex(text).map_err(|error| error.to_string()),
+        other => expected("a public key (hex, npub, nprofile or an account)", other),
+    }
+}
+
+pub(crate) fn event_id(value: &Value) -> Converted<EventId> {
+    match value {
+        Value::Text(text) if prefixed(text, "note1") || prefixed(text, "nevent1") => {
+            match decode(text).map_err(|error| error.to_string())? {
+                Nip19::Note(id) | Nip19::Nevent { id, .. } => Ok(id),
+                _ => Err("expected a note or nevent".to_owned()),
+            }
+        }
+        Value::Text(text) => EventId::from_hex(text).map_err(|error| error.to_string()),
+        other => expected("an event id (hex, note or nevent)", other),
+    }
+}
+
+fn unsigned(value: &Value) -> Converted<u64> {
+    match value {
+        Value::Number(number) => number
+            .as_u64()
+            .ok_or_else(|| format!("expected a whole non-negative number, got {number}")),
+        other => expected("a number", other),
+    }
+}
+
+pub(crate) fn kind(value: &Value) -> Converted<Kind> {
+    let number = unsigned(value)?;
+    u16::try_from(number)
+        .map(Kind::from)
+        .map_err(|_| format!("{number} does not fit a kind"))
+}
+
+pub(crate) fn timestamp(value: &Value) -> Converted<Timestamp> {
+    unsigned(value).map(Timestamp::from_secs)
+}
+
+pub(crate) fn text(value: &Value) -> Converted<String> {
+    match value {
+        Value::Text(text) => Ok(text.clone()),
+        other => expected("text", other),
+    }
+}
+
+pub(crate) fn boolean(value: &Value) -> Converted<bool> {
+    match value {
+        Value::Bool(value) => Ok(*value),
+        other => expected("true or false", other),
+    }
+}
+
+pub(crate) fn relay_url(value: &Value) -> Converted<RelayUrl> {
+    RelayUrl::parse(&text(value)?).map_err(|error| error.to_string())
+}
+
+/// A list, converted item by item.
+pub(crate) fn list<T>(
+    value: &Value,
+    item: impl Fn(&Value) -> Converted<T>,
+) -> Converted<Vec<T>> {
+    match value {
+        Value::List(items) => items.iter().map(item).collect(),
+        other => expected("a list", other),
+    }
+}
+
+pub(crate) fn tag(value: &Value) -> Converted<Tag> {
+    Tag::parse(list(value, text)?).map_err(|error| error.to_string())
+}
+
+pub(crate) fn content(value: &Value) -> Converted<Content> {
+    text(value).map(Content::from)
+}
+
+/// Any value, as the JSON it prints inside another value.
+pub(crate) fn json(value: &Value) -> serde_json::Value {
+    value.to_json(false)
+}
+
+pub(crate) fn event(value: &Value) -> Converted<&Event> {
+    match value {
+        Value::Native(Native::Event(event)) => Ok(event),
+        other => expected("Event", other),
+    }
+}
+
+pub(crate) fn scope(value: &Value) -> Converted<&Scope> {
+    match value {
+        Value::Native(Native::Scope(scope)) => Ok(scope),
+        other => expected("Scope", other),
+    }
+}
+
+/// A private key from hex or nsec. An `ncryptsec1…` is the caller's to decrypt.
+pub(crate) fn private_key(text: &str) -> Converted<[u8; 32]> {
+    if prefixed(text, "nsec1") {
+        return match decode(text).map_err(|error| error.to_string())? {
+            Nip19::Nsec(private_key) => Ok(private_key),
+            _ => Err("expected an nsec".to_owned()),
+        };
+    }
+    if text.len() != 64 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("expected an nsec, an ncryptsec or 64 hexadecimal digits".to_owned());
+    }
+    let mut private_key = [0; 32];
+    for (index, byte) in private_key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+            .expect("the input contains exactly 64 ASCII hex digits");
+    }
+    Ok(private_key)
+}
+
+/// One NIP-01 filter object, key by key through `Filter`'s builder (`ids`, `authors`, `kinds`,
+/// `since`, `until`, `limit`, `#<letter>`); another key is an error.
+pub(crate) fn filter(value: &Value) -> Converted<Filter> {
+    let Value::Object(members) = value else {
+        return expected("a filter object", value);
+    };
+    let mut filter = Filter::new();
+    for (key, value) in members {
+        filter = match key.as_str() {
+            "ids" => filter.ids(list(value, event_id)?),
+            "authors" => filter.authors(list(value, public_key)?),
+            "kinds" => filter.kinds(list(value, kind)?),
+            "since" => filter.since(timestamp(value)?),
+            "until" => filter.until(timestamp(value)?),
+            "limit" => filter.limit(
+                usize::try_from(unsigned(value)?).map_err(|_| "limit is too large".to_owned())?,
+            ),
+            other => {
+                let Some(letter) = other.strip_prefix('#') else {
+                    return Err(format!("`{other}` is not a NIP-01 filter key"));
+                };
+                let mut chars = letter.chars();
+                let (Some(letter), None) = (chars.next(), chars.next()) else {
+                    return Err(format!("`{other}` is not a NIP-01 filter key"));
+                };
+                let letter = SingleLetterTag::from_char(letter).map_err(|error| error.to_string())?;
+                filter.custom_tags(letter, list(value, text)?)
+            }
+        };
+    }
+    Ok(filter)
+}
+
+/// A filter object or an array of them.
+pub(crate) fn filters(value: &Value) -> Converted<Vec<Filter>> {
+    match value {
+        Value::List(_) => list(value, filter),
+        other => filter(other).map(|filter| vec![filter]),
+    }
+}
+
+impl Call {
+    fn bad(&self, index: usize, message: &str) -> Failure {
+        let param = self
+            .params
+            .get(index)
+            .map_or_else(|| format!("#{index}"), |param| format!("{}: {}", param.name, param.ty));
+        Failure::repl(format!("argument `{param}`: {message}"))
+    }
+
+    pub(crate) fn arg(&self, index: usize) -> &Value {
+        &self.args[index]
+    }
+
+    /// Converts argument `index` with `convert`; a failure names the parameter.
+    pub(crate) fn convert<T>(
+        &self,
+        index: usize,
+        convert: impl FnOnce(&Value) -> Converted<T>,
+    ) -> Result<T, Failure> {
+        convert(self.arg(index)).map_err(|message| self.bad(index, &message))
+    }
+
+    /// An `Option<T>` argument: `null` is `None`.
+    pub(crate) fn optional<T>(
+        &self,
+        index: usize,
+        convert: impl FnOnce(&Value) -> Converted<T>,
+    ) -> Result<Option<T>, Failure> {
+        match self.arg(index) {
+            Value::Null => Ok(None),
+            other => convert(other)
+                .map(Some)
+                .map_err(|message| self.bad(index, &message)),
+        }
+    }
+
+    pub(crate) fn public_key(&self, index: usize) -> Result<PublicKey, Failure> {
+        self.convert(index, public_key)
+    }
+
+    pub(crate) fn event(&self, index: usize) -> Result<&Event, Failure> {
+        self.convert(index, event)
+    }
+
+    /// Private-key bytes from hex, nsec or `ncryptsec1…`, which asks for its `Password:` (A60).
+    /// The error of an unavailable password is the call's own, so a binding captures it.
+    pub(crate) async fn private_key(&self, index: usize) -> Result<[u8; 32], Failure> {
+        let text = self.convert(index, text)?;
+        if !prefixed(&text, "ncryptsec1") {
+            return private_key(&text).map_err(|message| self.bad(index, &message));
+        }
+        let password = match &self.passwords {
+            Some(passwords) if passwords.interactive() => passwords
+                .password()
+                .await
+                .ok_or_else(|| Failure::Call("password entry cancelled".to_owned()))?,
+            _ => {
+                return Err(Failure::Call(
+                    "a password is needed but this input cannot ask for one".to_owned(),
+                ));
+            }
+        };
+        tokio::task::spawn_blocking(move || fava_nip49::decrypt(&text, &password))
+            .await
+            .map_err(|error| Failure::repl(error.to_string()))?
+            .map_err(|error| Failure::Call(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn value(json: serde_json::Value) -> Value {
+        Value::from_json(json)
+    }
+
+    #[test]
+    fn text_converts_to_keys_and_ids_by_encoding() {
+        let key = PublicKey::from_byte_array([9; 32]);
+        let npub = fava_nip19::encode(&Nip19::Npub(key)).unwrap();
+        for text in [key.to_hex(), npub] {
+            assert_eq!(public_key(&Value::Text(text)).unwrap(), key);
+        }
+        assert!(public_key(&value(json!(1))).is_err());
+        let id = EventId::from_byte_array([3; 32]);
+        let note = fava_nip19::encode(&Nip19::Note(id)).unwrap();
+        assert_eq!(event_id(&Value::Text(note)).unwrap(), id);
+    }
+
+    #[test]
+    fn numbers_convert_by_the_parameter_type() {
+        assert_eq!(kind(&value(json!(30023))).unwrap(), Kind::from(30023));
+        assert!(kind(&value(json!(70000))).is_err());
+        assert!(kind(&value(json!(-1))).is_err());
+        assert!(kind(&value(json!("1"))).is_err());
+        assert_eq!(timestamp(&value(json!(10))).unwrap().as_secs(), 10);
+    }
+
+    #[test]
+    fn a_filter_object_goes_key_by_key() {
+        let key = PublicKey::from_byte_array([9; 32]);
+        let converted = filters(&value(json!({
+            "authors": [key.to_hex()], "kinds": [1, 7], "since": 5, "limit": 3, "#t": ["a"]
+        })))
+        .unwrap();
+        let expected = Filter::new()
+            .authors([key])
+            .kinds([Kind::from(1), Kind::from(7)])
+            .since(Timestamp::from_secs(5))
+            .limit(3)
+            .custom_tags(SingleLetterTag::from_char('t').unwrap(), ["a"]);
+        assert_eq!(converted, vec![expected]);
+        assert!(filters(&value(json!({ "nope": 1 }))).is_err());
+        assert_eq!(filters(&value(json!([{}, {}]))).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_tag_is_an_array_of_strings() {
+        assert_eq!(
+            tag(&value(json!(["t", "nostr"]))).unwrap(),
+            Tag::parse(["t", "nostr"]).unwrap()
+        );
+        assert!(tag(&value(json!(["t", 1]))).is_err());
+    }
+
+    #[test]
+    fn a_private_key_is_hex_or_nsec() {
+        let bytes = [0xab; 32];
+        let nsec = fava_nip19::encode(&Nip19::Nsec(bytes)).unwrap();
+        assert_eq!(private_key(&nsec).unwrap(), bytes);
+        assert_eq!(private_key(&"AB".repeat(32)).unwrap(), bytes);
+        assert!(private_key(&"ab".repeat(31)).is_err());
+        assert!(private_key(&"é".repeat(32)).is_err());
+    }
+}

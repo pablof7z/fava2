@@ -20,7 +20,7 @@ use reedline::{
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::line::{self, Parsed, Variables};
+use crate::line::Variables;
 
 /// A blocking source of lines and answers.
 pub(crate) trait Input: Send + 'static {
@@ -41,8 +41,20 @@ pub(crate) trait Input: Send + 'static {
     }
 }
 
+/// Whether a statement's text ends inside a construct the next line finishes.
+pub(crate) type Unfinished = fn(&str) -> bool;
+
 /// A script piped to standard input: never interactive.
-pub(crate) struct Script<R>(pub(crate) R);
+pub(crate) struct Script<R> {
+    lines: R,
+    unfinished: Unfinished,
+}
+
+impl<R> Script<R> {
+    pub(crate) fn new(lines: R, unfinished: Unfinished) -> Self {
+        Self { lines, unfinished }
+    }
+}
 
 impl<R: BufRead + Send + 'static> Input for Script<R> {
     fn interactive(&self) -> bool {
@@ -53,7 +65,7 @@ impl<R: BufRead + Send + 'static> Input for Script<R> {
         let mut text = String::new();
         loop {
             let mut line = String::new();
-            match self.0.read_line(&mut line) {
+            match self.lines.read_line(&mut line) {
                 Ok(0) | Err(_) => return (!text.is_empty()).then_some(text),
                 Ok(_) => {}
             }
@@ -63,7 +75,7 @@ impl<R: BufRead + Send + 'static> Input for Script<R> {
             text.push_str(line.trim_end_matches(['\n', '\r']));
             // The statement continues while the parser reports unfinished input; input that
             // ends first is handed over as it is, and the engine reports it.
-            if !matches!(line::parse(&text), Ok(Parsed::Unfinished)) {
+            if !(self.unfinished)(&text) {
                 return Some(text);
             }
         }
@@ -80,20 +92,21 @@ pub(crate) struct Terminal {
 }
 
 /// Continues the line while the parser reports unfinished input.
-struct Continuation;
+struct Continuation(Unfinished);
 
 impl Validator for Continuation {
     fn validate(&self, line: &str) -> ValidationResult {
-        match line::parse(line) {
-            Ok(Parsed::Unfinished) => ValidationResult::Incomplete,
-            _ => ValidationResult::Complete,
+        if (self.0)(line) {
+            ValidationResult::Incomplete
+        } else {
+            ValidationResult::Complete
         }
     }
 }
 
 /// Completes command names and flags from the clap command tree, and `$`
 /// references from the session's variables.
-struct TreeCompleter {
+pub(crate) struct TreeCompleter {
     root: Command,
     variables: Variables,
 }
@@ -105,6 +118,10 @@ impl Completer for TreeCompleter {
 }
 
 impl TreeCompleter {
+    pub(crate) fn new(root: Command, variables: Variables) -> Self {
+        Self { root, variables }
+    }
+
     fn suggestions(&self, line: &str, pos: usize) -> Vec<Suggestion> {
         let before = line.get(..pos).unwrap_or(line);
         let start = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
@@ -182,7 +199,7 @@ impl TreeCompleter {
 }
 
 impl Terminal {
-    pub(crate) fn new(root: Command, variables: Variables) -> Self {
+    pub(crate) fn new(completer: Box<dyn Completer>, unfinished: Unfinished) -> Self {
         let menu = ColumnarMenu::default().with_name("completion_menu");
         let mut keybindings = default_emacs_keybindings();
         keybindings.add_binding(
@@ -195,8 +212,8 @@ impl Terminal {
         );
         Self {
             editor: Reedline::create()
-                .with_completer(Box::new(TreeCompleter { root, variables }))
-                .with_validator(Box::new(Continuation))
+                .with_completer(completer)
+                .with_validator(Box::new(Continuation(unfinished)))
                 .with_menu(ReedlineMenu::EngineCompleter(Box::new(menu)))
                 .with_edit_mode(Box::new(Emacs::new(keybindings))),
         }
@@ -454,7 +471,7 @@ mod tests {
                 .subcommand(Command::new("select")),
         );
         root.build();
-        TreeCompleter { root, variables }
+        TreeCompleter::new(root, variables)
     }
 
     fn values(line: &str) -> Vec<String> {
@@ -467,9 +484,12 @@ mod tests {
 
     #[test]
     fn a_script_joins_lines_while_the_statement_is_unfinished() {
-        let mut script = Script(std::io::Cursor::new(
-            "# c\n/a {\n  \"k\": [\n1]\n}\n\n/b one \\\n  two\n/c \"open\nstill\"\n/d {\n",
-        ));
+        let mut script = Script::new(
+            std::io::Cursor::new(
+                "# c\n/a {\n  \"k\": [\n1]\n}\n\n/b one \\\n  two\n/c \"open\nstill\"\n/d {\n",
+            ),
+            |text| matches!(crate::line::parse(text), Ok(crate::line::Parsed::Unfinished)),
+        );
         let mut next = || script.line("");
         assert_eq!(next().as_deref(), Some("# c"));
         assert_eq!(next().as_deref(), Some("/a {\n  \"k\": [\n1]\n}"));
