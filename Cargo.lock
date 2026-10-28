@@ -551,7 +551,6 @@ dependencies = [
  "fava-signer-local",
  "fava-test-support",
  "fava-transport-websocket",
- "futures-util",
  "reedline",
  "serde_json",
  "tokio",

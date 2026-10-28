@@ -26,7 +26,6 @@ fava-router-outbox.workspace = true
 fava-routing.workspace = true
 fava-signer-local.workspace = true
 fava-transport-websocket.workspace = true
-futures-util.workspace = true
 reedline.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

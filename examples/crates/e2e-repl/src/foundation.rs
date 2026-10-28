@@ -144,34 +144,32 @@ pub fn subscribe_on(
 /// Waits for `Subscription::eose` to read `Received` and for the event
 /// observation to satisfy `done`, failing when it reads `Closed`. EOSE says the
 /// relays caught up; it does not prove that a later accepted event has reached
-/// the observation. `done` receives independently sampled event and demand levels.
+/// the observation. `done` receives the event level and the demand read together
+/// with that EOSE verdict, sampled independently of the events.
 pub async fn wait_for_events(
     subscription: &Subscription,
     records: &mut Live<Arc<[Arc<Event>]>>,
     mut done: impl FnMut(&[Arc<Event>], &[fava::RelayRequest]) -> bool,
 ) -> Result<Capture<Arc<[Arc<Event>]>>, CommandError> {
-    let mut eose = subscription.eose();
+    let mut relays = subscription.eose().zip(&subscription.requests());
     loop {
         let level = records.capture();
-        match &*eose.snapshot() {
+        let current = relays.snapshot();
+        let (eose, requests) = &*current;
+        match &**eose {
             Eose::Closed { relay, message } => {
                 return Err(CommandError::new(format!(
                     "{relay} closed the query: {message}"
                 )));
             }
-            Eose::Received
-                if done(
-                    level.value().as_ref(),
-                    subscription.requests().snapshot().as_ref(),
-                ) =>
-            {
+            Eose::Received if done(level.value().as_ref(), requests.as_ref()) => {
                 return Ok(level);
             }
             _ => {}
         }
         tokio::select! {
             changed = records.changed() => changed.map_err(|_| CommandError::new("the event collection closed"))?,
-            changed = eose.changed() => changed.map_err(|_| CommandError::new("the subscription closed"))?,
+            changed = relays.changed() => changed.map_err(|_| CommandError::new("the subscription closed"))?,
         }
     }
 }

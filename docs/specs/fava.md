@@ -386,6 +386,15 @@ answers, completion and cancellation:
 2026-10-24, current Codex conversation; exact UTC message time and session attribution
 unavailable. Full approval context is in [fava-publications](publications.md#live-publication-progress).
 
+### Whether a subscription caught up
+
+> we are doing this exercise also to model what the fava crates dsl should look like; so whatever is unconfortable here is feedback to improve the fava crates
+
+2026-10-28, via the coordinating session; exact session and UTC message time unavailable. Said
+of reshaping the e2e REPL to expose fava's public methods one to one. Told that every app walked a
+subscription's relay requests by hand to learn whether it had caught up, the user approved making
+it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
+
 ## Assumptions
 
 - A23. **Subscription EOSE forwarding (2026-10-28 agent API choice; implemented).**

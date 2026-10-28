@@ -40,6 +40,8 @@ request's `progress`. `Closed` names the first relay, in URL order, whose reques
 request's EOSE. Anything else is `Waiting`, including holding no request at all: a scope with no
 relay work, or routers that chose no relay yet. A reconnect resets a relay's progress, so
 `Received` and `Closed` can go back to `Waiting`. The per-relay detail stays in `requests()`.
+A held `eose()` value retains the requests it last read until it is read or awaited again, so a
+relay that routing dropped keeps its REQ until then.
 
 ## `subscribe(filters, scope)`
 
