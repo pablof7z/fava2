@@ -2,7 +2,7 @@
 
 A REPL for turning keys, event ids and events into NIP-19 text, and decoding that text back into
 fields. You write the calls an app writes against `fava-nip19`: `encode`, `decode`, the `Nip19`
-values and `Nip19::encode_event`. The app needs no relay and publishes nothing, and it defines no
+values, `Nip19::encode_event` and `Nip19::encode_pubkey`. The app needs no relay and publishes nothing, and it defines no
 function of its own: it mounts the modules of `fava`, `fava-signer-local`, `fava-event-builder`,
 `fava-primitives` and `fava-nip19`.
 
@@ -17,7 +17,8 @@ cargo run -p fava2-nip19 < examples/e2e/nip19/scripts/events.txt
 `encode` takes a `Nip19` value. `Nip19::Npub`, `Nip19::Nsec`, `Nip19::Note` and `Nip19::Nrelay`
 make the values with one field; they take a key or id as hex or as its NIP-19 text. An event needs
 no value of its own: `Nip19::encode_event` picks `naddr` for an addressable kind (30000 to 39999)
-and `nevent` for every other kind, and returns the text.
+and `nevent` for every other kind, and returns the text. `Nip19::encode_pubkey` returns `npub` for
+a key with no relay hints and `nprofile` for a key with them.
 
 ```text
 use fava::Scope
@@ -31,6 +32,7 @@ $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
 $npub = encode(Nip19::Npub($bob))
 $nsec = encode(Nip19::Nsec($bob_signer.private_key_bytes()))
+$nprofile = Nip19::encode_pubkey($bob, ["wss://a.example", "wss://b.example"])
 
 $event1 = $as_bob.sign(EventBuilder::new().kind(1).content("hello").finalize($bob))
 $note = encode(Nip19::Note($event1.id))
@@ -46,10 +48,10 @@ empty identifier. Encoding leaves the event as it was.
 ## Encode from loose fields
 
 `Nprofile`, `Nevent` and `Naddr` have named fields in Rust, so they are written as Rust writes a
-struct literal. Every field is written; the `Option` fields of `Nevent` take `null`.
+struct literal (`Nip19::encode_pubkey` is the shorter spelling of the `Nprofile` below). Every field is written; the `Option` fields of `Nevent` take `null`.
 
 ```text
-$nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://a.example", "wss://b.example"] })
+$literal_nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://a.example", "wss://b.example"] })
 $loose_nevent = encode(Nip19::Nevent {
   id: $event1.id,
   relays: ["wss://a.example"],

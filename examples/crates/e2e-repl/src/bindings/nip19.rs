@@ -1,4 +1,4 @@
-//! `fava_nip19`: `encode`, `decode` and `Nip19`.
+//! `fava_nip19`: `encode`, `decode` and `Nip19` (`encode_event`, `encode_pubkey`).
 //!
 //! `Nprofile`, `Nevent` and `Naddr` have named fields in Rust, so they are struct literals
 //! (`Nip19::Nprofile { public_key: $bob, relays: [..] }`, A11); the other variants are calls.
@@ -30,6 +30,23 @@ pub fn fava_nip19() -> Module {
                         let relays =
                             call.convert(1, |value| convert::list(value, convert::text))?;
                         Nip19::encode_event(call.event(0)?, relays)
+                            .map(Value::Text)
+                            .map_err(|error| Failure::Call(error.to_string()))
+                    },
+                ),
+                Function::sync(
+                    "encode_pubkey",
+                    None,
+                    params![
+                        ("public_key", "&PublicKey"),
+                        ("relays", "impl IntoIterator<Item = R>")
+                    ],
+                    "pub fn encode_pubkey<R: Into<String>>(public_key: &PublicKey, relays: impl IntoIterator<Item = R>) -> Result<String, Error>",
+                    "An npub for a public key with no relay hints, an nprofile with them, in order.",
+                    |call| {
+                        let relays =
+                            call.convert(1, |value| convert::list(value, convert::text))?;
+                        Nip19::encode_pubkey(&call.public_key(0)?, relays)
                             .map(Value::Text)
                             .map_err(|error| Failure::Call(error.to_string()))
                     },

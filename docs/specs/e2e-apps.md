@@ -650,6 +650,12 @@ Answers an agent who showed that encoding an event as `nevent`/`naddr` in this R
 its fields into `Nip19::Nevent { id, relays, author, kind }` by hand. It is a `fava-nip19` change
 ([fava-nip19](nip19.md) A7), and the REPL's way to encode an event (A85).
 
+> yes, add encode_pubkey
+
+2026-10-28, same session; exact time unavailable. Answers an agent's proposal of
+`Nip19::encode_pubkey(&bob, relays)`, `npub1…` when `relays` is empty and `nprofile1…` otherwise
+([fava-nip19](nip19.md) A8). It is the REPL's way to encode a key with or without hints (A85).
+
 > sure
 
 2026-10-28, same session; exact time unavailable. Answers an agent who showed that `Nprofile`,
@@ -1829,8 +1835,8 @@ that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it a
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
   own, needs no relay, and has two checked scripts (`events.txt`, `decode.txt`) and Cargo and
   Bazel `e2e` tests like the other apps. Replaces the design-only README of A42 to A47.
-  - `fava_nip19` binds `encode(&Nip19)`, `decode(&str)`, `Nip19::encode_event(&Event, relays)` (the
-    user's ruling, under "NIP-19 REPL", Requested) and the one-field values as functions named for
+  - `fava_nip19` binds `encode(&Nip19)`, `decode(&str)`, `Nip19::encode_event(&Event, relays)` and
+    `Nip19::encode_pubkey(&PublicKey, relays)` (the user's rulings, under "NIP-19 REPL", Requested) and the one-field values as functions named for
     their variants, `Nip19::Npub(key)`, `Nsec(key)`, `Note(id)`, `Nrelay(text)`, the way Rust
     writes a tuple variant. Their keys and ids convert as everywhere (A70). `Nprofile`, `Nevent`
     and `Naddr` are struct literals with Rust's field names (A11): `Nip19::Nprofile { public_key,
@@ -1847,7 +1853,7 @@ that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it a
   - Interpretations. (1) `Nip19::encode_event` is an associated function of `Nip19`, the user's
     spelling, returning the text ([fava-nip19](nip19.md) A7). (2) The user's "3xxxx" is kind
     30000 to 39999, so a replaceable kind such as 0 or 10002 is an `nevent`. (3) A missing `d` tag
-    is the empty identifier. (4) The ruling is about events only; keys and ids keep `encode`.
+    is the empty identifier. (4) `encode_event` and `encode_pubkey` are the rulings; ids and private keys keep `encode`.
     (5) The proposed `--relay` replacement of carried hints and `kind:pubkey:identifier` input of
     A45 are not rebuilt, since each needs a `fava-nip19` function nobody asked for. (6) The
     script's `nprofile`, `nevent` and `naddr` from loose fields close the original request's
@@ -1869,7 +1875,7 @@ The `nip19` REPL is built (A85); its README and checked scripts are the consumer
 
 | App (`examples/e2e/`) | What it proves |
 | --- | --- |
-| `nip19` | `fava-nip19` as an app calls it: `encode`, `decode`, `Nip19::encode_event` for events, all seven formats decoded, errors by message (A85). |
+| `nip19` | `fava-nip19` as an app calls it: `encode`, `decode`, `Nip19::encode_event` for events, `Nip19::encode_pubkey` for keys, all seven formats decoded, errors by message (A85). |
 | `account` | Key generation, signer attachment, named-account signing through the shared `/event sign`, publication of the signed event object, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |

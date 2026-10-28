@@ -160,6 +160,26 @@ impl Nip19 {
         };
         encode(&value)
     }
+
+    /// Encodes a public key as a shareable reference: `npub` when `relays` is empty, `nprofile`
+    /// carrying the hints, in the order given, otherwise.
+    ///
+    /// Fails if a relay hint is longer than the TLV format's 255 bytes.
+    pub fn encode_pubkey<R: Into<String>>(
+        public_key: &PublicKey,
+        relays: impl IntoIterator<Item = R>,
+    ) -> Result<String, Error> {
+        let relays: Vec<String> = relays.into_iter().map(Into::into).collect();
+        let value = if relays.is_empty() {
+            Nip19::Npub(*public_key)
+        } else {
+            Nip19::Nprofile {
+                public_key: *public_key,
+                relays,
+            }
+        };
+        encode(&value)
+    }
 }
 
 /// Decodes NIP-19 text, checking the original Bech32 checksum and payload structure.

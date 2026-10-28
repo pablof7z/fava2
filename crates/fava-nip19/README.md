@@ -72,6 +72,21 @@ assert!(link.starts_with("nevent1"));
 An addressable event with no `d` tag has the empty identifier, as NIP-01 reads it. Encoding fails
 only when a relay hint or the identifier is longer than 255 bytes.
 
+## Share a public key
+
+`Nip19::encode_pubkey(&PublicKey, relays)` gives `npub` when `relays` is empty and `nprofile`
+carrying the hints, in the order given, otherwise. It fails only when a relay hint is longer than
+255 bytes.
+
+```rust
+# use fava_nip19::Nip19;
+# use fava_primitives::PublicKey;
+# let author = PublicKey::from_byte_array([1; 32]);
+assert!(Nip19::encode_pubkey(&author, Vec::<String>::new())?.starts_with("npub1"));
+assert!(Nip19::encode_pubkey(&author, ["wss://relay.example"])?.starts_with("nprofile1"));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
 ## Values
 
 Keys and event ids are `PublicKey` and `EventId`. A decoded `Nip19` holds
