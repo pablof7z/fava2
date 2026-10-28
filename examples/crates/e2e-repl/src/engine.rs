@@ -8,15 +8,14 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use fava::Fava;
+use fava_live::Changes;
 use tokio::time::Instant;
 
+use crate::error::CommandError;
 use crate::input::{Passwords, Reader};
-use crate::line::Part;
-use crate::module::{Call, Failure, Function, Receiver, Registry};
-use crate::output::CommandError;
-use crate::run::{Interpreter, Reply};
-use crate::syntax::{self, Builtin, Comparison, Expr, HelpTarget, Kind, Parsed};
+use crate::module::{Call, Failure, Function, Receiver, Registry, Session};
+use crate::run::Reply;
+use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part};
 use crate::value::{Native, Value};
 
 /// No statement runs longer than this, whatever it does.
@@ -75,29 +74,34 @@ struct Env<'a> {
     line: usize,
     /// Whether every method along the statement's chain took `self` by value.
     by_value_chain: bool,
+    /// Under `wait!`: a cursor for every `Live` the evaluation has read (A71).
+    watching: Option<Vec<Changes>>,
 }
 
 type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + 'a>>;
 
 pub(crate) struct Engine {
-    fava: Fava,
+    session: Arc<Session>,
     registry: Arc<Registry>,
     bindings: Bindings,
     /// Names `use` brought in, with the full path each stands for.
     imports: BTreeMap<String, Vec<String>>,
     passwords: Option<Passwords>,
+    /// What the running `wait!` last found, which the deadline error shows.
+    last_wait: Arc<Mutex<Option<String>>>,
 }
 
 impl Engine {
     /// A session whose first name is `$fava`.
-    pub(crate) fn new(fava: Fava, registry: Arc<Registry>, bindings: Bindings) -> Self {
-        bindings.bind("fava", Value::Native(Native::Fava(fava.clone())));
+    pub(crate) fn new(session: Arc<Session>, registry: Arc<Registry>, bindings: Bindings) -> Self {
+        bindings.bind("fava", Value::Native(Native::Fava(session.fava.clone())));
         Self {
-            fava,
+            session,
             registry,
             bindings,
             imports: BTreeMap::new(),
             passwords: None,
+            last_wait: Arc::default(),
         }
     }
 
@@ -132,7 +136,7 @@ impl Engine {
         Ok(value)
     }
 
-    fn text_of(&self, template: &crate::line::Template) -> Result<String, Failure> {
+    fn text_of(&self, template: &crate::syntax::Template) -> Result<String, Failure> {
         let mut text = String::new();
         for part in &template.0 {
             match part {
@@ -154,7 +158,18 @@ impl Engine {
         }
     }
 
+    /// Evaluates `expr`; under `wait!` every value it gives that can change is watched (A71).
     fn eval<'a>(&'a self, expr: &'a Expr, env: &'a mut Env<'_>, spine: bool) -> Eval<'a> {
+        Box::pin(async move {
+            let evaluated = self.eval_node(expr, env, spine).await?;
+            if let (Some(watching), Value::Native(native)) = (&mut env.watching, &evaluated.value) {
+                watching.extend(native.watch());
+            }
+            Ok(evaluated)
+        })
+    }
+
+    fn eval_node<'a>(&'a self, expr: &'a Expr, env: &'a mut Env<'_>, spine: bool) -> Eval<'a> {
         Box::pin(async move {
             match expr {
                 Expr::Null => Ok(Evaluated::of(Value::Null)),
@@ -207,7 +222,7 @@ impl Engine {
                     let type_name = native.type_name();
                     let function = self.registry.method(type_name, name).ok_or_else(|| {
                         Failure::repl(format!(
-                            "`{type_name}` has no method `{name}`; `/help $x` lists them"
+                            "`{type_name}` has no method `{name}`; `help!($x)` lists them"
                         ))
                     })?;
                     if spine && function.receiver != Some(Receiver::Value) {
@@ -300,6 +315,7 @@ impl Engine {
             args: args.iter().map(|arg| arg.value.clone()).collect(),
             params: function.params,
             passwords: self.passwords.clone(),
+            session: Arc::clone(&self.session),
         };
         let outcome = function.invoke(call).await;
         // Rust moves a by-value argument into the call whether it returns `Ok` or `Err`. Only a
@@ -327,6 +343,7 @@ impl Engine {
             reader,
             line,
             by_value_chain: false,
+            watching: None,
         };
         self.eval(expr, &mut env, false)
             .await
@@ -389,59 +406,111 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         let left = self.value_of(&comparison.left, line, reader).await?;
         let right = self.value_of(&comparison.right, line, reader).await?;
-        if (left.compared() == right.compared()) == comparison.equal {
+        Self::judge(comparison.equal, &left, &right).map_err(CommandError::new)
+    }
+
+    /// Whether `left == right` (or `!=`) holds; the reply shows the left value, and a
+    /// failure says what was expected and found.
+    fn judge(equal: bool, left: &Value, right: &Value) -> Result<Reply, String> {
+        if (left.compared() == right.compared()) == equal {
             Ok(Reply::Json {
                 shown: left.to_json(true),
                 note: None,
             })
-        } else if comparison.equal {
-            Err(CommandError::new(format!(
+        } else if equal {
+            Err(format!(
                 "expected {}, got {}",
-                Self::comparison_text(&right),
-                Self::comparison_text(&left)
-            )))
+                Self::comparison_text(right),
+                Self::comparison_text(left)
+            ))
+        } else {
+            Err(format!(
+                "expected a value other than {}, got {}",
+                Self::comparison_text(right),
+                Self::comparison_text(left)
+            ))
+        }
+    }
+
+    /// `wait!(a == b)` (A71): evaluates the comparison, and while it fails waits for a change of
+    /// any `Live` the evaluation read and evaluates again.
+    async fn wait(
+        &self,
+        comparison: &Comparison,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        loop {
+            let mut env = Env {
+                reader: &mut *reader,
+                line,
+                by_value_chain: false,
+                watching: Some(Vec::new()),
+            };
+            let left = self
+                .eval(&comparison.left, &mut env, false)
+                .await
+                .map_err(|failure| CommandError::new(failure.message()))?
+                .value;
+            let right = self
+                .eval(&comparison.right, &mut env, false)
+                .await
+                .map_err(|failure| CommandError::new(failure.message()))?
+                .value;
+            let watching = env.watching.take().unwrap_or_default();
+            let found = match Self::judge(comparison.equal, &left, &right) {
+                Ok(reply) => return Ok(reply),
+                Err(found) => found,
+            };
+            *self
+                .last_wait
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(found.clone());
+            if watching.is_empty() {
+                return Err(CommandError::new(format!(
+                    "nothing in this line can change: {found}"
+                )));
+            }
+            if crate::wait::any_changed(watching).await.is_err() {
+                return Err(CommandError::new(format!(
+                    "every value this line waits on closed: {found}"
+                )));
+            }
+        }
+    }
+
+    /// `assert!(expr)` holds when the value is `true`.
+    async fn assert_true(
+        &self,
+        expr: &Expr,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        let value = self.value_of(expr, line, reader).await?;
+        if value.compared() == serde_json::Value::Bool(true) {
+            Ok(Reply::Json {
+                shown: value.to_json(true),
+                note: None,
+            })
         } else {
             Err(CommandError::new(format!(
-                "expected a value other than {}, got {}",
-                Self::comparison_text(&right),
-                Self::comparison_text(&left)
+                "assertion failed: expected true, got {}",
+                Self::comparison_text(&value)
             )))
         }
     }
 
-    async fn builtin(
+    async fn macro_call(
         &mut self,
-        builtin: Builtin,
+        call: Macro,
         line: usize,
         reader: &mut Reader,
     ) -> Result<Reply, CommandError> {
-        match builtin {
-            Builtin::Expect(Some(comparison)) => self.compare(&comparison, line, reader).await,
-            Builtin::Help(target) => self.help(target.as_ref(), line, reader).await,
-            Builtin::Expect(None) => self.ask_operands("expect", line, reader).await,
-        }
-    }
-
-    /// A missing operand is asked for at a terminal and fails a script (A71).
-    async fn ask_operands(
-        &mut self,
-        name: &str,
-        line: usize,
-        reader: &mut Reader,
-    ) -> Result<Reply, CommandError> {
-        let missing = || CommandError::new(format!("/{name}: missing operand"));
-        if !reader.interactive() {
-            return Err(missing());
-        }
-        let answer = reader.answer(name).await.ok_or_else(missing)?;
-        match syntax::parse(&format!("/{name} {answer}"))? {
-            Parsed::Statement(statement) => match statement.kind {
-                Kind::Builtin(Builtin::Expect(Some(comparison))) => {
-                    self.compare(&comparison, line, reader).await
-                }
-                _ => Err(missing()),
-            },
-            _ => Err(missing()),
+        match call {
+            Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
+            Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
+            Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
+            Macro::Help(target) => self.help(target.as_ref(), line, reader).await,
         }
     }
 
@@ -472,8 +541,12 @@ impl Engine {
   $e = <call>                            binds { error, message } if the call returns Err
   \"hi ${x.field}\"                        a string interpolates `${name.field}`; `\\$` is a literal `$`
   drop($x)                               ends a value
-  /expect <a> == <b>                     fails unless the comparison holds; `!=` also works
-  /help [path | $x]                      lists modules, an item's functions or a value's methods
+  assert_eq!(a, b), assert_ne!(a, b)     fail unless the two values are (not) equal as JSON
+  assert!(expr)                          fails unless expr is `true`; `assert!(a == b)` also works
+  wait!(a == b)                          waits for the comparison, evaluating it again on each change
+                                         of a live value it read; fails at the 30 s deadline
+  help!([path | $x])                     lists modules, an item's functions or a value's methods
+  A macro takes its arguments unevaluated and is always available; it is a statement of its own.
   An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.
 
 Modules:",
@@ -548,7 +621,8 @@ Modules:",
 
     /// The shortened current account, or `fava`.
     pub(crate) fn prompt_text(&self) -> String {
-        self.fava
+        self.session
+            .fava
             .defaults()
             .snapshot()
             .account()
@@ -592,6 +666,7 @@ Modules:",
             reader,
             line,
             by_value_chain: true,
+            watching: None,
         };
         let outcome = self.eval(&expr, &mut env, true).await;
         let by_value_chain = env.by_value_chain;
@@ -644,7 +719,7 @@ Modules:",
                 self.import(&path, &items)?;
                 Ok(Reply::Silent)
             }
-            Kind::Builtin(builtin) => self.builtin(builtin, number, reader).await,
+            Kind::Macro(call) => self.macro_call(call, number, reader).await,
             Kind::Expr { binding, expr } => {
                 self.expression(binding, expr, &statement.source, number, reader)
                     .await
@@ -661,16 +736,14 @@ pub(crate) fn native_fields(value: &Value) -> serde_json::Value {
     }
 }
 
-impl Interpreter for Engine {
-    fn prompt(&self) -> String {
-        self.prompt_text()
-    }
-
-    fn attach(&mut self, passwords: Passwords) {
+impl Engine {
+    /// Gives the engine the handle it asks passwords through.
+    pub(crate) fn attach(&mut self, passwords: Passwords) {
         self.passwords = Some(passwords);
     }
 
-    async fn line(
+    /// Runs one statement, which starts on line `number` of the input, within the deadline.
+    pub(crate) async fn line(
         &mut self,
         text: &str,
         number: usize,
@@ -681,6 +754,8 @@ impl Interpreter for Engine {
         let waited = || passwords.as_ref().map_or(Duration::ZERO, Passwords::waited);
         let baseline = waited();
         let start = Instant::now();
+        let last_wait = Arc::clone(&self.last_wait);
+        *last_wait.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let mut work = Box::pin(self.run(text, number, reader));
         let mut deadline = start + DEADLINE;
         loop {
@@ -689,8 +764,15 @@ impl Interpreter for Engine {
                 Err(_) => {
                     deadline = start + DEADLINE + waited().saturating_sub(baseline);
                     if deadline <= Instant::now() {
+                        // A `wait!` that ran out of time shows the last value it found.
+                        let last = last_wait
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take()
+                            .map(|found| format!(": {found}"))
+                            .unwrap_or_default();
                         return Err(CommandError::new(format!(
-                            "did not finish within the {} s command deadline",
+                            "did not finish within the {} s command deadline{last}",
                             DEADLINE.as_secs()
                         )));
                     }
@@ -698,6 +780,4 @@ impl Interpreter for Engine {
             }
         }
     }
-
-    async fn finish(self) {}
 }

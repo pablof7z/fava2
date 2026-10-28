@@ -1,56 +1,58 @@
 # The relay pool's state: which relays it holds, and the REQs a relay has on the wire.
 # Run through the default fixture profile: FAVA_E2E_RELAY_URL is the ordinary relay.
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
 
-$writer = /key generate
-/account add-signer $writer.private_key
-$note = /event publish "pool inspection" --kind 1 --as $writer.public_key --relay $env.FAVA_E2E_RELAY_URL
+$relay = $env.FAVA_E2E_RELAY_URL
+$on_relay = Scope::new().with_exclusive_relays([$relay])
+$writer_signer = LocalSigner::generate()
+$writer = $writer_signer.public_key()
+$as_writer = $fava.scoped($on_relay.with_signer($writer_signer))
 
-# A relay the pool never created is not listed, and showing it creates nothing.
-$before = /relay list
-$unknown = /relay show wss://never-created.example
-/expect $unknown.error == true
-$after = /relay list
-/expect $after.count == $before.count
+# Nothing has used a relay yet, and reading the pool creates nothing.
+assert_eq!($fava.relays().relays(), [])
+assert_eq!($fava.relays().relays(), [])
+
+$note = $as_writer.sign(EventBuilder::new().kind(1).content("pool inspection"))
+$published = $as_writer.publish($note)
+wait!($as_writer.publication($published).snapshot().record.is_terminal() == true)
 
 # The publish created the relay the writer's account requires; it is idle and holds no REQ.
-$idle = /relay show $env.FAVA_E2E_RELAY_URL --account $writer.public_key
-/expect $idle.relay == $env.FAVA_E2E_RELAY_URL
-/expect $idle.account == $writer.public_key
-/expect $idle.connected == false
-/expect $idle.subscriptions.count == 0
-# The same URL without an account is another relay, and the pool does not hold it yet.
-$none = /relay show $env.FAVA_E2E_RELAY_URL
-/expect $none.error == true
+$idle = $fava.relays().relays().snapshot()
+assert_eq!($idle.count, 1)
+assert_eq!($idle.0.relay, $relay)
+assert_eq!($idle.0.account, $writer)
+assert_eq!($idle.0.connected, false)
+assert_eq!($idle.0.subscriptions.count, 0)
 
-# A read on that relay puts one REQ on the account-less relay's wire. Once the relay has sent
-# EOSE, the REQ says so.
-$on_relay = /scope new --exclusive-relay $env.FAVA_E2E_RELAY_URL
-$first = /subscribe --scope $on_relay {"authors":["${writer.public_key}"],"kinds":[1]}
-/wait $first --event-count 1
-$one = /relay show $env.FAVA_E2E_RELAY_URL
-/expect $one.connected == true
-/expect $one.subscriptions.count == 1
-/expect $one.subscriptions.0.holders == 1
-/expect $one.subscriptions.0.state == "active"
-/expect $one.subscriptions.0.eose == true
+# A read on that relay puts one REQ on the account-less relay's wire. The same URL without an
+# account is another relay, and the pool lists it first. Once the relay has sent EOSE, the REQ
+# says so.
+$first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
+wait!($first.event_count == 1)
+wait!($first.eose() == "Received")
+$one = $fava.relays().relays().snapshot()
+assert_eq!($one.count, 2)
+assert_eq!($one.0.relay, $relay)
+assert_eq!($one.0.account, null)
+assert_eq!($one.0.connected, true)
+assert_eq!($one.0.subscriptions.count, 1)
+assert_eq!($one.0.subscriptions.0.holders, 1)
+assert_eq!($one.0.subscriptions.0.progress.state, "Active")
+assert_eq!($one.0.subscriptions.0.progress.eose, true)
 
 # A second read with equal filters shares that REQ: one subscription, two holders.
-$second = /subscribe --scope $on_relay {"authors":["${writer.public_key}"],"kinds":[1]}
-/wait $second --event-count 1
-$shared = /relay show $env.FAVA_E2E_RELAY_URL
-/expect $shared.subscriptions.count == 1
-/expect $shared.subscriptions.0.id == $one.subscriptions.0.id
-/expect $shared.subscriptions.0.holders == 2
+$second = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
+wait!($second.event_count == 1)
+$shared = $fava.relays().relays().snapshot()
+assert_eq!($shared.0.subscriptions.count, 1)
+assert_eq!($shared.0.subscriptions.0.id, $one.0.subscriptions.0.id)
+assert_eq!($shared.0.subscriptions.0.holders, 2)
 
-# The pool now holds both relays.
-$both = /relay list
-/expect $both.count == 2
-
-# Closing one read leaves the shared REQ with one holder; closing the other removes the REQ.
-/close $second
-$held = /relay show $env.FAVA_E2E_RELAY_URL
-/expect $held.subscriptions.count == 1
-/expect $held.subscriptions.0.holders == 1
-/close $first
-$gone = /relay show $env.FAVA_E2E_RELAY_URL
-/expect $gone.subscriptions.count == 0
+# Dropping one read leaves the shared REQ with one holder; dropping the other removes the REQ
+# once its CLOSE is written.
+drop($second)
+wait!($fava.relays().relays().0.subscriptions.0.holders == 1)
+drop($first)
+wait!($fava.relays().relays().0.subscriptions.count == 0)

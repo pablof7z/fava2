@@ -53,7 +53,7 @@ Bind a failure to check it, as `scripts/tampering.txt` does:
 
 ```text
 $v = $event_with_a_wrong_id.verify()
-/expect $v.message == "Id"
+assert_eq!($v.message, "Id")
 ```
 
 A value of a Rust type prints as one JSON value; read its fields with `.name`: `$event1.id`,
@@ -140,11 +140,11 @@ kind, tags and content. A signer signs the id as it stands, so signing does not 
 $copy = EventBuilder::from($note).created_at($note.created_at)
 $wrong_id = $copy.id("0000000000000000000000000000000000000000000000000000000000000000").finalize($alice)
 $v = $wrong_id.verify()
-/expect $v.message == "Id"
+assert_eq!($v.message, "Id")
 $v = $copy.finalize($alice).verify()
-/expect $v.message == "Unsigned"
+assert_eq!($v.message, "Unsigned")
 $v = $copy.sig($other.sig).finalize($alice).verify()
-/expect $v.message == "Signature"
+assert_eq!($v.message, "Signature")
 ```
 
 An id that is not 64 hex digits is an error when the argument converts, not an event that fails
@@ -154,23 +154,25 @@ event fails `Event::verify` with the name the script expects.
 ## Errors
 
 A call that returns `Err` can be bound: `$e = $draft.finalize($alice)` gives `{ "error": true,
-"message": "MissingKind" }` and the script goes on, so `/expect $e.error == true` checks it. The
+"message": "MissingKind" }` and the script goes on, so `assert_eq!($e.error, true)` checks it. The
 REPL's own errors (an unbound or moved variable, an argument that does not convert, a module that
 is not mounted, a parse error) end a script with `line N: message` and exit status 1, even under a
 binding.
 
-## Statements and built-ins
+## Statements and macros
 
 | Statement | Effect |
 | --- | --- |
 | `use module::Item`, `use module::{A, B}` | Brings items of a mounted module into scope. |
 | `$x = <expression>` | Binds the value and prints it. |
-| `/expect <a> == <b>`, `!=` | Fails unless the comparison holds, comparing the JSON each side prints. |
-| `/help`, `/help <path>`, `/help $x` | Lists the forms and modules, an item's functions, or a value's methods. |
+| `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal, comparing the JSON each prints. |
+| `assert!(<expression>)`, `assert!(a == b)` | Fails unless the expression is `true`, or the comparison holds. |
+| `help!()`, `help!(path)`, `help!($x)` | Lists the forms and modules, an item's functions, or a value's methods. |
 | `drop($x)` | Ends a value. |
 
-The app defines none of these; they are the shared `e2e-repl` language, whose README describes it.
-Tab completes names, methods, fields and module paths.
+A macro takes its arguments as written, without evaluating them, and is always available, as
+Rust's standard macros are. The app defines none of these; they are the shared `e2e-repl`
+language, whose README describes it. Tab completes names, methods, fields and module paths.
 
 Scripts: `objects.txt` is the flow above with checks, `drafts.txt` covers JSON import over several
 lines, a missing kind, by-value methods, tags, interpolation, line continuation and finalizing,

@@ -36,16 +36,15 @@ $draft = EventBuilder::new().kind(1).content("hello").tag_pubkey($alice)
 $note = $as_alice.sign($draft)
 $note.verify()
 # null
-/expect $note.pubkey == $alice.pubkey
+assert_eq!($note.pubkey, $alice.pubkey)
 ```
 
-The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A78). Apps that are
-not converted yet (A77) implement `Commands` and call `run_commands`; they keep the slash-command
-language described at the end.
+The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A82). This is the
+one language every app speaks; there are no commands of an app's own.
 
 ## The language
 
-- **Statements.** `use`, a `/` built-in, or `[ $name = ] expression`. `#` starts a comment; a blank
+- **Statements.** `use`, a macro call `name!(..)`, or `[ $name = ] expression`. `#` starts a comment; a blank
   line does nothing. A `winnow` parser reads each statement; nothing after parsing re-reads text.
 - **Expressions.** `Path::function(args)`, `$value.method(args)`, `$value.field`, `$value.0`,
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
@@ -69,12 +68,14 @@ A variable holds plain data or a value of a Rust type the bindings know. A bindi
 as one JSON value: an `Event` as its serialization, an `EventBuilder` as its seven fields (`id`,
 `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, unset ones `null`), a `PublicKey` that is
 a statement's whole value as `{ npub, pubkey }` and as hex inside another value, a `LocalSigner` as
-`{ private_key, public_key, nsec, npub }`, a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
+`{ private_key, public_key, nsec, npub }`, a `PublicationState` as `{ record, signing_error }`
+(a record's `id` in hex, its `answers` a list of `{ relay, answer, message }` ordered by relay,
+`answer` being `"Accepted"` or `"Refused"`), a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
 or `"Clear"` for a `Setting`). `.name` reads the Rust value of a public field where the type has
 one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
 `$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`,
-`$signer.nsec`). `/expect` and interpolation show a key as hex, so `$event.pubkey == $alice.pubkey`
-holds. Keys print sorted.
+`$signer.nsec`). `assert_eq!` and interpolation show a key as hex, so
+`assert_eq!($event.pubkey, $alice.pubkey)` holds. Keys print sorted.
 
 Arguments and receivers follow the Rust signature:
 
@@ -114,14 +115,48 @@ error and the process exits 1.
 A call with fewer arguments than its function has parameters asks, at a terminal, for each missing
 one by its Rust name and type (`kind: impl Into<Kind>`), and fails in a script.
 
-## Built-ins
+## Macros
 
-`/` lines are the REPL's own; no fava operation starts with `/`.
+`name!(..)` is the REPL's own, as Rust's `assert_eq!` and `println!` are Rust's. A macro takes its
+arguments as unevaluated expressions and decides itself which to evaluate, and when. The macros are
+always available, with no `use`. A macro is a statement of its own: it is not bound (`$x = assert!(..)`
+fails), chained or passed, and a `!` call is never a fava method (`$x.assert!(..)` fails). No fava
+operation is a macro, and no statement starts with `/`.
 
-| Built-in | Effect |
+| Macro | Effect |
 | --- | --- |
-| `/expect <a> == <b>`, `/expect <a> != <b>` | Fails unless the comparison holds. Both sides compare as the JSON they print, so `1 == 1` holds and `"1" == 1` does not. A missing variable, field or index is an error. |
-| `/help`, `/help <path>`, `/help $x` | Lists the forms and mounted modules; an item's functions; a value's methods and fields, with their Rust signatures and doc lines. |
+| `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal. Both compare as the JSON they print, so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does not. A missing variable, field or index is an error. |
+| `assert!(<expression>)`, `assert!(a == b)`, `assert!(a != b)` | Fails unless the expression evaluates to `true`; the comparison forms are `assert_eq!` and `assert_ne!`. |
+| `wait!(a == b)`, `wait!(a != b)` | Evaluates the comparison as `assert!` does. While it fails, waits for a change of any live value the evaluation read (a `Live`, or a subscription's `events`) and evaluates again. Fails when every live value it waits on has closed, when the evaluation read none (`nothing in this line can change`), or at the 30 s deadline, showing the last value it found. |
+| `help!()`, `help!(path)`, `help!($x)` | Lists the forms and mounted modules; an item's functions; a value's methods and fields, with their Rust signatures and doc lines. |
+
+A macro with the wrong number or shape of arguments is a parse error naming its form; a macro never
+asks for a missing argument.
+
+## Live values and subscriptions
+
+A `Live<T>` (`Subscription::eose()`, `requests()`, `Scoped::publication(id)`, `Relay::nip11()`,
+`FavaRelayPools::relays()`) is its current `T`: a statement that is one prints it, `.name` reads a
+field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to one keeps the
+`Live`, so reading it again shows the new value. `wait!` is how a script waits for one.
+
+`$scoped.subscribe(filters)` takes one argument where Rust takes two: the REPL has no closures, so
+the callback is its collector. The `Subscription` it returns holds the events collected:
+`$sub.events` (newest first) and `$sub.event_count`, plus fava's `eose()` and `requests()`. A
+`Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds `$sub`, and `drop($sub)`
+closes it. A `Live` taken from it (`$sub.eose()`) keeps it open while that variable is bound.
+
+## An app's own module
+
+An app adds functions of its own as a module named by its crate (`Module::new`, `.function(..)`,
+`.with_type(..)`), listed with the others in `App::modules`. A `Function` states its Rust signature,
+its one doc line and its parameters (`params![("relay", "RelayUrl")]`), and converts its arguments with
+the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`, `call.builder(2)?`,
+`call.filters(1)?`). A function reaches the session without a global: `call.fava()` is the `Fava`
+behind `$fava`, `call.event_cache()` the cache it was built with, and `call.state::<T>()` a value
+the app's `configure(fava, state)` kept with `state.set(value)`, one per type. A value of a type
+the app defines is an `AppObject`, whose methods are the app's `TypeBinding`.
+`relay-query-routing-explorer` is the example.
 
 ## Modules
 
@@ -136,12 +171,18 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`), `Scoped` (`account`, `query`, `sign`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters) |
+| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
+| `fava_live` | `Live` (`snapshot`) |
+| `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`) |
+| `fava_relay` | `Relay` (`connected`, `subscriptions`, `nip11`) |
+| `fava_follows` | `follow`, `unfollow` |
+| `fava_publications` | `PublicationState` (the `record` field), `PublicationRecord` (`is_terminal`, `accepted_relays`) |
+| `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
 
-Tab completes `/` built-ins, `$` names, the methods and fields of `$x.` and, after `use ` and
+Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and, after `use ` and
 `Path::`, the mounted modules and their items. The prompt shows the current account (shortened
 hexadecimal public key) or `fava`.
 
@@ -151,13 +192,3 @@ Interactive input is a terminal (`reedline`: line editing, history for the sessi
 input runs as a script: each statement is echoed as `> line`, results print on standard output, the
 run stops at the first failing statement. No pty is involved. Every statement fails after 30
 seconds.
-
-## Commands not yet converted
-
-`Commands` apps (`account`, `replaceable-update`, `publication-progress`,
-`relay-query-routing-explorer`) still run the slash-command language through `run_commands`:
-`/command words`, `$name = /command words`, `$name`, `$name.field.0`, `$name.list.count`, a
-`/inspect $name` copy, `/expect a == b` with bare words, a `{` or `[` argument as JSON, and the shared
-`/key`, `/account` and `/event` commands (`/event new|from|reply|sign|validate`). Drafts there are
-made from JSON with `/event from`; field edits are gone. Each is deleted as its app converts
-(`docs/specs/e2e-apps.md`, A77).

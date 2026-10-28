@@ -2,11 +2,15 @@
 //! is Rust that calls the item: one forward per function or method, carrying the item's Rust
 //! signature and one doc line for help and completion.
 
-use std::collections::BTreeMap;
+use std::any::{Any, TypeId};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+
+use fava::Fava;
+use fava_event_store::EventCache;
 
 use crate::input::Passwords;
 use crate::value::Value;
@@ -15,7 +19,7 @@ pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// Why a call did not return a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Failure {
+pub enum Failure {
     /// The function or method returned `Err`: a binding `$e =` captures it (A49).
     Call(String),
     /// The REPL's own error: it ends a script, even under `$e =`.
@@ -24,11 +28,11 @@ pub(crate) enum Failure {
 
 impl Failure {
     /// A fava error, named by its `Debug` form.
-    pub(crate) fn call(error: &impl Debug) -> Self {
+    pub fn call(error: &impl Debug) -> Self {
         Self::Call(format!("{error:?}"))
     }
 
-    pub(crate) fn repl(message: impl Into<String>) -> Self {
+    pub fn repl(message: impl Into<String>) -> Self {
         Self::Repl(message.into())
     }
 
@@ -41,7 +45,7 @@ impl Failure {
 
 /// How a method takes its receiver (A69).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Receiver {
+pub enum Receiver {
     /// `&self`.
     Ref,
     /// `self`.
@@ -50,13 +54,13 @@ pub(crate) enum Receiver {
 
 /// One parameter: its Rust name and type, as the item declares them.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Param {
+pub struct Param {
     pub(crate) name: &'static str,
     pub(crate) ty: &'static str,
 }
 
 impl Param {
-    pub(crate) const fn new(name: &'static str, ty: &'static str) -> Self {
+    pub const fn new(name: &'static str, ty: &'static str) -> Self {
         Self { name, ty }
     }
 
@@ -68,19 +72,66 @@ impl Param {
     }
 }
 
+/// An app's own values that outlive a line: one value per type, put in by `App::configure` and
+/// read by the app's module functions through [`Call::state`].
+#[derive(Default)]
+pub struct State(HashMap<TypeId, Box<dyn Any + Send + Sync>>);
+
+impl State {
+    /// Keeps `value`, replacing any earlier value of its type.
+    pub fn set<T: Send + Sync + 'static>(&mut self, value: T) {
+        self.0.insert(TypeId::of::<T>(), Box::new(value));
+    }
+
+    fn get<T: 'static>(&self) -> Option<&T> {
+        self.0.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+}
+
+/// What one run of an app's REPL holds: the `Fava` it assembled, the event cache it was given,
+/// and the app's own [`State`].
+pub(crate) struct Session {
+    pub(crate) fava: Fava,
+    pub(crate) event_cache: Arc<dyn EventCache>,
+    pub(crate) state: State,
+}
+
 /// What a forward is called with.
-pub(crate) struct Call {
+pub struct Call {
     pub(crate) this: Option<Value>,
     pub(crate) args: Vec<Value>,
     pub(crate) params: &'static [Param],
     pub(crate) passwords: Option<Passwords>,
+    pub(crate) session: Arc<Session>,
+}
+
+impl Call {
+    /// The session's `Fava`, the one `$fava` names.
+    pub fn fava(&self) -> &Fava {
+        &self.session.fava
+    }
+
+    /// The event cache the session's `Fava` was built with.
+    pub fn event_cache(&self) -> &Arc<dyn EventCache> {
+        &self.session.event_cache
+    }
+
+    /// The app's value of type `T`, which `App::configure` put in the state.
+    pub fn state<T: 'static>(&self) -> Result<&T, Failure> {
+        self.session.state.get().ok_or_else(|| {
+            Failure::repl(format!(
+                "the app's configure kept no `{}`",
+                std::any::type_name::<T>()
+            ))
+        })
+    }
 }
 
 type Forward = Arc<dyn Fn(Call) -> BoxFuture<Result<Value, Failure>> + Send + Sync>;
 
 /// An associated function, a free function or a method.
 #[derive(Clone)]
-pub(crate) struct Function {
+pub struct Function {
     pub(crate) name: &'static str,
     /// `None` for an associated or free function.
     pub(crate) receiver: Option<Receiver>,
@@ -93,7 +144,7 @@ pub(crate) struct Function {
 
 impl Function {
     /// A function whose forward is synchronous.
-    pub(crate) fn sync(
+    pub fn sync(
         name: &'static str,
         receiver: Option<Receiver>,
         params: &'static [Param],
@@ -108,7 +159,7 @@ impl Function {
     }
 
     /// A function whose forward awaits.
-    pub(crate) fn asynchronous<F, Fut>(
+    pub fn asynchronous<F, Fut>(
         name: &'static str,
         receiver: Option<Receiver>,
         params: &'static [Param],
@@ -137,9 +188,15 @@ impl Function {
 
 /// The bindings of one Rust type: its associated functions and its methods.
 #[derive(Clone)]
-pub(crate) struct TypeBinding {
+pub struct TypeBinding {
     pub(crate) name: &'static str,
     pub(crate) functions: Vec<Function>,
+}
+
+impl TypeBinding {
+    pub fn new(name: &'static str, functions: Vec<Function>) -> Self {
+        Self { name, functions }
+    }
 }
 
 /// The bindings of one crate, named by the crate's Rust name.
@@ -149,6 +206,31 @@ pub struct Module {
     pub(crate) types: Vec<TypeBinding>,
     /// Free functions.
     pub(crate) functions: Vec<Function>,
+}
+
+impl Module {
+    /// An empty module named by its crate's Rust name.
+    pub fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            types: Vec::new(),
+            functions: Vec::new(),
+        }
+    }
+
+    /// Adds a free function.
+    #[must_use]
+    pub fn function(mut self, function: Function) -> Self {
+        self.functions.push(function);
+        self
+    }
+
+    /// Adds a type with its functions and methods.
+    #[must_use]
+    pub fn with_type(mut self, binding: TypeBinding) -> Self {
+        self.types.push(binding);
+        self
+    }
 }
 
 /// What the session can name: the mounted modules' paths, and every bound type's methods.

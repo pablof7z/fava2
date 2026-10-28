@@ -19,23 +19,23 @@ $article = $as_alice.sign(EventBuilder::try_from({"kind": 30023, "content": "lon
 
 # A comment on an addressable article: the coordinate for the root and the parent, then the id.
 $comment = EventBuilder::reply($article)
-/expect $comment.kind == 1111
-/expect $comment.content == ""
-/expect $comment.tags.count == 7
-/expect $comment.tags.0.0 == "A"
-/expect $comment.tags.1.1 == "30023"
-/expect $comment.tags.2.1 == $alice.pubkey
-/expect $comment.tags.4.1 == $article.id
-/expect $comment.tags.5.1 == "30023"
+assert_eq!($comment.kind, 1111)
+assert_eq!($comment.content, "")
+assert_eq!($comment.tags.count, 7)
+assert_eq!($comment.tags.0.0, "A")
+assert_eq!($comment.tags.1.1, "30023")
+assert_eq!($comment.tags.2.1, $alice.pubkey)
+assert_eq!($comment.tags.4.1, $article.id)
+assert_eq!($comment.tags.5.1, "30023")
 $comment_event = $as_bob.sign($comment.content("nice article"))
 
 # A reply to that comment: the root scope as the comment wrote it, then the comment as the parent.
 $answer = EventBuilder::reply($comment_event)
-/expect $answer.kind == 1111
-/expect $answer.tags.count == 6
-/expect $answer.tags.0.0 == "A"
-/expect $answer.tags.3.1 == $comment_event.id
-/expect $answer.tags.4.1 == "1111"
-/expect $answer.tags.5.1 == $bob.pubkey
+assert_eq!($answer.kind, 1111)
+assert_eq!($answer.tags.count, 6)
+assert_eq!($answer.tags.0.0, "A")
+assert_eq!($answer.tags.3.1, $comment_event.id)
+assert_eq!($answer.tags.4.1, "1111")
+assert_eq!($answer.tags.5.1, $bob.pubkey)
 $answer_event = $as_carol.sign($answer.content("thanks"))
 $answer_event.verify()

@@ -14,13 +14,13 @@ fn import_masks_the_password() {
 }
 
 #[test]
-fn cancelling_attaches_nothing() {
-    pty::cancelling_attaches_nothing(&binary());
+fn cancelling_returns_the_error() {
+    pty::cancelling_returns_the_error(&binary());
 }
 
 #[test]
-fn a_wrong_password_attaches_nothing() {
-    pty::a_wrong_password_attaches_nothing(&binary());
+fn a_wrong_password_returns_the_error() {
+    pty::a_wrong_password_returns_the_error(&binary());
 }
 
 #[test]

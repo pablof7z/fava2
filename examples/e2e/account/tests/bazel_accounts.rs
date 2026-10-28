@@ -23,8 +23,3 @@ fn script(name: &str) -> String {
 fn accounts_script_passes() {
     scenarios::checked_in(&binary(), "accounts.txt", &script("accounts.txt"));
 }
-
-#[test]
-fn status_is_json() {
-    scenarios::status_is_json(&binary());
-}

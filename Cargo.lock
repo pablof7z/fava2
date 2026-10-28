@@ -531,7 +531,6 @@ dependencies = [
 name = "e2e-repl"
 version = "0.1.0"
 dependencies = [
- "clap",
  "crossterm",
  "e2e-support",
  "fava",
@@ -539,11 +538,14 @@ dependencies = [
  "fava-event-model",
  "fava-event-store",
  "fava-event-store-memory",
+ "fava-follows",
  "fava-live",
  "fava-nip19",
  "fava-nip49",
  "fava-primitives",
+ "fava-publications",
  "fava-relay",
+ "fava-relay-pools",
  "fava-router-fallback",
  "fava-router-outbox",
  "fava-routing",
@@ -979,10 +981,8 @@ dependencies = [
 name = "fava2-account"
 version = "0.1.0"
 dependencies = [
- "clap",
  "e2e-repl",
  "fava",
- "fava-live",
  "fava-nip19",
  "fava-nip49",
  "fava-primitives",
@@ -1004,25 +1004,17 @@ dependencies = [
 name = "fava2-publication-progress"
 version = "0.1.0"
 dependencies = [
- "clap",
  "e2e-repl",
  "fava",
- "fava-event-builder",
- "fava-live",
  "fava-primitives",
- "fava-publications",
  "fava-router-fallback",
  "fava-routing",
- "fava-signer",
- "fava-test-support",
- "tokio",
 ]
 
 [[package]]
 name = "fava2-relay-query-routing-explorer"
 version = "0.1.0"
 dependencies = [
- "clap",
  "e2e-repl",
  "e2e-support",
  "fava",
@@ -1035,6 +1027,9 @@ dependencies = [
  "fava-live",
  "fava-primitives",
  "fava-relay",
+ "fava-router-fallback",
+ "fava-router-outbox",
+ "fava-routing",
  "fava-signer-local",
  "fava-test-support",
  "fava-transport-websocket",
@@ -1046,13 +1041,7 @@ dependencies = [
 name = "fava2-replaceable-update"
 version = "0.1.0"
 dependencies = [
- "clap",
  "e2e-repl",
- "fava",
- "fava-event-builder",
- "fava-follows",
- "fava-live",
- "fava-primitives",
 ]
 
 [[package]]

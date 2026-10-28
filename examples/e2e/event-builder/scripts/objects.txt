@@ -22,13 +22,13 @@ $event2.verify()
 
 # The default scope has no account in this app, so it signs nothing.
 $none = $fava.default().sign($event1)
-/expect $none.error == true
-/expect $none.message == "NoSigner"
+assert_eq!($none.error, true)
+assert_eq!($none.message, "NoSigner")
 
-/expect $event1.pubkey == $alice.pubkey
-/expect $event2.pubkey == $bob.pubkey
-/expect $event1.pubkey != $event2.pubkey
-/expect $event1.content == "hello world"
-/expect $event1.tags.count == 2
-/expect $event2.content == ""
-/expect $event2.tags.count == 0
+assert_eq!($event1.pubkey, $alice.pubkey)
+assert_eq!($event2.pubkey, $bob.pubkey)
+assert_ne!($event1.pubkey, $event2.pubkey)
+assert_eq!($event1.content, "hello world")
+assert_eq!($event1.tags.count, 2)
+assert_eq!($event2.content, "")
+assert_eq!($event2.tags.count, 0)

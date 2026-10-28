@@ -10,7 +10,8 @@ use crate::engine::{Bindings, Slot};
 use crate::module::{Function, Registry};
 use crate::value::Value;
 
-const BUILTINS: [&str; 2] = ["/expect", "/help"];
+/// The macros, which a statement may start with.
+const MACROS: [&str; 4] = ["assert_eq!(", "assert_ne!(", "assert!(", "help!("];
 
 /// Completes the word before the cursor.
 pub(crate) struct LanguageCompleter {
@@ -24,7 +25,7 @@ impl LanguageCompleter {
     }
 
     fn is_word(c: char) -> bool {
-        c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | ':' | '/')
+        c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.' | ':')
     }
 
     /// The completions of the word that ends at `pos`, each the whole replacement word.
@@ -37,23 +38,22 @@ impl LanguageCompleter {
             .map_or(0, |(at, c)| at + c.len_utf8());
         let word = &before[start..];
         let lead = before[..start].trim();
-        let words = if word.starts_with('/') {
-            if lead.is_empty() {
-                BUILTINS
-                    .iter()
-                    .filter(|name| name.starts_with(word))
-                    .map(|name| ((*name).to_owned(), true))
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        } else if word.starts_with('$') {
+        let words = if word.starts_with('$') {
             self.variable_words(word)
         } else if word.contains("::")
             || word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             || (word.is_empty() && lead == "use")
         {
-            self.path_words(word, lead == "use")
+            let mut found = self.path_words(word, lead == "use");
+            if lead.is_empty() && !word.contains("::") {
+                found.extend(
+                    MACROS
+                        .iter()
+                        .filter(|name| name.starts_with(word))
+                        .map(|name| ((*name).to_owned(), false)),
+                );
+            }
+            found
         } else {
             Vec::new()
         };
@@ -270,13 +270,20 @@ mod tests {
         assert_eq!(words("use fava_e"), ["fava_event_builder::"]);
         assert_eq!(
             words("use fava::"),
-            ["fava::Fava::", "fava::Scoped::", "fava::Scope::"]
+            [
+                "fava::Fava::",
+                "fava::Scoped::",
+                "fava::Scope::",
+                "fava::Subscription::"
+            ]
         );
         assert_eq!(
             words("$d = fava_event_builder::EventBuilder::r"),
             ["fava_event_builder::EventBuilder::reply("]
         );
         assert!(words("use fava_nope").is_empty());
-        assert_eq!(words("/ex"), ["/expect"]);
+        assert_eq!(words("assert_e"), ["assert_eq!("]);
+        assert_eq!(words("he"), ["help!("]);
+        assert!(words("$x = assert_e").is_empty());
     }
 }
