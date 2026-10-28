@@ -152,8 +152,11 @@ An app adds functions of its own as a module named by its crate (`Module::new`, 
 `.with_type(..)`), listed with the others in `App::modules`. A `Function` states its Rust signature,
 its one doc line and its parameters (`params![("relay", "RelayUrl")]`), and converts its arguments with
 the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`, `call.builder(2)?`,
-`call.filters(1)?`). A value of a type the app defines is an `AppObject`, whose methods are the
-app's `TypeBinding`. `relay-query-routing-explorer` is the example.
+`call.filters(1)?`). A function reaches the session without a global: `call.fava()` is the `Fava`
+behind `$fava`, `call.event_cache()` the cache it was built with, and `call.state::<T>()` a value
+the app's `configure(fava, state)` kept with `state.set(value)`, one per type. A value of a type
+the app defines is an `AppObject`, whose methods are the app's `TypeBinding`.
+`relay-query-routing-explorer` is the example.
 
 ## Modules
 

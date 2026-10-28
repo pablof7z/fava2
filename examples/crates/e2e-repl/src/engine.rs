@@ -8,13 +8,12 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use fava::Fava;
 use fava_live::Changes;
 use tokio::time::Instant;
 
 use crate::input::{Passwords, Reader};
 use crate::line::Part;
-use crate::module::{Call, Failure, Function, Receiver, Registry};
+use crate::module::{Call, Failure, Function, Receiver, Registry, Session};
 use crate::output::CommandError;
 use crate::run::{Interpreter, Reply};
 use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed};
@@ -83,7 +82,7 @@ struct Env<'a> {
 type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + 'a>>;
 
 pub(crate) struct Engine {
-    fava: Fava,
+    session: Arc<Session>,
     registry: Arc<Registry>,
     bindings: Bindings,
     /// Names `use` brought in, with the full path each stands for.
@@ -95,10 +94,10 @@ pub(crate) struct Engine {
 
 impl Engine {
     /// A session whose first name is `$fava`.
-    pub(crate) fn new(fava: Fava, registry: Arc<Registry>, bindings: Bindings) -> Self {
-        bindings.bind("fava", Value::Native(Native::Fava(fava.clone())));
+    pub(crate) fn new(session: Arc<Session>, registry: Arc<Registry>, bindings: Bindings) -> Self {
+        bindings.bind("fava", Value::Native(Native::Fava(session.fava.clone())));
         Self {
-            fava,
+            session,
             registry,
             bindings,
             imports: BTreeMap::new(),
@@ -317,6 +316,7 @@ impl Engine {
             args: args.iter().map(|arg| arg.value.clone()).collect(),
             params: function.params,
             passwords: self.passwords.clone(),
+            session: Arc::clone(&self.session),
         };
         let outcome = function.invoke(call).await;
         // Rust moves a by-value argument into the call whether it returns `Ok` or `Err`. Only a
@@ -622,7 +622,8 @@ Modules:",
 
     /// The shortened current account, or `fava`.
     pub(crate) fn prompt_text(&self) -> String {
-        self.fava
+        self.session
+            .fava
             .defaults()
             .snapshot()
             .account()

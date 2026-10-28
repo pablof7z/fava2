@@ -9,12 +9,12 @@ use std::any::Any;
 use std::collections::BTreeSet;
 use std::error::Error;
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use e2e_repl::{
-    App, AppObject, Failure, Function, LiveView, Module, Native, Receiver, TypeBinding, Value,
-    live_author_filters, params, subscribe_on, wait_for_events,
+    App, AppObject, Failure, Function, LiveView, Module, Native, Receiver, State, TypeBinding,
+    Value, live_author_filters, params, subscribe_on, wait_for_events,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Scope, Signer, Subscription};
@@ -33,20 +33,10 @@ use serde_json::json;
 
 struct ExplorerApp;
 
-/// What the app's module reaches: the session's `Fava`, and the routers installed in it.
+/// The routers `configure` installed in the session's `Fava`, which the module hands out.
 struct Installed {
-    fava: Fava,
     outbox: Outbox,
     fallback: Fallback,
-}
-
-static INSTALLED: OnceLock<Installed> = OnceLock::new();
-static CACHE: OnceLock<Arc<dyn EventCache>> = OnceLock::new();
-
-fn installed() -> Result<&'static Installed, Failure> {
-    INSTALLED
-        .get()
-        .ok_or_else(|| Failure::repl("the session installed no routers"))
 }
 
 impl App for ExplorerApp {
@@ -68,16 +58,12 @@ impl App for ExplorerApp {
 
     /// Routes reads through fava-router-outbox, then fava-router-fallback, both installed
     /// empty; `outbox().add(..)` and `fallback().add(..)` give them relays.
-    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
+    fn configure(fava: Fava, state: &mut State) -> Result<Fava, Box<dyn Error>> {
         let outbox = Outbox::new(&fava, OutboxConfig::default());
         let fallback = Fallback::new();
         fava.routing()
             .install(Routers::new().with(outbox.clone()).with(fallback.clone()));
-        let _ = INSTALLED.set(Installed {
-            fava: fava.clone(),
-            outbox,
-            fallback,
-        });
+        state.set(Installed { outbox, fallback });
         Ok(fava)
     }
 
@@ -87,9 +73,7 @@ impl App for ExplorerApp {
             std::process::id(),
             SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
         ));
-        let cache: Arc<dyn EventCache> = Arc::new(EventStore::new(SqliteStoreBackend::open(path)?));
-        let _ = CACHE.set(Arc::clone(&cache));
-        Ok(cache)
+        Ok(Arc::new(EventStore::new(SqliteStoreBackend::open(path)?)))
     }
 }
 
@@ -140,7 +124,7 @@ fn explorer() -> Module {
             |call| async move {
                 let relay = call.relay_url(0)?;
                 let filters = call.filters(1)?;
-                sent(relay, filters).await
+                sent(call.fava(), call.event_cache(), relay, filters).await
             },
         ))
         .function(Function::sync(
@@ -152,7 +136,10 @@ fn explorer() -> Module {
             |call| {
                 let id = call.event_id(0)?;
                 Ok(Value::List(
-                    occurrences_of(id).into_iter().map(Value::Text).collect(),
+                    occurrences_of(call.event_cache(), id)
+                        .into_iter()
+                        .map(Value::Text)
+                        .collect(),
                 ))
             },
         ))
@@ -172,7 +159,7 @@ fn explorer() -> Module {
                 let direct = call.public_key(1)?;
                 let live_author = call.public_key(2)?;
                 let viewer = call.public_key(3)?;
-                let query = open_query(&installed()?.fava, relay, direct, live_author, viewer);
+                let query = open_query(call.fava(), relay, direct, live_author, viewer);
                 Ok(Value::Native(Native::App(Arc::new(query))))
             },
         ))
@@ -182,7 +169,11 @@ fn explorer() -> Module {
             params![],
             "pub fn outbox() -> Outbox",
             "The outbox router installed in this session, which starts with no indexer.",
-            |_| Ok(Value::Native(Native::Outbox(installed()?.outbox.clone()))),
+            |call| {
+                Ok(Value::Native(Native::Outbox(
+                    call.state::<Installed>()?.outbox.clone(),
+                )))
+            },
         ))
         .function(Function::sync(
             "fallback",
@@ -190,7 +181,11 @@ fn explorer() -> Module {
             params![],
             "pub fn fallback() -> Fallback",
             "The fallback router installed in this session, which starts with no relay.",
-            |_| Ok(Value::Native(Native::Fallback(installed()?.fallback.clone()))),
+            |call| {
+                Ok(Value::Native(Native::Fallback(
+                    call.state::<Installed>()?.fallback.clone(),
+                )))
+            },
         ))
         .with_type(TypeBinding::new(
             "Query",
@@ -263,20 +258,21 @@ async fn seed(
 }
 
 /// The relays the session's cache saw an event on.
-fn occurrences_of(id: EventId) -> Vec<String> {
-    CACHE
-        .get()
-        .and_then(|cache| {
-            cache
-                .query(&[Filter::new().id(id)])
-                .first()
-                .map(|held| held.relays.iter().map(ToString::to_string).collect())
-        })
+fn occurrences_of(cache: &Arc<dyn EventCache>, id: EventId) -> Vec<String> {
+    cache
+        .query(&[Filter::new().id(id)])
+        .first()
+        .map(|held| held.relays.iter().map(ToString::to_string).collect())
         .unwrap_or_default()
 }
 
-async fn sent(relay: RelayUrl, filters: Vec<Filter>) -> Result<Value, Failure> {
-    let (subscription, mut records) = subscribe_on(&installed()?.fava, relay, filters);
+async fn sent(
+    fava: &Fava,
+    cache: &Arc<dyn EventCache>,
+    relay: RelayUrl,
+    filters: Vec<Filter>,
+) -> Result<Value, Failure> {
+    let (subscription, mut records) = subscribe_on(fava, relay, filters);
     let level = wait_for_events(&subscription, &mut records, |_, _| true)
         .await
         .map_err(|error| Failure::Call(error.message().to_owned()))?;
@@ -289,7 +285,7 @@ async fn sent(relay: RelayUrl, filters: Vec<Filter>) -> Result<Value, Failure> {
                 Value::from_json(json!({
                     "id": event.id.to_hex(),
                     "created_at": event.created_at.as_secs(),
-                    "occurrences": occurrences_of(event.id),
+                    "occurrences": occurrences_of(cache, event.id),
                 }))
             })
             .collect(),

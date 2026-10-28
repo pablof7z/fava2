@@ -1270,7 +1270,8 @@ A11.
     line for help and completion. A change to fava's API breaks the forward when it compiles, so a
     binding cannot drift from fava.
   - An app lists the modules it mounts, beside its `event_cache` and `configure`; that list
-    replaces its clap command enum. `use module::Item` or `use module::{A, B}` brings items into
+    replaces its clap command enum. An app's module function reaches the session without a
+    global (A80). `use module::Item` or `use module::{A, B}` brings items into
     the session's scope; `module::Item::f()` works without `use`. Either fails when the module is
     not mounted: `fava_router_outbox is not mounted in this app`. A script starts with only
     `$fava`, `$env`, `drop` and the macros (A71).
@@ -1522,14 +1523,30 @@ A11.
     `{"Ok": document}` or `{"Err": reason}`.
   - An app's module is built with `Module::new`, `.function`, `.with_type`; a function converts
     its arguments with the `Call` accessors, and a value of a type the app defines is an
-    `AppObject`, which is how the explorer's `query(..)` returns its `Query`. The explorer keeps
-    the session's `Fava`, its routers and its event cache in statics set by `App::configure` and
-    `App::event_cache`, since a module function receives only its call. That is the app's
-    plumbing, not the REPL's.
+    `AppObject`, which is how the explorer's `query(..)` returns its `Query`. The first cut kept
+    the session's `Fava`, the routers and the event cache in statics, because a function received
+    only its call; A80 replaces that.
   - `seed(signer, relay, draft)` takes the signing key and the draft as values and returns the
     signed event; `sent(relay, filters)` and `occurrences(id)` are the cache reads of A75 item 5.
   - A `wait!` that finds the comparison false and no `Live` read fails at once with `nothing in
     this line can change`, and the 30 s deadline error ends with the last value it found.
+- A80. **An app module function gets the session (2026-10-28 design).** The step-2 explorer kept
+  its `Fava`, routers and event cache in statics because a function received only its call. That
+  is ceremony the REPL forced on apps (the product's no-boilerplate rule), so the call carries
+  the session:
+  - `Call::fava()` is the `Fava` behind `$fava`, as `configure` returned it.
+  - `Call::event_cache()` is the event cache `App::event_cache` gave that `Fava`.
+  - `Call::state::<T>()` is the app's value of type `T`. `App::configure(fava, state)` receives
+    an empty `State` and puts in it (`state.set(value)`) what its module functions read: one
+    value per type, shared by every call of the session. Reading a type `configure` never kept
+    is the REPL's error `the app's configure kept no `T``.
+  - A value an app defines (`AppObject`) still carries its own state; `Call::state` is for what
+    belongs to the session, such as the routers `configure` installed.
+
+  Interpreted: the cache is session-wide because the explorer's `occurrences` and `sent` read
+  the cache the session's `Fava` was built with, and `Fava` exposes no accessor to it. No app
+  keeps the cache itself. The state is built before the session, so no function can run
+  before it exists, and no lock guards it.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
