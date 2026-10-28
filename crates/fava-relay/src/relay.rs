@@ -1441,7 +1441,14 @@ mod tests {
         let id = listed[0].id.clone();
 
         let (mut written, incoming, connection) = session();
-        assert!(connection_requests.recv().await.unwrap().send(connection).is_ok());
+        assert!(
+            connection_requests
+                .recv()
+                .await
+                .unwrap()
+                .send(connection)
+                .is_ok()
+        );
         assert!(matches!(
             written.recv().await,
             Some(OutboundFrame::Req { subscription_id, .. }) if subscription_id == id

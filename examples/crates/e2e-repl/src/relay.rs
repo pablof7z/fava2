@@ -6,7 +6,7 @@ use clap::Subcommand;
 use fava::Fava;
 use fava_event_store::EventCache;
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, Timestamp};
-use fava_relay::{ReqState, RelaySubscription};
+use fava_relay::{RelaySubscription, ReqState};
 
 use crate::{
     Binding, CommandError, Output, Session, parse_public_key, subscribe_on, wait_for_events,

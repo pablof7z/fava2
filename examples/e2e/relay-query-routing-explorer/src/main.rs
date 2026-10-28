@@ -426,7 +426,10 @@ impl QueryCommand {
                 .await?;
                 Ok(Output::record([
                     ("query", (number as u64).into()),
-                    ("events", listed_events(level.value().iter(), cache.as_ref())),
+                    (
+                        "events",
+                        listed_events(level.value().iter(), cache.as_ref()),
+                    ),
                 ]))
             }
             Self::Author {
@@ -536,7 +539,10 @@ impl RouteCommand {
                                 .collect(),
                         ),
                     ),
-                    ("events", listed_events(level.value().iter(), cache.as_ref())),
+                    (
+                        "events",
+                        listed_events(level.value().iter(), cache.as_ref()),
+                    ),
                 ]))
             }
         }
