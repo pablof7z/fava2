@@ -9,16 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fava::{Fava, ObservationChange, Scope};
+use fava::{Eose, Fava, ObservationChange, Scope};
 use fava_accounts::FavaAccounts;
 use fava_event_builder::EventBuilder;
 use fava_primitives::{
     Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
-use fava_relay::{ReqState, Transport};
+use fava_relay::Transport;
 use fava_signer_local::LocalSigner;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 
 pub const DEFAULT_RELAYS: [&str; 2] = ["wss://relay.damus.io", "wss://relay.primal.net"];
 pub const FETCH_KINDS: [u16; 9] = [0, 1, 3, 5, 6, 7, 9735, 10002, 30023];
@@ -558,30 +557,21 @@ async fn fetch_until_done(
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
+    let mut verdicts: Vec<_> = subscriptions
+        .iter()
+        .map(|(relay, subscription)| ((*relay).clone(), subscription.eose()))
+        .collect();
     let timed_out = loop {
-        let mut complete = true;
-        let mut changes: FuturesUnordered<fava_relay::BoxFuture<()>> = FuturesUnordered::new();
-        for (_, subscription) in &subscriptions {
-            let mut demands = subscription.requests();
-            let current_demands = demands.snapshot();
-            complete &= !current_demands.is_empty();
-            for demand in current_demands.iter() {
-                let mut progress = demand.progress.clone();
-                let current = progress.capture();
-                complete &= matches!(current.value().state, ReqState::Closed(_));
-                changes.push(Box::pin(async move {
-                    let _ = progress.changed().await;
-                }));
-            }
-            changes.push(Box::pin(async move {
-                let _ = demands.changed().await;
-            }));
-        }
+        let complete = verdicts
+            .iter()
+            .all(|(_, eose)| matches!(*eose.snapshot(), Eose::Closed { .. }));
         if appender.total() >= limit || complete {
             break false;
         }
         tokio::select! {
-            _ = changes.next() => {}
+            _ = futures_util::future::select_all(
+                verdicts.iter_mut().map(|(_, eose)| Box::pin(eose.changed())),
+            ) => {}
             Some((relay, event)) = events.recv() => appender.append(&event, &relay),
             () = &mut deadline => break true,
         }
@@ -599,15 +589,15 @@ async fn fetch_until_done(
         .cloned()
         .map(|relay| (relay, default_outcome.to_owned()))
         .collect();
-    for (_, subscription) in &subscriptions {
-        for demand in subscription.requests().snapshot().iter() {
-            let progress = demand.progress.snapshot();
-            let outcome = match &progress.state {
-                ReqState::Closed(message) => format!("closed: {message}"),
-                _ if progress.eose => "eose".to_owned(),
-                _ => default_outcome.to_owned(),
-            };
-            outcomes.insert(demand.relay.clone(), outcome);
+    for (relay, eose) in &verdicts {
+        match &*eose.snapshot() {
+            Eose::Closed { message, .. } => {
+                outcomes.insert(relay.clone(), format!("closed: {message}"));
+            }
+            Eose::Received => {
+                outcomes.insert(relay.clone(), "eose".to_owned());
+            }
+            Eose::Waiting => {}
         }
     }
     drop(subscriptions);

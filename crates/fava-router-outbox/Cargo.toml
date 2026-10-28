@@ -11,7 +11,6 @@ fava.workspace = true
 fava-primitives.workspace = true
 fava-live.workspace = true
 fava-routing.workspace = true
-futures-util.workspace = true
 lru.workspace = true
 tokio.workspace = true
 
