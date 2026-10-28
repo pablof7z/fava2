@@ -15,8 +15,8 @@ const ROWS: u16 = 50;
 const COLUMNS: u16 = 160;
 const UP: &str = "\x1b[A";
 const DOWN: &str = "\x1b[B";
-/// Cmd+Up as the kitty keyboard protocol reports it: modifier 9 is Super.
-const CMD_UP: &str = "\x1b[1;9A";
+/// Option+Up as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
+const ALT_UP: &str = "\x1b[1;3A";
 
 /// An ordinary relay the test owns, which serves a NIP-11 document named `fava2-e2e-isolated`.
 struct OrdinaryRelay {
@@ -138,9 +138,9 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
     assert!(event.contains("hello subscription card"), "{screen}");
     assert!(event.contains("s ago"), "{screen}");
 
-    // Cmd+Up selects the card's last row, the relay's, which offers `o open`; up from it is the
+    // Option+Up selects the card's last row, the relay's, which offers `o open`; up from it is the
     // title bar.
-    terminal.send(CMD_UP);
+    terminal.send(ALT_UP);
     terminal.wait_for("o open");
     terminal.send(UP);
     terminal.wait_for("d drop");

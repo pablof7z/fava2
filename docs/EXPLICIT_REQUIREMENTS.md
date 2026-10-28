@@ -2902,6 +2902,8 @@ fava-scope).
     output at that moment, which then scrolls with the rest: "that way it doesn't look like the
     live widget's are jumping around".
   - Selecting a widget's row: "make the thing to select widgets not "esc" but cmd+up".
+    After hearing iTerm2 may take ⌘↑ (2026-10-28): "if cmd is a bad modified use a different
+    one... option or hwateer".
   - An agent showed proposals for the publication widget; the user chose "I like proposal A the
     most": a card with a status badge, the event, a row per relay and a progress bar. Of a card still
     showing a relay as sending after a stop: "if I send a /publication stop $p shouldn't the widget
