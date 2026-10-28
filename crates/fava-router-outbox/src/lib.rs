@@ -326,23 +326,20 @@ struct Entry {
 
 impl Entry {
     fn apply(&mut self, change: ObservationChange) -> bool {
-        match change {
-            ObservationChange::AddedOrUpdated(event) => {
-                if matches!(&self.state, State::List(list) if list.id == event.id) {
-                    return false;
-                }
-                self.state = State::List(Arc::new(RelayList::parse(&event)));
-                true
-            }
-            ObservationChange::Removed(id) => {
-                if matches!(&self.state, State::List(list) if list.id == id) {
-                    self.state = State::NoList;
-                    true
-                } else {
-                    false
-                }
+        let mut changed = false;
+        for id in change.removed {
+            if matches!(&self.state, State::List(list) if list.id == id) {
+                self.state = State::NoList;
+                changed = true;
             }
         }
+        for event in change.added_or_updated {
+            if !matches!(&self.state, State::List(list) if list.id == event.id) {
+                self.state = State::List(Arc::new(RelayList::parse(&event)));
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -973,23 +970,44 @@ mod tests {
             lookup: Weak::new(),
         };
 
-        assert!(entry.apply(ObservationChange::AddedOrUpdated(Arc::new(
-            previous.clone()
-        ))));
-        assert!(entry.apply(ObservationChange::Removed(previous.id)));
+        assert!(entry.apply(change(Some(previous.clone()), None)));
+        assert!(entry.apply(change(None, Some(previous.id))));
         assert!(matches!(entry.state, State::NoList));
         assert!(!entry.held.as_ref().unwrap().is_finished());
 
-        assert!(entry.apply(ObservationChange::AddedOrUpdated(Arc::new(
-            replacement.clone()
-        ))));
+        assert!(entry.apply(change(Some(replacement.clone()), None)));
         let State::List(selected) = &entry.state else {
             panic!("later addition supplies the relay list");
         };
         assert_eq!(selected.id, replacement.id);
         assert_eq!(selected.write, [relay("new")]);
-        assert!(!entry.apply(ObservationChange::Removed(previous.id)));
+        assert!(!entry.apply(change(None, Some(previous.id))));
         held.abort();
+    }
+
+    #[tokio::test]
+    async fn replacement_in_one_change_never_leaves_no_list() {
+        let author = TestAccount::new("author");
+        let previous = relay_list(&author, &["old"]).await;
+        let replacement = relay_list(&author, &["new"]).await;
+        let mut entry = Entry {
+            state: State::Pending,
+            held: None,
+            lookup: Weak::new(),
+        };
+        assert!(entry.apply(change(Some(previous.clone()), None)));
+        assert!(entry.apply(change(Some(replacement.clone()), Some(previous.id))));
+        let State::List(selected) = &entry.state else {
+            panic!("the replacement is the list");
+        };
+        assert_eq!(selected.id, replacement.id);
+    }
+
+    fn change(added: Option<Event>, removed: Option<EventId>) -> ObservationChange {
+        ObservationChange {
+            added_or_updated: added.into_iter().map(Arc::new).collect(),
+            removed: removed.into_iter().collect(),
+        }
     }
 
     #[tokio::test]

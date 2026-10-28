@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, ObservationChange, Scope, Scoped, SignError, Signer, SignerError, Subscription};
+use fava::{Fava, Scope, Scoped, SignError, Signer, SignerError, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
@@ -36,13 +36,11 @@ fn collect_events(scope: &Scoped, filter: Filter) -> CollectedEvents {
         Arc::new(move |change| {
             {
                 let mut events = selected.lock().unwrap();
-                match change {
-                    ObservationChange::AddedOrUpdated(event) => {
-                        events.insert(event.id, event);
-                    }
-                    ObservationChange::Removed(id) => {
-                        events.remove(&id);
-                    }
+                for id in change.removed {
+                    events.remove(&id);
+                }
+                for event in change.added_or_updated {
+                    events.insert(event.id, event);
                 }
             }
             revision.set(revision.snapshot().wrapping_add(1)).unwrap();

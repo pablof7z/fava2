@@ -173,7 +173,7 @@ new publications enter that cache through the same event-processing path as rela
 
 ```rust
 # use std::sync::Arc;
-# use fava::{Fava, ObservationChange};
+# use fava::Fava;
 # use fava_primitives::{Filter, Kind};
 # fn example(fava: &Fava) {
 let scoped = fava.default();
@@ -181,15 +181,20 @@ let filter = Filter::new().kind(Kind::TEXT_NOTE).limit(20);
 for event in scoped.query(std::slice::from_ref(&filter)) {
     println!("{}: {}", event.id, event.content);
 }
-let subscription = scoped.subscribe(filter, Arc::new(|change| match change {
-    ObservationChange::AddedOrUpdated(event) => println!("{}: {}", event.id, event.content),
-    ObservationChange::Removed(id) => println!("removed: {id}"),
+let subscription = scoped.subscribe(filter, Arc::new(|change| {
+    for event in &change.added_or_updated {
+        println!("{}: {}", event.id, event.content);
+    }
+    for id in &change.removed {
+        println!("removed: {id}");
+    }
 }));
 # }
 ```
 
-Initial backfill calls finish before `subscribe` returns. Later event membership and signature
-changes use the same callback, serialized per observation. Each filter limits its one-shot query
+The whole initial backfill arrives as one change before `subscribe` returns. Later event
+membership and signature changes use the same callback, one change per store step (a replacement
+lists the new event as added and the old ID as removed), serialized per observation. Each filter limits its one-shot query
 result. A subscription applies limits only to stored backfill at opening or refiltering;
 matching held events survive refiltering, and later arrivals can grow beyond the limit.
 `requests()` exposes relay demand and each relay's progress independently. EOSE reports that a

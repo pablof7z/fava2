@@ -30,35 +30,6 @@ pub(super) struct Selection {
     /// Held IDs whose event had no signature when this observation last saw it.
     unsigned: BTreeSet<EventId>,
 }
-pub(super) struct Effect {
-    pub change: ObservationChange,
-    pub membership: Option<EventId>,
-}
-/// The common single-output path needs no container allocation.
-#[derive(Default)]
-pub(super) struct Delta {
-    first: Option<Effect>,
-    more: Vec<Effect>,
-}
-impl Delta {
-    fn push(&mut self, change: ObservationChange, membership: Option<EventId>) {
-        let effect = Effect { change, membership };
-        if self.first.is_none() {
-            self.first = Some(effect);
-        } else {
-            self.more.push(effect);
-        }
-    }
-    pub fn effects(&self) -> impl Iterator<Item = &Effect> {
-        self.first.iter().chain(&self.more)
-    }
-    pub fn into_changes(self) -> impl Iterator<Item = ObservationChange> {
-        self.first
-            .into_iter()
-            .chain(self.more)
-            .map(|effect| effect.change)
-    }
-}
 impl Selection {
     pub fn backfilled(
         &self,
@@ -140,25 +111,24 @@ impl Selection {
         (selected, events)
     }
     /// Changes from `self` to `next`; `events` holds every event `next` selected.
-    pub fn difference(&self, next: &Self, events: &BTreeMap<EventId, Arc<Event>>) -> Delta {
-        let mut delta = Delta::default();
+    pub fn difference(
+        &self,
+        next: &Self,
+        events: &BTreeMap<EventId, Arc<Event>>,
+    ) -> ObservationChange {
+        let mut change = ObservationChange::default();
         for id in &self.held {
             if !next.held.contains(id) {
-                delta.push(ObservationChange::Removed(*id), Some(*id));
+                change.removed.push(*id);
             }
         }
         for id in &next.held {
             let event = &events[id];
-            if !self.held.contains(id) {
-                delta.push(
-                    ObservationChange::AddedOrUpdated(Arc::clone(event)),
-                    Some(*id),
-                );
-            } else if self.unsigned.contains(id) && event.sig.is_some() {
-                delta.push(ObservationChange::AddedOrUpdated(Arc::clone(event)), None);
+            if !self.held.contains(id) || (self.unsigned.contains(id) && event.sig.is_some()) {
+                change.added_or_updated.push(Arc::clone(event));
             }
         }
-        delta
+        change
     }
     pub fn generation(&self) -> Generation {
         self.generation
@@ -185,8 +155,8 @@ impl Selection {
         change: &EventChange,
         slots: &[usize],
         admitted: Option<&BTreeSet<RelayUrl>>,
-    ) -> Delta {
-        let mut delta = Delta::default();
+    ) -> ObservationChange {
+        let mut delta = ObservationChange::default();
         for id in &change.deletes {
             self.remove(*id, &mut delta);
         }
@@ -197,7 +167,7 @@ impl Selection {
             let event = &record.event;
             if self.held.contains(&event.id) {
                 if event.sig.is_some() && self.unsigned.remove(&event.id) {
-                    delta.push(ObservationChange::AddedOrUpdated(Arc::clone(event)), None);
+                    delta.added_or_updated.push(Arc::clone(event));
                 }
                 // A current version arriving again after a replacement (its replacement was
                 // stopped) is held by every matching filter again, not only by exact ones.
@@ -214,10 +184,7 @@ impl Selection {
                     .collect();
                 if !slots.is_empty() {
                     self.add(event, change.superseded);
-                    delta.push(
-                        ObservationChange::AddedOrUpdated(Arc::clone(event)),
-                        Some(event.id),
-                    );
+                    delta.added_or_updated.push(Arc::clone(event));
                 }
             }
         }
@@ -232,7 +199,7 @@ impl Selection {
             self.unsigned.insert(event.id);
         }
     }
-    fn replace(&mut self, id: EventId, delta: &mut Delta) {
+    fn replace(&mut self, id: EventId, delta: &mut ObservationChange) {
         if self.held.contains(&id) {
             if self.filters.iter().any(|filter| exact(filter, id)) {
                 self.replaced.insert(id);
@@ -241,11 +208,11 @@ impl Selection {
             }
         }
     }
-    fn remove(&mut self, id: EventId, delta: &mut Delta) {
+    fn remove(&mut self, id: EventId, delta: &mut ObservationChange) {
         if self.held.remove(&id) {
             self.replaced.remove(&id);
             self.unsigned.remove(&id);
-            delta.push(ObservationChange::Removed(id), Some(id));
+            delta.removed.push(id);
         }
     }
 }

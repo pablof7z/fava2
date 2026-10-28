@@ -102,11 +102,12 @@ bookkeeping, not a `Subscription`'s identity.
 
 ## 5. Reading a subscription
 
-Teaches the two independent outputs: the callback supplied to `subscribe` receives individual
-`ObservationChange::AddedOrUpdated(Arc<Event>)` and `Removed(EventId)` items, while `requests()`
-returns `Live<Arc<[RelayRequest]>>`. Initial backfill uses that callback before `subscribe` returns;
+Teaches the two independent outputs: the callback supplied to `subscribe` receives one
+`ObservationChange` per store step, listing `added_or_updated: Items<Arc<Event>>` and
+`removed: Items<EventId>`, while `requests()`
+returns `Live<Arc<[RelayRequest]>>`. The whole initial backfill uses that callback as one change before `subscribe` returns;
 later deliveries are serialized per observation. A consumer that needs a complete collection owns
-its ID map and applies both variants. Each request's progress is captured through its own live
+its ID map and applies both lists. Each request's progress is captured through its own live
 handle, independently of event delivery.
 
 A `RelayRequest`'s progress, `Live<ReqProgress>` — `ReqProgress { state: ReqState, eose: bool }`

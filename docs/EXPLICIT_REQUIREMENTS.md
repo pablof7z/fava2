@@ -1063,6 +1063,21 @@ Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unav
 
   > yes, this is a vey niche case though, so would be ok to leave either for later; if it adds a lot of machinery for this check we can simply not fix that corner case. Pragmatism.
 
+### One change per store step
+
+The user first asked that consumers be told per item: "yo, this new event arrived", "yo, this event
+id x is deleted, remove it" (2026-10-22, above). A replacement therefore reached consumers as
+`Removed(old)` then `AddedOrUpdated(new)`, and a consumer briefly held neither version. On
+2026-10-28 the user changed this: a store step's changes reach the consumer together. Asked whether
+a replacement should be one change, and the backfill too, the user answered:
+
+> the observation change for a replaced event should set both, AddedOrUpdated(new_event), Removed(old_event_id)
+
+> yes, the backfill is right like that
+
+2026-10-28, Claude Code session; exact UTC time and session identifier unavailable. This changes
+the per-item delivery of 2026-10-22 for replacement and for backfill.
+
 ## fava-events
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user required
