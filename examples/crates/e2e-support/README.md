@@ -1,7 +1,7 @@
 # e2e-support
 
-`MemoryPublicationStore`, a volatile `PublicationStore` fixture that `e2e-repl` and the fava2
-example apps share so they don't each reinvent it. The disposable relay processes and the Python
+`MemoryPublicationStore`, a volatile `PublicationStore` fixture that `fava-repl` and fava2's
+tests share so they don't each reinvent it. The disposable relay processes and the Python
 launcher that drive a real wire protocol against an app under test are a separate thing
 documented in [`live/README.md`](live/README.md); nothing here starts a relay or owns a socket.
 
@@ -16,8 +16,8 @@ method held the lock poisons the mutex, and every later `load`/`save` then panic
 is what lets one `MemoryPublicationStore` satisfy `PublicationStore: Send + Sync + 'static` while
 staying shared: cloning it shares the same backing map, so every clone observes every other
 clone's writes, but nothing survives past the last clone being dropped. Pass it wherever a crate
-under test asks for a `PublicationStore` — `e2e-repl`'s `Session::new` does exactly that to
-assemble the session's `Fava`.
+under test asks for a `PublicationStore` — `fava-repl` does exactly that to assemble the
+session's `Fava`.
 
 ```rust
 use std::sync::Arc;
@@ -61,18 +61,16 @@ handed — it does not advance, route, or answer a publication.
 described in `live/README.md`. The `ordinary` profile (the launcher's default) starts the
 ordinary/indexer/fallback/failure fixtures from `FAVA_E2E_ORDINARY_RELAY_BIN` and
 injects `FAVA_E2E_RELAY_URL`/`FAVA_E2E_INDEXER_URL`/`FAVA_E2E_FALLBACK_URL`/
-`FAVA_E2E_FAILURE_INDEXER_URL` for the real app it launches after `--`.
-`examples/e2e/relay-query-routing-explorer/tests/e2e.rs` is exactly this, against a real
-compiled app:
+`FAVA_E2E_FAILURE_INDEXER_URL` for the real program it launches after `--`.
+`fava-repl`'s showcase tests (`examples/fava-repl/tests/support.rs`) are exactly this, against
+the compiled `fava-repl`:
 
 ```sh
 export FAVA_E2E_ORDINARY_RELAY_BIN=/path/to/nostr-rs-relay
-cargo test -p fava2-relay-query-routing-explorer --test e2e
+cargo test -p fava-repl --test routing
 ```
 
-which runs `run-supervised.py -- $CARGO_BIN_EXE_relay-query-routing-explorer` under `FAVA_E2E_PROFILE=ordinary`
-and feeds a script (`scripts/query.txt`/`scripts/routing.txt`) over the app's stdin — the same
-`e2e-repl` script grammar documented in that crate's own README. An e2e app crate under test wires
-this up the same way from its own integration test, supplying its own application binary as the
-process `run-supervised.py` launches; see `live/README.md` for the other fixture profiles and the
-environment variables each one injects.
+which runs `run-supervised.py -- fava-repl` under `FAVA_E2E_PROFILE=ordinary` and feeds a showcase's
+script (`modules/routing/scripts/routing.txt`) over its stdin, in the language `fava-repl`'s README
+documents. See `live/README.md` for the other fixture profiles and the environment variables each
+one injects.

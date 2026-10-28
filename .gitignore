@@ -5,8 +5,5 @@
 .DS_Store
 /.claude/
 /.agents/
-/examples/e2e/relay-query-routing-explorer/target/
 **/.tmp/
 **/__pycache__/
-/examples/e2e/**/RUN-*.log
-/examples/e2e/**/test-logs/

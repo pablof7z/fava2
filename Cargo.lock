@@ -695,40 +695,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
-name = "e2e-repl"
-version = "0.1.0"
-dependencies = [
- "crossterm",
- "e2e-support",
- "fava",
- "fava-event-builder",
- "fava-event-model",
- "fava-event-store",
- "fava-event-store-memory",
- "fava-follows",
- "fava-live",
- "fava-nip19",
- "fava-nip49",
- "fava-primitives",
- "fava-publications",
- "fava-relay",
- "fava-relay-pools",
- "fava-router-fallback",
- "fava-router-outbox",
- "fava-routing",
- "fava-signer",
- "fava-signer-local",
- "fava-test-support",
- "fava-transport-websocket",
- "ratatui",
- "ratatui-textarea",
- "serde_json",
- "tokio",
- "unicode-width",
- "winnow",
-]
-
-[[package]]
 name = "e2e-support"
 version = "0.1.0"
 dependencies = [
@@ -1067,6 +1033,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-repl"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "e2e-support",
+ "e2e-terminal",
+ "fava",
+ "fava-event-builder",
+ "fava-event-model",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-event-store-sqlite",
+ "fava-follows",
+ "fava-live",
+ "fava-nip19",
+ "fava-nip49",
+ "fava-primitives",
+ "fava-publications",
+ "fava-relay",
+ "fava-relay-pools",
+ "fava-router-fallback",
+ "fava-router-outbox",
+ "fava-routing",
+ "fava-signer",
+ "fava-signer-local",
+ "fava-test-support",
+ "fava-transport-websocket",
+ "ratatui",
+ "ratatui-textarea",
+ "serde_json",
+ "tokio",
+ "unicode-width",
+ "winnow",
+]
+
+[[package]]
 name = "fava-router-fallback"
 version = "0.1.0"
 dependencies = [
@@ -1177,84 +1179,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
-]
-
-[[package]]
-name = "fava2-account"
-version = "0.1.0"
-dependencies = [
- "e2e-repl",
- "e2e-terminal",
- "fava",
- "fava-nip19",
- "fava-nip49",
- "fava-primitives",
- "fava-signer",
- "fava-signer-local",
-]
-
-[[package]]
-name = "fava2-event-builder"
-version = "0.1.0"
-dependencies = [
- "e2e-repl",
- "fava-primitives",
- "serde_json",
-]
-
-[[package]]
-name = "fava2-nip19"
-version = "0.1.0"
-dependencies = [
- "e2e-repl",
- "fava-nip19",
- "fava-primitives",
- "serde_json",
-]
-
-[[package]]
-name = "fava2-publication-progress"
-version = "0.1.0"
-dependencies = [
- "e2e-repl",
- "e2e-terminal",
- "fava",
- "fava-router-fallback",
- "fava-routing",
-]
-
-[[package]]
-name = "fava2-relay-query-routing-explorer"
-version = "0.1.0"
-dependencies = [
- "e2e-repl",
- "e2e-support",
- "e2e-terminal",
- "fava",
- "fava-event-builder",
- "fava-event-model",
- "fava-event-store",
- "fava-event-store-memory",
- "fava-event-store-sqlite",
- "fava-follows",
- "fava-live",
- "fava-primitives",
- "fava-relay",
- "fava-router-fallback",
- "fava-router-outbox",
- "fava-routing",
- "fava-signer-local",
- "fava-test-support",
- "fava-transport-websocket",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "fava2-replaceable-update"
-version = "0.1.0"
-dependencies = [
- "e2e-repl",
 ]
 
 [[package]]

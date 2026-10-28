@@ -1296,6 +1296,6 @@ secondary ([Verification](verification.md)).
 
 ### Proof
 
-fava2 is proved by apps. The apps under `examples/e2e` use only what an app would use; an app that
-needs ceremony or a workaround shows a flaw in fava2, and fava2 is fixed, not the app
-([E2E apps](e2e-apps.md)).
+fava2 is proved by apps. `fava-repl` (`examples/fava-repl`) and its showcases use only what an app
+would use; a showcase that needs ceremony or a workaround shows a flaw in fava2, and fava2 is
+fixed, not the showcase ([E2E apps](e2e-apps.md)).

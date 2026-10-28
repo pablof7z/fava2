@@ -1023,7 +1023,7 @@ in `docs/specs/authentication.md`. Current account and publishing examples do no
 
 **Applies to fava2:** yes.
 
-**On master today:** `fava-signer`: the `Signer` trait only; scopes carry the signer and `Fava`'s default scope is the default signer. The app holds its signers and persists public keys and signer restoration; no crate persists secrets. Create-account that publishes kind 0 and 10002: not on master (searched `Metadata` in `fava-signer`, no hit). Example: `examples/e2e/account`.
+**On master today:** `fava-signer`: the `Signer` trait only; scopes carry the signer and `Fava`'s default scope is the default signer. The app holds its signers and persists public keys and signer restoration; no crate persists secrets. Create-account that publishes kind 0 and 10002: not on master (searched `Metadata` in `fava-signer`, no hit). Example: `examples/fava-repl/modules/account`.
 
 ## Offline-first and sync
 
@@ -1333,9 +1333,10 @@ author and follow inputs. The removed group-dependent feed is not proof of the d
 
 **Applies to fava2:** yes.
 
-**Current availability (2026-10-18):** `examples/crates/e2e-repl` is the shared engine and
-`e2e-support` owns relay fixtures. The runnable apps are `account`, `publication-progress`,
-`relay-query-routing-explorer` and `replaceable-update`. Group-dependent feed, NIP-29 and AUTH
+**Current availability (2026-10-28):** `examples/fava-repl` is the one REPL and `e2e-support`
+owns relay fixtures. Its showcases are `account`, `event_builder`, `nip19`,
+`publication_progress`, `replaceable_update`, `subscriptions`, `relays` and `routing`
+(e2e-apps A87). Group-dependent feed, NIP-29 and AUTH
 coverage remain unimplemented; their obsolete executables are removed. Gates: `docs/specs/verification.md`.
 
 ## Tooling and developer experience
@@ -1488,6 +1489,6 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 | Reactive queries | yes | `fava-live`, `fava-subscriptions` | base of the product |
 | Platform bindings | no | none | Rust only; logic-in-Rust rule holds |
 | UI components | no | none | logic stays in the library |
-| Testing, e2e and CI | yes | `examples/e2e/*`, `examples/crates/e2e-repl`, `e2e-support` | slow CI deleted |
+| Testing, e2e and CI | yes | `examples/fava-repl`, `e2e-support` | slow CI deleted |
 | Tooling | adapt | `.symbol-gate` (withdrawn by the user 2026-08-30, still present), crate READMEs | no ownership report found |
 | Other kinds, drafts, wiki | yes / not requested | kind-agnostic core; drafts and wiki: none | app-defined kinds first-class |
