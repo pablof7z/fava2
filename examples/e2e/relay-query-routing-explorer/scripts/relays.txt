@@ -22,37 +22,35 @@ $idle = /relay show $env.FAVA_E2E_RELAY_URL --account $writer.public_key
 $none = /relay show $env.FAVA_E2E_RELAY_URL
 /expect $none.error == true
 
-# A live query puts two REQs on the account-less relay's wire: the viewer's follow list and the
-# notes. Once the relay has sent EOSE, each says so.
-$viewer = /key generate
-$first = /query open --relay $env.FAVA_E2E_RELAY_URL --direct $writer.public_key --live $writer.public_key --viewer $viewer.public_key
-/query wait $first.query --event $note.event_id
+# A read on that relay puts one REQ on the account-less relay's wire. Once the relay has sent
+# EOSE, the REQ says so.
+$on_relay = /scope new --exclusive-relay $env.FAVA_E2E_RELAY_URL
+$first = /subscribe --scope $on_relay {"authors":["${writer.public_key}"],"kinds":[1]}
+/wait $first --event-count 1
 $one = /relay show $env.FAVA_E2E_RELAY_URL
 /expect $one.connected == true
-/expect $one.subscriptions.count == 2
+/expect $one.subscriptions.count == 1
 /expect $one.subscriptions.0.holders == 1
 /expect $one.subscriptions.0.state == "active"
 /expect $one.subscriptions.0.eose == true
-/expect $one.subscriptions.1.holders == 1
-/expect $one.subscriptions.1.state == "active"
-/expect $one.subscriptions.1.eose == true
 
-# A second query with equal filters shares both REQs: still two subscriptions, two holders each.
-$second = /query open --relay $env.FAVA_E2E_RELAY_URL --direct $writer.public_key --live $writer.public_key --viewer $viewer.public_key
-/query wait $second.query --event $note.event_id
+# A second read with equal filters shares that REQ: one subscription, two holders.
+$second = /subscribe --scope $on_relay {"authors":["${writer.public_key}"],"kinds":[1]}
+/wait $second --event-count 1
 $shared = /relay show $env.FAVA_E2E_RELAY_URL
-/expect $shared.subscriptions.count == 2
+/expect $shared.subscriptions.count == 1
 /expect $shared.subscriptions.0.id == $one.subscriptions.0.id
 /expect $shared.subscriptions.0.holders == 2
-/expect $shared.subscriptions.1.id == $one.subscriptions.1.id
-/expect $shared.subscriptions.1.holders == 2
 
 # The pool now holds both relays.
 $both = /relay list
 /expect $both.count == 2
 
-# A read that finishes gives its REQ up: /relay sent opens one on this relay, takes the relay's
-# answer, and closes it. Afterwards only the two query REQs remain.
-/relay sent $env.FAVA_E2E_RELAY_URL --kind 7
-$closed = /relay show $env.FAVA_E2E_RELAY_URL
-/expect $closed.subscriptions.count == 2
+# Closing one read leaves the shared REQ with one holder; closing the other removes the REQ.
+/close $second
+$held = /relay show $env.FAVA_E2E_RELAY_URL
+/expect $held.subscriptions.count == 1
+/expect $held.subscriptions.0.holders == 1
+/close $first
+$gone = /relay show $env.FAVA_E2E_RELAY_URL
+/expect $gone.subscriptions.count == 0

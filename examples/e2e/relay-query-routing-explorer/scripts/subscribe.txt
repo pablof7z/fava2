@@ -1,0 +1,86 @@
+# Scopes and subscriptions as objects. Run through the default fixture profile: FAVA_E2E_RELAY_URL
+# is the ordinary relay (A) and FAVA_E2E_FALLBACK_URL another relay (B).
+
+$author = /key generate
+/account add-signer $author.private_key
+
+# A scope exclusive to relay A, and one exclusive to relay B. A scope reads as what was given;
+# `null` is a field that inherits the default scope.
+$on_a = /scope new --exclusive-relay $env.FAVA_E2E_RELAY_URL
+$on_b = /scope new --exclusive-relay $env.FAVA_E2E_FALLBACK_URL
+/expect $on_a.exclusive_relays.0 == $env.FAVA_E2E_RELAY_URL
+/expect $on_a.exclusive_relays.count == 1
+/expect $on_a.relays == null
+/expect $on_a.account == null
+
+# An event published before the subscription, by a client that shares no cache with this session,
+# so the only way for the subscription to hold it is the relay's backfill.
+$early = /seed "published before" --kind 1 --private-key $author.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000001
+
+# The subscription backfills it. `/wait` returns once every relay request has EOSE and the
+# subscription holds exactly one event.
+$sub = /subscribe --scope $on_a {"authors":["${author.public_key}"],"kinds":[1]}
+/wait $sub --event-count 1
+/expect $sub.eose == true
+/expect $sub.closed == false
+/expect $sub.event_count == 1
+/expect $sub.events.0.id == $early.event_id
+/expect $sub.events.0.content == "published before"
+
+# A live arrival: published to relay A by the other client after the subscription opened, so only
+# the relay's push can bring it. Events read newest first.
+$live = /seed "arrived live" --kind 1 --private-key $author.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000002
+/wait $sub --event-count 2
+/expect $sub.events.0.id == $live.event_id
+/expect $sub.events.1.id == $early.event_id
+
+# Admission. Both events were only on relay A, so a subscription exclusive to relay B does not
+# hold them. Its EOSE says relay B finished replying, and the subscription above shows the session
+# already holds both events, so the empty result is relay admission and not an unfinished read.
+$sub_b = /subscribe --scope $on_b {"authors":["${author.public_key}"],"kinds":[1]}
+/wait $sub_b
+/expect $sub_b.eose == true
+/expect $sub_b.event_count == 0
+
+# An event only on relay B arrives live in the subscription exclusive to B, and the one exclusive
+# to A, which had its EOSE long before, does not take it in.
+$only_b = /seed "only on B" --kind 1 --private-key $author.private_key --relay $env.FAVA_E2E_FALLBACK_URL --created-at 1700000003
+/wait $sub_b --event-count 1
+/expect $sub_b.events.0.id == $only_b.event_id
+/expect $sub.event_count == 2
+
+# A NIP-09 deletion by the author, published through this session, removes the live event the
+# subscription holds.
+/event publish "" --kind 5 --as $author.public_key --relay $env.FAVA_E2E_RELAY_URL --tags e $live.event_id
+/wait $sub --event-count 1
+/expect $sub.events.0.id == $early.event_id
+
+# `/close` drops the subscription; it reads closed and empty, and a second close fails.
+$closed = /close $sub
+/expect $closed.closed == true
+/expect $sub.closed == true
+/expect $sub.event_count == 0
+/expect $sub.eose == false
+$again = /close $sub
+/expect $again.error == true
+/expect $again.message == "the subscription is already closed"
+$late = /wait $sub
+/expect $late.message == "the subscription is closed"
+
+# The other subscription is unaffected by the close.
+/expect $sub_b.closed == false
+/expect $sub_b.event_count == 1
+/close $sub_b
+
+# `limit` bounds the backfill only: of two stored notes the subscription backfills the newest, and
+# a later live note is added beyond the limit.
+$writer = /key generate
+$first = /seed "first" --kind 1 --private-key $writer.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000011
+$second = /seed "second" --kind 1 --private-key $writer.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000012
+$limited = /subscribe --scope $on_a {"authors":["${writer.public_key}"],"kinds":[1],"limit":1}
+/wait $limited --event-count 1
+/expect $limited.events.0.id == $second.event_id
+$third = /seed "third" --kind 1 --private-key $writer.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000013
+/wait $limited --event-count 2
+/expect $limited.events.0.id == $third.event_id
+/expect $limited.events.1.id == $second.event_id

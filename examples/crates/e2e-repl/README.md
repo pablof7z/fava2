@@ -132,7 +132,8 @@ $same = $event1                  # an alias of the same event
 ## Building an app
 
 An app defines one `#[derive(Subcommand)]` enum whose variants are the shared commands it mounts
-(any of `KeyCommand`, `AccountCommand`, `EventCommand`, `ScopeCommand`) plus its own, implements
+(any of `KeyCommand`, `AccountCommand`, `EventCommand`, `ScopeCommand`, `SubscribeCommand`,
+`WaitCommand`, `CloseCommand`) plus its own, implements
 `Commands::run` by delegating each shared variant to that command's own `run(session)` and
 handling its own variants directly, then calls `run::<App>()` from `main`. `Commands::run`
 returns a `Binding`: what that line should print and (if the line was `$x = ...`) bind. An
@@ -218,6 +219,44 @@ defaults to returning the `Fava` unchanged. See
   `a draft is not an event; /event sign finalizes it`.
 - `ScopeCommand::Apply { relays }` — `/scope apply --relay URL...` adds relays that later
   operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
+- `ScopeCommand::New { relays, exclusive_relays, account }` — `/scope new [--relay URL]...
+  [--exclusive-relay URL]... [--account KEY]` makes a scope object. A flag is named for the
+  `fava::Scope` field it sets and means that one thing wherever it appears: `--relay` is
+  `Sources::on_relays` (additive to the routers' picks, as in `/scope apply`), `--exclusive-relay`
+  is `Sources::exclusive_relays` (the complete relay set, no routers; a read admits events seen on
+  these relays and the `--relay` ones), `--account` is `Scope::account`. A flag left out inherits
+  the default scope when the scope is used. The object reads as `{ account, relays,
+  exclusive_relays }`, `null` for an inherited field, and is not edited.
+- `SubscribeCommand` — `/subscribe [--scope $scope] <filters>` opens a real `Scoped::subscribe`
+  `Subscription` and returns it as an object. `<filters>` is one NIP-01 filter object or an array
+  of them (`ids`, `authors`, `kinds`, `since`, `until`, `limit`, `#<letter>`); any other key is an
+  error. Without `--scope` it subscribes through `fava.default()`. The object reads as
+  `{ closed, eose, event_count, events }`, current each time it is read: `events` are the events
+  the subscription holds now, newest first, in the shape of `event_output`; `event_count` is their
+  number; `eose` is true when the subscription has at least one relay request and every one of
+  its relay requests has received EOSE and none was closed by its relay. A subscription with no
+  relay request (a scope with no relay work, or routers that chose no relay) reads `eose` false
+  and stays false: nothing replied, so nothing finished. `limit` bounds the relay's backfill
+  only; events that arrive later are held beyond it.
+- `WaitCommand` — `/wait $sub [--event-count N]` returns the subscription once `eose` holds and,
+  with `--event-count`, it holds exactly N events. It wakes on the subscription's own change
+  signals, with no polling, and ends at the engine's 30 s deadline. A relay closing a request
+  fails it. `/expect $sub.eose == true` after `/wait` is the check that a read finished, so a
+  following `/expect $sub.event_count == 0` proves absence.
+- `CloseCommand` — `/close $sub` drops the subscription and its relay requests and returns it,
+  which then reads `{ closed: true, eose: false, event_count: 0, events: [] }` and takes no later
+  event. A second `/close`, or a `/wait`, on a closed subscription fails.
+
+- `RelayCommand` — `/relay document <url>` waits for the relay's NIP-11 document
+  (`{ relay, name }`); `/relay sent <url> [--id] [--kind] [--author] [--within-seconds] [--limit]`
+  returns what that relay itself sends for a filter (`{ relay, events }`); `/relay list` returns
+  every relay the pool holds (`[{ relay, account, connected }]`); `/relay show <url> [--account
+  <pubkey>]` returns one of them with the REQs on its wire (`{ relay, account, connected,
+  subscriptions: [{ id, filters, holders, state, message, eose }] }`, `state` being `pending`,
+  `active` or `closed`). `list` and `show` read `FavaRelayPools::relays()` and
+  `Relay::subscriptions()`: they create no relay, open no connection and read no NIP-11, and `show`
+  fails when the pool holds no relay for that URL and account. `listed_events` is the
+  `{ id, created_at, occurrences }` rendering `/relay sent` uses.
 
 ## Objects
 
@@ -436,8 +475,25 @@ impl EventCommand { async fn run(self, session: &mut Session) -> Result<Binding,
 // The finished event an event object holds; a draft fails.
 fn stored_event(session: &mut Session, object: ObjectId) -> Result<Event, CommandError>
 
-enum ScopeCommand { Apply { relays: Vec<RelayUrl> } }
-impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Output, CommandError> }
+enum ScopeCommand {
+    Apply { relays: Vec<RelayUrl> },
+    New { relays: Vec<RelayUrl>, exclusive_relays: Vec<RelayUrl>, account: Option<PublicKey> },
+}
+impl ScopeCommand { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
+
+struct SubscribeCommand { filters: String, scope: Option<ObjectId> }
+struct WaitCommand { subscription: ObjectId, event_count: Option<usize> }
+struct CloseCommand { subscription: ObjectId }
+// each: async fn run(self, session: &mut Session) -> Result<Binding, CommandError>
+
+enum RelayCommand {
+    Document { relay: RelayUrl },
+    Sent { relay: RelayUrl, id: Option<EventId>, kind: Option<u16>, author: Option<PublicKey>, within_seconds: Option<u64>, limit: Option<usize> },
+    List,
+    Show { relay: RelayUrl, account: Option<PublicKey> },
+}
+impl RelayCommand { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
+fn listed_events<'a>(events: impl IntoIterator<Item = &'a Arc<Event>>, cache: &dyn EventCache) -> Output
 
 fn subscribe_on(fava: &Fava, relay: RelayUrl, filter_input: impl Into<FilterInput>) -> (Subscription, Live<Arc<[Arc<Event>]>>)
 fn collect_events(scope: &Scoped, filters: impl Into<FilterInput>) -> (Subscription, Live<Arc<[Arc<Event>]>>)
