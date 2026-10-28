@@ -902,7 +902,6 @@ dependencies = [
  "fava-relay",
  "fava-routing",
  "fava-test-support",
- "futures-util",
  "lru",
  "serde_json",
  "tokio",

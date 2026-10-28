@@ -5,11 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Fava, ObservationChange, Scope, Subscription};
+use fava::{Eose, Fava, ObservationChange, Scope, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
-use futures_util::future::join_all;
 use lru::LruCache;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
@@ -281,10 +280,10 @@ impl Lookup {
             Filter::new().kind(Kind::RELAY_LIST).authors(keys),
             Arc::new(|_| {}),
         );
-        let demands = subscription.requests().snapshot().as_ref().to_vec();
+        let eose = subscription.eose();
         let lookup = Arc::downgrade(self);
         let task = tokio::spawn(async move {
-            wait_for_eose(lookup, relay, demands).await;
+            wait_for_answer(lookup, relay, eose).await;
         })
         .abort_handle();
         let mut searches = self.searches.lock().expect("outbox searches poisoned");
@@ -382,19 +381,14 @@ async fn run_held(
     }
 }
 
-/// Once every indexer has finished sending stored events, the lookup's authors still pending
-/// have no relay list.
-async fn wait_for_eose(lookup: Weak<Lookup>, relay: RelayUrl, demands: Vec<fava::RelayRequest>) {
-    join_all(demands.into_iter().map(|demand| async move {
-        let mut progress = demand.progress;
-        while !progress.snapshot().eose {
-            if progress.changed().await.is_err() {
-                return false;
-            }
+/// An indexer answers a lookup by sending EOSE or by closing the request; a closed request has no
+/// answer. Once every indexer has answered, the lookup's authors still pending have no relay list.
+async fn wait_for_answer(lookup: Weak<Lookup>, relay: RelayUrl, mut eose: Live<Eose>) {
+    while matches!(*eose.snapshot(), Eose::Waiting) {
+        if eose.changed().await.is_err() {
+            break;
         }
-        true
-    }))
-    .await;
+    }
     let Some(lookup) = lookup.upgrade() else {
         return;
     };
@@ -904,6 +898,65 @@ mod tests {
                 .expect("added indexer is asked")
                 .expect("indexer connection");
         assert_eq!(connected, relay("indexer"));
+    }
+
+    #[tokio::test]
+    async fn an_indexer_closing_the_request_finishes_the_lookup_without_a_list() {
+        let (connections, mut pending) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublications,
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
+            Arc::new(TestTransport(connections)),
+        )
+        .unwrap();
+        let outbox = Outbox::new(&fava, OutboxConfig::default());
+        outbox.add(relay("indexer"));
+        let routing = fava.routing();
+        routing.install(Routers::new().with(outbox));
+        let author = TestAccount::new("author");
+        let route = routing.route(RouteRequest::read([Filter::new()
+            .kind(Kind::TEXT_NOTE)
+            .author(author.public_key())]));
+
+        let (_, session) = pending.recv().await.expect("indexer connection");
+        let (writes, mut written) = mpsc::unbounded_channel();
+        let (incoming, receiver) = mpsc::channel(2);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(Writer(writes)),
+                    incoming: receiver,
+                })
+                .is_ok()
+        );
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = written.recv().await.expect("relay-list REQ")
+        else {
+            panic!("expected REQ");
+        };
+        assert!(!route.snapshot().finished());
+        incoming
+            .send(Ok(InboundFrame::Closed {
+                subscription_id,
+                message: "restricted".to_owned(),
+            }))
+            .await
+            .unwrap();
+
+        let mut state = route.live();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while !state.snapshot().finished() {
+                state.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("a closed indexer request ends the lookup");
+        assert!(state.snapshot().destinations().is_empty());
     }
 
     #[tokio::test]
