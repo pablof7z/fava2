@@ -819,6 +819,12 @@ explanations of the other three proposals:
 
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
 
+Making `RelayMap`, the type `FavaRelayPools::relays()` returns, public so apps can name it, after
+an explanation proposing a `pub type RelayMap` with a doc comment on the key; 2026-10-28, Claude
+Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unavailable:
+
+> ok, I guess it sounds simple enough
+
 ## fava-event-store
 
 - On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an
