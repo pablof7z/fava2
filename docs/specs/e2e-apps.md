@@ -1379,10 +1379,6 @@ A11.
   13. A script asks which relays a routed read reached by waiting on `requests().count` and the
       pool's REQs: `requests()` is ordered by URL, which the fixture's random ports make
       unpredictable, and the REPL has no list-membership operation (fava has none to bind).
-  14. `PublicationRecord` derives `Serialize`, but `serde_json::to_value` fails on it
-      (`number out of range`): `PublicationId` wraps a `u128`, which `serde_json::Value` cannot
-      hold. The REPL builds the record's JSON by hand and prints the id as its `Display` hex
-      (A83). Candidate: serialize `PublicationId` as its hex text.
 - A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
   omitted; Design shows them. `R` is a relay URL, `K` a public key.
 
@@ -1606,16 +1602,18 @@ A11.
     `publication(id)`, whose variable shows the current state on every read; `wait` is `wait!` on
     the condition the next line checks (`wait!($p.record.is_terminal() == true)`); `stop` is
     `$fava.default().stop_publication($id)`.
-  - `PublicationState` prints as `{ record, signing_error }`. A record prints its `id` as hex,
-    its `event`, `account`, `targets`, `routing_finished` and `stopped`, and `answers` as a list
-    of `{ relay, answer, message }` ordered by relay, because a JSON object keyed by relay URL
-    cannot be read by a `.field` path. The old output's `pending` and `awaiting_signature`
-    fields are not printed: `is_terminal()` and the event's `sig` say the same.
+  - `PublicationState` and `PublicationRecord` print through their own `Serialize` (publications
+    A42): the id as hex text, `answers` as an object keyed by relay URL holding serde's
+    externally tagged `RelayAnswer`, and `signing_error` as its display text or `null`. A URL is
+    not a `.field` path step, so the script checks `answers.count` (an object's member count when it
+    has no member named `count`) and `accepted_relays()`. The old output's `pending` and
+    `awaiting_signature` fields are not printed: `is_terminal()` and the event's `sig` say the
+    same.
   - Dropped checks. The three unknown-number cases (`wait 999`, `stop 999`, `show 999`) have no
     equivalent, since the numbers were the app's aliases (A76). The unit test that drove a
     declining signer through the app's `wait_for_change` is deleted with that helper; signing
     failure is covered by `fava-publications`' own tests, and the REPL binds no failing signer.
-  - Fava gap: A75 item 14.
+  - The id serialization gap listed as A75 item 14 is closed by publications A42.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after

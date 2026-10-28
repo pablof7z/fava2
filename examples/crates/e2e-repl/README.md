@@ -68,9 +68,9 @@ A variable holds plain data or a value of a Rust type the bindings know. A bindi
 as one JSON value: an `Event` as its serialization, an `EventBuilder` as its seven fields (`id`,
 `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, unset ones `null`), a `PublicKey` that is
 a statement's whole value as `{ npub, pubkey }` and as hex inside another value, a `LocalSigner` as
-`{ private_key, public_key, nsec, npub }`, a `PublicationState` as `{ record, signing_error }`
-(a record's `id` in hex, its `answers` a list of `{ relay, answer, message }` ordered by relay,
-`answer` being `"Accepted"` or `"Refused"`), a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
+`{ private_key, public_key, nsec, npub }`, a `PublicationState` as its serialization
+(`{ record, signing_error }`; a record's `id` is hex text, its `answers` an object keyed by relay URL
+holding `{"Accepted": {"message"}}` or `{"Refused": {"message"}}`), a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
 or `"Clear"` for a `Setting`). `.name` reads the Rust value of a public field where the type has
 one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
 `$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`,

@@ -26,8 +26,7 @@ wait!($accepted.record.is_terminal() == true)
 assert_ne!($accepted.record.event.sig, null)
 assert_eq!($accepted.record.accepted_relays(), [$accept])
 assert_eq!($accepted.record.answers.count, 1)
-assert_eq!($accepted.record.answers.0.answer, "Accepted")
-assert_eq!($accepted.record.answers.0.relay, $accept)
+assert_eq!($accepted.record.answers, {"${accept}": {"Accepted": {"message": ""}}})
 
 # A relay refusal is a factual answer, with the relay's own text.
 $refused_event = EventBuilder::new().kind(1).content("inspect refusal here").finalize($alice)
@@ -38,8 +37,7 @@ wait!($refused.record.is_terminal() == true)
 assert_ne!($refused.record.event.sig, null)
 assert_eq!($refused.record.accepted_relays(), [])
 assert_eq!($refused.record.answers.count, 1)
-assert_eq!($refused.record.answers.0.answer, "Refused")
-assert_eq!($refused.record.answers.0.relay, $refuse)
+assert_eq!($refused.record.answers, {"${refuse}": {"Refused": {"message": "refused by owned fixture"}}})
 
 # Routing closes the target set; the publication ends once both relays have answered.
 $routed_event = EventBuilder::new().kind(1).content("router chooses destinations").finalize($alice)
