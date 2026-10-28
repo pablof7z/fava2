@@ -28,9 +28,11 @@ fava-router-outbox.workspace = true
 fava-routing.workspace = true
 fava-signer-local.workspace = true
 fava-transport-websocket.workspace = true
-reedline.workspace = true
+ratatui.workspace = true
+ratatui-textarea.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+unicode-width.workspace = true
 winnow.workspace = true
 
 [dev-dependencies]

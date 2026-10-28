@@ -2801,6 +2801,16 @@ fava-scope).
     macros are; `assert_eq!`, `assert_ne!` and `assert!` follow Rust's names and `wait!` and
     `help!` are the REPL's own; a `!` call is never a fava method; the slash built-ins are removed
     from the new language entirely (e2e-apps A11, A67, A71, A77, A79).
+- The REPL's terminal (2026-10-28, Claude Code session `2fdb8c24-2155-469d-bee7-e26d60d8f42e`;
+  exact UTC message times unavailable), in order:
+  - The user asked: "I want the e2e repl to be able to render things that might change, like for
+    example maybe a command that renders something that shows an animation and changes with
+    state, kinda like a widget -- is that possible?"
+  - An agent laid out options; the user chose the second and asked for a TUI library: "I want
+    option 2, but not done in a shitty hacky way; can't we use a TUI renderer ala ratatui? yes,
+    refactoring the current e2e app harness is allowed".
+  - The user answered a further question of the agent's with "inline and option A" (e2e-apps
+    A84).
 
 ## Verification
 

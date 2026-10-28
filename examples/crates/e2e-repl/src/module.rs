@@ -12,7 +12,7 @@ use std::sync::Arc;
 use fava::Fava;
 use fava_event_store::EventCache;
 
-use crate::input::Passwords;
+use crate::console::Console;
 use crate::value::Value;
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -101,7 +101,7 @@ pub struct Call {
     pub(crate) this: Option<Value>,
     pub(crate) args: Vec<Value>,
     pub(crate) params: &'static [Param],
-    pub(crate) passwords: Option<Passwords>,
+    pub(crate) passwords: Option<Console>,
     pub(crate) session: Arc<Session>,
 }
 

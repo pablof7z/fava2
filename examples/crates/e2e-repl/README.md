@@ -54,7 +54,7 @@ one language every app speaks; there are no commands of an app's own.
   `${name.field}`: text as it is, a public key as hex, anything else as one line of JSON. A `$` not followed by `{` is
   text.
 - **Continuation.** A string, bracket or parenthesis left open, or a trailing `\`, continues on the
-  next line: at a terminal the line editor's validator asks the parser, and a script joins lines
+  next line: at a terminal Enter asks the parser (Alt-Enter always breaks the line), and a script joins lines
   while the statement is unfinished. A chain broken over lines continues only inside an open
   bracket or after a `\`. An error points at the line the statement starts on.
 - **`$fava`** is the app's `Fava`, the one name a session starts with. `$env.NAME` reads an
@@ -190,7 +190,12 @@ hexadecimal public key) or `fava`.
 
 ## Running
 
-Interactive input is a terminal (`reedline`: line editing, history for the session). Any other
+Interactive input is a terminal: a `ratatui` inline viewport under the shell's own scrollback with
+emacs-style line editing (`ratatui-textarea`), multi-line statements, session history on Up and
+Down, bracketed paste, and Tab, which completes and cycles a list of choices. Echoed commands,
+results, help and errors stay in the terminal's scrollback after the program ends. Keys typed while
+a command runs wait for the next prompt; Ctrl-C then ends the program. The viewport follows window
+resizes and its own height changes; `e2e-terminal` drives it in the tests. Any other
 input runs as a script: each statement is echoed as `> line`, results print on standard output, the
 run stops at the first failing statement. No pty is involved. Every statement fails after 30
 seconds.
