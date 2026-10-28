@@ -411,7 +411,7 @@ it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
   returns `Option<PublicKey>`, forwarding `ResolvedScope::account()` ([fava-scope](scope.md)) for
   the snapshot that handle signs and publishes with. An app that finalizes a draft for the
   default scope's account reads it from the same handle it then signs with
-  ([e2e-apps](e2e-apps.md) A57), so the two cannot disagree if the defaults change in between.
+  ([e2e-apps](e2e-apps.md) A73), so the two cannot disagree if the defaults change in between.
   Rejected: `Fava::defaults()` (a separate read of the whole snapshot that can differ from the
   signing handle), `Scoped::sign(EventBuilder)` (makes `fava-event-builder` a normal dependency of
   `fava` and cannot return the finalized event for storing before the await), and an app-side copy

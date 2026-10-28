@@ -918,7 +918,7 @@ fava-subscriptions retains relay demand and progress without collecting selected
   is `Waiting`. fava-subscriptions owns the rule because it owns per-relay demand and progress
   ([Boundaries](boundaries.md#the-owner-map)); `fava::Subscription::eose()` forwards it
   ([fava](fava.md) A23). The rule is the one the e2e apps already applied by hand
-  ([e2e-apps](e2e-apps.md) A63).
+  ([e2e-apps](e2e-apps.md) A66).
   - Not a `bool`: a bool reads a closed request as `false`, the same as a relay still answering,
     so a waiter cannot stop on it. The user asked to "know when the subscription has EOSEd or
     been closed" (2026-09-14 15:18, above). One relay is named; the rest are in `requests()`.

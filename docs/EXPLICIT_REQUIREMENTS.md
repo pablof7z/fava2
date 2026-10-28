@@ -2507,13 +2507,13 @@ fava-scope).
 
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable. This
   changes the plan's `/sign $event1 $alice` above: the shared command is `/event sign`, `/sign`
-  is removed, the account is optional, and `/event validate` is new (e2e-apps A57).
+  is removed, the account is optional, and `/event validate` is new (e2e-apps A73).
 - The user clarified what omitting the account of `/event sign` means:
 
   > obviously when no account is provided it uses the default fava scope (i.e. fava.default().sign(event))
 
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
-  Omitting the account signs through `fava.default()` (e2e-apps A57, fava A22).
+  Omitting the account signs through `fava.default()` (e2e-apps A73, fava A22).
 - An e2e app is a real app the agent itself runs to validate things end to end; one that is never
   run has no point (2026-08-16, about NMP's single consumer test app). An agent then said it does
   run the app; the user answered that that app's UI did not matter as long as it is actually run.
@@ -2631,13 +2631,13 @@ fava-scope).
   (e2e-apps A52).
 - Inspecting the relay pool from the REPL (2026-10-28, current conversation; exact session and UTC
   message time unavailable): "we also need a way to see the state of the relay pool and inspect
-  that kind of stuff" (e2e-apps A64, relays A39).
+  that kind of stuff" (e2e-apps A74, relays A39).
 - Configuring the routers from the REPL (2026-10-28, via the coordinating session; exact session and
   UTC message time unavailable). The user sketched "/config relays -- list current relays
   configured in any router", "/config relays indexer add purplepag.es" and "/config relays
   fallback add sometjhing.else", then asked "why not simply make it outbox.add(<relay>) so the
   repl could create the fava instance with the routers installed and empty, so I could add them
-  like that?" (e2e-apps A65, routing A29).
+  like that?" (e2e-apps A74, routing A29).
 - What an assignment shows (2026-10-27, current Codex conversation; exact session and UTC message
   time unavailable): the user corrected the output of `$e.kind = 1`, which had printed the whole
   edited event:
@@ -2658,8 +2658,9 @@ fava-scope).
   >
   > as the output
 
-  A successful assignment shows the value assigned (e2e-apps A54). This changes the earlier
-  behavior where an edit printed the edited object.
+  A successful assignment shows the value assigned. This changes the earlier behavior where an
+  edit printed the edited object. The field edits are replaced by fava's methods under the
+  2026-10-28 entry below (e2e-apps A11, A69).
 - The REPL's input language (2026-10-27, current conversation; exact session and UTC message
   times unavailable), in order:
 
@@ -2680,12 +2681,49 @@ fava-scope).
   the normal fucking characters! yes, I didnt fucking list them all, obviously" (e2e-apps A11).
 - Told that the three apps carried a `run.sh`, the user ruled: "I don't want a run.sh -- delete
   it" (2026-10-28; e2e-apps A25 and Running an app).
-- The REPL as a model of fava's API (2026-10-28, via the coordinating session; exact session and
-  UTC message time unavailable). Reshaping the REPL's objects to expose fava's public methods one
-  to one, the user said: "we are doing this exercise also to model what the fava crates dsl should
-  look like; so whatever is unconfortable here is feedback to improve the fava crates". Told that
-  every app walked a subscription's relay requests by hand to learn whether it had caught up, the
-  user approved making that a fava change (e2e-apps A66, fava-subscriptions A35, fava A23).
+- The REPL as a model of fava's API (2026-10-28, Claude Code session
+  `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unavailable). Reshaping the
+  REPL's objects to expose fava's public methods one to one, the user said: "we are doing this
+  exercise also to model what the fava crates dsl should look like; so whatever is unconfortable
+  here is feedback to improve the fava crates". Told that every app walked a subscription's relay
+  requests by hand to learn whether it had caught up, the user approved making that a fava change
+  (e2e-apps A66, fava-subscriptions A35, fava A23).
+- The object-shaped REPL (2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`;
+  exact UTC message times unavailable), in order:
+  - The user asked for a different interface: "for the repl, can we do some stuff that has a
+    different dsl interface? for example we have stuff like `/close` to close a subscription;
+    couldn't we have stuff that is more like `$sub1 = subscribe <filters>`,
+    `$sub1.wait_until_eose(500) // waits until eose for up to 500 milliseconds`,
+    `$sub1.close() // closes the subscription` I don't know, something more like the methods that
+    fava internal structs expose?" The spellings are an example.
+  - "how close could we get to making this repl basically like a runtime interpreted version of
+    what actual fava code looks like? so for example we could have code like `let eb =
+    EventBuilder::reply(some_event)`". The exercise models fava's DSL (the entry above).
+  - An agent proposed keeping `/` for the REPL's own commands and writing fava's operations as
+    Rust calls (`Type::function(..)`, `$value.method(..)`). The user answered: "yes, I like that,
+    slash-commands are repl stuff, /expect, /inspect, etc", and floated modules: "Type::function()
+    stuff could perhaps we could have like "modules" that make dsl available in the repl or
+    something, for example in the repl I could do `use fava_event_builder::EventBuilder` which
+    would make it possible to do `$eb = EventBuilder::new()...` and $eb would be a normal event
+    builder object?"
+  - An agent proposed that the app's `Fava` be the one name a session starts with; the user
+    agreed: "yes, $fava as the only prebound name is ok".
+  - An agent proposed deleting the field edits (`$d.kind = 1`, `$d.tags << $alice`) in favour of
+    fava's methods. The user answered "yes, remove field edits -- do we need to do the assignment
+    on each change or can we do `$d.kind(1); $d.tag_pubkey($alice)` without the `$d = ` on each
+    line? will the repl work with chaining like `$d.kind(1).tag_pubkey($alice)` ?" Told that
+    fava's builder methods take the builder by value, so chaining works and a bare `$d.kind(1)`
+    prints the new builder and leaves `$d` unchanged, the user answered "yes, switch interfaces to
+    whatever is rust-idiomatic".
+  - An agent proposed that an app's own helpers (`/seed`, `/query open`) become a module the app
+    mounts (`use relay_query_routing_explorer::seed`, then `seed(...)`); the user agreed: "yes, I
+    like it! (app helpers become modules)".
+  - An agent proposed that an argument convert to the parameter's Rust type (`"wss://a"` to a
+    relay URL, hex, `npub` or an account to a public key, NIP-01 JSON to a filter); the user
+    agreed: "yes, we don't need to make it super verbose on the repl".
+  - An agent built a prototype of the REPL on the Rune scripting language; the user parked it:
+    "let's park this rune experiment for now, let's stay with the exploration we were doing
+    before" (e2e-apps A11, A67 to A78).
 
 ## Verification
 

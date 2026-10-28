@@ -832,7 +832,7 @@ Rust naming:
   non-clearable two use `Option` (`None` inherits), since a `Clear` there could not happen. The
   `get_` prefix was an agent decision, removed in A25. Callers that
   show a scope read these instead of keeping a copy; the e2e REPL keeps only the `Scope`
-  ([e2e apps](e2e-apps.md) A63). This replaces A21's "`Scope` is write-only".
+  ([e2e apps](e2e-apps.md) A74). This replaces A21's "`Scope` is write-only".
 - A24. **`Scope::root()` (2026-10-28).** The user: "ok, Scope::root() is good". `Scope::root()`
   builds a scope that inherits nothing from the app's defaults (`fava.apply(..)`): every setting
   is set to the root default (A3: account cleared, `use_relays` true, `on_relays` empty,

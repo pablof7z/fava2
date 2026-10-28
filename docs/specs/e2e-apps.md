@@ -539,8 +539,8 @@ spellings and mechanisms open.
 > A previous agent produced the plan below to accomplish the user's task. Implement the plan in a fresh context. Treat the plan as the source of user intent, re-read files as needed, and carry the work through implementation and verification.
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The plan
-was an agent's; the user directed that it be implemented. Its flow, which A37 and A53 to A56
-realize:
+was an agent's; the user directed that it be implemented. Its flow, which A37 and the 2026-10-27
+object assumptions realized (replaced on 2026-10-28 by A67 to A74):
 
 ```text
 $alice = /account new
@@ -565,7 +565,8 @@ when the event becomes invalid. Its signing section is in [fava-accounts](accoun
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
 user's answer to the question whether the merged result keeps the plan's `/expect-failure` or
 master's `$err = /command` with `/expect $err.error == true`. It removes the plan's
-`/expect-failure` and applies A48 to A51 to commands, assignments and appends (A54).
+`/expect-failure` and applies A48 to A51 to commands, and then to the field edits, which were
+deleted on 2026-10-28 (A11, A49).
 
 > an assignemtn should show what was assigned:
 >
@@ -584,13 +585,14 @@ master's `$err = /command` with `/expect $err.error == true`. It removes the pla
 > as the output
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. A
-successful assignment shows and yields the value assigned (A54).
+successful assignment showed and yielded the value assigned. The field edits were deleted on
+2026-10-28 (A11); a bare by-value call such as `$e.kind(1)` prints its result (A69).
 
 > Use shared command modules, as recorded on master (Recommended)
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The
 user's answer to whether the plan's app-owned `/event` and `/sign` follow the shared-command
-ruling in A52. They are shared `e2e-repl` modules that `fava2-event-builder` mounts (A37, A56).
+ruling in A52. They are shared `e2e-repl` modules that `fava2-event-builder` mounts (A37); under A72 they are the bindings of `fava_event_builder` and `fava`.
 
 > add-signer should support both nsec and hex!
 >
@@ -614,7 +616,7 @@ This corrects the earlier REPL presentation that returned npub under `public_key
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. This
 replaces the plan's `/sign $event1 $alice` above with `/event sign`, removes `/sign` without an
-alias, makes the account optional and adds `/event validate`. A57 records the design.
+alias, makes the account optional and adds `/event validate`. Under A73 signing is `Scoped::sign` and validating `Event::verify`.
 
 > obviously when no account is provided it uses the default fava scope (i.e. fava.default().sign(event))
 
@@ -645,7 +647,7 @@ illustrative.
 
 > we also need a way to see the state of the relay pool and inspect that kind of stuff
 
-2026-10-28, current conversation; exact session and UTC message time unavailable. Answered by A64.
+2026-10-28, current conversation; exact session and UTC message time unavailable. Answered by `/relay` on master, by `$fava.relays()` under A74.
 
 ### Scope and subscription REPL
 
@@ -661,7 +663,7 @@ illustrative.
 2026-10-28, via the coordinating session; exact session and UTC message time unavailable. The
 user's sketch of the REPL surface for scopes and subscriptions. The user then said: "feel free to
 deviate from that pseudocommand list I gave you, make it cohesive with what makes sense". The
-spellings are therefore illustrative; A63 records the shape built.
+spellings are therefore illustrative; A74 records the shape designed on 2026-10-28.
 
 > yes, exclusive_relays should clear on_relays, the "only ask relays A, B, C but also accept events from relays A, B, C, D" is YAGNI, we can drop that support
 
@@ -670,16 +672,80 @@ spellings are therefore illustrative; A63 records the shape built.
 2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; *adjacent*
 ([fava-scope](scope.md) A22, A23). The first answers that `/scope new`'s "only this relay" no longer
 needs `on_relays([])`; the second answers that `fava::Scope` had no getters, so the REPL kept its
-own copy of what `/scope new` was given. A63 reads the scope's getters and keeps no copy.
+own copy of what `/scope new` was given. A scope prints from its getters and the REPL keeps no copy (A74).
 
 ### The REPL as a model of fava's API
 
 > we are doing this exercise also to model what the fava crates dsl should look like; so whatever is unconfortable here is feedback to improve the fava crates
 
-2026-10-28, via the coordinating session; exact session and UTC message time unavailable. Said
-while reshaping the REPL's objects to expose fava's public methods one to one. Told that every app
-walked a subscription's relay requests by hand to learn whether it had caught up, the user
-approved making it a fava change. Answered by A66.
+2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time
+unavailable. Said while reshaping the REPL's objects to expose fava's public methods one to one.
+Told that every app walked a subscription's relay requests by hand to learn whether it had caught
+up, the user approved making it a fava change. Answered by A66; it also governs the object-shaped
+REPL below (A67 to A77).
+
+### The object-shaped REPL
+
+The messages below are from 2026-10-28, Claude Code session
+`db811207-3f40-4f03-ae87-698c2e5b1d16`, in this order; exact UTC message times are unavailable.
+
+> for the repl, can we do some stuff that has a different dsl interface? for example we have stuff like `/close` to close a subscription; couldn't we have stuff that is more like
+>
+> $sub1 = subscribe \<filters>
+> $sub1.wait_until_eose(500) // waits until eose for up to 500 milliseconds
+> $sub1.close() // closes the subscription
+>
+> I don't know, something more like the methods that fava internal structs expose?
+
+> how close could we get to making this repl basically like a runtime interpreted version of what actual fava code looks like? so for example we could have code like
+>
+> let eb = EventBuilder::reply(some_event)
+
+The user then said the exercise models fava's own DSL (quoted under "The REPL as a model of fava's
+API", above): what is uncomfortable in the REPL is feedback to improve the fava crates.
+
+> yes, I like that, slash-commands are repl stuff, /expect, /inspect, etc
+>
+> Type::function() stuff could perhaps we could have like "modules" that make dsl available in the repl or something, for example in the repl I could do
+>
+> use fava_event_builder::EventBuilder
+>
+> which would make it possible to do
+>
+> $eb = EventBuilder::new()...
+>
+> and $eb would be a normal event builder object?
+
+An agent had proposed keeping `/` for the REPL's own commands and writing fava's operations as
+Rust calls: `Type::function(..)` for associated functions and `$value.method(..)` for methods.
+
+> yes, $fava as the only prebound name is ok
+
+An agent had proposed that the app's `Fava` be the one name a session starts with.
+
+> yes, remove field edits -- do we need to do the assignment on each change or can we do `$d.kind(1); $d.tag_pubkey($alice)` without the `$d = ` on each line? will the repl work with chaining like `$d.kind(1).tag_pubkey($alice)` ?
+
+An agent had proposed deleting the field edits (`$d.kind = 1`, `$d.tags << $alice`) in favour of
+fava's methods. It then explained that `EventBuilder`'s methods take the builder by value and
+return a new one, as Rust builders do: chaining works, and a bare `$d.kind(1)` prints the new
+builder and leaves `$d` unchanged, with a hint that the result was not bound. The user answered:
+
+> yes, switch interfaces to whatever is rust-idiomatic
+
+> yes, I like it! (app helpers become modules)
+
+An agent had proposed that an app's own helpers (`/seed`, `/query open`) become a module the app
+mounts: `use relay_query_routing_explorer::seed`, then `seed(...)`.
+
+> yes, we don't need to make it super verbose on the repl
+
+An agent had proposed that an argument convert to the parameter's Rust type: `"wss://a"` to a
+`RelayUrl`, hex, `npub` or an account to a `PublicKey`, NIP-01 JSON to a `Filter`.
+
+> let's park this rune experiment for now, let's stay with the exploration we were doing before
+
+An agent had built a prototype of the REPL on the Rune scripting language. The design extends the
+REPL's own `winnow` grammar instead (A11).
 
 ### Configuring the routers from the REPL
 
@@ -694,7 +760,7 @@ approved making it a fava change. Answered by A66.
 
 2026-10-28, via the coordinating session; exact session and UTC message time unavailable. The
 sketch comes first, the question after it. The sketch is not binding; the question is the decided
-design. Answered by A65 and [routing](routing.md) A29.
+design. Answered by [routing](routing.md) A29 and, in the REPL, `outbox().add(..)` (A74).
 
 ### Checks and expected failures
 
@@ -742,10 +808,10 @@ A11.
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
   [`examples/e2e/nip19/README.md`](../../examples/e2e/nip19/README.md). The app mounts shared
   account and event commands (including `/event sign`) and owns only NIP-19 input projections and result records.
-  Shared `e2e-repl` owns the reference grammar, bindings and field edits (A53 to A56), which now
-  exist; the shared `/event` (with `sign` and `validate`), `/account new` and `/inspect` it provides are the commands
-  the proposed app mounts. The NIP-19 app itself and its whole-object codec inputs are not
-  implemented. No second object registry or variable language is introduced by this proposal.
+  The NIP-19 app itself and its whole-object codec inputs are not implemented. A42 to A47 predate
+  the object-shaped REPL (A67): under it `/encode` and `/decode` become the `fava_nip19` module's
+  `encode` and `decode`, and the proposal is rewritten as A77 step 6. No second object registry
+  or variable language is introduced by this proposal.
 - A43. **Proposed codec commands.** `/encode <value> <format> [--relay <hint>...]` returns a
   scalar string. `/decode <text>` returns an ordinary `Output::Record` containing `prefix` and
   format-specific fields. Formats are the canonical bare prefixes `npub`, `nsec`, `note`,
@@ -759,9 +825,7 @@ A11.
   exists. A draft is an input error. Deliberately edited completed events retain their stored
   fields; encoding does not finalize, sign, rehash, verify or repair them. Neither codec command
   fetches or publishes. Account/public-key
-  references supply the public key for `npub`/`nprofile`. Objects are realized and resolved by
-  A53 to A56: an event is an app object read through the `Objects` inspection of its owning module,
-  and `/account new` returns an account reference.
+  references supply the public key for `npub`/`nprofile`. Events and accounts are values (A68).
 - A45. **Proposed scalar inputs and metadata.** Public-key formats accept key hex or
   `npub`/`nprofile`; event-id formats accept id hex or `note`/`nevent`; `naddr` accepts an encoded
   address or `Coordinate::from_str` text. `nsec` accepts private-key hex or `nsec` from explicit
@@ -784,16 +848,18 @@ A11.
   independently, but scalar-only coverage does not complete the requested whole-object flow.
 
 - A41. **Key input and output (2026-10-27).** Shared `e2e-repl` renders public keys as
-  lowercase hex. `/key generate` returns `private_key` and `public_key` as 64-character hex,
-  plus `nsec` and `npub` as their Bech32 encodings. `/account add-signer` accepts a hexadecimal
-  private key or nsec and returns `{ npub, pubkey }`, with `pubkey` hexadecimal. User-facing
+  lowercase hex. A `LocalSigner` (`/key generate` on master) renders `private_key` and
+  `public_key` as 64-character hex, plus `nsec` and `npub` as their Bech32 encodings. Private-key
+  text converts from hex or nsec (A70), and an account's `PublicKey` renders as
+  `{ npub, pubkey }`, with `pubkey` hexadecimal (A68). User-facing
   key parsers accept the matching Bech32 encoding as well as hex; `fava-nip19` owns the NIP-19
   conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
 
 - A37. **Event-builder REPL (2026-10-27), implemented.** Package `fava2-event-builder`
   ([README](../../examples/e2e/event-builder/README.md)) builds, edits, signs, validates and
-  inspects events by name. It defines no command: it mounts the shared `/key`, `/account`,
-  `/event` (with `sign` and `validate`, A57) and `/inspect` (A52). It replaces the earlier proposed `/builder` and `/set` interface. Its
+  inspects events by name. It defines no command: on master it mounts the shared `/key`,
+  `/account`, `/event` and `/inspect`; under A72 it mounts `fava_signer_local`,
+  `fava_event_builder` and `fava`, and is the first app converted (A77). It replaces the earlier proposed `/builder` and `/set` interface. Its
   checked scripts need no relay, so the relay-fixture assumptions A3/A4 do not extend to it; the
   scripts run the real binary and check the signed events with `Event::verify`, outside the app.
   The older proposals that this replaces: the optional author belonging to a named draft (the
@@ -839,59 +905,64 @@ A11.
   not in a rules directory; fava2 has no `examples/docs/rules`.
 - A10. One example-only engine crate, `examples/crates/e2e-repl`, holds the REPL and the
   plumbing every app shares; each app holds only its own commands; `e2e-support` stays the fixture
-  owner. It uses `clap` (arguments and help), `reedline` (line editing, session history) and
-  its terminal backend `crossterm`, which the engine does not call itself, and `winnow` for the
-  input grammar (A11). The user asked for "a proper and good repl crate" and floated shared crates as an
+  owner. It uses `reedline` (line editing, session history) and its terminal backend
+  `crossterm`, which the engine does not call itself, and `winnow` for the input grammar (A11).
+  Help and completion come from the bindings (A72), so the engine uses no `clap`; master still
+  uses `clap` until A77's last step lands. The user asked for "a proper and good repl crate" and floated shared crates as an
   idea; the one-crate split and the crate choices are the agent's. The user's words for the
   scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is
   `e2e_repl::wait_until` over a `Live`; the library adds no wait combinator (`live-values.md` A12),
   and each app uses it when it becomes a REPL instead of a local wait helper.
-- A11. **Input grammar (2026-10-27), built.** Every statement the REPL reads, at
-  a terminal or from a script, is this grammar, parsed by `winnow`. `/` is ordered choice, `[ x ]`
-  optional, `{ x }` zero or more, `{ x }-` one or more, and `( not a, b )` any character but
-  those, `&x` and `!x` a lookahead that consumes nothing (`x` must, or must not, follow), and
-  `end` the end of the statement; `ws` is one or more spaces, tabs, or `\` followed by a line
-  break, and a statement may have `ws` before and after it.
+- A11. **Input grammar (2026-10-28 design; master runs the 2026-10-27 command grammar until
+  A77 lands).** Every statement the REPL reads, at a terminal or from a script, is this grammar,
+  parsed by `winnow`. `/` is ordered choice, `[ x ]` optional, `{ x }` zero or more, `{ x }-` one
+  or more, `( not a, b )` any character but those, and `!x` a lookahead that consumes nothing
+  (`x` must not follow). Between any two tokens there may be spaces, tabs, or `\` followed by a
+  line break; `ws` marks the two places where one is required.
 
   ```text
-  statement  = comment / [ binding ] ( edit / command / read )
+  statement  = comment / use / builtin / [ binding ] expr
   comment    = "#" { any character up to the end of the line }
-  binding    = "$" name ws "=" ws                   ; name is not "env"
-  edit       = "$" name "." field ws ( "=" / "<<" ) ws ( reference / json )
-  command    = "/" { not ws }- { ws argument }
-  read       = reference
-  argument   = string / container / reference &( ws / end ) / word
-  reference  = "$" path
-  path       = name { "." field }
-  word       = ( not ws, '"', "{", "[" ) { not ws }
-  name       = letter { letter / digit / "_" }
-  field      = { letter / digit / "_" }-
-  json       = string / container / number / "true" / "false" / "null"
-  container  = object / array                       ; RFC 8259, with `string` as its strings
+  use        = "use" ws path [ "::" "{" name { "," name } [ "," ] "}" ]
+  builtin    = "/" name [ ws operands ]                ; operands per built-in, A71
+  binding    = "$" name "="                            ; name is not "env" or "fava"
+  expr       = primary { "." ( name "(" [ args ] ")" / field ) }
+  primary    = reference / call / literal
+  reference  = "$" name
+  call       = path "(" [ args ] ")"
+  path       = name { "::" name }
+  args       = expr { "," expr } [ "," ]
+  field      = name / { digit }-
+  name       = ( letter / "_" ) { letter / digit / "_" }
+  literal    = string / number / "true" / "false" / "null" / array / object
+  array      = "[" [ expr { "," expr } [ "," ] ] "]"
+  object     = "{" [ member { "," member } [ "," ] ] "}"
+  member     = string ":" expr
   string     = '"' { escape / interp / !"${" ( any character but '"' and "\" ) } '"'
-  interp     = "${" path "}"
+  interp     = "${" name { "." field } "}"
   escape     = "\" ( '"' / "\" / "/" / "$" / "b" / "f" / "n" / "r" / "t" / "u" 4 hex digits )
   number     = RFC 8259 number
   ```
 
-  A blank line does nothing. An argument ends at `ws` or the end of the statement, so `"a"b` and
-  `{}x` are errors. A `$` word that is not a whole `reference` (`a$l`, `$5`, `$l.`) is a `word`.
-  The parse result carries the meaning, so nothing after parsing re-reads text: a `string` is its
-  decoded text and interpolations, a `word` its verbatim text, a `reference` the path A53
-  resolves (`$env.NAME` reads the environment), a `container` argument reaches the command as its
-  compact JSON text, and an edit's `json` reaches the object's module as a JSON value (A54).
-  Unlike RFC 8259, a `string` may contain line breaks, inside a container too. A string's escapes
-  are JSON's plus `\$`, a literal `$`: `\n` is a line break, and any other backslash sequence is
-  an error.
+  A blank line does nothing. The three forms of A67 are the three alternatives: a `builtin`
+  (`/expect`), a `call` of a `path` (`EventBuilder::new()`, or `new()` after a `use` of it), and a
+  method `name(...)` after `.`; a `.` with no parentheses reads a `field` (A68). An array or object
+  whose members are all JSON literals is JSON; its members may also be any expression
+  (`[$alice, $bob]`). There are no bare words: text is a quoted `string`, so a relay is
+  `"wss://a"`. `$env.NAME` reads the environment variable `NAME`. The parse result carries the
+  meaning, so nothing after parsing re-reads text. Unlike RFC 8259, a `string` may contain line
+  breaks. A string's escapes are JSON's plus `\$`, a literal `$`: `\n` is a line break, and any
+  other backslash sequence is an error.
 
-  A string interpolates `${path}`, the braced form of the reference `$path`, as a JavaScript
-  template literal does: `"hi from ${alice.npub}"`, `"${env.HOME}/keys"`. A `$` not followed by
-  `{` is text, so `"${ x}"` is an error. When the statement runs, each interpolation is resolved
-  as its reference would be and replaced by the value's text if it is text, otherwise by the
+  A string interpolates `${name.field}`, a variable and its field reads (no calls), as a
+  JavaScript template literal does: `"hi from ${alice.npub}"`, `"${env.HOME}/keys"`. A `$` not
+  followed by `{` is text, so `"${ x}"` is an error. When the statement runs, each interpolation is
+  resolved as `$name.field` would be and replaced by the value's text if it is text, otherwise by the
   value as one line of JSON, as a script prints it (A14). The result is text, never a reference.
 
-  Input that ends inside a `string` or `container`, or right after a `\` outside a string, is
-  unfinished, not wrong; so every `"`, `{` and `[`, and a trailing `\`, continue. Input that ends
+  Input that ends inside a `string`, `array`, `object` or an open `(`, or right after a `\`
+  outside a string, is unfinished, not wrong; so every `"`, `(`, `{` and `[`, and a trailing `\`,
+  continue. A chain broken over lines continues only inside an open bracket or after a `\`. Input that ends
   inside an `interp` is an error, since no line break can finish a path. At a terminal, Enter on
   unfinished input starts a new line of the same statement (the line editor's validator asks the
   parser). In a script the next line joins the statement after a line break; a script ending
@@ -900,29 +971,31 @@ A11.
   So this continues at a terminal and works in a script:
 
   ```text
-  $draft = /event from {
+  $draft = EventBuilder::from({
     "content": "hello world",
     "created_at": 10000
-  }
+  })
   ```
 
   The user offered `=> $variable` (2026-08-27) and then both `=> [variable]` and
-  `bobPubkey = /command` (2026-09-09) as ideas; the grammar takes `$name = `. One executor runs
-  the three statement forms, each optionally bound.
+  `bobPubkey = /command` (2026-09-09) as ideas; the grammar takes `$name = `. The field edits
+  `$x.field = v` and `$x.field << v` of the 2026-10-27 grammar are deleted ("yes, remove field
+  edits", 2026-10-28); see A76 for their replacements.
 - A12. Terminal input runs interactively; any other input runs as a script, echoing each line as
   `> line`, stopping at the first failing statement with `line N: message` (N its first line) on
   standard error and exit status 1, else exit 0. No pty is involved.
-- A13. A missing required argument is prompted for interactively and fails the line in a script.
-  A reply that is one whole `$` reference is read like a typed one and still fills one argument;
-  any other reply, JSON included, is that argument verbatim (A53).
+- A13. A call with fewer arguments than its function has parameters asks, at a terminal, for
+  each missing one by its Rust name and type (`kind: impl Into<Kind>`), and fails the line in a
+  script. The reply is one expression (A11), converted like a typed argument (A70). This keeps
+  the 2026-08-27 and 2026-08-28 rule that an omitted argument is asked for interactively and fails
+  in a replay.
 - A14. In a script each result prints to standard output as one JSON value on one line (keys
   and event ids as hex; Bech32 encodings named `npub` and `nsec`); errors print to standard error naming the fava2 error. At a
   terminal only, results are indented and coloured (keys, text, numbers, null), errors are red,
-  Tab completes command names and flags from the clap command tree and `$` names from the bound
-  variables (an object name completes whole; its field names are not completed, and after
-  `$x.f =` or `<<` only `$` words complete), and the prompt shows the
-  current account (shortened hexadecimal public key, or `fava` with none). The user approved a polished REPL with colours
-  on 2026-08-28.
+  Tab completes `$` names from the bound variables, after `$x.` the methods and fields of `$x`'s
+  value, after `use ` and `Path::` the mounted modules and their items (A72), and the prompt shows
+  the current account (shortened hexadecimal public key, or `fava` with none). The user approved a
+  polished REPL with colours on 2026-08-28.
 - A15. A script checks results with `/expect` (A48); a must-fail command is captured by a binding
   (A49). There is no `dump` of variables for an outside checker, which the user sketched on
   2026-08-27. Readback names the relay explicitly and checks its observed relay fact.
@@ -931,7 +1004,7 @@ A11.
   is derived from fava-accounts' live state, rather than maintained as an app copy of account selection.
 - A18. The account app mounts shared `/key generate` and `/account add-signer|select`, then its
   own `/status`, `/publish`, `/read`, `/follow` and `/changed`. It also mounts the shared
-  `/event` commands (A57): signing names the account that signs. Publishing takes a signed event
+  `/event` commands (A73): signing names the account that signs. Publishing takes a signed event
   object (`/publish $event --relay URL...`). The user's `/login new alice`, `/login switch` were
   illustrations, not fixed command spellings.
 - A20. A read with no `--relay` asks no relay; a publishing command requires at least one
@@ -941,7 +1014,7 @@ A11.
   switch). `/follow --kind <n>` subscribes with the authors as a live set of the current
   account; its script publishes as two accounts, follows one, switches, and checks the
   same subscription now shows the other's event and none of the first's. Selection drives
-  `/follow` only; it does not choose the signer (A57). Profile work is not in
+  `/follow` only; it does not choose the signer (A73). Profile work is not in
   the app (the plan the user agreed to on 2026-08-30 11:52 removed it): publishing with the
   account that signed and reading the relay's copy back use the shared `/event sign`, `/publish`
   and `/read`.
@@ -984,13 +1057,10 @@ A11.
 - A31. Current examples use the ordinary relay fixture and do not claim authentication support.
   Connection-owned challenge handling and app-selected policy remain the intended behavior in
   [Authentication](authentication.md).
-- A32. The shared REPL owns line parsing, variables, references and edits (A53, A54), output,
-  key generation, signer attachment, account creation and selection, event objects and signing
-  (A56, A57), `/inspect` and default relay scope. Apps own their session setup and any state of
-  their own; `account` also still owns `/publish`, and `replaceable-update` and
-  `relay-query-routing-explorer` their `/event publish`, until consolidated (A52). It also exposes helpers for exact-relay subscriptions,
-  live author filters and signal-driven waits for records/relay EOSE. Event construction,
-  publication and retained app handles use current public scoped operations directly.
+- A32. The shared REPL owns line parsing, evaluation, values and their rendering (A68), argument
+  conversion (A70), the built-ins (A71) and the bindings of fava's crates (A72). Apps own their
+  session setup and their own module, if any (A72). The Rust helpers apps call (`collect_events`,
+  `live_author_filters`, `wait_for_events`) stay while an app module uses them.
 - A33. The desired AUTH example scenarios are delayed decision, decline, rejection and stale
   attempt; they remain authentication work.
 - A34. The query/routing explorer reads NIP-11, retains live author/follow queries, and exercises
@@ -1003,112 +1073,302 @@ A11.
   readback, and a live author request that follows current-account switches. It preserves the
   distinction between signing, admission and relay observation. The former AUTH, direct-accept
   and cache-off commands are removed rather than adapted through obsolete APIs.
-- A48. `/expect <a> == <b>` and `/expect <a> != <b>` compare the two resolved texts; the operator
-  is required. Resolving a missing variable, field or index is an error, never a pass.
-- A49. `$x = <command>` binds `{error: true, message}` and continues the script when the app
-  command's own `run` returns an error. Errors raised before `run` (unknown command, parse or clap
-  errors, missing arguments, an unbound `$ref`, the 30 s deadline) end the script, and
-  `$x = /expect ...` never captures. A failing line without `$x =` ends the script. Successes carry
-  no `error` field. The same capture covers an edit that the object's module rejects (A54).
+- A48. `/expect <a> == <b>` and `/expect <a> != <b>` evaluate both expressions and compare them
+  as JSON values, as they print (A14), so `1 == 1` holds and `"1" == 1` does not; the operator is
+  required. Resolving a missing variable, field or index is an error, never a pass.
+- A49. `$x = <expr>` binds `{error: true, message}` and continues the script when a function or
+  method the expression calls returns `Err` (A68); the message is the error's `Debug` form, so
+  `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
+  (parse errors, an unknown name, a module not mounted, an argument that does not convert, a
+  missing argument in a script, an unbound or moved variable, the 30 s deadline) end the script,
+  and `$x = /expect ...` never captures. A failing line without `$x =` ends the script. Successes
+  carry no `error` field.
 - A50. `.count` after a list yields its length, so `/expect $x.pending.count == 0` checks that a
   list ends. Commands do not return hand-made count fields.
 - A51. `/expect-failure` is removed. A must-fail case is `$e = <command>` followed by
   `/expect $e.error == true` and `/expect $e.message == "<exact message>"`.
 - A52. **One meaning per command (2026-10-27).** The user: "I do want commands to mean
   consistently the same thing; we shouldn't have the possibility of having one app defining what
-  /event means and another defining it in a differetn way". Every command module lives in shared
-  `e2e-repl`; an app lists the modules it mounts and supplies only its session setup (routers,
-  event cache). The target is that apps define no commands, so no app gives a command name its
-  own meaning. Not every app mounts every module. The `/publish` of `account` and the `/event publish` of `replaceable-update` and
-  `relay-query-routing-explorer` predate this and are still app-owned; consolidating them into
-  the shared modules is separate work.
-- A53. **References and snapshots (2026-10-27).** A variable holds a `Binding`: an `Output`
-  snapshot, or an `ObjectRef`, which is an account (owned by `fava-accounts`) or an app object
-  (an `ObjectId` into a module's own state in the `Session`). Nothing copies account state, and
-  there is no editable JSON mirror. A command returns a `Binding`; the apps that return only
-  results wrap them as snapshots (`Binding::from`). A line of one reference, `$x.field` and
-  `$x.field.N` read an object's current state; `$y = $x` binds the same object, an alias, and
-  rebinding a variable changes only that binding. `/inspect $x` returns a frozen snapshot of the
-  current state, and `$s = /inspect $x` keeps it. A command returning an object prints its
-  current state and binds the reference. A module that owns objects implements `Objects`
-  (`inspect`, `edit`) for its state type and makes ids with `Session::new_object`; the engine
-  routes a reference to the owning module, so a mounting app carries no object routing. Objects
-  live until the session ends: no clone, delete, collection or capacity mechanism. As a clap
-  argument a reference is passed as text: an account as its hexadecimal public key, an app object
-  in a private encoding (a character nobody types, then the id) that only the shared `parse_object`
-  value parser accepts, so no handle syntax is public. `/account new` makes a `LocalSigner`, registers it with `fava-accounts`
-  and returns the account; `/account add-signer` returns the same kind; neither selects an
-  account or changes the default scope. An account reads as `{ npub, pubkey }`.
-- A54. **Edits (2026-10-27).** `$object.field = <value>` replaces one top-level field and
-  `$object.field << <value>` appends one item to a list field. The value is one reference or one
-  JSON value (A11); a referenced snapshot's value is used as JSON, and an object stays a typed
-  `Operand::Object` for the module to refuse or interpret. An edit names exactly one field of an object; `$env` and
-  non-objects cannot be edited. Edits go through the same executor as commands: `$e = <edit>`
-  binds `{ error: true, message }` and the script continues when the object's module rejects the
-  edit, exactly as A49 does for a command's own `run`; errors before the edit reaches its module
-  (grammar, unbound names, a snapshot as target) end the script. A successful assignment yields
-  the value assigned ("an assignemtn should show what was assigned", 2026-10-27, see Requested):
-  `$e.kind = 1` prints `1` and `$k = $e.kind = 1` binds the snapshot `1`, which `/expect $k == 1`
-  reads. The value is the operand as given, made into an `Output` before the module applies the
-  edit, so an operand an `Output` cannot hold (a negative or fractional number) fails the line
-  with the object unchanged, and `$e = $obj.field = bad` captures that failure like a module's
-  rejection. When the operand is a reference to an account or object, the result is that
-  reference. An append yields the edited object, printed in its current state, and binds the
-  object itself, an alias that sees later edits. Reading a reference (`$e`, `$e.kind`) still sees
-  current state and `/inspect $e` stays frozen. There is no `/expect-failure` for edits either
-  (A51).
-- A55. **`/inspect` (2026-10-27).** `/inspect $reference` prints a frozen copy of what the
-  reference shows now and is a built-in beside `/expect`. It is handled before clap because it
-  reads a whole reference rather than text; the clap entry exists for `/help` and completion.
-  With no argument a terminal asks for the reference; a script fails naming it. It never
-  captures, like `/expect`.
-- A56. **Event objects (2026-10-27).** Shared `/event new` makes an empty draft and
-  `/event from <json-text>` parses text and calls `EventBuilder::from`; both return the object.
-  An event object is a draft (`EventBuilder`) or a completed `Event`. A draft inspects as
-  `{ content, created_at, kind, tags }` (the `Serialize` of [fava-event-builder](event-builder.md)
-  A7; display keys are alphabetical because `serde_json` does not keep insertion order), a
-  completed event as its native serialization. Every edit uses one mechanism: serialize the
-  object, require the field to exist, replace it or push onto its list, rebuild with
-  `EventBuilder::from` (a draft) or `Event` deserialization (an event), and store the rebuilt
-  object only if that succeeds. So draft `kind` and `created_at` accept `null`, a completed
-  event's `id`, `pubkey` and `sig` are editable with `sig` nullable, untouched fields keep their
-  bytes, and editing verifies nothing, recomputes no id and clears no signature. Appending an
-  account or an event to a draft's `tags` calls the builder (A61); the shell never chooses `p`,
-  `e`, `a` or author tags. Signing and validating are A57.
-- A57. **`/event sign` and `/event validate` (2026-10-27).** The user: "move /sign into
-  `/event sign event [account]`" and "add `/event validate event` too". `/sign` is removed with
-  no alias; `EventCommands` is deleted and an app mounts `#[command(subcommand)]
-  Event(EventCommand)`. The `account` app's own signing command and its signed-event store are deleted;
-  it mounts `Event(EventCommand)` and `/publish` takes an event object (`/publish $e --relay URL...`,
-  read through the shared `stored_event`, which fails on a draft).
-  `/event sign <event> [account]` with an account finalizes a draft with the account's public key
-  and stores the unsigned `Event` before awaiting the signer, signs a clone through a scope that
-  selects only that account, and replaces the stored event on success. A finished event is signed
-  as it stands, so signing again does not repair an edited id. A missing kind leaves the draft
-  unchanged. An error or the 30 s deadline leaves the finalized event with its timestamp and id;
-  a retry signs it unchanged and never finalizes again. The pubkey check belongs to the signer
-  ([fava-accounts](accounts.md) A24), not to the REPL. The command returns the event object.
-  Omitting the account signs through `fava.default()` (the user, 2026-10-27, current Codex
-  conversation: "obviously when no account is provided it uses the default fava scope (i.e.
-  fava.default().sign(event))"). The command builds the handle first (a named account:
-  `scoped(Scope::new().with_account(a))`; omitted: `fava.default()`) and a draft finalizes for
-  `Scoped::account()` of that same handle ([fava](fava.md) A22), so the finalizing account and the
-  signing account cannot differ. There is no fallback to the event's author or to the current
-  account, which signing ignores ([fava-accounts](accounts.md) A24). A finished event with no scope account fails with
-  `SignError::NoAccount` from `fava-accounts`, shown as `NoAccount`, and stays as it was; the REPL
-  has no account check of its own. A draft with no resolved account fails before finalizing and
-  stays as it was: `no account to finalize the draft: /event sign <event> <account>`. No REPL
-  command sets the default scope's account (`/scope apply` takes only relays; `/scope new
-  --account` makes a scope object and changes no default, A63); a test calls `fava.apply(Scope::new().with_account(a))` and an app may do
-  the same in `Commands::configure`. No app does today, so a real binary shows only the two
-  omitted-account failures and the success path is unit-tested in `e2e-repl`. `/event validate <event>` calls `Event::verify` (owned by `fava-primitives`)
-  on the stored event and mutates nothing. A valid event is returned as it is, as the object, like
-  `/event sign`. An invalid event fails the command with the `VerifyError` name as the message:
-  `Id` (checked first, so an edited unsigned event is `Id`), `Unsigned` or `Signature`. A failure
-  is checked with `$r = /event validate ...` and `/expect $r.message == Id` (A49 to A51); an
-  unbound validation that fails ends a script like any failing command. A draft is not an event:
-  `a draft is not an event; /event sign finalizes it`. `/account select` sets the current
-  account only and is not "for scoped signing".
+  /event means and another defining it in a differetn way". Under A67 a name means one thing by
+  construction: a fava item has one binding, in shared `e2e-repl` (A72), and an app's own
+  functions live in a module named by the app's crate (`relay_query_routing_explorer::seed`), so
+  no app can give a fava name, or another app's name, a meaning of its own. Not every app mounts
+  every module. Master still runs app-owned slash commands until A77 lands.
+- A67. **Three forms (2026-10-28 design; master runs the slash-command language until A77
+  lands).** The user's words are under "The object-shaped REPL" (Requested). Besides `use` (A72)
+  and `$x = ` binding, a statement is one of three forms:
+  - `/name ...` is the REPL's own: `/expect`, `/wait`, `/inspect` and `/help` (A71). No fava
+    operation and no app operation starts with `/`.
+  - `Path::function(args)` calls an associated or free function of a mounted module (A72):
+    `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()` after
+    `use fava_event_builder::EventBuilder`.
+  - `$value.method(args)` calls a public method of the value's Rust type, with fava's name, fava's
+    parameters in fava's order, and fava's result.
+
+  Calls are expressions and chain (`EventBuilder::new().kind(1).content("hi")`); a line that is
+  an expression prints its value. A call that waits (an `async fn`, or a returned `Future`) blocks
+  its line until done, within the 30 s deadline (A16); there is no `.await`. `$fava` is the one
+  name a session starts with: the app's `Fava` after `configure`. `$env` reads the environment
+  (A11); it holds no value. Rust's prelude `drop` is the one function in scope without `use`
+  (A69). When a line needs something fava lacks, it is a fava gap (A75), never a REPL operation;
+  the one exception is argument conversion (A70), which the user approved and which hides gaps 1
+  and 6 of A75.
+- A68. **Values (2026-10-28 design).** A variable holds one value: a value of a Rust type
+  `e2e-repl` has a binding for (A72), or plain data (JSON from a literal or an `/inspect`).
+  - A call's result maps as in Rust: `Ok(x)` is `x`, and `Err(e)` fails the line, captured by
+    `$e =` (A49); `Some(x)` is `x` and `None` is `null`; `()` is `null`.
+  - A binding renders its type as one JSON value; that is what the line prints. `Event` renders
+    as its serialization; `EventBuilder` as its `Serialize`, `{ content, created_at, kind, tags }`
+    ([fava-event-builder](event-builder.md) A7); a `PublicKey` that is a line's whole value as
+    `{ npub, pubkey }` (the user, 2026-10-27, of `add-signer`'s result: "the result should show me
+    npub: <npub1....> as well as pubkey: <hex-pubkey>") and as hex inside another value;
+    `LocalSigner` as `{ private_key, public_key, nsec, npub }` (A41); a `Live<T>` as its current
+    `T`; an enum or a nested `Result` in serde's externally tagged form, so a unit variant is its
+    name (`"Received"`) and `Eose::Closed` is `{ "Closed": { "relay": .., "message": .. } }`.
+  - `.name` reads a field: the Rust value of a public field where the type has one (so
+    `$p.snapshot().record.is_terminal()` calls a method on it), else the field of the rendering
+    (`$k.nsec`, `$sub.events`). `.N` indexes a list and `.count` is a list's length (A50). A
+    read renders the value when it runs, so a subscription's events or a `Live` show their
+    current state; `/inspect` freezes a copy. Whether a public Rust field may be assigned is open
+    (A78).
+  - A call whose result type has no binding fails naming the type; the fix is the binding.
+- A69. **Calls and ownership (2026-10-28 design).** The user: "yes, switch interfaces to
+  whatever is rust-idiomatic". A receiver and an argument are passed as their Rust signature
+  takes them:
+  - `&self`, `&mut self` and `&T` use the bound value itself; variables are mutable.
+  - `self` and `T` take a clone when the type is `Clone`: `$d.kind(1)` prints the new builder and
+    leaves `$d` as it was. When a line is only a by-value method call on a variable and the result
+    has the variable's type, it also prints `not bound: $d is unchanged; $d = $d.kind(1) keeps
+    it`. Chaining needs one binding: `$d = $d.kind(1).tag_pubkey($alice)`.
+  - A value whose type is not `Clone` (a `Subscription`) is moved, as in Rust: the variable is
+    then unbound, and using it fails `$sub was moved on line N`.
+  - `drop($x)` moves `$x` and drops it. A subscription closes this way, since fava closes it on
+    drop (A74), once no value it returned that keeps it alive (`eose()`, `requests()`) is still
+    bound. `drop` is Rust's one way to end a value, so fava gains no `close()` (the user's
+    `$sub1.close()` sketch is answered by it, A75 item 3).
+  - `$y = $x` clones a `Clone` value and moves any other, as `let y = x` does. A clone of a
+    handle (`Scoped`, `FavaAccounts`, a `Live`) shares its owner's state, as in Rust.
+- A70. **Arguments convert to the parameter's type (2026-10-28 design).** The user: "yes, we
+  don't need to make it super verbose on the repl". Each parameter's binding converts its
+  argument:
+  - text to `RelayUrl`; to `PublicKey` from hex, `npub` or `nprofile`; to `EventId` from hex,
+    `note` or `nevent`; to private-key bytes (`[u8; 32]`) from hex, `nsec`, or `ncryptsec1…`,
+    which asks for a password (A60). `fava-nip19` and `fava-nip49` decode;
+  - a number to `Kind`, `Timestamp`, or an integer type that holds it;
+  - a NIP-01 filter object to `Filter`, and an array of them to `Vec<Filter>` or `FilterInput`,
+    key by key through `Filter`'s builder (`ids`, `authors`, `kinds`, `since`, `until`, `limit`,
+    `#<letter>`; another key is an error), each member converted to its key's type, so
+    `{"authors": [$alice]}` works. `Filter` has no reader of its own (`fava-primitives` never
+    reads one back);
+  - an array of strings to a `Tag`; an array to `Vec<T>` or `impl IntoIterator<Item = T>`, item
+    by item;
+  - a value of the parameter's type, or one its `impl Into<T>` accepts, passes as it is; `Arc<T>`
+    and `Arc<dyn Trait>` wrap it, so `add_signer(LocalSigner::generate())` needs no `Arc::new`
+    (A75 item 1);
+  - `null` to an `Option<T>` parameter is `None`; anything else is `Some` of its conversion.
+
+  No other conversion exists: a draft where an `Event` is expected fails naming `EventBuilder`.
+  A failed conversion is the REPL's error, naming the parameter and its Rust type; it ends a script
+  even under `$e =` (A49), except the password case of A60.
+- A71. **Built-ins (2026-10-28 design).** The user: "slash-commands are repl stuff, /expect,
+  /inspect, etc".
+  - `/expect <expr> == <expr>` and `!=` (A48).
+  - `/wait <expr> == <expr>` and `!=` evaluate as `/expect` does. While the comparison fails, the
+    line waits for a change of any `Live` the evaluation read (a `Live` value, or a binding field
+    backed by one, such as a subscription's `events`) and evaluates again. It returns when the
+    comparison holds; it fails when a `Live` it waits on closes, when the evaluation read no
+    `Live` (`nothing in this line can change`), or at the 30 s deadline, showing the last value.
+    It is the loop an app writes over `snapshot()` and `changed()` ([fava-live](live-values.md)
+    A12), and calls no fava operation. Whether fava should own this wait is open (A78).
+  - `/inspect <expr>` returns a frozen copy of what the expression shows now, as plain data.
+  - `/help` lists the forms and the mounted modules; `/help <path>` and `/help $x` list an item's
+    or a value's functions and methods with their Rust signatures and doc lines (A72).
+
+  None captures under `$e =`. A missing operand is asked for at a terminal and fails a script.
+- A72. **Modules and `use` (2026-10-28 design).** The user: "we could have like "modules" that
+  make dsl available in the repl … use fava_event_builder::EventBuilder".
+  - A module is the bindings of one crate's public items, named by the crate's Rust name
+    (`fava_event_builder`). The bindings of fava's crates live in `e2e-repl`; no fava crate knows
+    the REPL. An app's own functions are a module named by the app's crate
+    (`relay_query_routing_explorer`), kept in the app ("app helpers become modules").
+  - A binding is Rust that calls the item: one forward per function or method that converts the
+    arguments (A70) and renders the result (A68), carrying the item's Rust signature and one doc
+    line for help and completion. A change to fava's API breaks the forward when it compiles, so a
+    binding cannot drift from fava.
+  - An app lists the modules it mounts, beside its `event_cache` and `configure`; that list
+    replaces its clap command enum. `use module::Item` or `use module::{A, B}` brings items into
+    the session's scope; `module::Item::f()` works without `use`. Either fails when the module is
+    not mounted: `fava_router_outbox is not mounted in this app`. A script starts with only
+    `$fava`, `$env` and `drop`.
+  - Mounting decides only which paths `use` and `Path::` reach. A value's methods are callable
+    whatever crate its type is from, as inherent methods are in Rust, so `$fava.accounts()` works
+    in every app.
+  - Help and completion come from the bindings (A14, A71).
+- A73. **Keys, accounts and events (2026-10-28 design).** These replace the shared `/key`,
+  `/account` and `/event` commands, the field edits and their tagging rules. The behaviour is
+  fava's:
+  - `LocalSigner::generate()` makes a key. `$fava.accounts().add_signer(LocalSigner::generate())`
+    makes an account and returns its `PublicKey`;
+    `add_signer(LocalSigner::from_private_key_bytes(<hex, nsec or ncryptsec1>))` imports one;
+    `$fava.accounts().select_account($alice)` selects one. Adding selects nothing and changes no
+    default scope.
+  - `EventBuilder::new()`, `EventBuilder::from(<json>)` and `EventBuilder::reply($parent)` make
+    drafts; `.kind`, `.content`, `.created_at`, `.tag`, `.tags`, `.tag_pubkey` and `.tag_event`
+    build them, and the builder chooses every row ([fava-event-builder](event-builder.md) A10,
+    A11, A13, A14).
+  - Signing is fava's two steps: `$d.finalize($pubkey)` returns the unsigned `Event` (failing
+    `MissingKind` without a kind, A22) and `$scoped.sign($event)` returns it signed. As a named
+    account: `$fava.scoped(Scope::new().with_account($alice)).sign($d.finalize($alice))`. Through
+    the default scope (the user, 2026-10-27: "obviously when no account is provided it uses the
+    default fava scope (i.e. fava.default().sign(event))"): `$s = $fava.default()`, then
+    `$s.sign($d.finalize($s.account()))`, so finalizing and signing read one handle
+    ([fava](fava.md) A22). With no default account, `finalize(null)` fails to convert and signing
+    a finished event fails `NoAccount`. A failed signing leaves the bound unsigned event as it was,
+    so a retry signs it unchanged. The signer rejects an event of another author
+    ([fava-accounts](accounts.md) A24).
+  - `$e.verify()` is `Event::verify`: `null` when valid, else `Id`, `Unsigned` or `Signature`
+    (`$v = $e.verify()`, `/expect $v.message == "Id"`).
+- A74. **Scopes, subscriptions, relays, routers and publications (2026-10-28 design).** These
+  replace `/scope`, `/subscribe`, `/wait $sub`, `/close`, `/relay`, `/router` and the apps'
+  publishing commands.
+  - A scope is `Scope::new()` with `with_account`, `with_on_relays`, `with_exclusive_relays` and
+    the rest of [fava-scope](scope.md) A24 and A25, and prints from its getters: `use_relays` and
+    `on_relays` are `Option`, `null` where inherited; `account` and `exclusive_relays` are
+    `Setting`, printed by A68's enum rule as `"Inherit"`, `{ "Set": .. }` or `"Clear"`. `$fava.apply($scope)` changes the defaults; `$fava.scoped($scope)` and
+    `$fava.default()` return `Scoped` handles.
+  - `$scoped.subscribe(<filters>)` takes one argument where Rust takes two: `Scoped::subscribe`
+    also takes the `on_change` callback, the REPL has no closures, and the binding passes the
+    REPL's collector (`collect_events`). It is the one binding whose parameters differ from fava's
+    (fava A20 keeps event collections with their consumers). Its value is the `Subscription` with
+    the events collected: `eose()` and `requests()` are fava's; the fields `events` (the held
+    `Event` values, newest first, so `$sub.events.0` passes where an `Event` is expected) and
+    `event_count` read the collection's `Live`. It prints
+    `{ eose, event_count, events }`. `drop($sub)` closes it and releases its relay requests; the
+    variable is gone, so no closed state is read.
+  - A read is awaited with `/wait $sub.eose() == "Received"`, and a count with
+    `/wait $sub.event_count == 2`. `/expect $sub.event_count == 0` after the first proves
+    absence. After a relay's `CLOSED` the first waits to the deadline and shows
+    `{ "Closed": .. }`.
+  - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
+    URL then account, each `{ relay, account, connected, subscriptions }`, with each subscription
+    printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
+    it creates and connects nothing. `$doc = $fava.relays().relay($url, null).nip11()` reads a NIP-11 document,
+    awaited with `/wait $doc != null`.
+  - The explorer's `configure` installs `Outbox` then `Fallback`, both empty
+    ([routing](routing.md) A29), and its module returns their handles: `outbox().add($url)` is
+    the user's "outbox.add(<relay>)" (2026-10-28) and `outbox().relays()` reads them.
+  - Publishing is `$id = $scoped.publish($event)`, read with `$p = $scoped.publication($id)` (a
+    `Live<PublicationState>`), awaited with `/wait` on what the script checks
+    (`$p.snapshot().record.is_terminal() == true`), and stopped with
+    `$scoped.stop_publication($id)`.
+- A75. **Fava gaps the REPL shows (2026-10-28).** Under the user's rule that what is uncomfortable
+  here is feedback for the fava crates (Requested), each item is what a REPL line, or the Rust an
+  app writes, has to carry. None is filled with a REPL operation; each waits on a fava decision.
+  1. `FavaAccounts::add_signer` takes `Arc<dyn Signer>`, so every app writes `Arc::new(..)`; the
+     REPL's conversion hides it (A70). Candidate: `add_signer(impl Signer + 'static)`.
+  2. Waiting on a `Live`: fava-live has no wait (the user kept combinators out on 2026-09-15);
+     the REPL spells the app's loop `/wait` (A71). The user's `wait_until_eose(500)` is open
+     (A78).
+  3. Closing a `Subscription`: fava closes on drop and has no `close()`; the REPL writes
+     `drop($sub)` (A69). A `close(self)` beside drop would be a second way to end it, so none is
+     added.
+  4. Live filter inputs: authors that follow the current account or a follow list need
+     `Live::map` with a closure (`live_author_filters`), which no REPL line can write. The
+     account app's `/follow` and the explorer's `/query` stay app-module functions until fava has
+     the reactive filter the user asked for ("authors: the current user's follows",
+     `docs/notes/wanted-capabilities.md`).
+  5. Which relays showed an event: `Scoped` returns no `EventWithRelays`; the explorer's
+     `/relay sent` reads the event cache it built itself (`listed_events`). The relay-information
+     API is undecided ([Boundaries](boundaries.md) A17), so `sent` stays an explorer-module
+     function.
+  6. A private key from text: `LocalSigner::from_private_key_bytes` takes bytes; an app decodes
+     hex or `nsec` itself through `fava-nip19`. The REPL's conversion does it (A70).
+  7. Signing a draft names the account twice, in the scope and in `finalize`. fava A22 rejected
+     `Scoped::sign(EventBuilder)`; the line shows the cost, and the decision is not reopened here.
+  8. Every app that needs a subscription's current events writes its own collector
+     (`collect_events`). fava A20 and the user's 2026-10-22 ruling keep collections with
+     consumers; listed because it is why `subscribe` is the one binding unlike fava (A74).
+  9. Mentions: `fava-event-builder`'s `content!` macro (`content!("hello {}", bob)`, the user's
+     own DSL of 2026-08-19 in [Boundaries](boundaries.md)) is a macro, and a macro cannot be bound
+     as a function. No current script uses mentions. Candidate: a function form of `content!` in
+     `fava-event-builder`, or a `name!(..)` call form in A11; the REPL has neither until one is
+     chosen.
+- A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
+  omitted; Design shows them. `R` is a relay URL, `K` a public key.
+
+  | Current line | New line |
+  | --- | --- |
+  | `$k = /key generate` | `$k = LocalSigner::generate()` |
+  | `$a = /account new` | `$a = $fava.accounts().add_signer(LocalSigner::generate())` |
+  | `$a = /account add-signer $k.private_key` | `$a = $fava.accounts().add_signer($k)` |
+  | `/account add-signer ncryptsec1…`, `Password:` | `$fava.accounts().add_signer(LocalSigner::from_private_key_bytes("ncryptsec1…"))`, `Password:` |
+  | `/account select $a.pubkey` | `$fava.accounts().select_account($a)` |
+  | `/status` (`account`) | `$fava.accounts().snapshot()` |
+  | `$e = /event new` | `$e = EventBuilder::new()` |
+  | `$e = /event from {..}` | `$e = EventBuilder::from({..})` |
+  | `$e.kind = 1`, `$e.content = "hi"` | `$e = $e.kind(1).content("hi")` |
+  | `$e.created_at = 10000` | `$e = $e.created_at(10000)` |
+  | `$e.tags << ["client", "repl"]` | `$e = $e.tag(["client", "repl"])` |
+  | `$e.tags << $alice`; `$e.tags << $note` | `$e = $e.tag_pubkey($alice)`; `$e = $e.tag_event($note)` |
+  | `$e.tags = [..]`, `$e.kind = null` (a draft) | none: `EventBuilder` has no method that replaces tags or clears a kind; the script builds the draft again |
+  | `$event.id = ..`, `$event.sig = null` (a finished event) | open (A78) |
+  | `$r = /event reply $note` | `$r = EventBuilder::reply($note)` |
+  | `/event sign $e $alice` | `$e = $fava.scoped(Scope::new().with_account($alice)).sign($e.finalize($alice))` |
+  | `/event sign $e` | `$s = $fava.default()`, `$e = $s.sign($e.finalize($s.account()))` |
+  | `/event validate $e`; `$v = /event validate $e` | `$e.verify()`; `$v = $e.verify()` |
+  | `/scope apply --relay R` | `$fava.apply(Scope::new().with_on_relays([R]))` |
+  | `$s = /scope new --exclusive-relay R --account K` | `$s = Scope::new().with_exclusive_relays([R]).with_account(K)` |
+  | `$sub = /subscribe --scope $s {..}`; without `--scope` | `$sub = $fava.scoped($s).subscribe({..})`; `$fava.default().subscribe({..})` |
+  | `/wait $sub` | `/wait $sub.eose() == "Received"` |
+  | `/wait $sub --event-count 2` | `/wait $sub.eose() == "Received"`, then `/wait $sub.event_count == 2` |
+  | `/expect $sub.eose == true` | `/expect $sub.eose() == "Received"` |
+  | `/close $sub` | `drop($sub)` |
+  | `/read $id --relay R` (`account`) | `$r = $fava.scoped(Scope::new().with_exclusive_relays([R])).subscribe({"ids": [$id]})`, `/wait $r.event_count == 1` |
+  | `/follow --kind 1` (`account`) | `$f = follow(1)` (`account` module, A75 item 4) |
+  | `/changed $f $e` (`account`) | `/wait $f.events.0.id == $e.id` |
+  | `/publish $e --relay R` (`account`) | `$id = $fava.scoped(Scope::new().with_exclusive_relays([R])).publish($e)` |
+  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_account(K).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c").finalize(K))`, `$id = $s.publish($e)`, `/wait $s.publication($id).snapshot().record.is_terminal() == true` |
+  | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))`, unsigned until a signer exists |
+  | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
+  | `/publication wait N` | `/wait` on the condition the next line checks |
+  | `/follow winner K E` (`replaceable-update`) | a kind-3 `subscribe` for `K` and `/wait $w.events.0.id == E` |
+  | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = fava_follows::follow($w.events.0, [k1, k2])`; `fava_follows::unfollow($w.events.0, [k1])` |
+  | `/follow publish N --relay R` | sign and publish `$edit` as above |
+  | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
+  | `/relay document R` | `$doc = $fava.relays().relay(R, null).nip11()`, `/wait $doc != null` |
+  | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5) |
+  | `/router list`; `/router outbox add R` | `outbox().relays()`, `fallback().relays()`; `outbox().add(R)` |
+  | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `/wait` on `$q.events` (explorer module, A75 item 4) |
+  | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..)`; `/wait` on its events, then `$sub.requests()` for the relays asked |
+  | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoAccount` from `sign` |
+- A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
+  and deletes what it replaces. Until the last step, a line starting with `/` that is not a
+  built-in still goes to the app's clap commands, so apps not yet converted keep running.
+  1. The engine: grammar (A11), evaluation, values, ownership, conversion, `use` and modules
+     (A67 to A70, A72), `$fava`, `/expect`, `/inspect` and `/help` on expressions, completion
+     from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`), `fava_accounts`,
+     `fava_signer_local`, `fava_event_builder` and `Event`. `event-builder` converts whole, its
+     README too; `tampering.txt` waits on A78. Field edits are deleted.
+  2. `relay-query-routing-explorer`: `subscribe`, `Subscription`, `Live`, `drop` and `/wait`
+     (A71, A74), `fava_relay_pools` and `fava_relay` bindings, and the explorer module (`seed`,
+     `sent`, `query`, `outbox`, `fallback`). `/subscribe`, `/wait`, `/close`, `/relay` and
+     `/router` are deleted.
+  3. `account`, with its module's `follow`.
+  4. `replaceable-update`, with `fava_follows` bindings; `/scope` is deleted.
+  5. `publication-progress`, with the publication bindings. Then the shared `/key`, `/account`
+     and `/event` commands, clap, `Commands`, `Objects`, `ObjectRef` and `parse_object` are
+     deleted, and `e2e-repl`'s README is rewritten.
+  6. The NIP-19 proposal (A42 to A47) is rewritten as a `fava_nip19` module.
+- A78. **Open: the user's decisions (2026-10-28).**
+  - Whether waiting stays the REPL's `/wait` (A71) or becomes a fava method, as the user's
+    `$sub1.wait_until_eose(500)` sketched; the user kept wait combinators out of fava-live on
+    2026-09-15.
+  - Whether `$event.field = value` assigns `Event`'s public fields, as Rust code can
+    (`event.content = "edited".into()`). `Event` has public fields and no builder, so this is the
+    Rust idiom; "remove field edits" answered a proposal about the draft edits (`$d.kind = 1`,
+    `$d.tags << ..`). Recommended: allow it for public Rust fields only, converted like an
+    argument (A70). Without it, `event-builder`'s `tampering.txt`, which edits a signed event's
+    content, id and signature to show `Id`, `Unsigned` and `Signature`, has no replacement.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
@@ -1116,17 +1376,18 @@ A11.
   The `winnow` parser already reads strings and references, so `interp` is one rule in it. The
   braced-only `${path}` follows JavaScript template literals, which keeps a bare `$` in event
   content as text; rendering a non-text value as its JSON follows `jq`'s string interpolation.
-  The trailing `\` is the shell's and Python's line continuation, kept because commands with
-  many flags are long lines that no bracket continues.
-- A60. **Encrypted `/account add-signer` (2026-10-27).** The user's `ncryptsc11...` is read as
-  the protocol's `ncryptsec1`; no misspelt alias is accepted. An argument whose first ten
-  characters are `ncryptsec1` (any letter case) asks for one `Password:` and decrypts with
-  `fava-nip49`; the 32 bytes go through the existing `LocalSigner` and account registration.
-  Hex and nsec behave as in A41. The prompt exists only at a terminal. In script mode an
-  ordinary `ncryptsec1` import fails with `a password is needed but this input cannot ask for
-  one`, and a capturing binding (`$e = /account add-signer ncryptsec1…`) receives that error and
-  the script continues; no following line is read as a password. A bound import at a terminal
-  prompts as usual. Typing is masked with `*`; Backspace erases, Enter accepts, Ctrl-C or Ctrl-D
+  The trailing `\` is the shell's and Python's line continuation, kept because a long chain
+  outside brackets has no other way to continue.
+- A60. **Encrypted private keys (2026-10-27; moved to argument conversion 2026-10-28).** The
+  user's `ncryptsc11...` is read as the protocol's `ncryptsec1`; no misspelt alias is accepted.
+  Converting text whose first ten characters are `ncryptsec1` (any letter case) to private-key
+  bytes (A70), as in `LocalSigner::from_private_key_bytes("ncryptsec1…")`, asks for one
+  `Password:` and decrypts with `fava-nip49`. Hex and nsec convert as in A41. The prompt exists
+  only at a terminal. In a script the conversion fails with `a password is needed but this input
+  cannot ask for one`, and, unlike other conversion failures (A49), a capturing binding
+  (`$e = $fava.accounts().add_signer(LocalSigner::from_private_key_bytes("ncryptsec1…"))`)
+  receives that error and the script continues, as it did before; no following line is read as a
+  password. A bound call at a terminal prompts as usual. Typing is masked with `*`; Backspace erases, Enter accepts, Ctrl-C or Ctrl-D
   cancels (`password entry cancelled`). The password is read outside the line grammar (A59): it
   is verbatim, with no `$` or `${}` interpolation, JSON, continuation, history or completion. A
   wrong password reports `fava-nip49`'s message and attaches nothing. The input thread owns every
@@ -1134,119 +1395,17 @@ A11.
   does the masked read. The 30 s deadline (A16) moves later by the time a command spent waiting
   for a password; the credit belongs to that command only. Export, a password flag, environment
   or configuration source and retry are not added.
-- A61. **Tagging a draft by reference (2026-10-27).** `$draft.tags << $account` calls the
-  draft's `EventBuilder::tag_pubkey` and `$draft.tags << $event`, where `$event` is a finished
-  event of the same event objects, calls `EventBuilder::tag_event`
-  ([fava-event-builder](event-builder.md) A10, A11). The shell maps an operand to one builder call
-  and chooses no row, so the rows and the skipping of rows the draft already has are the
-  builder's. The edit yields the edited draft, as every append does (A54). Every other use of an
-  account or an event as an operand is an error that changes nothing: assigning one, appending one
-  to a field other than `tags` (`an account or an event can only be appended to a draft's
-  `tags``), appending to a finished event (`only a draft takes an account or an event; a finished
-  event's `tags` take rows`), and appending a draft (`a draft is not an event; /event sign
-  finalizes it`). An object of another module is `no such event`. `scripts/tagging.txt` runs the
-  flow through the real binary.
-- A62. **`/event reply` (2026-10-27).** Shared `/event reply <event>` takes a finished event of any
-  kind from the same event objects, calls `EventBuilder::reply(&event)`
-  ([fava-event-builder](event-builder.md) A13 for kind 1, A14 for every other kind) and returns the new draft object, in the shape of `/event new`; the command shape is the
-  agent's decision, from the user's `EventBuilder::reply(event)`. The shell chooses no kind, `e`
-  or `p` row: `fava-event-builder` does. The draft is edited and signed like any other
-  (`$reply.content = "hi"`, `/event sign $reply $bob`). A draft as the parent fails with `a draft is
-  not an event; /event sign finalizes it`, as in A61. `scripts/reply.txt` runs a reply and a
-  reply to that reply through the real binary; `scripts/comment.txt` runs a comment on a kind
-  30023 article and a reply to that comment.
-- A64. **`/relay`, shared (2026-10-28).** The user: "we also need a way to see the state of the
-  relay pool and inspect that kind of stuff". Shared `e2e-repl` owns `/relay` (A52), so it has one
-  meaning in every app that mounts it. `/relay document <url>` and `/relay sent <url> ...` moved
-  there unchanged from `relay-query-routing-explorer`. The agent added `/relay list`, which reads
-  `FavaRelayPools::relays()` and returns `[{ relay, account, connected }]`, and `/relay show <url>
-  [--account <pubkey>]`, which returns `{ relay, account, connected, subscriptions }` with each
-  subscription `{ id, filters, holders, state, message, eose }` from `Relay::subscriptions()`
-  ([relays](relays.md) A39). `state` is `pending`, `active` or `closed`; `message` is the relay's
-  `CLOSED` text and null otherwise. `show` fails, creating nothing, when the pool holds no relay
-  for that URL and account; `list` and `show` neither connect nor read NIP-11, so inspecting does
-  not change what is inspected. A relay with no account and the same URL as one with an account
-  are two entries. `relay-query-routing-explorer/scripts/relays.txt` shows a `/subscribe`
-  appearing as one REQ with EOSE, a second equal one raising `holders` to 2, and `/close` lowering
-  it and then removing the REQ.
-- A65. **`/router`, shared (2026-10-28).** The user's sketch (`/config relays ...`) and question
-  are under Requested ("Configuring the routers from the REPL"); the spellings are the agent's.
-  Shared `e2e-repl` owns `/router` (A52) and `install_routers(&fava, state)`, which an app calls
-  from `Commands::configure(fava, state)`. It installs `Outbox` then `Fallback`, both empty
-  ([routing](routing.md) A29), and keeps their handles in the session's state. A session starts
-  with the routers installed and no relays, so an app needs no environment variables to start.
-  - `/router list` returns `[{ router, relays }]`, `outbox` then `fallback`, in the order they run.
-  - `/router outbox add <relay>` calls `Outbox::add` (the indexers); `/router fallback add
-    <relay>` calls `Fallback::add`. Each returns `{ router, relays }` as it is after the add. The
-    command is named for the router and the verb is the library's: `/router outbox add` is
-    `outbox.add(..)`. There is no remove, as in the library.
-  - `configure` gained a `&mut States` parameter so an app can put values in the session state
-    when it builds `Fava`; the default ignores it. `publication-progress` installs its own
-    `Fallback` and ignores it.
-  - `relay-query-routing-explorer/scripts/routing.txt` lists the empty routers, adds the fixture
-    relays from `$env.FAVA_E2E_INDEXER_URL` and `$env.FAVA_E2E_FALLBACK_URL`, and lists them
-    again. The other explorer scripts name their relays and run without the routers having any.
-- A63. **Scope and subscription objects (2026-10-28).** The user's sketch is under Requested
-  ("Scope and subscription REPL"); he allowed deviation, so the choices below are the agent's.
-  Shared `e2e-repl` mounts them (A52); `relay-query-routing-explorer` mounts all four commands
-  and `scripts/subscribe.txt` runs against the ordinary fixture's real relays.
-  - `/scope new [--relay URL]... [--exclusive-relay URL]... [--account KEY]` makes a scope object
-    (A53) beside the existing `/scope apply`. A flag is named for the `fava::Scope` method it calls
-    and means one thing in every command: `--relay` is `Scope::on_relays` (additive, as in
-    `/scope apply --relay`), `--exclusive-relay` is `Scope::exclusive_relays`, `--account` is
-    `Scope::account`. `--relay` and `--exclusive-relay` together are refused, because an exclusive
-    set clears on-relays ([fava-scope](scope.md) A22). The object holds the partial `Scope` as
-    given, not a resolved `Scoped`, so a field left out inherits the default scope when a
-    subscription uses it, the same moment an omitted scope does. It reads
-    `{ account, relays, exclusive_relays }` from the scope's own getters (A23 there; the REPL keeps
-    no copy), `null` for inherited and `relays: []` under `--exclusive-relay`, and is not edited
-    (an edit fails; make another scope).
-  - `/subscribe [--scope $scope] <filters>`: the scope is a `--scope` flag and not the sketch's
-    optional first positional, because clap does not allow an optional positional before a
-    required one. Omitted, the subscription uses `fava.default()`. `<filters>` is one filter object
-    or an array, read key by key into `Filter` builders (`ids`, `authors`, `kinds`, `since`,
-    `until`, `limit`, `#<letter>`; another key is an error), because `Filter` has no reader
-    (`fava-primitives` documents it as never read back from the wire) and the REPL's input
-    language is its own. The object holds a real `Scoped::subscribe` `Subscription` and the events
-    its callback collected (`collect_events`).
-  - The object reads `{ closed, eose, event_count, events }`, current at each read (A53). `events`
-    is newest first, in the shape of `event_output`. `eose` is true when
-    `Subscription::eose()` reads `Received`: at least one relay request, every one with EOSE and
-    none closed by its relay (A66). With no relay request, which a scope with no relay work or
-    routers that chose no relay give, `eose` is false and stays false. `limit` bounds the relay's backfill; later events are held beyond
-    it (`subscribe.txt` checks).
-  - `/wait $sub [--event-count N]` is new: a script has no other way to wait for a subscription
-    (A25's runners fail a script that does not finish, and reading a field at once races the
-    relay). It returns the subscription once `eose` holds and, with `--event-count`, it holds
-    exactly N events. It wakes on the subscription's own change signals through
-    `wait_for_events`, fails on `Eose::Closed`, never sleeps, and ends at the 30 s engine deadline. It always requires
-    EOSE so that a following `/expect $sub.event_count == 0` proves absence.
-  - `/close $sub` drops the `Subscription`, which closes its observation and releases its relay
-    requests. The object stays and then reads `{ closed: true, eose: false, event_count: 0,
-    events: [] }`. A second `/close` and a `/wait` on a closed subscription fail. `/close` is
-    named in the sketch and takes only a subscription; a later closable object would need a
-    different name or a shared meaning (A52).
-  - What `/subscribe` could replace, and what blocks each: `account`'s `/read` (an `ids` filter
-    on an exclusive scope plus `/wait`; nothing blocks it); `account`'s `/follow` and `/changed`
-    (`/wait` replaces `/changed`; `/follow`'s filters follow the current account, a `Live`
-    filter input, and `/subscribe` takes fixed JSON); the explorer's `/query open|wait|author`
-    (its authors are a live set from a follow list and a settable value, the same live-filter
-    gap; `/query wait`'s exact event set is `/wait` plus `/expect`s); `/route open|wait` (the
-    default scope and `/wait --event-count` cover the reads; `/route wait` also checks the relays
-    asked, and a subscription object does not expose its relay requests); `/relay sent` (a
-    subscription's events carry no `occurrences`). None is removed in this change.
-  - Not checked by `subscribe.txt`: NIP-40 expiry of a held event, an `ids` filter keeping a
-    replaced event, and a read of `eose` false before the relay answers (the first print is
-    timing-dependent, so no line asserts it).
 - A66. **Catching up is fava's answer (2026-10-28).** Under "The REPL as a model of fava's API"
   (Requested), the hand walk of `requests()` and each request's `progress` moved into fava as
   `Subscription::eose() -> Live<Eose>` ([fava-subscriptions](subscriptions.md) A35, [fava](fava.md)
   A23). Shared `e2e-repl` deletes `wait_for_eose` and the subscription object's own fold;
   `wait_for_events` waits on `eose()` and the event predicate, and fails with
-  `<relay> closed the query: <message>` on `Eose::Closed`. The object's `eose` field stays a
-  `bool` (`Received`), so the scripts' `/expect $sub.eose == true` lines are unchanged. Per-relay
-  displays (`/relay`, the explorer's `/route` replies, `event-samples`' per-relay outcome) still
-  read `requests()`, since they show each relay.
+  `<relay> closed the query: <message>` on `Eose::Closed`; it stays for the app-module functions
+that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it as fava
+  gives it, `/wait $sub.eose() == "Received"`. With no relay request (a scope with no relay work,
+  or routers that chose no relay) it reads `Waiting` and stays so. Per-relay displays
+  (`$sub.requests()`, `event-samples`' per-relay outcome) read `requests()`, since they show each
+  relay.
 
 ## Design
 
@@ -1268,8 +1427,8 @@ implemented apps listed below.
 | `account` | Key generation, signer attachment, named-account signing through the shared `/event sign`, publication of the signed event object, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
-| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, incremental fava-router-outbox/fava-router-fallback routing configured with `/router` (A65), and scope and subscription objects (A63). |
-| `event-builder` | Building, editing, signing, validating and inspecting several events with several accounts, with no relay (A37, A53 to A57). |
+| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, incremental fava-router-outbox/fava-router-fallback routing configured from the REPL, and scopes and subscriptions (A74). |
+| `event-builder` | Building, editing, signing, validating and inspecting several events with several accounts, with no relay (A37, A73). |
 
 Each is package `fava2-<app>`, belongs to the Cargo workspace and has Bazel targets (A1).
 Its README describes the actual commands and checked scenario.
@@ -1280,27 +1439,48 @@ and this spec's Requested section.
 
 ### The shared REPL
 
-`examples/crates/e2e-repl` is the command engine (A10). Interactive input and scripts use the
-same command grammar, variables and assertions:
+`examples/crates/e2e-repl` is the engine (A10). Interactive input and scripts use the same
+grammar, variables and assertions. As designed on 2026-10-28 (A67 to A77; master still runs the
+slash-command language), a session reads like the fava code an app writes: `/` lines are the
+REPL's own, everything else is a fava call. A session in `relay-query-routing-explorer`, with
+what it prints:
 
 ```text
-$bob = /key generate
-$known = /account add-signer $bob.private_key
-/expect $known.pubkey == $bob.public_key
-$event1 = /event new
-$event1.kind = 1
-/event sign $event1 $known
-/event validate $event1
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+
+$alice = $fava.accounts().add_signer(LocalSigner::generate())
+# {"npub":"npub1…","pubkey":"3bf0…"}
+$relay = $env.FAVA_E2E_RELAY_URL
+$as_alice = $fava.scoped(Scope::new().with_account($alice).with_exclusive_relays([$relay]))
+
+$d = EventBuilder::new().kind(1).content("hello")
+$d.tag_pubkey($alice)
+# {"content":"hello","created_at":null,"kind":1,"tags":[["p","3bf0…"]]}
+# not bound: $d is unchanged; $d = $d.tag_pubkey($alice) keeps it
+$note = $as_alice.sign($d.finalize($alice))
+$note.verify()
+# null
+$id = $as_alice.publish($note)
+/wait $as_alice.publication($id).snapshot().record.is_terminal() == true
+
+$sub = $as_alice.subscribe({"authors": [$alice], "kinds": [1]})
+/wait $sub.eose() == "Received"
+/expect $sub.event_count == 1
+/expect $sub.events.0.id == $note.id
+$reply = EventBuilder::reply($note).content("hi back")
+drop($sub)
+$sub.eose()
+# error: $sub was moved on line 21
 ```
 
-Its input language is one grammar (A11): JSON objects and arrays are arguments, a quoted string
-interpolates `${name.field}`, and an unclosed string or container, or a trailing `\`, continues
-the statement onto the next line. The engine owns parsing, prompting,
-JSON output, references and edits, and bounded
-signal-driven waits. Each app mounts the shared command modules it needs (key, account, event)
-beside its own clap command enum and calls `e2e_repl::run`.
-Session construction creates fava within Tokio, using a required event cache and the normal
-assembled owners. Reads and publishing go through `Fava::default()` or `Fava::scoped(scope)`.
+The grammar (A11) adds Rust's calls, paths and `use` to JSON literals and `${name.field}`
+interpolation; an unclosed string, bracket or parenthesis, or a trailing `\`, continues the
+statement. The engine owns parsing, evaluation, prompting, JSON output and the built-ins; the
+bindings of fava's crates forward each call to fava (A72). Each app lists the modules it mounts,
+its own included, and calls `e2e_repl::run`. Session construction creates fava within Tokio,
+using a required event cache and the normal assembled owners, and binds it as `$fava`.
 
 ### Running an app
 
