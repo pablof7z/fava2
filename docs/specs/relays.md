@@ -895,7 +895,7 @@ promise that an arbitrary user-supplied callback is nonblocking or change fava-r
 > we also need a way to see the state of the relay pool and inspect that kind of stuff
 
 2026-10-28, current conversation; exact session and UTC message time unavailable. Said of the e2e
-REPL ([e2e-apps](e2e-apps.md) A64); A39 is the library side.
+REPL ([e2e-apps](e2e-apps.md) A74); A39 is the library side.
 
 ### Relay registry extraction
 

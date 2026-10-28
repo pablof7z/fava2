@@ -45,8 +45,9 @@ The agent offered to implement the defined JSON-object contract; the user author
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable. The plan
 was an agent's; the user directed that it be implemented. For this crate it asks for output-only
 `Serialize` showing `kind`, `content`, `tags` and `created_at`, always present, with an absent
-kind and creation time as `null`, and no new setters. The e2e REPL's edits go through
-`EventBuilder::from` and this serialization ([E2E apps](e2e-apps.md) A56). Semantic tagging of
+kind and creation time as `null`, and no new setters. The e2e REPL prints a draft with
+this serialization; its field edits were deleted on 2026-10-28 in favour of this crate's methods
+([E2E apps](e2e-apps.md) A68, A73). Semantic tagging of
 accounts and events (`p`, `e`, `a`, author tags) belongs to this crate (A8); the request for it
 follows.
 
