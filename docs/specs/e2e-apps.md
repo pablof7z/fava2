@@ -919,8 +919,9 @@ A11.
 - A24. An app keeps state that outlives a line (a live composition, say) with
   `Session::state::<T>()`: one `Default` value per type, dropped with the session. The
   engine keeps no app-specific field.
-- A25. A converted app's script drives the same binary the app's `run.sh` runs, pipes into the
-  launcher's fixture profile, and `tests/e2e.rs` and `tests/bazel_e2e.rs` assert the script exits
+- A25. An app has no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
+  it with `tools/cargow run -p fava2-<app>`; a converted app's script drives the same binary,
+  piped into the launcher's fixture profile, and `tests/e2e.rs` and `tests/bazel_e2e.rs` assert the script exits
   0 and that every command line was echoed, so a script that stops early fails.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
   same-second ID ordering. `/scope apply
@@ -1248,9 +1249,12 @@ The ordinary profile serves account, replacement and query/routing readback; the
 profile supplies accepting/refusing destinations for live publication progress.
 The support package retains its own fixture checks separately.
 
-Each checked script runs the same binary a person uses. A present `run.sh` opens the REPL on a
-terminal and accepts the same script on standard input. The account REPL also runs directly with
-`tools/cargow run -p fava2-account`. Automated Cargo/Bazel runners fail if a command fails or
+Each checked script runs the same binary a person uses. An app opens its REPL on a terminal with
+`tools/cargow run -p fava2-<app>` (without relay fixtures: the `$env.FAVA_E2E_*` URLs are unset).
+To use the fixture relays, a person runs the binary under the launcher, for example
+`FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- tools/cargow run -p fava2-<app>`
+(profile `publication-progress` for that app), with the script on standard input to replay it.
+Automated Cargo/Bazel runners fail if a command fails or
 script execution stops early. Prepared fixture executables and the canonical gate commands
 are described in [Testing](../testing.md).
 

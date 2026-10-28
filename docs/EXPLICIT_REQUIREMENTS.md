@@ -2640,6 +2640,8 @@ writes:
   interpolation -- if there's a crate for interpolation that we should consider, we can". Asked
   which characters continue a line, since he had named `{`, `[` and `"`, he answered "whatever is
   the normal fucking characters! yes, I didnt fucking list them all, obviously" (e2e-apps A11).
+- Told that the three apps carried a `run.sh`, the user ruled: "I don't want a run.sh -- delete
+  it" (2026-10-28; e2e-apps A25 and Running an app).
 
 ## Verification
 

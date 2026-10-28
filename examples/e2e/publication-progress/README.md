@@ -5,12 +5,15 @@ scoped `fava` API. The demo admits an unsigned event so its signature can arrive
 
 ## Publish before attaching a signer
 
-Supply the ordinary relay fixture through `FAVA_E2E_ORDINARY_RELAY_BIN`. It provides accepting
-and refusing relay URLs. `--relay` selects exclusive destinations; omitting it uses the installed
-fallback router targeting both fixture relays.
+Start the app with `tools/cargow run -p fava2-publication-progress`. The accepting and refusing
+relay URLs come from the fixture: set `FAVA_E2E_ORDINARY_RELAY_BIN` to the ordinary relay
+executable and run the app under the shared launcher, with the checked script on standard input
+to replay it. `--relay` selects exclusive destinations; omitting it uses the installed fallback
+router targeting both fixture relays.
 
 ```sh
-examples/e2e/publication-progress/run.sh
+FAVA_E2E_PROFILE=publication-progress python3 examples/crates/e2e-support/live/run-supervised.py -- \
+  tools/cargow run -p fava2-publication-progress < examples/e2e/publication-progress/scripts/progress.txt
 ```
 
 ```text

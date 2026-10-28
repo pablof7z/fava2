@@ -7,13 +7,16 @@ the routers choose. The commands are the shared ones of
 `/close`, plus `/relay`, `/query`, `/route` and `/seed`.
 
 ```sh
-examples/e2e/relay-query-routing-explorer/run.sh                                        # a person types
-examples/e2e/relay-query-routing-explorer/run.sh < examples/e2e/relay-query-routing-explorer/scripts/query.txt
-examples/e2e/relay-query-routing-explorer/run.sh < examples/e2e/relay-query-routing-explorer/scripts/routing.txt
-examples/e2e/relay-query-routing-explorer/run.sh < examples/e2e/relay-query-routing-explorer/scripts/subscribe.txt
+tools/cargow run -p fava2-relay-query-routing-explorer                                  # no local relays
+export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable
+python3 examples/crates/e2e-support/live/run-supervised.py -- \
+  tools/cargow run -p fava2-relay-query-routing-explorer                                # a person types
+python3 examples/crates/e2e-support/live/run-supervised.py -- \
+  tools/cargow run -p fava2-relay-query-routing-explorer < examples/e2e/relay-query-routing-explorer/scripts/query.txt
 ```
 
-`run.sh` starts three local relays and gives their addresses to the REPL:
+The same launcher line replays `routing.txt`, `subscribe.txt` and `relays.txt`. The launcher
+(profile `ordinary`) starts three local relays and gives their addresses to the REPL:
 `$env.FAVA_E2E_RELAY_URL` (an ordinary relay), `_INDEXER_URL` (where relay lists are looked up) and
 `_FALLBACK_URL` (the fallback router's relay). To read a relay on the internet, type
 `/relay sent wss://relay.example.com --kind 1 --within-seconds 3600 --limit 20`; nothing is
