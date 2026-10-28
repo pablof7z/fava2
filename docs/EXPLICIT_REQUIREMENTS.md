@@ -538,6 +538,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   current account, a lookup of the signer by account, or a wait for an attached signer; the
   rulings on not checking our own signer's output, one signing operation and private-key encoding
   stand.
+- Direct signing may derive a fresh event from an existing one (2026-10-28 12:14 UTC, Codex
+  session `01a181ef-db13-7233-8deb-49cbf0a40588`). An agent explained that converting an event
+  through `EventBuilder::from(&event)` clears its `pubkey`, `created_at`, `id` and `sig` before
+  finalization fills them again; the user answered:
+
+  > that's fine signer.sign(event) can wipe those fields
 
 ## Authentication
 

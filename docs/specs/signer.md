@@ -586,6 +586,20 @@ signer (2026-08-12 to 2026-10-27) are gone; "account" stays only as the public k
 (its event's author, which an unsigned event always has) and why a publication keeps its connection
 account apart from the author.
 
+### Direct signing may derive a fresh event
+
+An agent explained that converting an existing event through `EventBuilder::from(&event)`
+clears its `pubkey`, `created_at`, `id` and `sig`, then finalization fills the unset fields again.
+The user permitted that behavior for the proposed direct signing operation:
+
+> that's fine signer.sign(event) can wipe those fields
+
+2026-10-28 12:14, Codex session `01a181ef-db13-7233-8deb-49cbf0a40588`. This permits direct
+`signer.sign(event)` to derive a fresh event instead of preserving the original author, time,
+id and signature. It does not change `EventBuilder::finalize`'s rule that explicitly set draft
+fields are kept ([fava-event-builder](event-builder.md) A17). The direct event-returning API is
+still proposed.
+
 ## Assumptions
 
 - A1. A signer is a public key and an asynchronous `sign`. The signer object always exists, whether
@@ -621,6 +635,11 @@ account apart from the author.
   Option<Signature>` is `None`; [fava-publications](publications.md) A4). The user's wish for
   `null`, `""` or `"signature-pending"` (2026-08-12) and "an empty sig field" (2026-09-15) do not
   specify the exact representation.
+- A10. **Direct signing input, open.** The proposed direct event-returning operation may derive
+  a fresh draft from an existing event, clearing its author, creation time, id and signature as
+  permitted above. Its interface and relationship to A2's current signature-producing primitive
+  remain to be specified before implementation; this permission does not change the retained
+  event signing described in [fava-publications](publications.md).
 
 ## Design
 
