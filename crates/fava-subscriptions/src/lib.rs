@@ -13,9 +13,10 @@ use std::sync::{Arc, Mutex};
 /// relay's own REQ progress.
 ///
 /// `filters` can be narrower than the subscription's own filters, when routing narrowed what one
-/// relay in particular needs to be asked. Keeping `progress` (or any clone of it) retains that
-/// relay's underlying `fava_relay::Req` until the last such view is dropped or the producer
-/// closes it, even after the subscription that created this `RelayRequest` is itself dropped.
+/// relay in particular needs to be asked. Keeping `progress` does not keep the underlying
+/// `fava_relay::Req`: `RelayRequests` owns it, and once it releases the `Req` (a refilter that no
+/// longer asks this relay, `RelayRequests::close`, or the last drop) `progress` reads closed with
+/// its last value.
 ///
 /// See [`FavaSubscriptions::subscribe`]'s example, which reads a `RelayRequest` out of the
 /// `RelayRequests` it returns.
@@ -34,7 +35,8 @@ struct HeldRequest {
     request: Arc<Req>,
 }
 struct Requests {
-    held: Mutex<BTreeMap<RelayUrl, HeldRequest>>,
+    /// `None` once closed.
+    held: Mutex<Option<BTreeMap<RelayUrl, HeldRequest>>>,
     live: Value<Arc<[RelayRequest]>>,
 }
 
@@ -125,7 +127,7 @@ impl FavaSubscriptions {
         let mut route = (scope.uses_routers() && !current.is_empty())
             .then(|| self.routing.route(RouteRequest::read(current.clone())));
         let demands = Arc::new(Requests {
-            held: Mutex::new(BTreeMap::new()),
+            held: Mutex::new(Some(BTreeMap::new())),
             live: Value::new(Arc::from([])),
         });
         refresh(&current, &scope, route.as_ref(), &self.relay_for, &demands);
@@ -148,7 +150,10 @@ impl FavaSubscriptions {
             }
         }));
         RelayRequests {
-            owner: Arc::new(Owner { demands, task }),
+            owner: Arc::new(Owner {
+                demands,
+                task: Mutex::new(task),
+            }),
         }
     }
 }
@@ -177,10 +182,14 @@ fn refresh(
             }
         }
     }
-    let mut held = demand_set
+    let mut guard = demand_set
         .held
         .lock()
         .expect("subscription demands lock poisoned");
+    // Closed: an in-flight refilter must not open a REQ again.
+    let Some(held) = guard.as_mut() else {
+        return;
+    };
     // A relay no longer wanted drops its REQ; a held relay's REQ is moved to its new filters by
     // `fava-relay`, which decides what that means on the wire.
     held.retain(|relay, _| wanted.contains_key(relay));
@@ -204,12 +213,10 @@ fn refresh(
         .map(|(relay, held)| RelayRequest {
             relay: relay.clone(),
             filters: Arc::clone(&held.filters),
-            progress: held
-                .request
-                .progress()
-                .keep_alive(Arc::clone(&held.request)),
+            progress: held.request.progress(),
         })
         .collect::<Arc<[RelayRequest]>>();
+    // Published under the lock, so a close cannot interleave between the check and this.
     let _ = demand_set.live.set(current);
 }
 fn add_filters(
@@ -226,19 +233,32 @@ fn add_filters(
 }
 struct Owner {
     demands: Arc<Requests>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+impl Owner {
+    fn close(&self) {
+        if let Some(task) = self
+            .task
+            .lock()
+            .expect("subscription refilter task lock poisoned")
+            .take()
+        {
+            task.abort();
+        }
+        let mut held = self
+            .demands
+            .held
+            .lock()
+            .expect("subscription demands lock poisoned");
+        // Dropping the map drops every `Req`, which detaches it and wakes its relay.
+        drop(held.take());
+        let _ = self.demands.live.set(Arc::from([]));
+        self.demands.live.close();
+    }
 }
 impl Drop for Owner {
     fn drop(&mut self) {
-        if let Some(task) = &self.task {
-            task.abort();
-        }
-        self.demands
-            .held
-            .lock()
-            .expect("subscription demands lock poisoned")
-            .clear();
-        self.demands.live.close();
+        self.close();
     }
 }
 /// One subscription's relay demand: which relays it currently asks something of, and with what
@@ -251,8 +271,19 @@ pub struct RelayRequests {
     owner: Arc<Owner>,
 }
 impl RelayRequests {
+    /// Releases this subscription's relay demand now, however many values from it an app still
+    /// holds.
+    ///
+    /// Every held `fava_relay::Req` is dropped (its relay is told to close the REQ), the refilter
+    /// task ends, and `requests()` publishes an empty set and closes; `eose()` reads `Waiting` and
+    /// closes. A refilter already running cannot open a REQ afterwards. Calling it again does
+    /// nothing; dropping the last holder closes the same way.
+    pub fn close(&self) {
+        self.owner.close();
+    }
+
     /// Returns the relays this subscription is currently asking something of, and the exact
-    /// filters sent to each.
+    /// filters sent to each. After [`Self::close`] it reads empty and is closed.
     ///
     /// The returned `Live` value retains this `RelayRequests`'s whole owner for as long as it (or
     /// any clone of it) is kept, even after the `RelayRequests` value itself is dropped. Changing
@@ -274,7 +305,7 @@ impl RelayRequests {
     /// others; `Received` needs at least one request and every request's EOSE; anything else,
     /// including holding no request at all, is `Waiting`. A reconnect resets a relay's progress,
     /// so `Received` and `Closed` can return to `Waiting`. The returned value retains this
-    /// demand like `requests()` does.
+    /// demand like `requests()` does. After [`Self::close`] it reads `Waiting` and is closed.
     ///
     /// # Examples
     ///
@@ -391,13 +422,33 @@ mod tests {
         let subscription = owner.subscribe(filters.live(), scope);
         let requests = subscription.requests();
         assert_eq!(requests.snapshot()[0].relay, relay);
-        let before = Arc::as_ptr(&subscription.owner.demands.held.lock().unwrap()[&relay].request);
+        let before = Arc::as_ptr(
+            &subscription
+                .owner
+                .demands
+                .held
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()[&relay]
+                .request,
+        );
         let mut changes = requests.changes();
         filters
             .set(vec![Filter::new().kind(Kind::METADATA)])
             .unwrap();
         changes.changed().await.unwrap();
-        let after = Arc::as_ptr(&subscription.owner.demands.held.lock().unwrap()[&relay].request);
+        let after = Arc::as_ptr(
+            &subscription
+                .owner
+                .demands
+                .held
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()[&relay]
+                .request,
+        );
         assert_eq!(before, after, "a held REQ is moved, not replaced");
         assert_eq!(
             requests.snapshot()[0].filters.as_ref(),
@@ -529,5 +580,64 @@ mod tests {
             },
         )
         .await;
+    }
+    #[tokio::test]
+    async fn close_releases_the_req_while_values_are_held_and_is_idempotent() {
+        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        let transport = Arc::new(Answered(connect));
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            Arc::new(move |url, _| Relay::new(url.clone(), transport.clone(), Arc::new(|_| {}))),
+        );
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let subscription = owner.subscribe(filters.live(), scope);
+        let requests = subscription.requests();
+        let eose = subscription.eose();
+        let held = requests.snapshot()[0].clone();
+
+        // Accept the connection by hand to read the frames written after the REQ.
+        let (connected, session) = connections.recv().await.unwrap();
+        assert_eq!(connected, relay);
+        let (written, mut outbound) = tokio::sync::mpsc::unbounded_channel();
+        let (_replies, incoming) = tokio::sync::mpsc::channel(4);
+        assert!(
+            session
+                .send(TransportSession {
+                    writer: Arc::new(Writer(written)),
+                    incoming,
+                })
+                .is_ok()
+        );
+        let id = match outbound.recv().await.unwrap() {
+            fava_relay::OutboundFrame::Req {
+                subscription_id, ..
+            } => subscription_id,
+            frame => panic!("expected a REQ, got {frame:?}"),
+        };
+
+        subscription.close();
+        match outbound.recv().await.unwrap() {
+            fava_relay::OutboundFrame::Close { subscription_id } => assert_eq!(subscription_id, id),
+            frame => panic!("expected a CLOSE, got {frame:?}"),
+        }
+        assert!(requests.snapshot().is_empty());
+        assert!(
+            requests.changes().changed().await.is_err(),
+            "requests() is closed"
+        );
+        assert_eq!(*eose.snapshot(), Eose::Waiting);
+        assert!(eose.changes().changed().await.is_err(), "eose() is closed");
+        assert_eq!(held.relay, relay);
+
+        // A refilter after close opens nothing.
+        filters
+            .set(vec![Filter::new().kind(Kind::METADATA)])
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(subscription.owner.demands.held.lock().unwrap().is_none());
+        subscription.close();
+        drop(requests);
     }
 }

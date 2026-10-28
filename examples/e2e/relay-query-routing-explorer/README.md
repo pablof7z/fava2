@@ -87,7 +87,9 @@ then grows to the author's write relay; reads only grow. `requests()` is the rel
 
 Scopes and subscriptions are values you keep and read (`scripts/subscribe.txt`). A scope names
 relays and an account; a subscription is a live `Scoped::subscribe` read whose `events`,
-`event_count` and `eose()` are current each time you read them, and `drop($sub)` closes it:
+`event_count` and `eose()` are current each time you read them. `$sub.close()` releases its relay
+REQs at once (held `requests()` and `eose()` values read empty and `Waiting`), `$sub.stop()` also stops
+delivery, and `drop($sub)` ends it once nothing taken from it is still held:
 
 ```text
 > $on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
@@ -98,6 +100,10 @@ relays and an account; a subscription is a live `Scoped::subscribe` read whose `
 > $sub_b = $fava.scoped($on_b).subscribe({"authors": [$author], "kinds": [1]})
 > wait!($sub_b.eose() == "Received")    # the event was seen only on relay A
 > assert_eq!($sub_b.event_count, 0)
+> $held = $sub.requests()
+> $sub.close()                          # the REQ leaves relay A
+> assert_eq!($held, [])
+> $sub.stop()                           # later matching events no longer reach $sub
 > drop($sub)
 ```
 
@@ -107,7 +113,8 @@ relays and an account; a subscription is a live `Scoped::subscribe` read whose `
 relay closes its request. The script covers the backfill of an event another client published
 earlier (`seed`), a live arrival pushed by the relay, EOSE, a scope exclusive to relay B not
 admitting an event seen only on relay A (the check follows `wait!`, so the relay had finished
-answering), a NIP-09 deletion removing a held event, `limit` as backfill only, and `drop`. Not
+answering), a NIP-09 deletion removing a held event, `close()` (an event published through this
+session still arrives), `stop()` (it no longer does), `limit` as backfill only, and `drop`. Not
 covered: NIP-40 expiry, and `ids` keeping a replaced event.
 
 `$fava.relays().relays()` is the relay pool: which relays it holds, whether each is connected,

@@ -198,5 +198,8 @@ relay finished its initial response; the subscription continues delivering later
 `Received` once every relay request has EOSE, or `Closed { relay, message }` once a relay closes
 its request. fava-subscriptions owns the rule.
 
-Keeping a subscription or its requests value retains its observation and demand independently of
-the original `Fava` handle. Relay-enabled subscriptions require Tokio.
+Keeping a subscription, its `requests()` or its `eose()` value retains its observation and demand
+independently of the original `Fava` handle, until the last holder drops. `close()` ends only the
+relay demand at once, even while such values are held; matching events that reach the event cache by
+other means (a publish, another subscription) still arrive. `stop()` also ends the observation.
+Both are idempotent. Relay-enabled subscriptions require Tokio.

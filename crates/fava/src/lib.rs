@@ -164,7 +164,7 @@ impl Scoped {
             .subscribe(observation.filters(), self.scope.clone());
         Subscription {
             owner: Arc::new(SubscriptionOwner {
-                _observation: observation,
+                observation,
                 demand,
             }),
         }
@@ -211,7 +211,7 @@ impl Scoped {
 }
 
 struct SubscriptionOwner {
-    _observation: Observation,
+    observation: Observation,
     demand: fava_subscriptions::RelayRequests,
 }
 
@@ -227,6 +227,7 @@ impl Subscription {
         self.owner
             .demand
             .requests()
+            .map(Arc::clone)
             .keep_alive(Arc::clone(&self.owner))
     }
 
@@ -236,7 +237,29 @@ impl Subscription {
     /// `fava_subscriptions::RelayRequests::eose`'s. Keeping this value keeps the demand open like
     /// [`Self::requests`].
     pub fn eose(&self) -> Live<Eose> {
-        self.owner.demand.eose().keep_alive(Arc::clone(&self.owner))
+        self.owner
+            .demand
+            .eose()
+            .map(Clone::clone)
+            .keep_alive(Arc::clone(&self.owner))
+    }
+
+    /// Releases this subscription's relay demand now, even while a `requests()` or `eose()` value
+    /// is still held: the relay REQs close, `requests()` reads empty and `eose()` reads
+    /// `Waiting`, both closed. The observation keeps delivering matching events that reach the
+    /// event cache by other means (a publish, another subscription). Idempotent. See
+    /// `fava_subscriptions::RelayRequests::close`.
+    pub fn close(&self) {
+        self.owner.demand.close();
+    }
+
+    /// Ends the subscription entirely: closes the relay demand like [`Self::close`] and the
+    /// observation, so `on_change` is given no further change. Idempotent, and valid after
+    /// `close()`. Dropping every holder of the subscription, `requests()` and `eose()` ends it the
+    /// same way.
+    pub fn stop(&self) {
+        self.close();
+        self.owner.observation.close();
     }
 }
 
@@ -430,6 +453,58 @@ mod tests {
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].id, id);
         assert_eq!(stored[0].targets, BTreeSet::from([relay]));
+    }
+
+    async fn local_subscription(
+        fava: &Fava,
+    ) -> (
+        Subscription,
+        tokio::sync::mpsc::UnboundedReceiver<ObservationChange>,
+    ) {
+        let (output, received) = tokio::sync::mpsc::unbounded_channel();
+        let subscription = fava.scoped(Scope::new().with_use_relays(false)).subscribe(
+            Filter::new().kind(Kind::TEXT_NOTE),
+            Arc::new(move |change| {
+                let _ = output.send(change);
+            }),
+        );
+        (subscription, received)
+    }
+
+    fn quiet_fava() -> Fava {
+        Fava::new(
+            MemoryStore::default(),
+            cache(),
+            Arc::new(UnavailableTransport),
+            [],
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn close_keeps_the_observation_and_stop_ends_it() {
+        let fava = quiet_fava();
+        let (subscription, mut received) = local_subscription(&fava).await;
+        let status = subscription.eose();
+        subscription.close();
+        subscription.close();
+        let first = TestAccount::new("alice").note("after close", 1).await;
+        let first_id = first.id;
+        fava.default().publish(Arc::new(first)).unwrap();
+        let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(change, ObservationChange::AddedOrUpdated(event) if event.id == first_id));
+
+        subscription.stop();
+        subscription.stop();
+        let second = TestAccount::new("alice").note("after stop", 2).await;
+        fava.default().publish(Arc::new(second)).unwrap();
+        let next =
+            tokio::time::timeout(std::time::Duration::from_millis(300), received.recv()).await;
+        assert!(!matches!(next, Ok(Some(_))), "stop() ends delivery");
+        drop(status);
     }
 
     #[tokio::test]

@@ -411,7 +411,41 @@ it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
 scope's signer is the default signer (A6), and restored publications get their signers from
 `Fava::new` (A7).
 
+### Ending a held subscription
+
+> I think subscriptions need a close() to be explicit, so that a demand on a subscription can close at any point, even if the thing is still refed in memory
+
+2026-10-28 12:58, Claude Code session `4ed5a496-1d85-48f1-9b3e-c63d68aac70a`. An agent then
+asked what close ends: (a) only the relay REQs, the subscription still reporting matching events
+that reach the event cache by other means, or (b) everything: REQs released, events stopped, no
+requests left, EOSE reading closed.
+
+> I think we should have a close() for option a and a stop() for option b
+
+2026-10-28 13:00, same session. Answered by A24.
+
 ## Assumptions
+
+- A24. **Closing and stopping a held subscription (2026-10-28; implemented).**
+  `Subscription::close(&self)` forwards `RelayRequests::close()` ([fava-subscriptions](subscriptions.md)
+  A36): the REQs are released, `requests()` reads empty and `eose()` `Waiting`, both closed, and
+  the observation keeps delivering matching events that reach the event cache by other means (a
+  publish, another subscription). `Subscription::stop(&self)` closes the relay demand the same
+  way and the fava-observations `Observation` (`Observation::close()`), so its callback is
+  given no further change. Both are idempotent: `stop()` after `close()` ends the observation,
+  `close()` after `stop()` does nothing.
+
+  ```rust
+  let sub = fava.default().subscribe(filter, on_change);
+  let status = sub.eose();  // a widget keeps this
+  sub.close();              // REQs released now, events from the cache still arrive
+  sub.stop();               // events stop too
+  ```
+
+  `requests()` and `eose()` keep the subscription owner on a derived value, so whoever holds
+  one keeps the observation alive until dropping it, after `close()` as before it. Dropping the
+  last holder still ends everything (A20). Each owner keeps its own part: demand in
+  fava-subscriptions, the observation in fava-observations; fava only calls both.
 
 - A23. **Subscription EOSE forwarding (2026-10-28 agent API choice; implemented).**
   `Subscription::eose()` returns `Live<Eose>`, forwarding `RelayRequests::eose()` from

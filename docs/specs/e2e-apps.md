@@ -684,6 +684,20 @@ Told that every app walked a subscription's relay requests by hand to learn whet
 up, the user approved making it a fava change. Answered by A66; it also governs the object-shaped
 REPL below (A67 to A77).
 
+### Ending a held subscription
+
+> I think subscriptions need a close() to be explicit, so that a demand on a subscription can close at any point, even if the thing is still refed in memory
+
+2026-10-28 12:58, Claude Code session `4ed5a496-1d85-48f1-9b3e-c63d68aac70a`. An agent then
+asked what close ends: (a) only the relay REQs, the subscription still reporting matching events
+that reach the event cache by other means, or (b) everything: REQs released, events stopped, no
+requests left, EOSE reading closed.
+
+> I think we should have a close() for option a and a stop() for option b
+
+2026-10-28 13:00, same session. This changes A75 item 3, which had answered the user's
+`$sub1.close()` sketch with `drop`. The REPL binds both (A69).
+
 ### The object-shaped REPL
 
 The messages below are from 2026-10-28, Claude Code session
@@ -1189,10 +1203,9 @@ A11.
     it`. Chaining needs one binding: `$d = $d.kind(1).tag_pubkey($alice)`.
   - A value whose type is not `Clone` (a `Subscription`) is moved, as in Rust: the variable is
     then unbound, and using it fails `$sub was moved on line N`.
-  - `drop($x)` moves `$x` and drops it. A subscription closes this way, since fava closes it on
-    drop (A74), once no value it returned that keeps it alive (`eose()`, `requests()`) is still
-    bound. `drop` is Rust's one way to end a value, so fava gains no `close()` (the user's
-    `$sub1.close()` sketch is answered by it, A75 item 3).
+  - `drop($x)` moves `$x` and drops it. A subscription ends this way once no value it returned
+    that keeps it alive (`eose()`, `requests()`) is still bound. `$sub.close()` and
+    `$sub.stop()` end it while such values are still bound ([fava](fava.md) A24, A75 item 3).
   - `$y = $x` clones a `Clone` value and moves any other, as `let y = x` does. A clone of a
     handle (`Scoped`, a `Live`) shares its owner's state, as in Rust.
 - A70. **Arguments convert to the parameter's type (2026-10-28 design).** The user: "yes, we
@@ -1343,9 +1356,11 @@ A11.
   2. Waiting on a `Live`: fava-live has no wait (the user kept combinators out on 2026-09-15);
      the REPL spells the app's loop `wait!` (A71). The user's `wait_until_eose(500)` is open
      (A78).
-  3. Closing a `Subscription`: fava closes on drop and has no `close()`; the REPL writes
-     `drop($sub)` (A69). A `close(self)` beside drop would be a second way to end it, so none is
-     added.
+  3. Closing a `Subscription`: filled. Drop could not end a subscription while a value it
+     returned was still held, so the user asked for `close()` (relay REQs only) and `stop()`
+     (everything), both on `&self` ([fava](fava.md) A24; Requested, "Ending a held
+     subscription"). This replaces the earlier reading that `close()` would be a second way to
+     do what drop does.
   4. Live filter inputs: authors that follow the current account or a follow list need
      `Live::map` with a closure (`live_author_filters`), which no REPL line can write. The
      account app's `/follow` and the explorer's `query` stay app-module functions until fava has
