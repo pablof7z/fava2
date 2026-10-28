@@ -2847,16 +2847,16 @@ fava-scope).
     output at that moment, which then scrolls with the rest: "that way it doesn't look like the
     live widget's are jumping around".
   - An agent showed proposals for the publication widget; the user chose "I like proposal A the
-    most": a card with a status badge, the event, a row per relay and a progress bar. Of a stopped
-    publication, the user agreed that a relay that never answered reads `not sent · stopped` and
-    the progress line `N of M relays answered · stopped`.
-  - Bringing a finished widget back and taking one away: the user first said "go with /show and
-    /hide". Told that the REPL's own operations had become macros, so these would be `show!`, the
-    user answered "no, I like /show and /hide better than show!". The ruling that holds: a slash
-    line is an instruction to the terminal's screen, never part of the language; a script rejects
-    it, and nothing else uses a slash. `/show $p` brings a finished widget back, live, until it is
-    hidden; `/hide $p` removes it and prints its summary; a widget shown again offers `x hide` on
-    its rows; `/show` on a value that never had a widget is an error. This narrows "the slash
+    most": a card with a status badge, the event, a row per relay and a progress bar. Of a card still
+    showing a relay as sending after a stop: "if I send a /publication stop $p shouldn't the widget
+    be in finalized state and sending to a relay it hasn't published to be stopped?"
+  - Bringing a finished widget back and taking one away: "can I do something like /toggle $p so
+    that I can toggle back on rendering a finished widget?"; offered `/show` and `/hide` instead,
+    the user said "go with /show and /hide". Told that the REPL's own operations had become macros,
+    so these would be `show!`, the user answered "no, I like /show and /hide better than show!",
+    then chose "2" of two options, the second being slash lines as instructions to the terminal's
+    screen, never part of the language, which a script rejects and which nothing else uses. The
+    details are e2e-apps A85. This narrows "the slash
     built-ins are removed from the new language entirely" above: the language has none, and the
     terminal has these two (e2e-apps A85).
 
