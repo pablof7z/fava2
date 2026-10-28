@@ -189,7 +189,7 @@ impl Value {
         }
     }
 
-    /// The value as `/expect` compares it: a public key is its hex whatever form it prints in,
+    /// The value as `assert_eq!` compares it: a public key is its hex whatever form it prints in,
     /// so `$event.pubkey == $alice.pubkey` holds.
     pub(crate) fn compared(&self) -> serde_json::Value {
         match self {

@@ -206,7 +206,7 @@ pub(crate) mod tests {
             "",
             "use fava_event_builder::EventBuilder",
             "$d = EventBuilder::new().kind(1).content(\"hi\")",
-            "/expect $d.kind == 1",
+            "assert_eq!($d.kind, 1)",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -215,7 +215,7 @@ pub(crate) mod tests {
             "> use fava_event_builder::EventBuilder\n\
              > $d = EventBuilder::new().kind(1).content(\"hi\")\n\
              {\"content\":\"hi\",\"created_at\":null,\"id\":null,\"kind\":1,\"pubkey\":null,\"sig\":null,\"tags\":[]}\n\
-             > /expect $d.kind == 1\n1\n"
+             > assert_eq!($d.kind, 1)\n1\n"
         );
     }
 
@@ -225,9 +225,9 @@ pub(crate) mod tests {
             "use fava_event_builder::EventBuilder",
             "$d = EventBuilder::new()",
             "$d.kind(1)",
-            "/expect $d.kind == null",
+            "assert_eq!($d.kind, null)",
             "$d = $d.kind(1).content(\"x\")",
-            "/expect $d.content == \"x\"",
+            "assert_eq!($d.content, \"x\")",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -270,7 +270,7 @@ pub(crate) mod tests {
             "{}",
             outcome.err
         );
-        let outcome = script(&["/help Scope"]).await;
+        let outcome = script(&["help!(Scope)"]).await;
         assert!(
             outcome.err.contains("`use fava::Scope` first"),
             "{}",
@@ -306,10 +306,10 @@ pub(crate) mod tests {
             "use fava_signer_local::LocalSigner",
             "$k = LocalSigner::generate().public_key()",
             "$e = EventBuilder::new().finalize($k)",
-            "/expect $e.error == true",
-            "/expect $e.message == \"MissingKind\"",
+            "assert_eq!($e.error, true)",
+            "assert_eq!($e.message, \"MissingKind\")",
             "$ok = EventBuilder::new().kind(1).finalize($k)",
-            "/expect $ok.sig == null",
+            "assert_eq!($ok.sig, null)",
             "$bad = EventBuilder::nope()",
         ])
         .await;
@@ -363,8 +363,8 @@ pub(crate) mod tests {
             "$d = EventBuilder::new()",
             "$a = $d",
             "$b = $d.kind(2)",
-            "/expect $a.kind == null",
-            "/expect $b.kind == 2",
+            "assert_eq!($a.kind, null)",
+            "assert_eq!($b.kind, 2)",
             "drop($d)",
             "$d",
         ])
@@ -377,37 +377,95 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn expect_compares_json_values_with_a_required_operator() {
+    async fn asserts_compare_json_values() {
         let outcome = script(&[
-            "/expect 1 == 1",
-            "/expect \"1\" != 1",
-            "/expect [1, 2] == [1, 2]",
+            "assert_eq!(1, 1)",
+            "assert_ne!(\"1\", 1)",
+            "assert_eq!([1, 2], [1, 2])",
+            "assert!(1 == 1)",
+            "assert!(\"1\" != 1)",
+            "assert!(true)",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
-        let outcome = script(&["/expect 1 == 2"]).await;
+        let outcome = script(&["assert_eq!(1, 2)"]).await;
         assert!(
             outcome.err.starts_with("line 1: expected 2, got 1"),
             "{}",
             outcome.err
         );
-        let outcome = script(&["/expect \"1\" == 1"]).await;
+        let outcome = script(&["assert!(1 == 2)"]).await;
+        assert!(
+            outcome.err.starts_with("line 1: expected 2, got 1"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["assert_eq!(\"1\", 1)"]).await;
         assert!(!outcome.passed);
-        let outcome = script(&["/expect 1 != 1"]).await;
+        let outcome = script(&["assert_ne!(1, 1)"]).await;
         assert!(outcome.err.contains("other than 1"), "{}", outcome.err);
-        let outcome = script(&["/expect"]).await;
-        assert!(outcome.err.contains("missing operand"), "{}", outcome.err);
-        let outcome = script(&["$e = /expect 1 == 2"]).await;
+        let outcome = script(&["assert!(1)"]).await;
+        assert!(
+            outcome
+                .err
+                .starts_with("line 1: assertion failed: expected true, got 1"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["assert!(\"true\")"]).await;
         assert!(!outcome.passed);
     }
 
     #[tokio::test]
-    async fn expecting_a_missing_variable_field_or_index_is_an_error() {
+    async fn a_macro_is_a_statement_that_is_not_bound_chained_or_a_method() {
         for line in [
-            "/expect $nobody.x == 1",
-            "/expect $a.nope != 1",
-            "/expect $l.5 != 1",
-            "/expect $a.text.nope != 1",
+            "$e = assert_eq!(1, 2)",
+            "assert_eq!(1, 1).x()",
+            "$fava.assert_eq!(1, 1)",
+            "assert_eq!(1)",
+            "assert_eq!()",
+            "unknown!(1)",
+            "/expect 1 == 1",
+        ] {
+            let outcome = script(&[line]).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(
+                outcome.err.starts_with("line 1:"),
+                "{line}: {}",
+                outcome.err
+            );
+        }
+        // A macro asks for nothing: a missing argument is an error at a terminal too.
+        let outcome = play(true, &["assert_eq!(1)", "assert_eq!(1, 1)"], &["2"], &[]).await;
+        assert!(
+            outcome.err.contains("`assert_eq!` takes two"),
+            "{}",
+            outcome.err
+        );
+        assert!(outcome.asked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_macro_argument_is_not_evaluated_until_the_macro_says_so() {
+        // `help!` reads a path that is no value, and a variable that is not bound is only read
+        // by the macro that evaluates it.
+        let outcome = script(&["help!(fava::Scope)"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["assert_eq!($nobody, 1)"]).await;
+        assert!(
+            outcome.err.starts_with("line 1: `$nobody` is not bound"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn asserting_on_a_missing_variable_field_or_index_is_an_error() {
+        for line in [
+            "assert_eq!($nobody.x, 1)",
+            "assert_ne!($a.nope, 1)",
+            "assert_ne!($l.5, 1)",
+            "assert_ne!($a.text.nope, 1)",
         ] {
             let outcome = script(&["$a = {\"text\": \"hi\"}", "$l = [1]", line]).await;
             assert!(!outcome.passed, "{line}");
@@ -423,10 +481,10 @@ pub(crate) mod tests {
     async fn strings_interpolate_and_literals_hold_expressions() {
         let outcome = script(&[
             "$a = {\"n\": 1, \"t\": \"x\"}",
-            "/expect \"v ${a.n} ${a.t} ${a} \\${a.t}\" == \"v 1 x {\\\"n\\\":1,\\\"t\\\":\\\"x\\\"} \\${a.t}\"",
+            "assert_eq!(\"v ${a.n} ${a.t} ${a} \\${a.t}\", \"v 1 x {\\\"n\\\":1,\\\"t\\\":\\\"x\\\"} \\${a.t}\")",
             "$l = [$a, $a.n, \"s\"]",
-            "/expect $l.count == 3",
-            "/expect $l.0.t == \"x\"",
+            "assert_eq!($l.count, 3)",
+            "assert_eq!($l.0.t, \"x\")",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -437,7 +495,7 @@ pub(crate) mod tests {
         let outcome = script(&[
             "# c",
             "$d = {\n  \"a\": 1,\n  \"b\": [\n    2\n  ]\n}",
-            "/expect $d.b.0 == 2",
+            "assert_eq!($d.b.0, 2)",
             "$x = {\n \"k\": $nobody\n}",
         ])
         .await;
@@ -479,16 +537,18 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn help_lists_forms_modules_and_items() {
         let outcome = script(&[
-            "/help",
-            "/help fava::Scope",
-            "/help $fava",
+            "help!()",
+            "help!(fava::Scope)",
+            "help!($fava)",
             "use fava::Scope",
-            "/help Scope",
+            "help!(Scope)",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
         for text in [
             "Forms:",
+            "assert_eq!(a, b)",
+            "help!([path | $x])",
             "fava_event_builder",
             "pub fn with_signer(self, signer: Arc<dyn Signer>) -> Self",
             "pub fn scoped(&self, scope: Scope) -> Scoped",
@@ -564,9 +624,9 @@ pub(crate) mod tests {
             false,
             &[
                 "$e = takes::by_ref($once)",
-                "/expect $e.error == true",
+                "assert_eq!($e.error, true)",
                 "$e = takes::by_value($once)",
-                "/expect $e.message == \"E\"",
+                "assert_eq!($e.message, \"E\")",
                 "$once",
             ],
             &[],
@@ -604,7 +664,7 @@ pub(crate) mod tests {
             &[
                 "use fava_signer_local::LocalSigner",
                 &import_ncryptsec("pw"),
-                &format!("/expect $s.public_key == \"{}\"", secret_hex()),
+                &format!("assert_eq!($s.public_key, \"{}\")", secret_hex()),
             ],
             &[],
             &["pw"],
@@ -622,7 +682,7 @@ pub(crate) mod tests {
             &[
                 "use fava_signer_local::LocalSigner",
                 &line,
-                "/expect $e.error == true",
+                "assert_eq!($e.error, true)",
             ],
             &[],
             &["not pw"],
@@ -645,7 +705,7 @@ pub(crate) mod tests {
         let outcome = script(&[
             "use fava_signer_local::LocalSigner",
             &line,
-            "/expect $e.message == \"a password is needed but this input cannot ask for one\"",
+            "assert_eq!($e.message, \"a password is needed but this input cannot ask for one\")",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -686,34 +746,34 @@ pub(crate) mod tests {
             // LocalSigner
             "$signer = LocalSigner::generate()",
             "$pk = $signer.public_key()",
-            "/expect $signer.public_key == $pk",
+            "assert_eq!($signer.public_key, $pk)",
             "$bytes = $signer.private_key_bytes()",
-            "/expect $bytes == $signer.private_key",
+            "assert_eq!($bytes, $signer.private_key)",
             "$again = LocalSigner::from_private_key_bytes($bytes)",
-            "/expect $again.public_key == $pk",
+            "assert_eq!($again.public_key, $pk)",
             "$nsec = LocalSigner::from_private_key_bytes($signer.nsec)",
-            "/expect $nsec.public_key == $pk",
+            "assert_eq!($nsec.public_key, $pk)",
             // Fava's default scope has no signer until one is told
-            "/expect $fava.default().account() == null",
+            "assert_eq!($fava.default().account(), null)",
             // Scope, Scoped and Fava
-            "/expect Scope::new().signer() == \"Inherit\"",
-            "/expect Scope::new().use_relays() == null",
-            "/expect Scope::new().on_relays() == null",
-            "/expect Scope::new().exclusive_relays() == \"Inherit\"",
-            "/expect Scope::new().with_on_relays([\"wss://a.example\"]).on_relays() == [\"wss://a.example\"]",
+            "assert_eq!(Scope::new().signer(), \"Inherit\")",
+            "assert_eq!(Scope::new().use_relays(), null)",
+            "assert_eq!(Scope::new().on_relays(), null)",
+            "assert_eq!(Scope::new().exclusive_relays(), \"Inherit\")",
+            "assert_eq!(Scope::new().with_on_relays([\"wss://a.example\"]).on_relays(), [\"wss://a.example\"])",
             "$scope = Scope::new().with_signer($signer).with_use_relays(false).with_exclusive_relays([\"wss://b.example\"])",
-            "/expect $scope.signer() == {\"Set\": \"${pk}\"}",
-            "/expect $scope.use_relays() == false",
-            "/expect $scope.exclusive_relays() == {\"Set\": [\"wss://b.example\"]}",
+            "assert_eq!($scope.signer(), {\"Set\": \"${pk}\"})",
+            "assert_eq!($scope.use_relays(), false)",
+            "assert_eq!($scope.exclusive_relays(), {\"Set\": [\"wss://b.example\"]})",
             "$cleared = $scope.clear_signer().clear_exclusive_relays()",
-            "/expect $cleared.signer() == \"Clear\"",
-            "/expect $cleared.exclusive_relays() == \"Clear\"",
-            "/expect Scope::root().use_relays() != null",
+            "assert_eq!($cleared.signer(), \"Clear\")",
+            "assert_eq!($cleared.exclusive_relays(), \"Clear\")",
+            "assert_ne!(Scope::root().use_relays(), null)",
             "$scoped = $fava.scoped($scope)",
-            "/expect $scoped.account() == $pk",
-            "/expect $scoped.query({\"kinds\": [1]}) == []",
+            "assert_eq!($scoped.account(), $pk)",
+            "assert_eq!($scoped.query({\"kinds\": [1]}), [])",
             "$fava.apply(Scope::new().with_signer($signer))",
-            "/expect $fava.default().account() == $pk",
+            "assert_eq!($fava.default().account(), $pk)",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -726,13 +786,13 @@ pub(crate) mod tests {
             "use fava_signer_local::LocalSigner",
             "$pk = LocalSigner::generate().public_key()",
             "$e = EventBuilder::new().kind(1).finalize($pk)",
-            "/expect $e.pubkey == $pk",
-            "/expect $e.pubkey.to_hex() == \"${pk}\"",
-            "/expect $e.pubkey.npub == $pk.npub",
-            "/expect $e.kind == 1",
-            "/expect $e.tags.count == 0",
+            "assert_eq!($e.pubkey, $pk)",
+            "assert_eq!($e.pubkey.to_hex(), \"${pk}\")",
+            "assert_eq!($e.pubkey.npub, $pk.npub)",
+            "assert_eq!($e.kind, 1)",
+            "assert_eq!($e.tags.count, 0)",
             "$d = EventBuilder::from($e)",
-            "/expect $d.pubkey == null",
+            "assert_eq!($d.pubkey, null)",
         ])
         .await;
         // `pubkey` is the `PublicKey` the event holds, so it has methods; the rendering of a

@@ -36,7 +36,7 @@ $draft = EventBuilder::new().kind(1).content("hello").tag_pubkey($alice)
 $note = $as_alice.sign($draft.finalize($alice))
 $note.verify()
 # null
-/expect $note.pubkey == $alice.pubkey
+assert_eq!($note.pubkey, $alice.pubkey)
 ```
 
 The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A78). Apps that are
@@ -45,7 +45,7 @@ language described at the end.
 
 ## The language
 
-- **Statements.** `use`, a `/` built-in, or `[ $name = ] expression`. `#` starts a comment; a blank
+- **Statements.** `use`, a macro call `name!(..)`, or `[ $name = ] expression`. `#` starts a comment; a blank
   line does nothing. A `winnow` parser reads each statement; nothing after parsing re-reads text.
 - **Expressions.** `Path::function(args)`, `$value.method(args)`, `$value.field`, `$value.0`,
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
@@ -73,8 +73,8 @@ a statement's whole value as `{ npub, pubkey }` and as hex inside another value,
 or `"Clear"` for a `Setting`). `.name` reads the Rust value of a public field where the type has
 one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
 `$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`,
-`$signer.nsec`). `/expect` and interpolation show a key as hex, so `$event.pubkey == $alice.pubkey`
-holds. Keys print sorted.
+`$signer.nsec`). `assert_eq!` and interpolation show a key as hex, so
+`assert_eq!($event.pubkey, $alice.pubkey)` holds. Keys print sorted.
 
 Arguments and receivers follow the Rust signature:
 
@@ -114,14 +114,23 @@ error and the process exits 1.
 A call with fewer arguments than its function has parameters asks, at a terminal, for each missing
 one by its Rust name and type (`kind: impl Into<Kind>`), and fails in a script.
 
-## Built-ins
+## Macros
 
-`/` lines are the REPL's own; no fava operation starts with `/`.
+`name!(..)` is the REPL's own, as Rust's `assert_eq!` and `println!` are Rust's. A macro takes its
+arguments as unevaluated expressions and decides itself which to evaluate, and when. The macros are
+always available, with no `use`. A macro is a statement of its own: it is not bound (`$x = assert!(..)`
+fails), chained or passed, and a `!` call is never a fava method (`$x.assert!(..)` fails). No fava
+operation is a macro, and the slash built-ins of the old language (`/expect`, `/help`) are not in
+this one.
 
-| Built-in | Effect |
+| Macro | Effect |
 | --- | --- |
-| `/expect <a> == <b>`, `/expect <a> != <b>` | Fails unless the comparison holds. Both sides compare as the JSON they print, so `1 == 1` holds and `"1" == 1` does not. A missing variable, field or index is an error. |
-| `/help`, `/help <path>`, `/help $x` | Lists the forms and mounted modules; an item's functions; a value's methods and fields, with their Rust signatures and doc lines. |
+| `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal. Both compare as the JSON they print, so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does not. A missing variable, field or index is an error. |
+| `assert!(<expression>)`, `assert!(a == b)`, `assert!(a != b)` | Fails unless the expression evaluates to `true`; the comparison forms are `assert_eq!` and `assert_ne!`. |
+| `help!()`, `help!(path)`, `help!($x)` | Lists the forms and mounted modules; an item's functions; a value's methods and fields, with their Rust signatures and doc lines. |
+
+A macro with the wrong number or shape of arguments is a parse error naming its form; a macro never
+asks for a missing argument.
 
 ## Modules
 
@@ -141,7 +150,7 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
 
-Tab completes `/` built-ins, `$` names, the methods and fields of `$x.` and, after `use ` and
+Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and, after `use ` and
 `Path::`, the mounted modules and their items. The prompt shows the current account (shortened
 hexadecimal public key) or `fava`.
 

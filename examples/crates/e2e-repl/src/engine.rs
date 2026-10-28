@@ -16,7 +16,7 @@ use crate::line::Part;
 use crate::module::{Call, Failure, Function, Receiver, Registry};
 use crate::output::CommandError;
 use crate::run::{Interpreter, Reply};
-use crate::syntax::{self, Builtin, Comparison, Expr, HelpTarget, Kind, Parsed};
+use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed};
 use crate::value::{Native, Value};
 
 /// No statement runs longer than this, whatever it does.
@@ -207,7 +207,7 @@ impl Engine {
                     let type_name = native.type_name();
                     let function = self.registry.method(type_name, name).ok_or_else(|| {
                         Failure::repl(format!(
-                            "`{type_name}` has no method `{name}`; `/help $x` lists them"
+                            "`{type_name}` has no method `{name}`; `help!($x)` lists them"
                         ))
                     })?;
                     if spine && function.receiver != Some(Receiver::Value) {
@@ -409,39 +409,37 @@ impl Engine {
         }
     }
 
-    async fn builtin(
-        &mut self,
-        builtin: Builtin,
+    /// `assert!(expr)` holds when the value is `true`.
+    async fn assert_true(
+        &self,
+        expr: &Expr,
         line: usize,
         reader: &mut Reader,
     ) -> Result<Reply, CommandError> {
-        match builtin {
-            Builtin::Expect(Some(comparison)) => self.compare(&comparison, line, reader).await,
-            Builtin::Help(target) => self.help(target.as_ref(), line, reader).await,
-            Builtin::Expect(None) => self.ask_operands("expect", line, reader).await,
+        let value = self.value_of(expr, line, reader).await?;
+        if value.compared() == serde_json::Value::Bool(true) {
+            Ok(Reply::Json {
+                shown: value.to_json(true),
+                note: None,
+            })
+        } else {
+            Err(CommandError::new(format!(
+                "assertion failed: expected true, got {}",
+                Self::comparison_text(&value)
+            )))
         }
     }
 
-    /// A missing operand is asked for at a terminal and fails a script (A71).
-    async fn ask_operands(
+    async fn macro_call(
         &mut self,
-        name: &str,
+        call: Macro,
         line: usize,
         reader: &mut Reader,
     ) -> Result<Reply, CommandError> {
-        let missing = || CommandError::new(format!("/{name}: missing operand"));
-        if !reader.interactive() {
-            return Err(missing());
-        }
-        let answer = reader.answer(name).await.ok_or_else(missing)?;
-        match syntax::parse(&format!("/{name} {answer}"))? {
-            Parsed::Statement(statement) => match statement.kind {
-                Kind::Builtin(Builtin::Expect(Some(comparison))) => {
-                    self.compare(&comparison, line, reader).await
-                }
-                _ => Err(missing()),
-            },
-            _ => Err(missing()),
+        match call {
+            Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
+            Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
+            Macro::Help(target) => self.help(target.as_ref(), line, reader).await,
         }
     }
 
@@ -472,8 +470,10 @@ impl Engine {
   $e = <call>                            binds { error, message } if the call returns Err
   \"hi ${x.field}\"                        a string interpolates `${name.field}`; `\\$` is a literal `$`
   drop($x)                               ends a value
-  /expect <a> == <b>                     fails unless the comparison holds; `!=` also works
-  /help [path | $x]                      lists modules, an item's functions or a value's methods
+  assert_eq!(a, b), assert_ne!(a, b)     fail unless the two values are (not) equal as JSON
+  assert!(expr)                          fails unless expr is `true`; `assert!(a == b)` also works
+  help!([path | $x])                     lists modules, an item's functions or a value's methods
+  A macro takes its arguments unevaluated and is always available; it is a statement of its own.
   An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.
 
 Modules:",
@@ -644,7 +644,7 @@ Modules:",
                 self.import(&path, &items)?;
                 Ok(Reply::Silent)
             }
-            Kind::Builtin(builtin) => self.builtin(builtin, number, reader).await,
+            Kind::Macro(call) => self.macro_call(call, number, reader).await,
             Kind::Expr { binding, expr } => {
                 self.expression(binding, expr, &statement.source, number, reader)
                     .await

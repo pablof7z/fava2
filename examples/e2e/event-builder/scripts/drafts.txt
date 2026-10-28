@@ -14,61 +14,61 @@ $draft = EventBuilder::try_from({
   "created_at": 10000,
   "tags": [["hello"]]
 })
-/expect $draft.kind == null
-/expect $draft.created_at == 10000
-/expect $draft.tags.0.0 == "hello"
+assert_eq!($draft.kind, null)
+assert_eq!($draft.created_at, 10000)
+assert_eq!($draft.tags.0.0, "hello")
 $e = $draft.finalize($alice)
-/expect $e.error == true
-/expect $e.message == "MissingKind"
-/expect $draft.kind == null
+assert_eq!($e.error, true)
+assert_eq!($e.message, "MissingKind")
+assert_eq!($draft.kind, null)
 
 # A method takes the draft by value: it prints the new draft and leaves the variable as it was.
 $draft.kind(7)
-/expect $draft.kind == null
+assert_eq!($draft.kind, null)
 $before = $draft
 $draft = $draft.kind(1).content("changed")
-/expect $before.content == "hello world"
-/expect $draft.content == "changed"
-/expect $draft.kind == 1
+assert_eq!($before.content, "hello world")
+assert_eq!($draft.content, "changed")
+assert_eq!($draft.kind, 1)
 
 # Tags append in order, one row or many.
 $draft = $draft.tag(["a", "1"]).tags([["b", "2", "x"], ["c"]])
-/expect $draft.tags.count == 4
-/expect $draft.tags.1.0 == "a"
-/expect $draft.tags.2.2 == "x"
+assert_eq!($draft.tags.count, 4)
+assert_eq!($draft.tags.1.0, "a")
+assert_eq!($draft.tags.2.2, "x")
 
 # A string is text, `${name.field}` interpolates, `\$` is a literal `$`, and a string may break
 # lines.
 $draft = $draft.content("$alice")
-/expect $draft.content == "$alice"
+assert_eq!($draft.content, "$alice")
 $draft = $draft.content("kind ${draft.kind}, first row ${draft.tags.0}")
-/expect $draft.content == "kind 1, first row [\"hello\"]"
+assert_eq!($draft.content, "kind 1, first row [\"hello\"]")
 $draft = $draft.content("\${draft.kind}")
-/expect $draft.content == "\${draft.kind}"
+assert_eq!($draft.content, "\${draft.kind}")
 $draft = $draft.content("first
 second")
-/expect $draft.content == "first\nsecond"
+assert_eq!($draft.content, "first\nsecond")
 
 # A trailing \ continues any statement.
 $draft = $draft \
   .tag(["long", "row"])
-/expect $draft.tags.count == 5
+assert_eq!($draft.tags.count, 5)
 
 # Finalizing builds an unsigned event and signing adds the signature; the explicit creation time
 # stays.
 $unsigned = $draft.finalize($alice)
 $v = $unsigned.verify()
-/expect $v.message == "Unsigned"
+assert_eq!($v.message, "Unsigned")
 $signed = $as_alice.sign($unsigned)
-/expect $signed.pubkey == $alice.pubkey
-/expect $signed.created_at == 10000
+assert_eq!($signed.pubkey, $alice.pubkey)
+assert_eq!($signed.created_at, 10000)
 $signed.verify()
 
 # Signing takes the event by value: the unsigned event is as it was, and signing it again signs
 # the same event.
-/expect $unsigned.sig == null
+assert_eq!($unsigned.sig, null)
 $again = $as_alice.sign($unsigned)
-/expect $again.id == $signed.id
+assert_eq!($again.id, $signed.id)
 $none = $fava.default().sign($signed)
-/expect $none.error == true
-/expect $none.message == "NoSigner"
+assert_eq!($none.error, true)
+assert_eq!($none.message, "NoSigner")
