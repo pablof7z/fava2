@@ -200,6 +200,14 @@ impl From<&Event> for EventBuilder {
     }
 }
 
+/// The same draft as [`From<&Event>`](#impl-From%3C%26Event%3E-for-EventBuilder), for an event
+/// the caller is done with.
+impl From<Event> for EventBuilder {
+    fn from(event: Event) -> Self {
+        Self::from(&event)
+    }
+}
+
 impl EventBuilder {
     /// Starts a draft with empty content, no tags, and every other field unset.
     pub fn new() -> Self {

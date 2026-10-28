@@ -9,8 +9,8 @@ $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 
-$note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello"}).finalize($alice))
-$article = $as_alice.sign(EventBuilder::try_from({"kind": 30023, "tags": [["d", "my-article"]]}).finalize($alice))
+$note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello"}))
+$article = $as_alice.sign(EventBuilder::try_from({"kind": 30023, "tags": [["d", "my-article"]]}))
 
 # An account becomes one p row, once.
 $draft = EventBuilder::new().kind(1).tag_pubkey($bob)
@@ -53,5 +53,5 @@ $again = $draft.tag_event($article)
 assert_eq!($again.tags.count, 5)
 
 # The tagged draft signs like any other.
-$final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft.finalize($bob))
+$final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft)
 $final.verify()

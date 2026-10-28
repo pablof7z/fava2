@@ -22,10 +22,7 @@ const COLUMNS: u16 = 260;
 const ACCOUNT: &str = "$fava.default().account()";
 
 fn public_key() -> String {
-    LocalSigner::from_private_key_bytes(KEY)
-        .unwrap()
-        .public_key()
-        .to_hex()
+    LocalSigner::try_from(KEY).unwrap().public_key().to_hex()
 }
 
 fn ncryptsec_for(password: &str) -> String {
@@ -38,7 +35,7 @@ fn quoted(text: &str) -> String {
 
 /// The call that imports `key`, which a password-protected key asks a password for.
 fn import(key: &str) -> String {
-    format!("fava_signer_local::LocalSigner::from_private_key_bytes(\"{key}\")")
+    format!("fava_signer_local::LocalSigner::try_from(\"{key}\")")
 }
 
 fn start(binary: &Path) -> Terminal {
@@ -73,7 +70,7 @@ pub fn import_masks_the_password(binary: &Path) {
 
     // Up recalls the command line, never the password.
     terminal.send(UP);
-    terminal.wait_for("fava> fava_signer_local::LocalSigner::from_private_key_bytes(\"ncryptsec1");
+    terminal.wait_for("fava> fava_signer_local::LocalSigner::try_from(\"ncryptsec1");
     assert!(!terminal.screen().contains(PASSWORD));
     terminal.send(CTRL_C);
 
@@ -240,10 +237,7 @@ pub fn a_paste_with_line_breaks_does_not_submit(binary: &Path) {
 
 pub fn a_missing_argument_is_asked_for(binary: &Path) {
     let mut terminal = start(binary);
-    enter(
-        &mut terminal,
-        "fava_signer_local::LocalSigner::from_private_key_bytes()",
-    );
+    enter(&mut terminal, "fava_signer_local::LocalSigner::try_from()");
     terminal.wait_for("bytes: [u8; 32]>");
     enter(&mut terminal, &quoted(&"07".repeat(32)));
     terminal.wait_for(&quoted(&public_key()));

@@ -22,6 +22,7 @@ rust_library(
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-signer:lib",
         "//crates/fava-primitives:lib",
+        "//crates/fava-nip19:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml", "README.md"],

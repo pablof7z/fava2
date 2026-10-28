@@ -94,14 +94,8 @@ pub fn signed_events_verify(binary: &Path, script: &str) {
     let bob = account("$bob = $bob_signer.public_key()");
     assert_ne!(alice, bob);
     assert!(text(&alice).len() == 64);
-    let first = result_after(
-        &run.stdout,
-        "$event1 = $as_alice.sign($draft1.finalize($alice))",
-    );
-    let second = result_after(
-        &run.stdout,
-        "$event2 = $as_bob.sign($draft2.finalize($bob))",
-    );
+    let first = result_after(&run.stdout, "$event1 = $as_alice.sign($draft1)");
+    let second = result_after(&run.stdout, "$event2 = $as_bob.sign($draft2)");
     assert_eq!(first["pubkey"], alice);
     assert_eq!(second["pubkey"], bob);
     assert_eq!(
@@ -135,7 +129,7 @@ pub fn drafts_script_passes(binary: &Path, script: &str) {
     assert_eq!(run.stdout.matches("not bound").count(), 1);
     let signed = event(result_after(
         &run.stdout,
-        "$signed = $as_alice.sign($unsigned)",
+        "$signed = $as_alice.sign($draft)",
     ));
     assert_eq!(signed.verify(), Ok(()));
     assert_eq!(signed.created_at.as_secs(), 10000);
@@ -149,11 +143,10 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
     let alice = key("$alice = $alice_signer.public_key()");
     let bob = key("$bob = $bob_signer.public_key()");
     let id = |line: &str| text(&result_after(&run.stdout, line)["id"]);
-    let note = id(
-        "$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\"}).finalize($alice))",
-    );
+    let note =
+        id("$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\"}))");
     let article = id(
-        "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"tags\": [[\"d\", \"my-article\"]]}).finalize($alice))",
+        "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"tags\": [[\"d\", \"my-article\"]]}))",
     );
     let tags = |line: &str| result_after(&run.stdout, line)["tags"].clone();
 
@@ -191,7 +184,7 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
     assert_eq!(
         event(result_after(
             &run.stdout,
-            "$final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft.finalize($bob))"
+            "$final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft)"
         ))
         .verify(),
         Ok(())
@@ -208,11 +201,10 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
     let carol = key("$carol = $carol_signer.public_key()");
     let signed = |line: &str| event(result_after(&run.stdout, line));
     let note = signed(
-        "$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\", \"tags\": [[\"p\", \"${carol.pubkey}\"]]}).finalize($alice))",
+        "$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\", \"tags\": [[\"p\", \"${carol.pubkey}\"]]}))",
     );
-    let first = signed("$first_event = $as_bob.sign($first.content(\"hi alice\").finalize($bob))");
-    let second =
-        signed("$second_event = $as_carol.sign($second.content(\"hi both\").finalize($carol))");
+    let first = signed("$first_event = $as_bob.sign($first.content(\"hi alice\"))");
+    let second = signed("$second_event = $as_carol.sign($second.content(\"hi both\"))");
 
     let rows = |event: &Event| serde_json::to_value(&event.tags).unwrap();
     assert_eq!(
@@ -247,12 +239,10 @@ pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str
     let bob = key("$bob = $bob_signer.public_key()");
     let signed = |line: &str| event(result_after(&run.stdout, line));
     let article = signed(
-        "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"content\": \"long form\", \"tags\": [[\"d\", \"post\"]]}).finalize($alice))",
+        "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"content\": \"long form\", \"tags\": [[\"d\", \"post\"]]}))",
     );
-    let comment =
-        signed("$comment_event = $as_bob.sign($comment.content(\"nice article\").finalize($bob))");
-    let answer =
-        signed("$answer_event = $as_carol.sign($answer.content(\"thanks\").finalize($carol))");
+    let comment = signed("$comment_event = $as_bob.sign($comment.content(\"nice article\"))");
+    let answer = signed("$answer_event = $as_carol.sign($answer.content(\"thanks\"))");
     let coordinate = format!("30023:{alice}:post");
     let rows = |event: &Event| serde_json::to_value(&event.tags).unwrap();
 
@@ -292,14 +282,16 @@ pub fn built_events_fail_verification_by_name(binary: &Path, script: &str) {
     let run = checked_in(binary, "tampering.txt", script);
     let printed = |line: &str| event(result_after(&run.stdout, line));
     let note = printed(
-        "$note = $as_alice.sign(EventBuilder::new().kind(1).content(\"original\").tags([[\"t\", \"nostr\"]]).created_at(10000).finalize($alice))",
+        "$note = $as_alice.sign(EventBuilder::new().kind(1).content(\"original\").tags([[\"t\", \"nostr\"]]).created_at(10000))",
     );
     assert_eq!(note.verify(), Ok(()));
     let wrong_id = printed(
         "$wrong_id = $copy.id(\"0000000000000000000000000000000000000000000000000000000000000000\").finalize($alice)",
     );
     assert_eq!(wrong_id.verify(), Err(VerifyError::Id));
-    let signed_wrong = printed("$signed_wrong = $as_alice.sign($wrong_id)");
+    let signed_wrong = printed(
+        "$signed_wrong = $as_alice.sign($copy.id(\"0000000000000000000000000000000000000000000000000000000000000000\"))",
+    );
     assert_eq!(signed_wrong.verify(), Err(VerifyError::Id));
     assert_ne!(signed_wrong.sig, None);
     let edited = printed(
@@ -367,7 +359,7 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
             "MissingKind",
         ),
         (
-            "$d = EventBuilder::new().kind(1)\n$fava.default().sign($d.finalize($a))\n$fava\n",
+            "$d = EventBuilder::new().kind(1)\n$fava.default().sign($d)\n$fava\n",
             "line 6:",
             "NoSigner",
         ),

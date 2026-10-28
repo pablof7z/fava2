@@ -13,8 +13,8 @@ $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 $draft1 = EventBuilder::new().kind(1).content("hello world").tags([["t", "nostr"], ["client", "repl"]])
 $draft2 = EventBuilder::new().kind(1)
 
-$event1 = $as_alice.sign($draft1.finalize($alice))
-$event2 = $as_bob.sign($draft2.finalize($bob))
+$event1 = $as_alice.sign($draft1)
+$event2 = $as_bob.sign($draft2)
 
 # Verification checks id and signature and changes nothing.
 $event1.verify()

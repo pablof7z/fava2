@@ -608,9 +608,9 @@ impl Signer for GatedSigner {
     fn public_key(&self) -> PublicKey {
         self.inner.public_key()
     }
-    fn sign(&self, event: &Event) -> fava_signer::SignFuture {
+    fn signature(&self, event: &Event) -> fava_signer::SignFuture {
         let (inner, mut gate) = (Arc::clone(&self.inner), self.gate.clone());
-        let signing = inner.sign(event);
+        let signing = inner.signature(event);
         Box::pin(async move {
             gate.wait_for(|open| *open)
                 .await
@@ -638,7 +638,7 @@ impl Signer for CountingSigner {
     fn public_key(&self) -> PublicKey {
         self.key
     }
-    fn sign(&self, _: &Event) -> fava_signer::SignFuture {
+    fn signature(&self, _: &Event) -> fava_signer::SignFuture {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(std::future::ready(Ok(
             fava_primitives::Signature::from_byte_array([1; 64]),
@@ -668,7 +668,9 @@ async fn scoped_signing_uses_the_scope_signer_and_no_other() {
         .await
         .unwrap();
 
-    assert_eq!(signed.pubkey, author);
+    // An event is a fresh draft: the scope's signer becomes the author.
+    assert_eq!(signed.pubkey, scope_account);
+    assert_eq!(signed.content, "to sign");
     assert!(signed.sig.is_some());
     assert_eq!(scope_signer.calls.load(Ordering::SeqCst), 1);
     assert_eq!(default_signer.calls.load(Ordering::SeqCst), 0);

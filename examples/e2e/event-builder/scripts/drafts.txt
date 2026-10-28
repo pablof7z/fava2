@@ -54,20 +54,19 @@ $draft = $draft \
   .tag(["long", "row"])
 assert_eq!($draft.tags.count, 5)
 
-# Finalizing builds an unsigned event and signing adds the signature; the explicit creation time
-# stays.
+# Finalizing builds an unsigned event. Signing a draft finalizes it as the scope's signer and adds
+# the signature; the explicit creation time stays.
 $unsigned = $draft.finalize($alice)
 $v = $unsigned.verify()
 assert_eq!($v.message, "Unsigned")
-$signed = $as_alice.sign($unsigned)
+$signed = $as_alice.sign($draft)
 assert_eq!($signed.pubkey, $alice.pubkey)
 assert_eq!($signed.created_at, 10000)
 $signed.verify()
 
-# Signing takes the event by value: the unsigned event is as it was, and signing it again signs
-# the same event.
-assert_eq!($unsigned.sig, null)
-$again = $as_alice.sign($unsigned)
+# Signing takes the draft by value: the draft is as it was, and signing it again gives the same
+# event.
+$again = $as_alice.sign($draft)
 assert_eq!($again.id, $signed.id)
 $none = $fava.default().sign($signed)
 assert_eq!($none.error, true)

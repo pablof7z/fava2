@@ -87,12 +87,12 @@ pub fn events_encode_to_the_references_they_should(binary: &Path, script: &str) 
     .unwrap();
     let event1: Event = serde_json::from_value(result_after(
         &run.stdout,
-        "$event1 = $as_bob.sign(EventBuilder::new().kind(1).content(\"hello\").finalize($bob))",
+        "$event1 = $as_bob.sign(EventBuilder::new().kind(1).content(\"hello\"))",
     ))
     .unwrap();
     let event2: Event = serde_json::from_value(result_after(
         &run.stdout,
-        "$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content(\"An article\").tag([\"d\", \"intro\"]).finalize($bob))",
+        "$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content(\"An article\").tag([\"d\", \"intro\"]))",
     ))
     .unwrap();
 

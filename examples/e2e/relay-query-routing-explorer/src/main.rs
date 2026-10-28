@@ -17,7 +17,7 @@ use e2e_repl::{
     Value, live_author_filters, params, subscribe_on, wait_for_events,
 };
 use e2e_support::MemoryPublicationStore;
-use fava::{Fava, Scope, Signer, Subscription};
+use fava::{Fava, Scope, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -216,25 +216,20 @@ fn memory_cache() -> Arc<dyn EventCache> {
 }
 
 /// Signs `draft` as `signer` and publishes it to `relay` through `seeder`, then returns the
-/// signed event once the relay accepted it.
+/// signed event once the relay accepted it. The draft's explicit fields survive signing.
 async fn seed(
     seeder: &Fava,
     signer: LocalSigner,
     relay: RelayUrl,
     draft: EventBuilder,
 ) -> Result<Event, String> {
-    let author = signer.public_key();
     let scoped = seeder.scoped(
         Scope::new()
             .with_signer(Arc::new(signer))
             .with_exclusive_relays([relay.clone()]),
     );
     let event = scoped
-        .sign(
-            draft
-                .finalize(author)
-                .map_err(|error| format!("{error:?}"))?,
-        )
+        .sign(draft)
         .await
         .map_err(|error| format!("{error:?}"))?;
     let publication = scoped

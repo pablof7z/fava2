@@ -13,8 +13,8 @@ $fava.apply(Scope::new().with_signer($alice_signer))
 
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$relay]))
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer).with_exclusive_relays([$relay]))
-$a = $as_alice.sign(EventBuilder::new().kind(1).content("from alice").finalize($alice))
-$b = $as_bob.sign(EventBuilder::new().kind(1).content("from bob").finalize($bob))
+$a = $as_alice.sign(EventBuilder::new().kind(1).content("from alice"))
+$b = $as_bob.sign(EventBuilder::new().kind(1).content("from bob"))
 $a_published = $as_alice.publish($a)
 $b_published = $as_bob.publish($b)
 

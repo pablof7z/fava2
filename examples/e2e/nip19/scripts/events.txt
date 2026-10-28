@@ -20,7 +20,7 @@ assert_eq!($nsec, $bob_signer.nsec)
 assert_eq!(decode($nsec).Nsec, $bob_signer.private_key_bytes())
 
 # An ordinary event: a bare note1 is its id, and nevent1 adds the author, the kind and the hints.
-$event1 = $as_bob.sign(EventBuilder::new().kind(1).content("hello").finalize($bob))
+$event1 = $as_bob.sign(EventBuilder::new().kind(1).content("hello"))
 $note = encode(Nip19::Note($event1.id))
 assert_eq!(decode($note).Note, $event1.id)
 $nevent = Nip19::encode_event($event1, ["wss://a.example", "wss://b.example"])
@@ -31,7 +31,7 @@ assert_eq!($decoded.Nevent.kind, 1)
 assert_eq!($decoded.Nevent.relays, ["wss://a.example", "wss://b.example"])
 
 # An addressable event (kind 3xxxx) becomes naddr1 from its coordinate; its id is not in it.
-$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content("An article").tag(["d", "intro"]).finalize($bob))
+$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content("An article").tag(["d", "intro"]))
 $naddr = Nip19::encode_event($event2, ["wss://a.example"])
 $address = decode($naddr)
 assert_eq!($address.Naddr.identifier, "intro")
@@ -40,12 +40,12 @@ assert_eq!($address.Naddr.kind, 30023)
 assert_eq!($address.Naddr.relays, ["wss://a.example"])
 
 # No d tag is the empty identifier, and no hints is an empty list.
-$bare = $as_bob.sign(EventBuilder::new().kind(30000).finalize($bob))
+$bare = $as_bob.sign(EventBuilder::new().kind(30000))
 assert_eq!(decode(Nip19::encode_event($bare, [])).Naddr.identifier, "")
 assert_eq!(decode(Nip19::encode_event($bare, [])).Naddr.relays, [])
 
 # A replaceable kind is an nevent, like every other kind outside 30000 to 39999.
-$profile = $as_bob.sign(EventBuilder::new().kind(0).content("{}").finalize($bob))
+$profile = $as_bob.sign(EventBuilder::new().kind(0).content("{}"))
 assert_eq!(decode(Nip19::encode_event($profile, [])).Nevent.kind, 0)
 
 # A public key with no hints is an npub1; with hints it is an nprofile1.

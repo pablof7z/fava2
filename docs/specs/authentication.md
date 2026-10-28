@@ -634,7 +634,7 @@ the signer's public key ([fava-signer](signer.md)).
   id, not only the refused ones, and waiting sends are written again.
 - A16. A send waiting for authentication has no reply deadline; it waits as long as the
   decision and the AUTH take.
-- A17. The AUTH event is signed by the signer the policy returned (A4) through `Signer::sign`; a
+- A17. The AUTH event is signed by the signer the policy returned (A4) through `Signer::signature`; a
   remote signer that cannot answer yet leaves it pending in the signer, with no timer. It is written only as an `AUTH` frame on the connection: it is not
   published, not a publication, and not given to fava-events.
 - A18. A connection's authentication state is private to `fava-relay`. No public API says that a

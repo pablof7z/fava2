@@ -76,9 +76,10 @@ contract are in [fava-event-builder](event-builder.md).
   the id and the BIP-340 signature with `secp256k1`. Verification happens once, at the input edge
   ([Boundaries](boundaries.md)); `fava-primitives` only provides it.
 - A5. **Signing.** `fava-signer-local` owns the private key, key generation and BIP-340 signing.
-  `Signer::sign` takes `&Event` and returns a future of the `Signature`
-  ([fava-signer](signer.md) A2). `Scoped::sign(event)` asks its scope's signer and returns the
-  signed `Event`.
+  `Signer::signature` takes `&Event` and returns a future of the `Signature`
+  ([fava-signer](signer.md) A2); `Signer::sign(draft)` finalizes an `EventBuilder`, `Event` or
+  `&Event` as the signer and returns the signed `Event` (A10). `Scoped::sign(draft)` does the same
+  with its scope's signer.
 - A6. **Dependencies.** `secp256k1`, `sha2`, `serde_json`, `serde` and `url`. Hex encoding is
   hand-written. NIP-19 encoding belongs to [fava-nip19](nip19.md).
 - A7. **Difference from `nostr`: coordinates.** An `a` tag splits into at most three parts

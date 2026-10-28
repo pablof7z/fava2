@@ -6,7 +6,7 @@ use fava_event_builder::EventBuilder
 $relay = $env.FAVA_E2E_RELAY_URL
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$signed = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(7).content("signed first").finalize($alice))
+$signed = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(7).content("signed first"))
 assert_eq!($signed.verify(), null)
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
 $id = $on_relay.publish($signed)

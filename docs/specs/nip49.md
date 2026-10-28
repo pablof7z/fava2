@@ -74,5 +74,5 @@ the 91-byte payload. `decrypt` reverses it: Bech32 and padding, prefix, length a
 key derivation from the stored `log_n` and salt, then authenticated decryption.
 
 An application imports a stored key with
-`LocalSigner::from_private_key_bytes(fava_nip49::decrypt(text, password)?)` and exports one with
+`LocalSigner::try_from(fava_nip49::decrypt(text, password)?)?` and exports one with
 `fava_nip49::encrypt(signer.private_key_bytes(), password, log_n, key_security)`.

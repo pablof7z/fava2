@@ -9,15 +9,15 @@ $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 
 # A key imported from hex or nsec is the same account.
-$from_hex = LocalSigner::from_private_key_bytes($alice_signer.private_key_bytes())
+$from_hex = LocalSigner::try_from($alice_signer.private_key_bytes())
 assert_eq!($from_hex.public_key(), $alice)
 assert_eq!($from_hex.npub, $alice_signer.npub)
-$from_nsec = LocalSigner::from_private_key_bytes($alice_signer.nsec)
+$from_nsec = LocalSigner::try_from($alice_signer.nsec)
 assert_eq!($from_nsec.public_key(), $alice)
 
 # With no default signer, signing through the default scope fails.
 $note = EventBuilder::try_from({"kind": 1, "content": "hello world"})
-$u = $fava.default().sign($note.finalize($alice))
+$u = $fava.default().sign($note)
 assert_eq!($u.error, true)
 assert_eq!($u.message, "NoSigner")
 assert_eq!($fava.default().account(), null)
@@ -25,14 +25,15 @@ assert_eq!($fava.default().account(), null)
 # Applying a scope with a signer selects the account; a named account signs without changing it.
 $fava.apply(Scope::new().with_signer($alice_signer))
 assert_eq!($fava.default().account(), $alice)
-$by_default = $fava.default().sign($note.finalize($fava.default().account()))
+$by_default = $fava.default().sign($note)
 assert_eq!($by_default.pubkey, $alice.pubkey)
-$by_bob = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($note.finalize($bob))
+$by_bob = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($note)
 assert_eq!($by_bob.pubkey, $bob.pubkey)
 assert_eq!($by_bob.content, "hello world")
 assert_eq!($by_bob.verify(), null)
 assert_eq!($fava.default().account(), $alice)
 
-# A signer rejects an event of another author.
-$wrong = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($note.finalize($alice))
-assert_eq!($wrong.error, true)
+# Signing an event by another author derives a fresh event for the signing account.
+$wrong = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($by_default)
+assert_eq!($wrong.pubkey, $bob.pubkey)
+assert_eq!($wrong.verify(), null)

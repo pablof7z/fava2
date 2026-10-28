@@ -23,7 +23,7 @@ use fava_event_builder::EventBuilder
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $relay = $env.FAVA_E2E_RELAY_URL
-$signed = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).content("hello").finalize($alice))
+$signed = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).content("hello"))
 $signed.verify()
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
 $id = $on_relay.publish($signed)
@@ -33,12 +33,12 @@ assert_eq!($read.events.0.id, $signed.id)
 ```
 
 `LocalSigner::generate()` makes a key; `$alice_signer.private_key_bytes()`, `.nsec` and `.npub` show
-it, and `.public_key()` is the account. `LocalSigner::from_private_key_bytes` takes hex, an nsec or
+it, and `.public_key()` is the account. `LocalSigner::try_from` takes hex, an nsec or
 a password-protected `ncryptsec1` string. At a terminal an `ncryptsec1` key asks for its password,
 typed as `*`:
 
 ```text
-fava_signer_local::LocalSigner::from_private_key_bytes("ncryptsec1qgg9947rlpvqu7…")
+fava_signer_local::LocalSigner::try_from("ncryptsec1qgg9947rlpvqu7…")
 Password: *****
 ```
 
@@ -46,11 +46,11 @@ A script cannot answer the prompt, so an `ncryptsec1` line fails there. fava kee
 accounts; the script holds its signers in variables. `$fava.apply(Scope::new().with_signer($alice_signer))`
 makes one the default scope's signer, and `$fava.default().account()` reads it.
 
-Signing is two steps: `$draft.finalize($alice)` returns the unsigned event and `$scoped.sign(..)`
-signs it with the scope's signer. `$fava.scoped(Scope::new().with_signer($bob_signer))` signs as a
-named account and leaves the default alone; `$fava.default().sign($draft.finalize($fava.default().account()))`
-signs as the selected account. With no default signer the signing fails with `NoSigner`, and a signer
-rejects an event of another author. Signing does not enter event storage. `publish` takes the signed
+`$scoped.sign($draft)` finalizes the draft as the scope's signer and signs it, keeping the fields the
+draft sets. `$fava.scoped(Scope::new().with_signer($bob_signer))` signs as a named account and
+leaves the default alone; `$fava.default().sign($draft)` signs as the selected account. With no
+default signer the signing fails with `NoSigner`, and an event of another author becomes a fresh
+event for the signing account. Signing does not enter event storage. `publish` takes the signed
 event and retains it through `Scoped::publish(Arc<Event>)`.
 
 `account::follow(kind, relay)` returns a `Subscription` to that kind on that relay whose author is

@@ -877,7 +877,7 @@ impl FavaPublications {
             });
         let error = match signer {
             None => SignError::SignerUnavailable(author),
-            Some(signer) => match signer.sign(&record.event).await {
+            Some(signer) => match signer.signature(&record.event).await {
                 Ok(signature) => {
                     let mut signed = record.event.as_ref().clone();
                     signed.sig = Some(signature);
@@ -1153,7 +1153,7 @@ mod tests {
         fn public_key(&self) -> PublicKey {
             self.0
         }
-        fn sign(&self, _: &Event) -> fava_signer::SignFuture {
+        fn signature(&self, _: &Event) -> fava_signer::SignFuture {
             Box::pin(async { Err(SignerError::new("signing declined by Alice")) })
         }
     }
@@ -1164,7 +1164,7 @@ mod tests {
         fn public_key(&self) -> PublicKey {
             self.0
         }
-        fn sign(&self, _: &Event) -> fava_signer::SignFuture {
+        fn signature(&self, _: &Event) -> fava_signer::SignFuture {
             Box::pin(std::future::pending())
         }
     }

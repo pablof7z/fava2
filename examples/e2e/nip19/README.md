@@ -34,11 +34,11 @@ $npub = encode(Nip19::Npub($bob))
 $nsec = encode(Nip19::Nsec($bob_signer.private_key_bytes()))
 $nprofile = Nip19::encode_pubkey($bob, ["wss://a.example", "wss://b.example"])
 
-$event1 = $as_bob.sign(EventBuilder::new().kind(1).content("hello").finalize($bob))
+$event1 = $as_bob.sign(EventBuilder::new().kind(1).content("hello"))
 $note = encode(Nip19::Note($event1.id))
 $nevent = Nip19::encode_event($event1, ["wss://a.example", "wss://b.example"])
 
-$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content("An article").tag(["d", "intro"]).finalize($bob))
+$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content("An article").tag(["d", "intro"]))
 $naddr = Nip19::encode_event($event2, ["wss://a.example"])
 ```
 

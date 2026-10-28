@@ -254,12 +254,12 @@ fn scoped_type() -> TypeBinding {
             Function::asynchronous(
                 "sign",
                 Some(Receiver::Ref),
-                params![("event", "Event")],
-                "pub fn sign(&self, event: Event) -> impl Future<Output = Result<Event, SignError>>",
-                "Asks this scope's signer to sign the event and returns it with the signature; NoSigner when the scope has none.",
+                params![("draft", "impl Into<EventBuilder>")],
+                "pub fn sign(&self, draft: impl Into<EventBuilder>) -> impl Future<Output = Result<Event, SignError>>",
+                "Finalizes the EventBuilder (its explicit fields are kept) or Event (becomes a fresh draft: author, creation time, id and signature replaced) as this scope's signer and returns it signed; NoSigner when the scope has none.",
                 |call| async move {
-                    let event = call.event(0)?.clone();
-                    let signing = this!(call, Scoped).sign(event);
+                    let draft = call.convert(0, convert::draft)?;
+                    let signing = this!(call, Scoped).sign(draft);
                     signing
                         .await
                         .map(|signed| native!(Event, signed))

@@ -460,9 +460,13 @@ requests left, EOSE reading closed.
   the snapshot that handle signs and publishes with. An app that finalizes a draft for the
   default scope's account reads it from the same handle it then signs with
   ([e2e-apps](e2e-apps.md) A73), so the two cannot disagree if the defaults change in between.
-  Rejected: `Scoped::sign(EventBuilder)` (makes `fava-event-builder` a normal dependency of
-  `fava` and cannot return the finalized event for storing before the await), and an app-side copy
-  of the default account (a second owner). It reads the scope's signer.
+  Rejected: an app-side copy of the default account (a second owner). It reads the scope's
+  signer. This entry first also rejected `Scoped::sign(EventBuilder)` (it makes
+  `fava-event-builder` a normal dependency of `fava` and cannot return the finalized event for
+  storing before the await); changed 2026-10-28 by the user's wish that the signer accept an event
+  builder and the permission "that's fine signer.sign(event) can wipe those fields"
+  ([fava-signer](signer.md) A10): `Scoped::sign(draft)` takes an `EventBuilder`, `Event` or
+  `&Event`, and `fava` depends on `fava-event-builder`.
 
 - A21. **Publication progress forwarding (2026-10-24 agent API choice; implemented 2026-10-25).**
   `Scoped::publication(id)` forwards `Option<Live<PublicationState>>` from fava-publications
@@ -634,8 +638,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
 `Fava` is cloneable; clones share everything (A5).
 
 - Operations: `sign`, `publish`, `query` and `subscribe` are handle operations
-  ([fava-scope](scope.md)); fava itself has no second direct door (A8). `Scoped::sign(event)`
-  asks the scope's signer; a scope without a signer fails with `NoSigner`
+  ([fava-scope](scope.md)); fava itself has no second direct door (A8). `Scoped::sign(draft)`
+  runs `Signer::sign` on the scope's signer; a scope without a signer fails with `NoSigner`
   ([fava-signer](signer.md)). `Scoped::account()` reads the account (its signer's public key) the
   handle signs and publishes with (A22).
 - Publication progress: scoped `publication(id)` reads the live state and

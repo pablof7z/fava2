@@ -993,7 +993,7 @@ pub(crate) mod tests {
 
     fn secret_hex() -> String {
         use fava::Signer;
-        fava_signer_local::LocalSigner::from_private_key_bytes(SECRET)
+        fava_signer_local::LocalSigner::try_from(SECRET)
             .unwrap()
             .public_key()
             .to_hex()
@@ -1002,7 +1002,7 @@ pub(crate) mod tests {
     fn import_ncryptsec(password: &str) -> String {
         let ncryptsec =
             fava_nip49::encrypt(SECRET, password, 4, fava_nip49::KeySecurity::Untracked).unwrap();
-        format!("$s = LocalSigner::from_private_key_bytes(\"{ncryptsec}\")")
+        format!("$s = LocalSigner::try_from(\"{ncryptsec}\")")
     }
 
     #[tokio::test]
@@ -1075,7 +1075,7 @@ pub(crate) mod tests {
         // An argument that is not any private key is the REPL's own error.
         let outcome = script(&[
             "use fava_signer_local::LocalSigner",
-            "$e = LocalSigner::from_private_key_bytes(\"abc\")",
+            "$e = LocalSigner::try_from(\"abc\")",
         ])
         .await;
         assert!(!outcome.passed);
@@ -1097,9 +1097,9 @@ pub(crate) mod tests {
             "assert_eq!($signer.public_key, $pk)",
             "$bytes = $signer.private_key_bytes()",
             "assert_eq!($bytes, $signer.private_key)",
-            "$again = LocalSigner::from_private_key_bytes($bytes)",
+            "$again = LocalSigner::try_from($bytes)",
             "assert_eq!($again.public_key, $pk)",
-            "$nsec = LocalSigner::from_private_key_bytes($signer.nsec)",
+            "$nsec = LocalSigner::try_from($signer.nsec)",
             "assert_eq!($nsec.public_key, $pk)",
             // Fava's default scope has no signer until one is told
             "assert_eq!($fava.default().account(), null)",

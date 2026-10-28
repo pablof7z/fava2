@@ -4,10 +4,12 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
+use fava_event_builder::{BuildError, EventBuilder};
 use fava_primitives::{Event, PublicKey, Signature};
 
-/// The future a [`Signer::sign`] call returns.
+/// The future a [`Signer::signature`] call returns.
 pub type SignFuture =
     Pin<Box<dyn Future<Output = Result<Signature, SignerError>> + Send + 'static>>;
 
@@ -28,7 +30,45 @@ pub trait Signer: Send + Sync + 'static {
     /// # Arguments
     ///
     /// * `event` - finalized event; the signature is BIP-340 over `event.id`
-    fn sign(&self, event: &Event) -> SignFuture;
+    fn signature(&self, event: &Event) -> SignFuture;
+
+    /// Finalizes `draft` as this signer and returns the signed event. An [`Event`] or `&Event`
+    /// becomes a fresh draft: its author, creation time, id and signature are cleared and its
+    /// kind, tags and content kept. Fields set explicitly on an [`EventBuilder`] follow
+    /// [`EventBuilder::finalize`].
+    ///
+    /// To sign an event whose id and author must stay fixed, ask [`Signer::signature`].
+    ///
+    /// # Arguments
+    ///
+    /// * `draft` - the event builder, or the event to derive a fresh one from
+    fn sign(
+        &self,
+        draft: impl Into<EventBuilder>,
+    ) -> impl Future<Output = Result<Event, SignError>> + Send + 'static
+    where
+        Self: Sized,
+    {
+        let prepared = draft
+            .into()
+            .finalize(self.public_key())
+            .map(|event| (self.signature(&event), event));
+        async move {
+            let (signature, mut event) = prepared.map_err(SignError::Build)?;
+            event.sig = Some(signature.await.map_err(SignError::Signer)?);
+            Ok(event)
+        }
+    }
+}
+
+impl<S: Signer + ?Sized> Signer for Arc<S> {
+    fn public_key(&self) -> PublicKey {
+        (**self).public_key()
+    }
+
+    fn signature(&self, event: &Event) -> SignFuture {
+        (**self).signature(event)
+    }
 }
 
 /// Failure reported by an application-owned signer.
@@ -68,6 +108,8 @@ pub enum SignError {
     SignerUnavailable(PublicKey),
     /// The signer refused.
     Signer(SignerError),
+    /// The draft cannot be finalized.
+    Build(BuildError),
 }
 
 impl fmt::Display for SignError {
@@ -78,8 +120,12 @@ impl fmt::Display for SignError {
                 write!(formatter, "signer for {public_key} unavailable")
             }
             Self::Signer(error) => error.fmt(formatter),
+            Self::Build(error) => error.fmt(formatter),
         }
     }
 }
 
 impl std::error::Error for SignError {}
+
+#[cfg(test)]
+mod tests;

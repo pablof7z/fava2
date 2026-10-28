@@ -53,7 +53,7 @@ assert_eq!($sub.event_count, 2)
 # A NIP-09 deletion by the author, published through this session, removes the live event the
 # subscription holds.
 $as_author = $fava.scoped($on_a.with_signer($author_signer))
-$deletion = $as_author.sign(EventBuilder::new().kind(5).tag(["e", $live.id]).finalize($author))
+$deletion = $as_author.sign(EventBuilder::new().kind(5).tag(["e", $live.id]))
 $published = $as_author.publish($deletion)
 wait!($as_author.publication($published).snapshot().record.is_terminal() == true)
 wait!($sub.event_count == 1)

@@ -59,10 +59,9 @@ The decrypted bytes go straight to a signer that takes raw private keys, and its
 # let ncryptsec = encrypt([1u8; 32], "mypassword", 16, KeySecurity::Untracked)?;
 use fava_signer_local::LocalSigner;
 
-let signer = LocalSigner::from_private_key_bytes(decrypt(&ncryptsec, "mypassword")?)
-    .expect("a valid private key");
+let signer = LocalSigner::try_from(decrypt(&ncryptsec, "mypassword")?)?;
 let exported = encrypt(signer.private_key_bytes(), "mypassword", 16, KeySecurity::Untracked)?;
-# Ok::<(), fava_nip49::Error>(())
+# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 ## Format rules
