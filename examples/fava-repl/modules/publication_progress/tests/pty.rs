@@ -20,8 +20,10 @@ const UNREACHABLE: &str = "ws://127.0.0.1:9";
 const ESC: &str = "\x1b";
 const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
-/// Cmd+Up as the kitty keyboard protocol reports it: modifier 9 is Super.
-const CMD_UP: &str = "\x1b[1;9A";
+/// Option+Up as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
+const ALT_UP: &str = "\x1b[1;3A";
+/// Option+Up with "Use Option as Meta key" (Terminal.app) or Esc+ (iTerm2): an Esc before Up.
+const META_UP: &str = "\x1b\x1b[A";
 const CTRL_C: &str = "\x03";
 
 fn start(binary: &Path) -> Terminal {
@@ -173,7 +175,7 @@ pub fn a_live_publication_is_drawn_as_a_card_that_follows_it(binary: &Path, rela
     assert!(lines[card - 1].trim().is_empty(), "{screen}");
     let last = lines.len() - 1;
     assert!(lines[last].starts_with("fava>"), "{screen}");
-    assert!(lines[last - 1].contains("⌘↑ select a widget"), "{screen}");
+    assert!(lines[last - 1].contains("⌥↑ select a widget"), "{screen}");
 
     // The spinner advances on its own tick.
     let before = spinner_frame(&terminal.screen());
@@ -274,7 +276,7 @@ pub fn summaries_stay_inline_and_scroll_with_the_output(binary: &Path) {
     );
 }
 
-/// Cmd+Up selects the last row of the cards, arrows move between rows and cards, an action's key
+/// Option+Up selects the last row of the cards, arrows move between rows and cards, an action's key
 /// runs its line as if typed, and Esc goes back to the prompt.
 pub fn a_row_is_selected_and_its_action_runs_as_a_typed_line(binary: &Path) {
     let mut terminal = start(binary);
@@ -285,7 +287,7 @@ pub fn a_row_is_selected_and_its_action_runs_as_a_typed_line(binary: &Path) {
 
     // Something half typed waits while a row is selected.
     terminal.send("$k.pub");
-    terminal.send(CMD_UP);
+    terminal.send(ALT_UP);
     terminal.wait_for("s stop");
     let screen = terminal.screen();
     println!("--- the last row selected\n{screen}");
@@ -336,10 +338,10 @@ pub fn a_row_is_selected_and_its_action_runs_as_a_typed_line(binary: &Path) {
 
     // Esc goes back to the prompt without running anything.
     terminal.send(CTRL_C);
-    terminal.send(CMD_UP);
+    terminal.send(ALT_UP);
     terminal.wait_for("esc back to the prompt");
     terminal.send(ESC);
-    terminal.wait_for("⌘↑ select a widget");
+    terminal.wait_for("⌥↑ select a widget");
     // Esc at the prompt selects nothing.
     terminal.send(ESC);
     terminal.settle(Duration::from_millis(300));
@@ -357,7 +359,7 @@ pub fn a_refusing_relay_can_be_retried_from_its_row(binary: &Path, relay_script:
     publish(&mut terminal, "q", "two", "retry me");
     terminal.wait_for("1 of 2 relays answered");
     terminal.settle(Duration::from_millis(300));
-    terminal.send(CMD_UP);
+    terminal.send(ALT_UP);
     terminal.wait_for("s stop");
     // Up to the refused relay's row: `r retry` is offered next to `s stop`.
     for _ in 0..3 {
@@ -456,7 +458,7 @@ pub fn a_card_can_be_hidden_and_shown_again(binary: &Path) {
     terminal.settle(Duration::from_millis(300));
 
     // Its rows offer `x hide` next to `s stop`. Stopping it redraws the card, which stays.
-    terminal.send(CMD_UP);
+    terminal.send(ALT_UP);
     terminal.wait_for("x hide");
     let screen = terminal.screen();
     println!("--- selected, with x hide\n{screen}");
@@ -477,7 +479,7 @@ pub fn a_card_can_be_hidden_and_shown_again(binary: &Path) {
     assert!(!screen.contains("$p: stopped"), "{screen}");
 
     // `x` runs `/hide $p` as a typed line: the card goes and its summary is printed.
-    terminal.send(CMD_UP);
+    terminal.send(META_UP);
     terminal.wait_for("x hide");
     terminal.send("x");
     terminal.wait_for("fava> /hide $p");

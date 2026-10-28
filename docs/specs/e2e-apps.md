@@ -1809,11 +1809,13 @@ A11.
     that moment, after the output of a line still running, and then scrolls with the rest. A
     widget's animation ticks every 100 ms while one is on screen; a value is read only when it
     changes.
-  - Keyboard: Cmd+Up at the prompt (no menu open) selects the last row, the one nearest the
-    prompt; ↑ and ↓ move through every widget's rows; a listed key runs its action; Esc goes back
-    to the prompt. Terminals report Cmd only under the kitty keyboard protocol, so on start the
-    app asks the terminal whether it supports it and, if it answers, pushes the disambiguate
-    flag and pops it on every exit. Where the terminal does not answer, no gesture selects a row.
+  - Keyboard: Option+Up (Alt+Up) at the prompt (no menu open) selects the last row, the one
+    nearest the prompt; ↑ and ↓ move through every widget's rows; a listed key runs its action;
+    Esc goes back to the prompt. Ruled by the user on 2026-10-28 (see the ledger): Cmd is not
+    reliably delivered, so the gesture is Option. iTerm2 3.7 with Option on Normal sends it as
+    `ESC [ 1;3 A`, with or without the kitty keyboard protocol, so the app pushes no keyboard
+    flags. Terminal.app with defaults sends a plain `ESC [ A` for Option+Up, so there the user
+    turns on "Use Option as Meta key".
   - Slash lines: a line starting with `/` is an instruction to the terminal, read before the
     grammar and never part of the language. There are two: `/show $p` puts the widget of `$p`'s
     value back on screen, live, until hidden, even once its value is over, with `x hide` added to

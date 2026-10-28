@@ -9,10 +9,8 @@
 //! rows, which then scrolls with the lines after it. A widget that ends while a line runs waits
 //! for that line's output to print first.
 //!
-//! Cmd+Up at the prompt selects the last row of the live widgets, the one nearest the prompt;
-//! terminals report Cmd only under the kitty keyboard protocol, which [`RawMode`] turns on when
-//! the terminal answers its query. Arrows move between rows (of one
-//! widget and of the next), a key listed in the hint runs that action's line as if typed, and Esc
+//! Option+Up (Alt+Up) at the prompt selects the last row of the live widgets, the one nearest the
+//! prompt. Arrows move between rows (of one widget and of the next), a key listed in the hint runs that action's line as if typed, and Esc
 //! returns to the prompt. What was half typed comes back at the next prompt.
 //!
 //! One task owns the terminal. It waits on keys, on requests from the engine, on a wake from any
@@ -39,11 +37,10 @@ use std::time::{Duration, Instant};
 use crossterm::cursor::Show;
 use crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-    PushKeyboardEnhancementFlags,
+    KeyModifiers,
 };
 use crossterm::execute;
-use crossterm::terminal::{disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement};
+use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::layout::{Constraint, Layout, Position, Size};
 use ratatui::style::{Color, Modifier, Style};
@@ -62,33 +59,17 @@ use crate::widget::{Action, Drawing, Pulse, Row, Shown};
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
-/// Whether [`RawMode`] pushed keyboard enhancement flags that [`RawMode::leave`] must pop.
-static KEYBOARD_ENHANCED: AtomicBool = AtomicBool::new(false);
-
-/// The terminal in raw mode with bracketed paste and, where the terminal supports it, the kitty
-/// keyboard protocol, until dropped. The protocol is what makes a terminal report Cmd (as
-/// `KeyModifiers::SUPER`) to the program. The support query reads standard input, so this runs
-/// before the key reader starts.
+/// The terminal in raw mode with bracketed paste, until dropped.
 struct RawMode;
 
 impl RawMode {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
         execute!(stdout(), EnableBracketedPaste)?;
-        if supports_keyboard_enhancement().unwrap_or(false) {
-            execute!(
-                stdout(),
-                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-            )?;
-            KEYBOARD_ENHANCED.store(true, Ordering::SeqCst);
-        }
         Ok(Self)
     }
 
     fn leave() {
-        if KEYBOARD_ENHANCED.swap(false, Ordering::SeqCst) {
-            let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
-        }
         let _ = execute!(stdout(), DisableBracketedPaste, Show);
         let _ = disable_raw_mode();
     }
@@ -120,13 +101,21 @@ impl Input {
                     std::thread::sleep(Duration::from_millis(2));
                 }
                 let _reading = reading_gate.lock().unwrap_or_else(PoisonError::into_inner);
-                let event = match crossterm::event::poll(Duration::from_millis(25)) {
+                let read = match crossterm::event::poll(Duration::from_millis(25)) {
                     Ok(false) => continue,
-                    Ok(true) => crossterm::event::read(),
+                    Ok(true) => read_folding_alt_up(),
                     Err(error) => Err(error),
                 };
-                let failed = event.is_err();
-                if events.send(event).is_err() || failed {
+                let (read, failed) = match read {
+                    Ok(read) => (read.into_iter().map(Ok).collect(), false),
+                    Err(error) => (vec![Err(error)], true),
+                };
+                for event in read {
+                    if events.send(event).is_err() {
+                        return;
+                    }
+                }
+                if failed {
                     return;
                 }
             }
@@ -151,6 +140,30 @@ impl Input {
         self.paused.store(false, Ordering::SeqCst);
         result
     }
+}
+
+/// Reads the next event. Option+Up arrives as `ESC [ 1;3 A` from iTerm2 with its Option key on
+/// Normal, which crossterm reads as Up with Alt. With the Option key sending Esc+ (iTerm2) or "Use
+/// Option as Meta key" (Terminal.app) it arrives as `ESC ESC [ A`, which crossterm reads as three
+/// events: Esc, `[` and `A`. Those three, when they arrive together, are Up with Alt.
+fn read_folding_alt_up() -> io::Result<Vec<Event>> {
+    let first = crossterm::event::read()?;
+    if !matches!(&first, Event::Key(key) if key.code == KeyCode::Esc && key.modifiers.is_empty()) {
+        return Ok(vec![first]);
+    }
+    let mut held = vec![first];
+    for want in ['[', 'A'] {
+        if !crossterm::event::poll(Duration::from_millis(5))? {
+            return Ok(held);
+        }
+        let next = crossterm::event::read()?;
+        let wanted = matches!(&next, Event::Key(key) if key.code == KeyCode::Char(want));
+        held.push(next);
+        if !wanted {
+            return Ok(held);
+        }
+    }
+    Ok(vec![Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT))])
 }
 
 /// A wake from widget `id`'s value: read it again. `closed` says it can change no more.
@@ -335,7 +348,7 @@ fn hint(actions: Option<&[Action]>) -> Line<'static> {
     let key = Style::new().add_modifier(Modifier::BOLD);
     let Some(actions) = actions else {
         return Line::from(vec![
-            Span::styled("⌘↑", key),
+            Span::styled("⌥↑", key),
             Span::styled(" select a widget", dim),
         ]);
     };
@@ -830,9 +843,9 @@ impl Screen {
         let Some(entry) = &mut self.entry else {
             return;
         };
-        // Cmd+Up at a line's prompt, with no menu open, selects the last widget row.
+        // Option+Up at a line's prompt, with no menu open, selects the last widget row.
         if key.code == KeyCode::Up
-            && key.modifiers == KeyModifiers::SUPER
+            && key.modifiers == KeyModifiers::ALT
             && key.kind != KeyEventKind::Release
             && entry.kind() == Kind::Line
             && entry.menu_rows() == 0
@@ -1017,7 +1030,7 @@ mod tests {
 
     #[test]
     fn the_hint_names_the_actions_of_the_selected_row() {
-        assert_eq!(hint(None).to_string(), "⌘↑ select a widget");
+        assert_eq!(hint(None).to_string(), "⌥↑ select a widget");
         let actions = [
             Action::new('r', "retry", "a"),
             Action::new('s', "stop", "b"),
