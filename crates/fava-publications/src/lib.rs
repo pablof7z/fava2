@@ -274,7 +274,7 @@ impl FavaPublications {
     /// use fava_publications::{
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
-    /// use fava_scope::{ResolvedScope, Scope, Sources, Update};
+    /// use fava_scope::{ResolvedScope, Scope};
     /// use fava_test_support::TestAccount;
     /// use fava_primitives::{Kind, RelayUrl};
     ///
@@ -299,13 +299,7 @@ impl FavaPublications {
     /// let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let author = TestAccount::new("alice").public_key();
     /// let event = Arc::new(EventBuilder::new().kind(Kind::METADATA).content("profile").finalize(author).unwrap());
-    /// let scope = ResolvedScope::from(Scope {
-    ///     sources: Sources {
-    ///         exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-    ///         ..Default::default()
-    ///     },
-    ///     ..Default::default()
-    /// });
+    /// let scope = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
     ///
     /// // `publish` admits the intent and returns its stable id.
     /// let id = publications.publish(event, scope).unwrap();
@@ -936,7 +930,7 @@ mod tests {
         TransportWriter,
     };
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
-    use fava_scope::{Scope, Sources, Update};
+    use fava_scope::Scope;
     use fava_test_support::TestAccount;
     use std::collections::BTreeSet;
     use std::sync::Condvar;
@@ -987,13 +981,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()])),
             )
             .unwrap();
         let mut progress = publications.publication(id).unwrap();
@@ -1087,13 +1075,11 @@ mod tests {
         let id = publications
             .publish(
                 unsigned.clone(),
-                ResolvedScope::from(Scope {
-                    account: Update::set(Some(author)),
-                    sources: Sources {
-                        exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
-                        ..Default::default()
-                    },
-                }),
+                ResolvedScope::from(
+                    Scope::new()
+                        .account(author)
+                        .exclusive_relays([relay_url.clone()]),
+                ),
             )
             .unwrap();
         let mut progress = publications.publication(id).unwrap();
@@ -1162,15 +1148,11 @@ mod tests {
         let id = publications
             .publish(
                 event,
-                ResolvedScope::from(Scope {
-                    account: Update::set(Some(author)),
-                    sources: Sources {
-                        exclusive_relays: Update::set(Some(
-                            [RelayUrl::parse("wss://retry.example").unwrap()].into(),
-                        )),
-                        ..Default::default()
-                    },
-                }),
+                ResolvedScope::from(
+                    Scope::new()
+                        .account(author)
+                        .exclusive_relays([RelayUrl::parse("wss://retry.example").unwrap()]),
+                ),
             )
             .unwrap();
         let mut progress = publications.publication(id).unwrap();
@@ -1449,13 +1431,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([relay.clone()])),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(Scope::new().on_relays([relay.clone()])),
             )
             .unwrap();
         // Published: the intended relay is not in the emitted relays.
@@ -1490,13 +1466,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([refusing.clone()])),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(Scope::new().on_relays([refusing.clone()])),
             )
             .unwrap();
         records.try_recv().unwrap();
@@ -1537,13 +1507,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([refusing.clone(), confirming.clone()])),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(Scope::new().on_relays([refusing.clone(), confirming.clone()])),
             )
             .unwrap();
         records.try_recv().unwrap();
@@ -1588,13 +1552,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        exclusive_relays: Update::set(Some(relays.iter().cloned().collect())),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(Scope::new().exclusive_relays(relays.iter().cloned())),
             )
             .unwrap();
 
@@ -1652,13 +1610,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let publications = open(MemoryStore::default(), discarded()).unwrap();
-        let scope = ResolvedScope::from(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([relay.clone()])),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        let scope = ResolvedScope::from(Scope::new().on_relays([relay.clone()]));
 
         let id = publications
             .publish(Arc::new(event), scope.clone())
@@ -1683,13 +1635,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([relay.clone()])),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(Scope::new().on_relays([relay.clone()])),
             )
             .unwrap();
 
@@ -1720,16 +1666,9 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([
-                            first_relay.clone(),
-                            second_relay.clone(),
-                        ])),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(
+                    Scope::new().on_relays([first_relay.clone(), second_relay.clone()]),
+                ),
             )
             .unwrap();
 
@@ -1789,13 +1728,11 @@ mod tests {
             .unwrap();
         let signed = alice.sign(unsigned.clone()).await;
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = ResolvedScope::from(Scope {
-            account: Update::set(Some(alice.public_key())),
-            sources: Sources {
-                exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
-                ..Default::default()
-            },
-        });
+        let scope = ResolvedScope::from(
+            Scope::new()
+                .account(alice.public_key())
+                .exclusive_relays([relay_url.clone()]),
+        );
         let store = MemoryStore::default();
         let saved = open(store.clone(), discarded()).unwrap();
         let id = saved.publish(Arc::new(unsigned), scope).unwrap();
@@ -1884,7 +1821,7 @@ mod tests {
     async fn signing_error_for(
         accounts: FavaAccounts,
         author: PublicKey,
-        account: Update<Option<PublicKey>>,
+        scope: Scope,
     ) -> SignError {
         let unsigned = EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
@@ -1898,15 +1835,9 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(unsigned),
-                ResolvedScope::from(Scope {
-                    account,
-                    sources: Sources {
-                        exclusive_relays: Update::set(Some(
-                            [RelayUrl::parse("wss://scope.example").unwrap()].into(),
-                        )),
-                        ..Default::default()
-                    },
-                }),
+                ResolvedScope::from(
+                    scope.exclusive_relays([RelayUrl::parse("wss://scope.example").unwrap()]),
+                ),
             )
             .unwrap();
         let mut progress = publications.publication(id).unwrap();
@@ -1932,7 +1863,7 @@ mod tests {
         accounts.add_signer(alice.signer());
         accounts.select_account(alice.public_key()).unwrap();
 
-        let error = signing_error_for(accounts, alice.public_key(), Update::Inherit).await;
+        let error = signing_error_for(accounts, alice.public_key(), Scope::new()).await;
 
         assert_eq!(error, SignError::NoAccount);
     }
@@ -1949,7 +1880,7 @@ mod tests {
         let error = signing_error_for(
             accounts,
             alice.public_key(),
-            Update::set(Some(scope_account)),
+            Scope::new().account(scope_account),
         )
         .await;
 
@@ -1964,13 +1895,7 @@ mod tests {
         let alice = TestAccount::new("alice");
         let signed = alice.note("done", 1).await;
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = ResolvedScope::from(Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        let scope = ResolvedScope::from(Scope::new().exclusive_relays([relay_url.clone()]));
         let store = MemoryStore::default();
         let saved = open(store.clone(), discarded()).unwrap();
         let id = saved.publish(Arc::new(signed), scope).unwrap();
@@ -2037,10 +1962,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(unsigned),
-                ResolvedScope::from(Scope {
-                    account: Update::set(Some(alice)),
-                    ..Default::default()
-                }),
+                ResolvedScope::from(Scope::new().account(alice)),
             )
             .unwrap();
 
@@ -2133,13 +2055,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(unsigned),
-                ResolvedScope::from(Scope {
-                    account: Update::set(Some(author)),
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([direct.clone()])),
-                        ..Default::default()
-                    },
-                }),
+                ResolvedScope::from(Scope::new().account(author).on_relays([direct.clone()])),
             )
             .unwrap();
 
@@ -2226,13 +2142,7 @@ mod tests {
         publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([offline.clone()])),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(Scope::new().on_relays([offline.clone()])),
             )
             .unwrap();
 
@@ -2298,16 +2208,9 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(event),
-                ResolvedScope::from(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::from([
-                            accepted_relay.clone(),
-                            unreachable_relay.clone(),
-                        ])),
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                }),
+                ResolvedScope::from(
+                    Scope::new().on_relays([accepted_relay.clone(), unreachable_relay.clone()]),
+                ),
             )
             .unwrap();
 
@@ -2465,13 +2368,11 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(unsigned),
-                ResolvedScope::from(Scope {
-                    account: Update::set(Some(alice.public_key())),
-                    sources: Sources {
-                        exclusive_relays: Update::set(Some(BTreeSet::from([relay_url.clone()]))),
-                        ..Default::default()
-                    },
-                }),
+                ResolvedScope::from(
+                    Scope::new()
+                        .account(alice.public_key())
+                        .exclusive_relays([relay_url.clone()]),
+                ),
             )
             .unwrap();
         publications.stop(id).unwrap();

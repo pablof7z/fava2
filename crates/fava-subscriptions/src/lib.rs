@@ -82,7 +82,7 @@ impl FavaSubscriptions {
     /// # use fava_live::Value;
     /// # use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
     /// # use fava_routing::FavaRouting;
-    /// # use fava_scope::{ResolvedScope, Scope, Sources, Update};
+    /// # use fava_scope::{ResolvedScope, Scope};
     /// # use fava_subscriptions::FavaSubscriptions;
     /// # use fava_primitives::{Filter, Kind, RelayUrl};
     /// #
@@ -102,13 +102,7 @@ impl FavaSubscriptions {
     ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
     /// );
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-    /// let scope = ResolvedScope::from(Scope {
-    ///     sources: Sources {
-    ///         exclusive_relays: Update::set(Some([relay.clone()].into())),
-    ///         ..Default::default()
-    ///     },
-    ///     ..Default::default()
-    /// });
+    /// let scope = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
     ///
     /// let subscription = subscriptions.subscribe(filters.live(), scope);
     /// let requests = subscription.requests();
@@ -279,7 +273,7 @@ mod tests {
     use super::*;
     use fava_primitives::Kind;
     use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
-    use fava_scope::{Scope, Sources, Update};
+    use fava_scope::Scope;
 
     struct Offline;
     impl Transport for Offline {
@@ -301,13 +295,7 @@ mod tests {
             Arc::new(|_, _| panic!("local read created relay")),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(Scope {
-            sources: Sources {
-                use_relays: Some(false),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        let scope = ResolvedScope::from(Scope::new().use_relays(false));
         assert!(
             owner
                 .subscribe(filters.live(), scope)
@@ -325,13 +313,7 @@ mod tests {
             Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-        let scope = ResolvedScope::from(Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(Some([relay.clone()].into())),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        let scope = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
         let subscription = owner.subscribe(filters.live(), scope);
         let requests = subscription.requests();
         assert_eq!(requests.snapshot()[0].relay, relay);

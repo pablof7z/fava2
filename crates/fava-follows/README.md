@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Scope, Sources, Update};
+use fava::{Fava, Scope};
 use fava_follows::follows;
 use fava_live::Value;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
@@ -86,13 +86,7 @@ let fava = Fava::new(
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let scope = fava.scoped(Scope {
-    sources: Sources {
-        exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
-        ..Default::default()
-    },
-    ..Default::default()
-});
+let scope = fava.scoped(Scope::new().exclusive_relays([relay]));
 
 let viewer = TestAccount::new("viewer");
 let followed = TestAccount::new("followed").public_key();
@@ -138,7 +132,7 @@ refilters whenever the followed set changes:
 ```rust
 # use std::collections::BTreeSet;
 # use std::sync::{Arc, Mutex};
-# use fava::{Fava, Scope, Sources, Update};
+# use fava::{Fava, Scope};
 # use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 # use fava_relay::{
 #     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
@@ -217,13 +211,7 @@ let fava = Fava::new(
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let scope = fava.scoped(Scope {
-    sources: Sources {
-        exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
-        ..Default::default()
-    },
-    ..Default::default()
-});
+let scope = fava.scoped(Scope::new().exclusive_relays([relay]));
 
 let viewer = TestAccount::new("viewer");
 let (following, notes) = notes_from_followed(&scope, viewer.public_key());

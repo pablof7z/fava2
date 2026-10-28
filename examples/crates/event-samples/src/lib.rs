@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fava::{Fava, ObservationChange, Scope, Sources, Update};
+use fava::{Fava, ObservationChange, Scope};
 use fava_accounts::FavaAccounts;
 use fava_event_builder::EventBuilder;
 use fava_primitives::{
@@ -539,14 +539,7 @@ async fn fetch_until_done(
     let subscriptions: Vec<_> = relays
         .iter()
         .map(|relay| {
-            let scoped = fava.scoped(Scope {
-                sources: Sources {
-                    on_relays: Some(BTreeSet::new()),
-                    exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
+            let scoped = fava.scoped(Scope::new().on_relays([]).exclusive_relays([relay.clone()]));
             let observed_on = relay.clone();
             let received = received.clone();
             (

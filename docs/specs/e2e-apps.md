@@ -1081,7 +1081,7 @@ A11.
   has no account check of its own. A draft with no resolved account fails before finalizing and
   stays as it was: `no account to finalize the draft: /event sign <event> <account>`. No REPL
   command sets the default scope's account (`/scope apply` takes only relays; `/scope new
-  --account` makes a scope object and changes no default, A63); a test calls `fava.apply(Scope { account: Update::set(Some(a)), .. })` and an app may do
+  --account` makes a scope object and changes no default, A63); a test calls `fava.apply(Scope::new().account(a))` and an app may do
   the same in `Commands::configure`. No app does today, so a real binary shows only the two
   omitted-account failures and the success path is unit-tested in `e2e-repl`. `/event validate <event>` calls `Event::verify` (owned by `fava-primitives`)
   on the stored event and mutates nothing. A valid event is returned as it is, as the object, like
@@ -1173,9 +1173,9 @@ A11.
   Shared `e2e-repl` mounts them (A52); `relay-query-routing-explorer` mounts all four commands
   and `scripts/subscribe.txt` runs against the ordinary fixture's real relays.
   - `/scope new [--relay URL]... [--exclusive-relay URL]... [--account KEY]` makes a scope object
-    (A53) beside the existing `/scope apply`. A flag is named for the `fava::Scope` field it sets
-    and means one thing in every command: `--relay` is `Sources::on_relays` (additive, as in
-    `/scope apply --relay`), `--exclusive-relay` is `Sources::exclusive_relays`, `--account` is
+    (A53) beside the existing `/scope apply`. A flag is named for the `fava::Scope` method it calls
+    and means one thing in every command: `--relay` is `Scope::on_relays` (additive, as in
+    `/scope apply --relay`), `--exclusive-relay` is `Scope::exclusive_relays`, `--account` is
     `Scope::account`. The object holds the partial `Scope` as given, not a resolved `Scoped`, so a
     field left out inherits the default scope when a subscription uses it, the same moment an
     omitted scope does. It reads `{ account, relays, exclusive_relays }`, `null` for inherited,

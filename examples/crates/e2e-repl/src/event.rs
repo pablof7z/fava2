@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use clap::Subcommand;
-use fava::{Scope, Update};
+use fava::Scope;
 use fava_event_builder::EventBuilder;
 use fava_primitives::{Event, PublicKey};
 
@@ -98,10 +98,7 @@ async fn sign(
     account: Option<PublicKey>,
 ) -> Result<Binding, CommandError> {
     let scoped = match account {
-        Some(account) => session.fava().scoped(Scope {
-            account: Update::set(Some(account)),
-            ..Default::default()
-        }),
+        Some(account) => session.fava().scoped(Scope::new().account(account)),
         None => session.fava().default(),
     };
     let event = session
@@ -625,10 +622,7 @@ mod tests {
             .fava()
             .accounts()
             .add_signer(std::sync::Arc::new(LocalSigner::generate()));
-        session.fava().apply(Scope {
-            account: Update::set(Some(default)),
-            ..Default::default()
-        });
+        session.fava().apply(Scope::new().account(default));
         default
     }
 

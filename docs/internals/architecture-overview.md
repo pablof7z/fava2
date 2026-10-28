@@ -34,7 +34,7 @@ parts of this design that master does not build yet.
 |---|---|---|
 | `fava-live` | one current value per producer; views and derived values over it | — |
 | `fava-event-model` | the `Event` and `EventWithRelays` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
-| `fava-scope` | `Scope`/`Sources`, and the resolved context derived from them | — |
+| `fava-scope` | the partial `Scope`, and the resolved context derived from it | — |
 | `fava-events` | event replacement/deletion/expiry decisions and coherent queries over ordinary source records. Submits each arrival contribution to the cache and emits event changes | fava-event-model, the cache boundary |
 | `fava-observations` | held event membership, relay admission, limited backfill and incremental live changes | fava-events, fava-event-model, fava-live |
 | `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | fava-event-model |
@@ -104,13 +104,7 @@ switch to skip it. An app resolves a scope once with `scoped` and then calls ope
 handle it gets back.
 
 ```rust
-let bob_on_relay1 = fava.scoped(Scope {
-    account: Update::set(Some(bob)),
-    sources: Sources {
-        on_relays: Some(BTreeSet::from([relay1])),
-        ..Default::default()
-    },
-});
+let bob_on_relay1 = fava.scoped(Scope::new().account(bob).on_relays([relay1]));
 
 let reactions = bob_on_relay1.subscribe(request, on_change); // reads as Bob, on relay1 plus whatever the
                                                     // routers add; the returned Subscription is

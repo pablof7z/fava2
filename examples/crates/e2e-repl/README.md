@@ -222,9 +222,9 @@ defaults to returning the `Fava` unchanged. See
   operations ask by default (`fava.apply`), without making them exclusive; returns `{ relays }`.
 - `ScopeCommand::New { relays, exclusive_relays, account }` — `/scope new [--relay URL]...
   [--exclusive-relay URL]... [--account KEY]` makes a scope object. A flag is named for the
-  `fava::Scope` field it sets and means that one thing wherever it appears: `--relay` is
-  `Sources::on_relays` (additive to the routers' picks, as in `/scope apply`), `--exclusive-relay`
-  is `Sources::exclusive_relays` (the complete relay set, no routers; a read admits events seen on
+  `fava::Scope` method it calls and means that one thing wherever it appears: `--relay` is
+  `Scope::on_relays` (additive to the routers' picks, as in `/scope apply`), `--exclusive-relay`
+  is `Scope::exclusive_relays` (the complete relay set, no routers; a read admits events seen on
   these relays and the `--relay` ones), `--account` is `Scope::account`. A flag left out inherits
   the default scope when the scope is used. The object reads as `{ account, relays,
   exclusive_relays }`, `null` for an inherited field, and is not edited.
