@@ -921,6 +921,7 @@ fn set_progress(request: &mut Request, progress: ReqProgress) {
 /// task.
 async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
     let mut connection = 0;
+    let mut failures: u32 = 0;
     loop {
         let Some(strong) = inner.upgrade() else {
             return;
@@ -941,10 +942,15 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
                 if strong.connect_error.snapshot().as_ref().as_ref() != Some(&error) {
                     let _ = strong.connect_error.set(Some(error));
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                failures = failures.saturating_add(1);
+                drop(strong);
+                if !wait_to_reconnect(&inner, &wake, failed_attempt_wait(failures)).await {
+                    return;
+                }
                 continue;
             }
         };
+        failures = 0;
         if strong.connect_error.snapshot().is_some() {
             let _ = strong.connect_error.set(None);
         }
@@ -977,6 +983,39 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
         let _ = strong.connected.set(false);
         disconnect_pending(&strong, connection);
         disconnect_requests(&strong);
+        drop(strong);
+        if !wait_to_reconnect(&inner, &wake, RECONNECT_AFTER_DROP).await {
+            return;
+        }
+    }
+}
+
+/// Wait before connecting again after an open connection dropped.
+const RECONNECT_AFTER_DROP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Wait after the `failures`th failed attempt in a row: 200 ms, doubling,
+/// capped at 5 min.
+fn failed_attempt_wait(failures: u32) -> std::time::Duration {
+    const FIRST_MS: u64 = 200;
+    const CAP_MS: u64 = 5 * 60 * 1000;
+    let doublings = failures.saturating_sub(1).min(20);
+    std::time::Duration::from_millis((FIRST_MS << doublings).min(CAP_MS))
+}
+
+/// Sleeps for `wait` without keeping `Inner` alive. Returns false when the
+/// last `Relay` handle dropped meanwhile and the loop should end. Wake-ups for
+/// new demand do not cut the wait short.
+async fn wait_to_reconnect(inner: &Weak<Inner>, wake: &Wake, wait: std::time::Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => return inner.strong_count() > 0,
+            _ = wake.notify.notified() => {
+                if inner.strong_count() == 0 {
+                    return false;
+                }
+            }
+        }
     }
 }
 
@@ -2105,6 +2144,59 @@ mod tests {
         drop(second);
         connect_error.changed().await.unwrap();
         assert!(connect_error.snapshot().is_some());
+
+        drop(request);
+    }
+
+    #[test]
+    fn failed_attempt_wait_doubles_from_200_ms_and_caps_at_5_min() {
+        let ms = |failures| failed_attempt_wait(failures).as_millis();
+        assert_eq!([ms(1), ms(2), ms(3), ms(4)], [200, 400, 800, 1600]);
+        assert_eq!(ms(11), 204_800);
+        assert_eq!(ms(12), 300_000);
+        assert_eq!(ms(u32::MAX), 300_000);
+    }
+
+    #[tokio::test]
+    async fn reconnect_waits_grow_after_failures_and_reset_after_a_success() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let ms = std::time::Duration::from_millis;
+
+        // Failed attempts: 200 ms, then 400 ms.
+        let first = requested.recv().await.unwrap();
+        let failed_at = std::time::Instant::now();
+        drop(first);
+        let second = requested.recv().await.unwrap();
+        assert!(failed_at.elapsed() >= ms(200));
+        let failed_at = std::time::Instant::now();
+        drop(second);
+        let third = requested.recv().await.unwrap();
+        assert!(failed_at.elapsed() >= ms(400));
+
+        // A success resets the count; a dropped connection waits 100 ms,
+        // and a failure right after waits 200 ms again.
+        let (_writes, incoming, session) = session();
+        assert!(third.send(session).is_ok());
+        let mut connected = relay.connected();
+        if !*connected.snapshot() {
+            connected.changed().await.unwrap();
+        }
+        let dropped_at = std::time::Instant::now();
+        drop(incoming);
+        let fourth = requested.recv().await.unwrap();
+        let waited = dropped_at.elapsed();
+        assert!(waited >= ms(100) && waited < ms(200), "{waited:?}");
+        let failed_at = std::time::Instant::now();
+        drop(fourth);
+        let _fifth = requested.recv().await.unwrap();
+        let waited = failed_at.elapsed();
+        assert!(waited >= ms(200) && waited < ms(400), "{waited:?}");
 
         drop(request);
     }

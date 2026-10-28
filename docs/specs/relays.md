@@ -1166,7 +1166,7 @@ take them without one (A16, A20). The registry holds no connection and makes no 
 A `Relay` is connected while something holds it (A2). The first holder starts connecting at once,
 in the background (A3); the last one leaving closes the connection, while the `Relay`, its
 `connected()` value and its document stay. A dropped connection is retried while held, with a
-growing wait capped at a few seconds (A4), and every new connection gets back everything still
+growing wait capped at 5 min (A4), and every new connection gets back everything still
 held on it (A5). `connected()` says whether the connection is open (A19) and `connect_error()`
 why the last attempt to open it failed (A41). A relay has one main
 connection, and one more per author whose send must authenticate as that author (A20).
