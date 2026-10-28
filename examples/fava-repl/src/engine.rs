@@ -820,12 +820,13 @@ Modules:",
             return Some((view.clone(), drawing));
         }
         let drawing = self.registry.widget(native.type_name())?;
-        if drawing.changes(value).is_empty() {
+        let kept = drawing.kept(value).unwrap_or_else(|| value.clone());
+        if drawing.changes(&kept).is_empty() {
             return None;
         }
         let watching = Arc::clone(&drawing);
-        let watched = value.clone();
-        let view = LiveView::changing(value.clone(), move || watching.changes(&watched));
+        let watched = kept.clone();
+        let view = LiveView::changing(kept, move || watching.changes(&watched));
         Some((view, drawing))
     }
 

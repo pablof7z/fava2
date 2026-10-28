@@ -13,6 +13,7 @@ use super::{native, params, this};
 use crate::convert;
 use crate::module::{Function, Module, Receiver, TypeBinding};
 use crate::value::{LiveView, Native, Value, relay_changes, relay_subscription_json};
+pub(crate) use relay_cards::open_line;
 use relay_cards::{PoolCard, RelayCard};
 
 pub fn fava_relay_pools() -> Module {

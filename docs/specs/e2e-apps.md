@@ -1887,6 +1887,41 @@ A11.
     pool, a row connecting and one failing, `o open` and the relay card with the fixture's NIP-11
     name and an active REQ with EOSE, the REQ leaving both cards on `drop`, and `/hide` and
     `x hide` with their summaries.
+- A88. **Subscription card (2026-10-28; the user's words are under "Live widgets", Requested).**
+  The third card of A85/A86, `Subscription`'s widget (`modules/subscriptions/subscription_card.rs`),
+  bound on the `fava` module's `Subscription` type. It draws only what fava exposes:
+  - A badge from `Subscription::eose` (`waiting for eose`, `eose received`, `closed by relay` with
+    the relay and its `CLOSED` message, `no relay requests` while it holds none), the number of
+    relay requests and of events collected.
+  - A row per `RelayRequest` from `Subscription::requests`: the relay's host, the REQ's state
+    (`pending`, `active`, `closed` with the relay's message), its EOSE, `not connected` with the
+    relay's `connect_error`, and the filters sent to that relay. fava keeps no filter on the
+    `Subscription` itself, so the filters are the ones each relay was sent (routing can narrow
+    them).
+  - The events the REPL's collector holds, newest first: kind, author, age and content (first
+    eight, then a count). The collector is the REPL's own (A74), so these are what
+    `$sub.events` reads.
+  - Nothing polls: the card wakes on the collector's changes, `requests()`, and each request's
+    `progress`, `connected` and `connect_error`.
+  - Actions: the title bar offers `c close REQs` (`$w1.close()`), `s stop` (`$w1.stop()`),
+    `d drop` (`drop($w1)`, the language's) and `x hide`; a relay row offers `o open`, the line
+    `$fava.relays().relay("URL", null)` (A86), and `x hide`. `Relay` exposes no required account,
+    so `o open` always asks for the relay without one.
+  - `drop($sub)` ends the card, and its summary says what it last showed:
+    `$w1: dropped, 1 event, EOSE received, 1 relay request`. A `Live` taken from a
+    `Subscription` is a holder, so the screen must not hold one: `Widget::kept` gives the screen
+    a value that reads the subscription through a `Weak` and takes short-lived `Live`s from it,
+    and `Collected`'s `Drop` tells the card, which keeps the last reading. Dropping the variable
+    still closes the REQs (the pty test checks the relay card's REQ list empties).
+  - An unassigned `subscribe` line gets a widget name (A85) and so stays open: the name binds
+    the subscription. `$fava.scoped(..).subscribe({..})` no longer drops at once at a terminal.
+  - Not shown, because fava exposes none: whether `close()` or `stop()` was called (after
+    `close()` the card reads `no relay requests`; `stop()` leaves nothing to read), the
+    filter as the caller gave it, a subscription's age, and per-relay event counts.
+  - The pty test (`examples/fava-repl/modules/subscriptions/tests/pty.rs`) runs the REPL against
+    an ordinary relay of its own: an unassigned `subscribe` shows `$w1` with EOSE, a published
+    note arrives, `o open` reads the relay, and `drop($w1)` closes the REQ, empties the relay
+    card's REQs and leaves the summary.
 - A87. **One REPL, with showcases (2026-10-28; the user's words are under "One REPL, with
   showcases", Requested).** The six e2e apps had become lists of mounted modules plus a little
   app code, so they are one binary, `fava-repl` (`examples/fava-repl`), and the units the apps

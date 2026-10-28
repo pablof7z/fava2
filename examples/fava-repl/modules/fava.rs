@@ -5,7 +5,7 @@ use std::sync::Arc;
 use fava::{Scope, Setting};
 use serde_json::json;
 
-use super::{native, params, this};
+use super::{SubscriptionCard, native, params, this};
 use crate::collect::collect_events;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
@@ -27,7 +27,7 @@ pub fn fava() -> Module {
 fn subscription_type() -> TypeBinding {
     TypeBinding {
         name: "Subscription",
-        widget: None,
+        widget: Some(Arc::new(SubscriptionCard)),
         functions: vec![
             Function::sync(
                 "eose",

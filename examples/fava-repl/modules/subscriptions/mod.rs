@@ -12,6 +12,10 @@ use fava_live::{Changes, Live, Value as Settable};
 use fava_primitives::{Event, Kind, PublicKey, RelayUrl};
 use serde_json::json;
 
+mod subscription_card;
+
+pub(crate) use subscription_card::{Ending, SubscriptionCard};
+
 use super::params;
 use crate::collect::{collect_events, live_author_filters};
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};

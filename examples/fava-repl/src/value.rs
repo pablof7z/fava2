@@ -18,6 +18,8 @@ use fava_router_outbox::Outbox;
 use fava_signer_local::LocalSigner;
 use serde_json::{Map, Number, json};
 
+use crate::bindings::Ending;
+
 /// A variable's value.
 #[derive(Clone)]
 pub enum Value {
@@ -36,6 +38,14 @@ pub enum Value {
 pub struct Collected {
     pub(crate) subscription: Subscription,
     pub(crate) events: Live<Arc<[Arc<Event>]>>,
+    /// Tells the subscription's card that this value dropped, and what it last showed.
+    pub(crate) ending: Arc<Ending>,
+}
+
+impl Drop for Collected {
+    fn drop(&mut self) {
+        self.ending.finish(&self.subscription, &self.events);
+    }
 }
 
 impl Collected {
@@ -44,6 +54,7 @@ impl Collected {
         Self {
             subscription,
             events,
+            ending: Arc::new(Ending::new()),
         }
     }
 

@@ -185,6 +185,23 @@ rust_test(
     rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
 )
 
+rust_test(
+    name = "subscriptions_terminal",
+    crate_name = "fava_repl_subscriptions_terminal",
+    crate_root = "modules/subscriptions/tests/terminal.rs",
+    srcs = [
+        "modules/subscriptions/tests/pty.rs",
+        "modules/subscriptions/tests/terminal.rs",
+        "tests/support.rs",
+    ],
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + ["//examples/crates/e2e-terminal:lib"],
+    data = [":fava-repl"] + FIXTURE,
+    env_inherit = ["PATH"],
+    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
+)
+
 [
     rust_test(
         name = showcase,

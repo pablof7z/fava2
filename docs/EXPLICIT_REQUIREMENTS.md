@@ -2919,6 +2919,8 @@ fava-scope).
     connection error, and its open subscriptions", and said it would invent no action beyond what
     fava already offers. The user answered: "let's do a relay pool as well as a relay-specific
     view with some more details of the relay?" (e2e-apps A86).
+  - After the relay cards, the user asked: "make a widget for the subscription too" (e2e-apps
+    A88).
 - One REPL with showcases in place of separate e2e apps (2026-10-28, Claude Code session
   `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message times unavailable), in order:
 

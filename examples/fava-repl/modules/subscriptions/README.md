@@ -42,6 +42,19 @@ relay closes its request. `wait!` evaluates its comparison again each time a liv
 changes, and fails at the 30 second deadline showing the last value it found. Events read newest
 first. `$fava.default().subscribe(..)` uses the default scope, which `$fava.apply(..)` changes.
 
+## See it
+
+At a terminal a `subscribe` line is drawn as a card: EOSE, a row per relay with its REQ's state
+and filters, and the events collected, live. A line that binds nothing keeps the subscription
+open under the name its card gets (`$w1`):
+
+```text
+$fava.scoped($on_a).subscribe({"kinds": [1], "limit": 5})
+```
+
+`c`, `s` and `d` on the card run `$w1.close()`, `$w1.stop()` and `drop($w1)`, and `drop` ends the
+card with a summary. [`fava-repl`](../../README.md) describes the cards.
+
 ## End it
 
 `$sub.close()` releases its relay REQs at once (held `requests()` and `eose()` values read empty
