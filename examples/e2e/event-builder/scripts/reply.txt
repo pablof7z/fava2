@@ -1,42 +1,39 @@
-# /event reply hands a signed event to EventBuilder::reply, which chooses the kind and the NIP-10
-# tags. The reply is an ordinary draft: set its content and sign it.
-$alice = /account new
-$bob = /account new
-$carol = /account new
+# EventBuilder::reply chooses the kind and the NIP-10 tags. The reply is an ordinary draft: set its
+# content and sign it.
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
 
-$note = /event from {"kind": 1, "content": "hello", "tags": [["p", "${carol.pubkey}"]]}
-/event sign $note $alice
+$alice = $fava.accounts().add_signer(LocalSigner::generate())
+$bob = $fava.accounts().add_signer(LocalSigner::generate())
+$carol = $fava.accounts().add_signer(LocalSigner::generate())
+$as_alice = $fava.scoped(Scope::new().with_account($alice))
+$as_bob = $fava.scoped(Scope::new().with_account($bob))
+$as_carol = $fava.scoped(Scope::new().with_account($carol))
+
+$note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello", "tags": [["p", "${carol.pubkey}"]]}).finalize($alice))
 
 # A reply to the root: one root e row with the author, then the author's p rows.
-$first = /event reply $note
+$first = EventBuilder::reply($note)
 /expect $first.kind == 1
 /expect $first.content == ""
-$firstDraft = /inspect $first
 /expect $first.tags.count == 3
-/expect $first.tags.0.0 == e
+/expect $first.tags.0.0 == "e"
 /expect $first.tags.0.1 == $note.id
-/expect $first.tags.0.3 == root
+/expect $first.tags.0.3 == "root"
 /expect $first.tags.0.4 == $alice.pubkey
 /expect $first.tags.1.1 == $alice.pubkey
 /expect $first.tags.2.1 == $carol.pubkey
-$first.content = "hi alice"
-/event sign $first $bob
+$first_event = $as_bob.sign($first.content("hi alice").finalize($bob))
 
 # A reply to that reply: the root row again, then the parent as the reply row.
-$second = /event reply $first
-$secondDraft = /inspect $second
+$second = EventBuilder::reply($first_event)
 /expect $second.tags.count == 5
 /expect $second.tags.0.1 == $note.id
-/expect $second.tags.0.3 == root
-/expect $second.tags.1.1 == $first.id
-/expect $second.tags.1.3 == reply
+/expect $second.tags.0.3 == "root"
+/expect $second.tags.1.1 == $first_event.id
+/expect $second.tags.1.3 == "reply"
 /expect $second.tags.1.4 == $bob.pubkey
 /expect $second.tags.2.1 == $bob.pubkey
-$second.content = "hi both"
-/event sign $second $carol
-/event validate $second
-
-# A draft is not an event to reply to, and the refusal makes no draft.
-$draft = /event new
-$f = /event reply $draft
-/expect $f.message == "a draft is not an event; /event sign finalizes it"
+$second_event = $as_carol.sign($second.content("hi both").finalize($carol))
+$second_event.verify()

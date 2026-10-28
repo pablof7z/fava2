@@ -44,13 +44,6 @@ pub(crate) enum Statement {
     },
     /// One `$` reference, whose value is printed.
     Read(Path),
-    /// `$target.field = value` or `$target.field << value`.
-    Edit {
-        target: String,
-        field: String,
-        append: bool,
-        value: Value,
-    },
 }
 
 /// One argument of a command.
@@ -63,13 +56,6 @@ pub(crate) enum Argument {
     /// An object or an array.
     Json(Json),
     /// A whole `$` reference.
-    Reference(Path),
-}
-
-/// The right-hand side of an edit.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Value {
-    Json(Json),
     Reference(Path),
 }
 
@@ -115,7 +101,7 @@ pub(crate) fn reference(text: &str) -> Option<Path> {
     rest.is_empty().then_some(path)
 }
 
-fn message(error: &ContextError, rest: &str) -> String {
+pub(crate) fn message(error: &ContextError, rest: &str) -> String {
     let mut expected = Vec::new();
     for context in error.context() {
         match context {
@@ -135,27 +121,27 @@ fn message(error: &ContextError, rest: &str) -> String {
     }
 }
 
-type Input<'i> = &'i str;
+pub(crate) type Input<'i> = &'i str;
 
-fn expected<T>(what: &'static str) -> ModalResult<T> {
+pub(crate) fn expected<T>(what: &'static str) -> ModalResult<T> {
     let mut error = ContextError::new();
     error.push(StrContext::Expected(StrContextValue::Description(what)));
     Err(ErrMode::Backtrack(error))
 }
 
-fn cut<T>(what: &'static str) -> ModalResult<T> {
+pub(crate) fn cut<T>(what: &'static str) -> ModalResult<T> {
     expected(what).map_err(ErrMode::cut)
 }
 
 /// A failure with its own message.
-fn label<T>(what: &'static str) -> ModalResult<T> {
+pub(crate) fn label<T>(what: &'static str) -> ModalResult<T> {
     let mut error = ContextError::new();
     error.push(StrContext::Label(what));
     Err(ErrMode::Cut(error))
 }
 
 /// The input ran out where more is needed: unfinished. Anything else is an error.
-fn more<T>(input: Input<'_>, what: &'static str) -> ModalResult<T> {
+pub(crate) fn more<T>(input: Input<'_>, what: &'static str) -> ModalResult<T> {
     if input.is_empty() {
         Err(ErrMode::Incomplete(Needed::Unknown))
     } else {
@@ -163,7 +149,7 @@ fn more<T>(input: Input<'_>, what: &'static str) -> ModalResult<T> {
     }
 }
 
-fn describe(what: &'static str) -> StrContext {
+pub(crate) fn describe(what: &'static str) -> StrContext {
     StrContext::Expected(StrContextValue::Description(what))
 }
 
@@ -241,7 +227,7 @@ fn reference_rule(input: &mut Input<'_>) -> ModalResult<Path> {
     ('$', path).map(|(_, path)| path).parse_next(input)
 }
 
-/// `statement = comment / [ binding ] ( edit / command / read )`, with the `ws` around it.
+/// `statement = comment / [ binding ] ( command / read )`, with the `ws` around it.
 fn statement(input: &mut Input<'_>) -> ModalResult<Option<Line>> {
     opt(ws).parse_next(input)?;
     if input.is_empty() || input.starts_with('#') {
@@ -250,8 +236,8 @@ fn statement(input: &mut Input<'_>) -> ModalResult<Option<Line>> {
     }
     let binding = opt(binding).parse_next(input)?;
     let statement = require(
-        alt((edit, command, reference_rule.map(Statement::Read))).parse_next(input),
-        "a `/command`, a `$name.field = value` edit or a `$` reference",
+        alt((command, reference_rule.map(Statement::Read))).parse_next(input),
+        "a `/command` or a `$` reference",
     )?;
     opt(ws).parse_next(input)?;
     require(
@@ -262,7 +248,7 @@ fn statement(input: &mut Input<'_>) -> ModalResult<Option<Line>> {
 }
 
 /// A rule that must match here: a mismatch is an error that names only what was expected.
-fn require<T>(result: ModalResult<T>, what: &'static str) -> ModalResult<T> {
+pub(crate) fn require<T>(result: ModalResult<T>, what: &'static str) -> ModalResult<T> {
     match result {
         Err(ErrMode::Backtrack(_)) => cut(what),
         other => other,
@@ -277,31 +263,9 @@ fn binding(input: &mut Input<'_>) -> ModalResult<String> {
     }
     require(
         ws.parse_next(input),
-        "whitespace and a command, edit or reference",
+        "whitespace and a command or reference",
     )?;
     Ok(name.to_owned())
-}
-
-/// `edit = "$" name "." field ws ( "=" / "<<" ) ws ( reference / json )`
-fn edit(input: &mut Input<'_>) -> ModalResult<Statement> {
-    let (_, target, _, field, _, operator) =
-        ('$', name, '.', field, ws, alt(("=", "<<"))).parse_next(input)?;
-    if target == "env" {
-        return label("`$env` cannot be edited");
-    }
-    require(ws.parse_next(input), "whitespace and a value")?;
-    let value = if input.starts_with('$') {
-        reference_rule.map(Value::Reference).parse_next(input)
-    } else {
-        json(input, false).map(Value::Json)
-    }
-    .map_err(ErrMode::cut)?;
-    Ok(Statement::Edit {
-        target: target.to_owned(),
-        field: field.to_owned(),
-        append: operator == "<<",
-        value,
-    })
 }
 
 /// `command = "/" { not ws }- { ws argument }`
@@ -358,7 +322,7 @@ fn word<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
 }
 
 /// `string`: a JSON string that may break lines and interpolate `${path}`.
-fn string(input: &mut Input<'_>) -> ModalResult<Template> {
+pub(crate) fn string(input: &mut Input<'_>) -> ModalResult<Template> {
     '"'.parse_next(input)?;
     let mut parts = Vec::new();
     let mut text = String::new();
@@ -471,7 +435,7 @@ fn literal(
 }
 
 /// An RFC 8259 number.
-fn number(input: &mut Input<'_>, nested: bool) -> ModalResult<Json> {
+pub(crate) fn number(input: &mut Input<'_>, nested: bool) -> ModalResult<Json> {
     let text: &str = input;
     let bytes = text.as_bytes();
     let mut end = 0;
@@ -788,18 +752,6 @@ mod tests {
         }
     }
 
-    fn edit_of(input: &str) -> (String, String, bool, Value) {
-        match line(input).statement {
-            Statement::Edit {
-                target,
-                field,
-                append,
-                value,
-            } => (target, field, append, value),
-            other => panic!("not an edit: {other:?}"),
-        }
-    }
-
     fn word(input: &str) -> Argument {
         Argument::Text(input.to_owned())
     }
@@ -896,8 +848,6 @@ mod tests {
             "/a \"x\\u00",
             "/a \\",
             "/a b \\",
-            "$e.tags = [",
-            "$e.tags << [[\"a\"],",
             "$a = /b \"x",
             "\\",
         ] {
@@ -909,8 +859,6 @@ mod tests {
             "/a \\\nb",
             "/a \\\n",
             "/a \"${x",
-            "$e.kind = -",
-            "$e.kind = tru",
             "/a {\"a\" 1",
             "/a [1 2",
             "$a =",
@@ -998,79 +946,12 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_takes_one_json_value() {
-        assert_eq!(
-            edit_of(r#"$e.content = "hello  world""#),
-            (
-                "e".into(),
-                "content".into(),
-                false,
-                Value::Json(Json::String(text("hello  world")))
-            )
-        );
-        let (_, _, append, value) = edit_of(r#"$e.tags << ["client",  "repl"]"#);
-        assert!(append);
-        assert_eq!(
-            value,
-            Value::Json(Json::Array(vec![
-                Json::String(text("client")),
-                Json::String(text("repl"))
-            ]))
-        );
-        assert_eq!(edit_of("$e.kind = null").3, Value::Json(Json::Null));
-        assert_eq!(
-            edit_of("$e.kind = 1").3,
-            Value::Json(Json::Number(1.into()))
-        );
-        assert_eq!(edit_of("$e.tags = []").3, Value::Json(Json::Array(vec![])));
-        assert_eq!(
-            edit_of("$e.tags = {\n  \"a\": 1\n}").3,
-            Value::Json(Json::Object(vec![(text("a"), Json::Number(1.into()))]))
-        );
-    }
-
-    #[test]
-    fn an_edit_takes_one_complete_reference() {
-        assert_eq!(
-            edit_of("$e.content = $alice.npub").3,
-            Value::Reference(path("$alice.npub"))
-        );
-        // A string is the JSON string, not a reference.
-        assert_eq!(
-            edit_of(r#"$e.content = "$alice""#).3,
-            Value::Json(Json::String(text("$alice")))
-        );
+    fn a_field_edit_is_not_a_statement() {
         for input in [
-            "$e.content = $alice $bob",
-            "$e.content = $alice.",
-            "$e.content = $5",
-            "$e.content = $alice \"x\"",
-            "$e.content = {broken",
-            "$e.content = hello",
-            "$e.content = 1 2",
+            "$e.kind = 1",
+            "$e.tags << [\"a\"]",
+            "$f = $e.kind = \"one\"",
         ] {
-            assert!(parse(input).is_err() || unfinished(input), "{input}");
-        }
-        assert!(!unfinished("$e.content = $alice."));
-    }
-
-    #[test]
-    fn an_edit_may_be_bound_for_error_capture() {
-        let bound = line("$f = $e.kind = \"one\"");
-        assert_eq!(bound.binding.as_deref(), Some("f"));
-        assert!(matches!(bound.statement, Statement::Edit { .. }));
-    }
-
-    #[test]
-    fn an_edit_names_one_top_level_field_and_needs_a_value() {
-        for (input, message) in [
-            ("$env.HOME = 1", "`$env` cannot be edited"),
-            ("$e.kind =", "expected whitespace and a value at the end"),
-        ] {
-            let error = parse(input).unwrap_err();
-            assert!(error.message().contains(message), "{input}: {error}");
-        }
-        for input in ["$e << 1", "$x = $e = 1", "$e.a.b = 1", "$1.kind = 1"] {
             assert!(parse(input).is_err(), "{input}");
         }
     }

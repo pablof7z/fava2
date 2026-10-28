@@ -1383,6 +1383,21 @@ A11.
     every field, including `id` and `sig`, and `finalize` keeps them
     ([fava-event-builder](event-builder.md) A16 to A21). `tampering.txt` builds its `Id`,
     `Unsigned` and `Signature` cases that way.
+- A79. **Step 1 as built (2026-10-28).** Where A67 to A77 leave a detail open, the engine does
+  this, and a later step may change it:
+  - The two languages coexist as two entry points: `e2e_repl::run::<App>()` runs the grammar of
+    A11, and `run_commands::<Commands>()` runs the slash-command language of apps not yet
+    converted. Their scripts do not mix, because the old `/expect` takes bare words. Both end in
+    A77 step 5. The shared `/event` keeps `new|from|reply|sign|validate`; the account app's drafts
+    are `/event from {..}` now that field edits are gone.
+  - `/wait` is not in step 1: no `Live` value is bound yet (A77 step 2).
+  - The `not bound:` hint (A69) prints on standard output, on the line after the result.
+  - A script prints each key sorted, so a draft prints `{content, created_at, id, kind, pubkey,
+    sig, tags}` whatever order `EventBuilder` serializes in.
+  - `Fava` prints as `"Fava"`, `FavaAccounts` as `"FavaAccounts"`, `Scoped` as `{ account }`,
+    `AccountsSnapshot` as `{ current, accounts }`; `LocalSigner::private_key_bytes()` returns hex
+    text, and `from_private_key_bytes` of a key the curve rejects returns `null` (`None`).
+  - `/inspect` prints a frozen copy and is not bindable: A11 puts built-ins outside `binding`.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after

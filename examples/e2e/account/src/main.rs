@@ -144,5 +144,5 @@ impl Commands for AccountApp {
 }
 
 fn main() -> ExitCode {
-    e2e_repl::run::<AccountApp>()
+    e2e_repl::run_commands::<AccountApp>()
 }

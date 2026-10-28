@@ -1,0 +1,238 @@
+//! Modules (`docs/specs/e2e-apps.md`, A72): the bindings of one crate's public items. A binding
+//! is Rust that calls the item: one forward per function or method, carrying the item's Rust
+//! signature and one doc line for help and completion.
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use crate::input::Passwords;
+use crate::value::Value;
+
+pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Why a call did not return a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// The function or method returned `Err`: a binding `$e =` captures it (A49).
+    Call(String),
+    /// The REPL's own error: it ends a script, even under `$e =`.
+    Repl(String),
+}
+
+impl Failure {
+    /// A fava error, named by its `Debug` form.
+    pub(crate) fn call(error: &impl Debug) -> Self {
+        Self::Call(format!("{error:?}"))
+    }
+
+    pub(crate) fn repl(message: impl Into<String>) -> Self {
+        Self::Repl(message.into())
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Call(message) | Self::Repl(message) => message,
+        }
+    }
+}
+
+/// How a method takes its receiver (A69).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Receiver {
+    /// `&self`.
+    Ref,
+    /// `self`.
+    Value,
+}
+
+/// One parameter: its Rust name and type, as the item declares them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Param {
+    pub(crate) name: &'static str,
+    pub(crate) ty: &'static str,
+}
+
+impl Param {
+    pub(crate) const fn new(name: &'static str, ty: &'static str) -> Self {
+        Self { name, ty }
+    }
+
+    /// Whether the call passes its argument by reference, so a variable is not consumed.
+    pub(crate) fn by_reference(&self) -> bool {
+        self.ty.starts_with('&')
+    }
+}
+
+/// What a forward is called with.
+pub(crate) struct Call {
+    pub(crate) this: Option<Value>,
+    pub(crate) args: Vec<Value>,
+    pub(crate) params: &'static [Param],
+    pub(crate) passwords: Option<Passwords>,
+}
+
+type Forward = Arc<dyn Fn(Call) -> BoxFuture<Result<Value, Failure>> + Send + Sync>;
+
+/// An associated function, a free function or a method.
+#[derive(Clone)]
+pub(crate) struct Function {
+    pub(crate) name: &'static str,
+    /// `None` for an associated or free function.
+    pub(crate) receiver: Option<Receiver>,
+    pub(crate) params: &'static [Param],
+    /// The Rust signature, as help shows it.
+    pub(crate) signature: &'static str,
+    pub(crate) doc: &'static str,
+    forward: Forward,
+}
+
+impl Function {
+    /// A function whose forward is synchronous.
+    pub(crate) fn sync(
+        name: &'static str,
+        receiver: Option<Receiver>,
+        params: &'static [Param],
+        signature: &'static str,
+        doc: &'static str,
+        forward: impl Fn(Call) -> Result<Value, Failure> + Send + Sync + 'static,
+    ) -> Self {
+        Self::asynchronous(name, receiver, params, signature, doc, move |call| {
+            let result = forward(call);
+            async move { result }
+        })
+    }
+
+    /// A function whose forward awaits.
+    pub(crate) fn asynchronous<F, Fut>(
+        name: &'static str,
+        receiver: Option<Receiver>,
+        params: &'static [Param],
+        signature: &'static str,
+        doc: &'static str,
+        forward: F,
+    ) -> Self
+    where
+        F: Fn(Call) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Value, Failure>> + Send + 'static,
+    {
+        Self {
+            name,
+            receiver,
+            params,
+            signature,
+            doc,
+            forward: Arc::new(move |call| Box::pin(forward(call))),
+        }
+    }
+
+    pub(crate) fn invoke(&self, call: Call) -> BoxFuture<Result<Value, Failure>> {
+        (self.forward)(call)
+    }
+}
+
+/// The bindings of one Rust type: its associated functions and its methods.
+#[derive(Clone)]
+pub(crate) struct TypeBinding {
+    pub(crate) name: &'static str,
+    pub(crate) functions: Vec<Function>,
+}
+
+/// The bindings of one crate, named by the crate's Rust name.
+#[derive(Clone)]
+pub struct Module {
+    pub(crate) name: &'static str,
+    pub(crate) types: Vec<TypeBinding>,
+    /// Free functions.
+    pub(crate) functions: Vec<Function>,
+}
+
+/// What the session can name: the mounted modules' paths, and every bound type's methods.
+pub(crate) struct Registry {
+    mounted: BTreeMap<&'static str, Module>,
+    /// Methods are callable whatever crate their type is from (A72).
+    methods: BTreeMap<&'static str, Vec<Function>>,
+}
+
+impl Registry {
+    pub(crate) fn new(mounted: Vec<Module>) -> Self {
+        let mut methods: BTreeMap<&'static str, Vec<Function>> = BTreeMap::new();
+        for module in crate::bindings::all()
+            .into_iter()
+            .chain(mounted.iter().cloned())
+        {
+            for binding in module.types {
+                let entry = methods.entry(binding.name).or_default();
+                for function in binding.functions {
+                    if function.receiver.is_some()
+                        && !entry.iter().any(|known| known.name == function.name)
+                    {
+                        entry.push(function);
+                    }
+                }
+            }
+        }
+        Self {
+            mounted: mounted
+                .into_iter()
+                .map(|module| (module.name, module))
+                .collect(),
+            methods,
+        }
+    }
+
+    pub(crate) fn modules(&self) -> impl Iterator<Item = &Module> {
+        self.mounted.values()
+    }
+
+    pub(crate) fn module(&self, name: &str) -> Option<&Module> {
+        self.mounted.get(name)
+    }
+
+    /// The method `name` of the Rust type `type_name`.
+    pub(crate) fn method(&self, type_name: &str, name: &str) -> Option<&Function> {
+        self.methods
+            .get(type_name)?
+            .iter()
+            .find(|function| function.name == name)
+    }
+
+    pub(crate) fn methods_of(&self, type_name: &str) -> &[Function] {
+        self.methods.get(type_name).map_or(&[], Vec::as_slice)
+    }
+
+    /// The associated or free function a path names, in a mounted module.
+    pub(crate) fn function(&self, path: &[String]) -> Result<&Function, String> {
+        let (module, rest) = match path {
+            [function] => {
+                return Err(format!(
+                    "`{function}` is not in scope; call it by its path, or `use` it first"
+                ));
+            }
+            [module, rest @ ..] => (module, rest),
+            [] => return Err("an empty path".to_owned()),
+        };
+        let Some(found) = self.mounted.get(module.as_str()) else {
+            return Err(format!("{module} is not mounted in this app"));
+        };
+        match rest {
+            [function] => found
+                .functions
+                .iter()
+                .find(|candidate| candidate.name == function)
+                .ok_or_else(|| format!("`{module}` has no function `{function}`")),
+            [type_name, function] => found
+                .types
+                .iter()
+                .find(|binding| binding.name == type_name)
+                .ok_or_else(|| format!("`{module}` has no type `{type_name}`"))?
+                .functions
+                .iter()
+                .find(|candidate| candidate.name == function && candidate.receiver.is_none())
+                .ok_or_else(|| format!("`{module}::{type_name}` has no function `{function}`")),
+            _ => Err(format!("`{}` is not a function", path.join("::"))),
+        }
+    }
+}

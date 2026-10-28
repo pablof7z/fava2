@@ -1,9 +1,7 @@
 # Signing is separate from publication; the relay-backed read returns the signed event.
 $alice = /key generate
 /account add-signer $alice.private_key
-$signed = /event new
-$signed.kind = 7
-$signed.content = "signed first"
+$signed = /event from {"kind": 7, "content": "signed first"}
 /event sign $signed $alice.public_key
 $publication = /publish $signed --relay $env.FAVA_E2E_RELAY_URL
 /expect $publication.event_id == $signed.id

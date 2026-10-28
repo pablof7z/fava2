@@ -4,13 +4,9 @@ $bob = /key generate
 /account add-signer $alice.private_key
 /account add-signer $bob.private_key
 /account select $alice.public_key
-$a = /event new
-$a.kind = 1
-$a.content = "from alice"
+$a = /event from {"kind": 1, "content": "from alice"}
 /event sign $a $alice.public_key
-$b = /event new
-$b.kind = 1
-$b.content = "from bob"
+$b = /event from {"kind": 1, "content": "from bob"}
 /event sign $b $bob.public_key
 /publish $a --relay $env.FAVA_E2E_RELAY_URL
 /publish $b --relay $env.FAVA_E2E_RELAY_URL

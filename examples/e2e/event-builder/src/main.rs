@@ -1,32 +1,24 @@
-//! Builds, edits, signs, validates and inspects events by name. It defines no command of its own:
-//! it mounts the shared `/key`, `/account`, `/event` and `/inspect`.
+//! Builds, signs, validates and inspects events by calling fava's own API. It defines no function
+//! of its own: it mounts the modules of `fava`, `fava-signer-local`, `fava-event-builder` and
+//! `fava-primitives`.
 use std::process::ExitCode;
 
-use clap::Subcommand;
-use e2e_repl::{
-    AccountCommand, Binding, CommandError, Commands, EventCommand, KeyCommand, Session,
-};
+use e2e_repl::{App, Module};
 
-#[derive(Subcommand)]
-enum App {
-    #[command(subcommand)]
-    Key(KeyCommand),
-    #[command(subcommand)]
-    Account(AccountCommand),
-    #[command(subcommand)]
-    Event(EventCommand),
-}
+struct EventBuilderApp;
 
-impl Commands for App {
-    async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {
-        match self {
-            Self::Key(command) => command.run(session).await,
-            Self::Account(command) => command.run(session).await,
-            Self::Event(command) => command.run(session).await,
-        }
+impl App for EventBuilderApp {
+    fn modules() -> Vec<Module> {
+        vec![
+            e2e_repl::fava(),
+            e2e_repl::fava_accounts(),
+            e2e_repl::fava_signer_local(),
+            e2e_repl::fava_event_builder(),
+            e2e_repl::fava_primitives(),
+        ]
     }
 }
 
 fn main() -> ExitCode {
-    e2e_repl::run::<App>()
+    e2e_repl::run::<EventBuilderApp>()
 }

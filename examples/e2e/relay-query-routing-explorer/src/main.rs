@@ -525,7 +525,7 @@ impl RouteCommand {
 }
 
 fn main() -> ExitCode {
-    e2e_repl::run::<ExplorerApp>()
+    e2e_repl::run_commands::<ExplorerApp>()
 }
 
 #[cfg(test)]

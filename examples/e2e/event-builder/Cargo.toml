@@ -16,7 +16,6 @@ name = "event-builder"
 path = "src/main.rs"
 
 [dependencies]
-clap.workspace = true
 e2e-repl.workspace = true
 
 [dev-dependencies]

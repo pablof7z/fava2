@@ -33,7 +33,7 @@ pub fn run(binary: &Path, script: &str) -> Run {
     }
 }
 
-/// Runs the script and requires success, every command echoed and nothing on stderr.
+/// Runs the script and requires success, every statement echoed and nothing on stderr.
 pub fn checked_in(binary: &Path, name: &str, script: &str) -> Run {
     let run = run(binary, script);
     assert_eq!(
@@ -50,7 +50,7 @@ pub fn checked_in(binary: &Path, name: &str, script: &str) -> Run {
     {
         assert!(
             run.stdout.contains(&format!("> {line}\n")),
-            "{name}: command did not run: {line}"
+            "{name}: statement did not run: {line}"
         );
     }
     assert!(!run.stdout.contains("> #"));
@@ -58,7 +58,7 @@ pub fn checked_in(binary: &Path, name: &str, script: &str) -> Run {
     run
 }
 
-/// The result printed after each echo of `line`, in order.
+/// The first result printed after each echo of `line`, in order.
 fn results(stdout: &str, line: &str) -> Vec<Value> {
     let echo = format!("> {line}");
     let mut lines = stdout.lines();
@@ -79,132 +79,103 @@ fn result_after(stdout: &str, line: &str) -> Value {
 }
 
 fn event(value: Value) -> Event {
-    serde_json::from_value(value).expect("an inspected finished event is an Event")
+    serde_json::from_value(value).expect("a printed event is an Event")
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().expect("a text value").to_owned()
 }
 
 /// Two accounts sign two events; the owner's `Event::verify` accepts both.
 pub fn signed_events_verify(binary: &Path, script: &str) {
     let run = checked_in(binary, "objects.txt", script);
-    let alice = &result_after(&run.stdout, "$alice = /account new")["pubkey"];
-    let bob = &result_after(&run.stdout, "$bob = /account new")["pubkey"];
+    let account = |line: &str| result_after(&run.stdout, line)["pubkey"].clone();
+    let alice = account("$alice = $fava.accounts().add_signer(LocalSigner::generate())");
+    let bob = account("$bob = $fava.accounts().add_signer(LocalSigner::generate())");
     assert_ne!(alice, bob);
-    let first = result_after(&run.stdout, "/inspect $event1");
-    let second = result_after(&run.stdout, "/inspect $event2");
-    assert_eq!(&first["pubkey"], alice);
-    assert_eq!(&second["pubkey"], bob);
+    assert!(text(&alice).len() == 64);
+    let first = result_after(
+        &run.stdout,
+        "$event1 = $as_alice.sign($draft1.finalize($alice))",
+    );
+    let second = result_after(
+        &run.stdout,
+        "$event2 = $as_bob.sign($draft2.finalize($bob))",
+    );
+    assert_eq!(first["pubkey"], alice);
+    assert_eq!(second["pubkey"], bob);
     assert_eq!(
         first["tags"],
         serde_json::json!([["t", "nostr"], ["client", "repl"]])
     );
     assert_eq!(first["content"], "hello world");
     assert_eq!(second["content"], "");
-    // Validating returns the event unchanged.
-    assert_eq!(result_after(&run.stdout, "/event validate $event1"), first);
-    assert_eq!(result_after(&run.stdout, "/event validate $event2"), second);
+    // `verify()` returns null when the event verifies.
+    assert_eq!(result_after(&run.stdout, "$event1.verify()"), Value::Null);
+    assert_eq!(result_after(&run.stdout, "$event2.verify()"), Value::Null);
     // No account is set anywhere, so signing without one fails.
     assert_eq!(
-        result_after(&run.stdout, "$none = /event sign $event1"),
+        result_after(&run.stdout, "$none = $fava.default().sign($event1)"),
         serde_json::json!({ "error": true, "message": "NoAccount" })
     );
     assert_eq!(event(first).verify(), Ok(()));
     assert_eq!(event(second).verify(), Ok(()));
 }
 
-/// Editing a signed event keeps its id and signature; it no longer verifies and signing again
-/// does not repair the id.
-pub fn edited_events_are_detectably_invalid(binary: &Path, script: &str) {
-    let run = checked_in(binary, "tampering.txt", script);
-    let signed = event(result_after(&run.stdout, "$signed = /inspect $note"));
+/// The drafts script covers JSON import, by-value methods, interpolation and finalizing.
+pub fn drafts_script_passes(binary: &Path, script: &str) {
+    let run = checked_in(binary, "drafts.txt", script);
+    // A by-value method on a variable, alone on its line, says it did not bind.
+    assert!(
+        run.stdout
+            .contains("not bound: $draft is unchanged; $draft = $draft.kind(7) keeps it\n"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(run.stdout.matches("not bound").count(), 1);
+    let signed = event(result_after(
+        &run.stdout,
+        "$signed = $as_alice.sign($unsigned)",
+    ));
     assert_eq!(signed.verify(), Ok(()));
-    let later: Vec<Event> = results(&run.stdout, "/inspect $note")
-        .into_iter()
-        .map(event)
-        .collect();
-    // Edited content, edited tags, an edited id, then signed again with the id as it stood.
-    assert_eq!(later.len(), 4);
-    for edited in &later {
-        assert_eq!(edited.pubkey, signed.pubkey);
-        assert_eq!(edited.created_at, signed.created_at);
-        assert_eq!(edited.verify(), Err(VerifyError::Id), "{edited:?}");
-    }
-    assert_eq!((later[0].id, later[0].sig), (signed.id, signed.sig));
-    assert_eq!((later[1].id, later[1].sig), (signed.id, signed.sig));
-    assert_ne!(later[2].id, signed.id);
-    assert_eq!(later[2].sig, signed.sig);
-    assert_eq!(later[3].id, signed.id);
-    assert_ne!(later[3].sig, signed.sig);
-
-    // `/event validate` agrees with `Event::verify`: it returns the event when it verifies, and
-    // fails with the `VerifyError` name when it does not.
-    for validated in results(&run.stdout, "/event validate $note") {
-        assert_eq!(event(validated).verify(), Ok(()));
-    }
-    let failures: Vec<Value> = results(&run.stdout, "$v = /event validate $note");
-    let messages: Vec<&str> = failures
-        .iter()
-        .map(|failure| {
-            assert_eq!(failure["error"], true);
-            failure["message"].as_str().unwrap()
-        })
-        .collect();
-    assert_eq!(messages, ["Id", "Id", "Id", "Unsigned", "Signature"]);
-    let unsigned = event(result_after(&run.stdout, "$unsigned = /inspect $note"));
-    assert_eq!(unsigned.verify(), Err(VerifyError::Unsigned));
-    let forged = event(result_after(&run.stdout, "$forged = /inspect $note"));
-    assert_eq!(forged.verify(), Err(VerifyError::Signature));
+    assert_eq!(signed.created_at.as_secs(), 10000);
 }
 
-/// Appending an account or a signed event to a draft's tags yields the rows `tag_pubkey` and
-/// `tag_event` choose, once each, and a written duplicate is kept.
-pub fn appending_accounts_and_events_tags_the_draft(binary: &Path, script: &str) {
+/// `tag_pubkey` and `tag_event` yield the rows the builder chooses, once each, and a written
+/// duplicate is kept.
+pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
     let run = checked_in(binary, "tagging.txt", script);
-    let alice = result_after(&run.stdout, "$alice = /account new")["pubkey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let bob = result_after(&run.stdout, "$bob = /account new")["pubkey"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let id = |line: &str| {
-        result_after(&run.stdout, line)["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let note = id("/event sign $note $alice");
-    let article = id("/event sign $article $alice");
-
-    // One account is one p row, however often it is appended.
+    let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
+    let alice = key("$alice = $fava.accounts().add_signer(LocalSigner::generate())");
+    let bob = key("$bob = $fava.accounts().add_signer(LocalSigner::generate())");
+    let id = |line: &str| text(&result_after(&run.stdout, line)["id"]);
+    let note = id(
+        "$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\"}).finalize($alice))",
+    );
+    let article = id(
+        "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"tags\": [[\"d\", \"my-article\"]]}).finalize($alice))",
+    );
     let tags = |line: &str| result_after(&run.stdout, line)["tags"].clone();
+
     assert_eq!(
-        results(&run.stdout, "$draft.tags << $bob")[0]["tags"],
+        tags("$draft = $draft.tag_pubkey($bob)"),
         serde_json::json!([["p", bob]])
     );
     assert_eq!(
-        results(&run.stdout, "$draft.tags << $bob")[1]["tags"],
-        serde_json::json!([["p", bob]])
-    );
-    // A p row written by hand already references the account; a second written one is kept.
-    assert_eq!(
-        tags("$written.tags << $alice"),
+        tags("$written = EventBuilder::new().tag([\"p\", \"${alice.pubkey}\"]).tag_pubkey($alice)"),
         serde_json::json!([["p", alice]])
     );
-    let written = results(&run.stdout, "$written.tags << [\"p\", \"${alice.pubkey}\"]");
-    assert_eq!(written[0]["tags"], serde_json::json!([["p", alice]]));
     assert_eq!(
-        written[1]["tags"],
+        tags("$written = $written.tag([\"p\", \"${alice.pubkey}\"])"),
         serde_json::json!([["p", alice], ["p", alice]])
     );
-    // A regular event is an e row that carries its author, then a p row for the author.
     assert_eq!(
-        tags("$tagged = /inspect $draft"),
+        tags("$tagged = $draft"),
         serde_json::json!([["p", bob], ["e", note, "", alice], ["p", alice]])
     );
-    // An addressable event also adds its coordinate; the author's p row is already there.
     let coordinate = format!("30023:{alice}:my-article");
     assert_eq!(
-        tags("$both = /inspect $draft"),
+        tags("$both = $draft"),
         serde_json::json!([
             ["p", bob],
             ["e", note, "", alice],
@@ -213,271 +184,233 @@ pub fn appending_accounts_and_events_tags_the_draft(binary: &Path, script: &str)
             ["e", article, "", alice]
         ])
     );
-    // Appending again changes nothing, and the tagged draft signs and verifies.
     assert_eq!(
-        tags("$again = $draft.tags << $article"),
-        tags("$both = /inspect $draft")
+        tags("$again = $draft.tag_event($article)"),
+        tags("$both = $draft")
     );
     assert_eq!(
-        event(result_after(&run.stdout, "/event validate $draft")).verify(),
+        event(result_after(
+            &run.stdout,
+            "$final = $fava.scoped(Scope::new().with_account($bob)).sign($draft.finalize($bob))"
+        ))
+        .verify(),
         Ok(())
     );
 }
 
-/// `/event reply` yields the NIP-10 rows `EventBuilder::reply` chooses, for a reply to a note and
-/// for a reply to that reply, and the signed reply verifies.
+/// `EventBuilder::reply` yields the NIP-10 rows for a reply to a note and to that reply, and the
+/// signed replies verify.
 pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
     let run = checked_in(binary, "reply.txt", script);
-    let account = |line: &str| {
-        result_after(&run.stdout, line)["pubkey"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let (alice, bob, carol) = (
-        account("$alice = /account new"),
-        account("$bob = /account new"),
-        account("$carol = /account new"),
+    let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
+    let alice = key("$alice = $fava.accounts().add_signer(LocalSigner::generate())");
+    let bob = key("$bob = $fava.accounts().add_signer(LocalSigner::generate())");
+    let carol = key("$carol = $fava.accounts().add_signer(LocalSigner::generate())");
+    let signed = |line: &str| event(result_after(&run.stdout, line));
+    let note = signed(
+        "$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\", \"tags\": [[\"p\", \"${carol.pubkey}\"]]}).finalize($alice))",
     );
-    let id = |line: &str| {
-        result_after(&run.stdout, line)["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let note = id("/event sign $note $alice");
-    let first = id("/event sign $first $bob");
+    let first = signed("$first_event = $as_bob.sign($first.content(\"hi alice\").finalize($bob))");
+    let second =
+        signed("$second_event = $as_carol.sign($second.content(\"hi both\").finalize($carol))");
 
-    let draft = result_after(&run.stdout, "$firstDraft = /inspect $first");
-    assert_eq!(draft["kind"], 1);
+    let rows = |event: &Event| serde_json::to_value(&event.tags).unwrap();
     assert_eq!(
-        draft["tags"],
-        serde_json::json!([["e", note, "", "root", alice], ["p", alice], ["p", carol]])
-    );
-    let draft = result_after(&run.stdout, "$secondDraft = /inspect $second");
-    assert_eq!(draft["kind"], 1);
-    assert_eq!(
-        draft["tags"],
+        rows(&first),
         serde_json::json!([
-            ["e", note, "", "root", alice],
-            ["e", first, "", "reply", bob],
+            ["e", note.id.to_hex(), "", "root", alice],
+            ["p", alice],
+            ["p", carol]
+        ])
+    );
+    assert_eq!(first.kind.as_u16(), 1);
+    assert_eq!(
+        rows(&second),
+        serde_json::json!([
+            ["e", note.id.to_hex(), "", "root", alice],
+            ["e", first.id.to_hex(), "", "reply", bob],
             ["p", bob],
             ["p", alice],
             ["p", carol]
         ])
     );
-    let second = event(result_after(&run.stdout, "/event validate $second"));
     assert_eq!(second.verify(), Ok(()));
     assert_eq!(second.content, "hi both");
 }
 
-/// `/event reply` to a kind 30023 article yields the NIP-22 rows `EventBuilder::reply` chooses, and
-/// so does a reply to that comment, which keeps the comment's root scope; the signed comments verify.
+/// `EventBuilder::reply` to a kind 30023 article yields the NIP-22 rows, and so does a reply to that
+/// comment, which keeps the comment's root scope; the signed comments verify.
 pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str) {
     let run = checked_in(binary, "comment.txt", script);
-    let account = |line: &str| {
-        result_after(&run.stdout, line)["pubkey"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let (alice, bob) = (
-        account("$alice = /account new"),
-        account("$bob = /account new"),
+    let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
+    let alice = key("$alice = $fava.accounts().add_signer(LocalSigner::generate())");
+    let bob = key("$bob = $fava.accounts().add_signer(LocalSigner::generate())");
+    let signed = |line: &str| event(result_after(&run.stdout, line));
+    let article = signed(
+        "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"content\": \"long form\", \"tags\": [[\"d\", \"post\"]]}).finalize($alice))",
     );
-    let id = |line: &str| {
-        result_after(&run.stdout, line)["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let article = id("/event sign $article $alice");
-    let comment = id("/event sign $comment $bob");
+    let comment =
+        signed("$comment_event = $as_bob.sign($comment.content(\"nice article\").finalize($bob))");
+    let answer =
+        signed("$answer_event = $as_carol.sign($answer.content(\"thanks\").finalize($carol))");
     let coordinate = format!("30023:{alice}:post");
+    let rows = |event: &Event| serde_json::to_value(&event.tags).unwrap();
 
-    let draft = result_after(&run.stdout, "$commentDraft = /inspect $comment");
-    assert_eq!(draft["kind"], 1111);
+    assert_eq!(comment.kind.as_u16(), 1111);
     assert_eq!(
-        draft["tags"],
+        rows(&comment),
         serde_json::json!([
             ["A", coordinate],
             ["K", "30023"],
             ["P", alice],
             ["a", coordinate],
-            ["e", article, "", alice],
+            ["e", article.id.to_hex(), "", alice],
             ["k", "30023"],
             ["p", alice]
         ])
     );
-    let draft = result_after(&run.stdout, "$answerDraft = /inspect $answer");
-    assert_eq!(draft["kind"], 1111);
     assert_eq!(
-        draft["tags"],
+        rows(&answer),
         serde_json::json!([
             ["A", coordinate],
             ["K", "30023"],
             ["P", alice],
-            ["e", comment, "", bob],
+            ["e", comment.id.to_hex(), "", bob],
             ["k", "1111"],
             ["p", bob]
         ])
     );
-    let commented = event(result_after(&run.stdout, "/event sign $comment $bob"));
-    assert_eq!(commented.verify(), Ok(()));
-    assert_eq!(commented.content, "nice article");
-    let answer = event(result_after(&run.stdout, "/event validate $answer"));
+    assert_eq!(comment.verify(), Ok(()));
+    assert_eq!(comment.content, "nice article");
     assert_eq!(answer.verify(), Ok(()));
     assert_eq!(answer.content, "thanks");
 }
 
-/// An assignment prints what was assigned, not the edited event, and a binding keeps that value.
-pub fn an_assignment_prints_what_was_assigned(binary: &Path) {
-    let first = run(binary, "$e = /event new\n$e.kind = 1\n");
-    assert_eq!(first.status, Some(0), "{}", first.stderr);
-    assert!(first.stderr.is_empty(), "{}", first.stderr);
-    let lines: Vec<&str> = first.stdout.lines().collect();
-    assert_eq!(lines.len(), 4, "{}", first.stdout);
-    assert_eq!(&lines[2..], ["> $e.kind = 1", "1"]);
-
-    let run = run(
-        binary,
-        concat!(
-            "$e = /event new\n$k = $e.content = \"first\"\n$e.content = \"later\"\n",
-            "/expect $k == first\n/expect $e.content == later\n",
-            "$t = $e.tags << [\"a\"]\n/expect $t.tags.0.0 == a\n"
-        ),
+/// Events built through the builder's `id`, `pubkey` and `sig` fail `Event::verify` with the name
+/// each failure has, and the script's own checks agree.
+pub fn built_events_fail_verification_by_name(binary: &Path, script: &str) {
+    let run = checked_in(binary, "tampering.txt", script);
+    let printed = |line: &str| event(result_after(&run.stdout, line));
+    let note = printed(
+        "$note = $as_alice.sign(EventBuilder::new().kind(1).content(\"original\").tags([[\"t\", \"nostr\"]]).created_at(10000).finalize($alice))",
     );
-    assert_eq!(run.status, Some(0), "{}\n{}", run.stdout, run.stderr);
-    assert!(
-        run.stdout
-            .contains("> $k = $e.content = \"first\"\n\"first\"\n"),
-        "{}",
-        run.stdout
+    assert_eq!(note.verify(), Ok(()));
+    let wrong_id = printed(
+        "$wrong_id = $copy.id(\"0000000000000000000000000000000000000000000000000000000000000000\").finalize($alice)",
     );
-    assert!(
-        run.stdout.contains("> $e.content = \"later\"\n\"later\"\n"),
-        "{}",
-        run.stdout
+    assert_eq!(wrong_id.verify(), Err(VerifyError::Id));
+    let signed_wrong = printed("$signed_wrong = $as_alice.sign($wrong_id)");
+    assert_eq!(signed_wrong.verify(), Err(VerifyError::Id));
+    assert_ne!(signed_wrong.sig, None);
+    let edited = printed(
+        "$edited = EventBuilder::from($note).content(\"edited\").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)",
     );
+    assert_eq!((edited.id, edited.sig), (note.id, note.sig));
+    assert_eq!(edited.verify(), Err(VerifyError::Id));
+    let unsigned = printed("$unsigned = $copy.finalize($alice)");
+    assert_eq!(unsigned.verify(), Err(VerifyError::Unsigned));
+    let forged = printed("$forged = $copy.sig($other.sig).finalize($alice)");
+    assert_eq!(forged.verify(), Err(VerifyError::Signature));
+    let restored = printed("$restored = $copy.id($note.id).sig($note.sig).finalize($alice)");
+    assert_eq!(restored, note);
+    assert_eq!(restored.verify(), Ok(()));
+    // The script's `/expect`s check the same names.
+    for name in ["Id", "Id", "Id", "Unsigned", "Signature"] {
+        assert!(
+            run.stdout
+                .contains(&format!("> /expect $v.message == \"{name}\"\n\"{name}\"\n")),
+            "{name}: {}",
+            run.stdout
+        );
+    }
 }
 
-/// Help shows the new forms and `/sign` no longer exists.
-pub fn help_shows_event_sign_and_validate(binary: &Path) {
-    let event = run(binary, "/event --help\n");
-    assert_eq!(event.status, Some(0), "{}", event.stderr);
-    for form in ["\n  sign ", "\n  validate "] {
-        assert!(event.stdout.contains(form), "{form}: {}", event.stdout);
-    }
-    let sign = run(binary, "/event sign --help\n");
-    assert_eq!(sign.status, Some(0), "{}", sign.stderr);
-    assert!(
-        sign.stdout.contains("Usage: event sign <EVENT> [ACCOUNT]"),
-        "{}",
-        sign.stdout
-    );
-    let validate = run(binary, "/event validate --help\n");
-    assert_eq!(validate.status, Some(0), "{}", validate.stderr);
-    assert!(
-        validate.stdout.contains("Usage: event validate <EVENT>"),
-        "{}",
-        validate.stdout
-    );
+/// `/help` shows the forms and the mounted modules; `/help` of a path lists its signatures.
+pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
     let top = run(binary, "/help\n");
-    assert!(!top.stdout.contains("\n  sign "), "{}", top.stdout);
-    assert!(
-        top.stdout
-            .contains("shared event objects: make a draft, sign it, validate it"),
-        "{}",
-        top.stdout
-    );
+    assert_eq!(top.status, Some(0), "{}", top.stderr);
+    for text in [
+        "Forms:",
+        "/expect",
+        "fava_event_builder",
+        "fava_signer_local",
+    ] {
+        assert!(top.stdout.contains(text), "{text}: {}", top.stdout);
+    }
+    let builder = run(binary, "/help fava_event_builder::EventBuilder\n");
+    assert_eq!(builder.status, Some(0), "{}", builder.stderr);
+    for text in [
+        "pub fn kind(self, kind: impl Into<Kind>) -> Self",
+        "pub fn finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError>",
+        "fn from(event: &Event) -> Self",
+    ] {
+        assert!(builder.stdout.contains(text), "{text}: {}", builder.stdout);
+    }
+    let value = run(binary, "/help $fava\n");
+    assert!(value.stdout.contains("pub fn scoped("), "{}", value.stdout);
     let gone = run(binary, "/sign x y\n");
     assert_eq!(gone.status, Some(1));
-    assert!(
-        gone.stderr.contains("unrecognized subcommand 'sign'"),
-        "{}",
-        gone.stderr
-    );
 }
 
 /// A failing line ends a script, names its number and exits nonzero; no later line runs.
 pub fn a_failing_script_reports_its_line(binary: &Path) {
+    let prelude = "use fava::Scope\nuse fava_signer_local::LocalSigner\nuse fava_event_builder::EventBuilder\n\
+                   $a = $fava.accounts().add_signer(LocalSigner::generate())\n";
     for (script, line, message) in [
+        // fava's own errors end a script unless a binding captures them.
         (
-            "$a = /account new\n$e = /event new\n/event sign $e $a\n/event new\n",
-            "line 3:",
+            "$e = EventBuilder::new()\n$e.finalize($a)\n$fava\n",
+            "line 6:",
             "MissingKind",
         ),
         (
-            "$e = /event new\n/event sign $e\n/event new\n",
-            "line 2:",
-            "no account to finalize the draft",
-        ),
-        (
-            "$e = /event new\n/event validate $e\n/event new\n",
-            "line 2:",
-            "a draft is not an event",
-        ),
-        (
-            concat!(
-                "$a = /account new\n$e = /event new\n$e.kind = 1\n",
-                "/event sign $e $a\n$e.content = \"x\"\n/event validate $e\n/event new\n"
-            ),
+            "$d = EventBuilder::new().kind(1)\n$fava.default().sign($d.finalize($a))\n$fava\n",
             "line 6:",
-            ": Id",
+            "NoAccount",
         ),
         (
-            "$a = /account new\n$e = /event new\n$e.kind = 1\n/event sign $e $a\n/event sign $e\n",
+            "$e = EventBuilder::new().kind(1).finalize($a)\n$e.verify()\n$fava\n",
+            "line 6:",
+            "Unsigned",
+        ),
+        // The REPL's own errors end a script even under a binding.
+        ("$x = $nobody\n$fava\n", "line 5:", "`$nobody` is not bound"),
+        (
+            "$x = EventBuilder::new().kind(\"one\")\n$fava\n",
             "line 5:",
-            ": NoAccount",
+            "argument `kind: impl Into<Kind>`",
         ),
         (
-            "$e = /event new\n$e.nope = 1\n/event new\n",
-            "line 2:",
-            "no field `nope`",
+            "$x = EventBuilder::new().finalize(\"nope\")\n$fava\n",
+            "line 5:",
+            "argument `pubkey: PublicKey`",
         ),
         (
-            "/event sign $nobody $nobody\n/event new\n",
-            "line 1:",
-            "is not bound",
-        ),
-        ("/event new\n$e.kind = 1\n", "line 2:", "is not bound"),
-        (
-            "$e = /event new\n/event sign typed $e\n",
-            "line 2:",
-            "expected an object reference",
+            "$d = EventBuilder::new()\n$x = EventBuilder::reply($d)\n$fava\n",
+            "line 6:",
+            "expected Event, got EventBuilder",
         ),
         (
-            "$e = /event new\n/event sign $e typed\n",
-            "line 2:",
-            "invalid value 'typed' for '[ACCOUNT]'",
+            "$d = EventBuilder::new().nope()\n$fava\n",
+            "line 5:",
+            "has no method `nope`",
         ),
+        ("$d.kind = 1\n$fava\n", "line 5:", "expected"),
+        ("$d = EventBuilder::new(\n", "line 5:", "never closed"),
         (
-            "$a = /account new\n/event sign $a $a\n",
-            "line 2:",
-            "expected an object reference",
+            "use fava_router_outbox::Outbox\n$fava\n",
+            "line 5:",
+            "is not mounted in this app",
         ),
-        (
-            "$e = /event new\n$a = /account new\n$a.kind = 1\n",
-            "line 3:",
-            "accounts have no editable fields",
-        ),
+        ("/expect 1 == 2\n$fava\n", "line 5:", "expected 2, got 1"),
     ] {
-        let run = run(binary, script);
+        let script = format!("{prelude}{script}");
+        let run = run(binary, &script);
         assert_eq!(run.status, Some(1), "{script}\n{}", run.stderr);
         assert!(run.stderr.starts_with(line), "{script}: {}", run.stderr);
         assert!(run.stderr.contains(message), "{script}: {}", run.stderr);
-        let failed: usize = line
-            .trim_start_matches("line ")
-            .trim_end_matches(':')
-            .parse()
-            .unwrap();
-        let echoed = run
-            .stdout
-            .lines()
-            .filter(|text| text.starts_with("> "))
-            .count();
-        assert_eq!(
-            echoed, failed,
+        assert!(
+            !run.stdout.trim_end().ends_with("\"Fava\""),
             "no line runs after the failing one: {script}"
         );
     }

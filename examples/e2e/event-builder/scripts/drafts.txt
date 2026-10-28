@@ -1,0 +1,73 @@
+# Importing JSON, a draft that is only a value, and building one call by call.
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+
+$alice = $fava.accounts().add_signer(LocalSigner::generate())
+$as_alice = $fava.scoped(Scope::new().with_account($alice))
+
+# A draft from JSON, over several lines; a missing kind is reported by finalize and the draft
+# stays as it was.
+$draft = EventBuilder::try_from({
+  "content": "hello world",
+  "created_at": 10000,
+  "tags": [["hello"]]
+})
+/expect $draft.kind == null
+/expect $draft.created_at == 10000
+/expect $draft.tags.0.0 == "hello"
+$e = $draft.finalize($alice)
+/expect $e.error == true
+/expect $e.message == "MissingKind"
+/expect $draft.kind == null
+
+# A method takes the draft by value: it prints the new draft and leaves the variable as it was.
+$draft.kind(7)
+/expect $draft.kind == null
+$before = $draft
+$draft = $draft.kind(1).content("changed")
+/expect $before.content == "hello world"
+/expect $draft.content == "changed"
+/expect $draft.kind == 1
+
+# Tags append in order, one row or many.
+$draft = $draft.tag(["a", "1"]).tags([["b", "2", "x"], ["c"]])
+/expect $draft.tags.count == 4
+/expect $draft.tags.1.0 == "a"
+/expect $draft.tags.2.2 == "x"
+
+# A string is text, `${name.field}` interpolates, `\$` is a literal `$`, and a string may break
+# lines.
+$draft = $draft.content("$alice")
+/expect $draft.content == "$alice"
+$draft = $draft.content("kind ${draft.kind}, first row ${draft.tags.0}")
+/expect $draft.content == "kind 1, first row [\"hello\"]"
+$draft = $draft.content("\${draft.kind}")
+/expect $draft.content == "\${draft.kind}"
+$draft = $draft.content("first
+second")
+/expect $draft.content == "first\nsecond"
+
+# A trailing \ continues any statement.
+$draft = $draft \
+  .tag(["long", "row"])
+/expect $draft.tags.count == 5
+
+# Finalizing builds an unsigned event and signing adds the signature; the explicit creation time
+# stays.
+$unsigned = $draft.finalize($alice)
+$v = $unsigned.verify()
+/expect $v.message == "Unsigned"
+$signed = $as_alice.sign($unsigned)
+/expect $signed.pubkey == $alice.pubkey
+/expect $signed.created_at == 10000
+$signed.verify()
+
+# Signing takes the event by value: the unsigned event is as it was, and signing it again signs
+# the same event.
+/expect $unsigned.sig == null
+$again = $as_alice.sign($unsigned)
+/expect $again.id == $signed.id
+$none = $fava.default().sign($signed)
+/expect $none.error == true
+/expect $none.message == "NoAccount"

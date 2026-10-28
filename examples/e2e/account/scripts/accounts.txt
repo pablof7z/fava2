@@ -13,9 +13,7 @@ $status = /status
 /expect $status.current == $alice.public_key
 /expect $status.accounts.0.can_sign == true
 /expect $status.accounts.1.can_sign == true
-$note = /event new
-$note.kind = 1
-$note.content = "hello world"
+$note = /event from {"kind": 1, "content": "hello world"}
 $u = /event sign $note
 /expect $u.error == true
 /expect $u.message == "no account to finalize the draft: /event sign <event> <account>"

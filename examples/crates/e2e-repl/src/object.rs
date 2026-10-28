@@ -46,33 +46,12 @@ impl From<ObjectRef> for Binding {
     }
 }
 
-/// The typed right-hand side of an edit.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Operand {
-    /// A JSON value: written in the line, or read from a snapshot.
-    Value(serde_json::Value),
-    /// A reference, passed untouched so a module can decide what it means.
-    Object(ObjectRef),
-}
-
-/// One edit of one top-level field of an object.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Edit {
-    /// `$object.field = <operand>`: replaces the field's value.
-    Assign(Operand),
-    /// `$object.field << <operand>`: appends one item to the field's list.
-    Append(Operand),
-}
-
 /// A module's objects, kept in the module's own state in the [`Session`] (one value per type, made
 /// with `Default`). A module makes each object's id with [`Session::new_object`]; the engine then
-/// routes `$object` reads and edits here.
+/// routes `$object` reads here.
 pub trait Objects: Default + Send + Sync + 'static {
     /// The current state of the object, as printed, read by `$object.field` and copied by `/inspect`.
     fn inspect(&self, object: ObjectId) -> Result<Output, CommandError>;
-
-    /// Changes one top-level field of the object. A failed edit changes nothing.
-    fn edit(&mut self, object: ObjectId, field: &str, edit: Edit) -> Result<(), CommandError>;
 }
 
 /// The clap value parser of an object argument. The engine hands a command an object reference
@@ -97,42 +76,25 @@ pub(crate) fn encode(object: ObjectId) -> String {
 #[derive(Default)]
 pub(crate) struct ObjectTable {
     last: u64,
-    owners: BTreeMap<ObjectId, Owner>,
+    owners: BTreeMap<ObjectId, Inspect>,
 }
 
 type Inspect = fn(&mut Session, ObjectId) -> Result<Output, CommandError>;
-type EditFn = fn(&mut Session, ObjectId, &str, Edit) -> Result<(), CommandError>;
-
-struct Owner {
-    inspect: Inspect,
-    edit: EditFn,
-}
 
 impl ObjectTable {
     pub(crate) fn create<T: Objects>(&mut self) -> ObjectId {
         self.last += 1;
         let object = ObjectId(self.last);
-        self.owners.insert(
-            object,
-            Owner {
-                inspect: |session, object| session.state::<T>().inspect(object),
-                edit: |session, object, field, edit| session.state::<T>().edit(object, field, edit),
-            },
-        );
+        self.owners.insert(object, |session, object| {
+            session.state::<T>().inspect(object)
+        });
         object
     }
 
     pub(crate) fn inspect(&self, object: ObjectId) -> Result<Inspect, CommandError> {
         self.owners
             .get(&object)
-            .map(|owner| owner.inspect)
-            .ok_or_else(|| unknown(object))
-    }
-
-    pub(crate) fn edit(&self, object: ObjectId) -> Result<EditFn, CommandError> {
-        self.owners
-            .get(&object)
-            .map(|owner| owner.edit)
+            .copied()
             .ok_or_else(|| unknown(object))
     }
 }
