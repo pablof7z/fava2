@@ -2507,13 +2507,13 @@ fava-scope).
 
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable. This
   changes the plan's `/sign $event1 $alice` above: the shared command is `/event sign`, `/sign`
-  is removed, the account is optional, and `/event validate` is new (e2e-apps A57).
+  is removed, the account is optional, and `/event validate` is new (e2e-apps A73).
 - The user clarified what omitting the account of `/event sign` means:
 
   > obviously when no account is provided it uses the default fava scope (i.e. fava.default().sign(event))
 
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
-  Omitting the account signs through `fava.default()` (e2e-apps A57, fava A22).
+  Omitting the account signs through `fava.default()` (e2e-apps A73, fava A22).
 - An e2e app is a real app the agent itself runs to validate things end to end; one that is never
   run has no point (2026-08-16, about NMP's single consumer test app). An agent then said it does
   run the app; the user answered that that app's UI did not matter as long as it is actually run.
@@ -2631,13 +2631,13 @@ fava-scope).
   (e2e-apps A52).
 - Inspecting the relay pool from the REPL (2026-10-28, current conversation; exact session and UTC
   message time unavailable): "we also need a way to see the state of the relay pool and inspect
-  that kind of stuff" (e2e-apps A64, relays A39).
+  that kind of stuff" (e2e-apps A74, relays A39).
 - Configuring the routers from the REPL (2026-10-28, via the coordinating session; exact session and
   UTC message time unavailable). The user sketched "/config relays -- list current relays
   configured in any router", "/config relays indexer add purplepag.es" and "/config relays
   fallback add sometjhing.else", then asked "why not simply make it outbox.add(<relay>) so the
   repl could create the fava instance with the routers installed and empty, so I could add them
-  like that?" (e2e-apps A65, routing A29).
+  like that?" (e2e-apps A74, routing A29).
 - What an assignment shows (2026-10-27, current Codex conversation; exact session and UTC message
   time unavailable): the user corrected the output of `$e.kind = 1`, which had printed the whole
   edited event:
@@ -2658,8 +2658,9 @@ fava-scope).
   >
   > as the output
 
-  A successful assignment shows the value assigned (e2e-apps A54). This changes the earlier
-  behavior where an edit printed the edited object.
+  A successful assignment shows the value assigned. This changes the earlier behavior where an
+  edit printed the edited object. The field edits are replaced by fava's methods under the
+  2026-10-28 entry below (e2e-apps A11, A69).
 - The REPL's input language (2026-10-27, current conversation; exact session and UTC message
   times unavailable), in order:
 

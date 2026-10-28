@@ -1110,7 +1110,9 @@ A11.
   its line until done, within the 30 s deadline (A16); there is no `.await`. `$fava` is the one
   name a session starts with: the app's `Fava` after `configure`. `$env` reads the environment
   (A11); it holds no value. Rust's prelude `drop` is the one function in scope without `use`
-  (A69). When a line needs something fava lacks, it is a fava gap (A75), never a REPL operation.
+  (A69). When a line needs something fava lacks, it is a fava gap (A75), never a REPL operation;
+  the one exception is argument conversion (A70), which the user approved and which hides gaps 1
+  and 6 of A75.
 - A68. **Values (2026-10-28 design).** A variable holds one value: a value of a Rust type
   `e2e-repl` has a binding for (A72), or plain data (JSON from a literal or an `/inspect`).
   - A call's result maps as in Rust: `Ok(x)` is `x`, and `Err(e)` fails the line, captured by
@@ -1127,7 +1129,8 @@ A11.
     `$p.snapshot().record.is_terminal()` calls a method on it), else the field of the rendering
     (`$k.nsec`, `$sub.events`). `.N` indexes a list and `.count` is a list's length (A50). A
     read renders the value when it runs, so a subscription's events or a `Live` show their
-    current state; `/inspect` freezes a copy. A field is never assigned (A78).
+    current state; `/inspect` freezes a copy. Whether a public Rust field may be assigned is open
+    (A78).
   - A call whose result type has no binding fails naming the type; the fix is the binding.
 - A69. **Calls and ownership (2026-10-28 design).** The user: "yes, switch interfaces to
   whatever is rust-idiomatic". A receiver and an argument are passed as their Rust signature
@@ -1140,7 +1143,9 @@ A11.
   - A value whose type is not `Clone` (a `Subscription`) is moved, as in Rust: the variable is
     then unbound, and using it fails `$sub was moved on line N`.
   - `drop($x)` moves `$x` and drops it. A subscription closes this way, since fava closes it on
-    drop (A74, A75 item 3).
+    drop (A74), once no value it returned that keeps it alive (`eose()`, `requests()`) is still
+    bound. `drop` is Rust's one way to end a value, so fava gains no `close()` (the user's
+    `$sub1.close()` sketch is answered by it, A75 item 3).
   - `$y = $x` clones a `Clone` value and moves any other, as `let y = x` does. A clone of a
     handle (`Scoped`, `FavaAccounts`, a `Live`) shares its owner's state, as in Rust.
 - A70. **Arguments convert to the parameter's type (2026-10-28 design).** The user: "yes, we
@@ -1227,8 +1232,9 @@ A11.
   replace `/scope`, `/subscribe`, `/wait $sub`, `/close`, `/relay`, `/router` and the apps'
   publishing commands.
   - A scope is `Scope::new()` with `with_account`, `with_on_relays`, `with_exclusive_relays` and
-    the rest of [fava-scope](scope.md) A24 and A25, and prints from its getters, `null` where it
-    inherits. `$fava.apply($scope)` changes the defaults; `$fava.scoped($scope)` and
+    the rest of [fava-scope](scope.md) A24 and A25, and prints from its getters: `use_relays` and
+    `on_relays` are `Option`, `null` where inherited; `account` and `exclusive_relays` are
+    `Setting`, printed by A68's enum rule as `"Inherit"`, `{ "Set": .. }` or `"Clear"`. `$fava.apply($scope)` changes the defaults; `$fava.scoped($scope)` and
     `$fava.default()` return `Scoped` handles.
   - `$scoped.subscribe(<filters>)` takes one argument where Rust takes two: `Scoped::subscribe`
     also takes the `on_change` callback, the REPL has no closures, and the binding passes the
@@ -1244,9 +1250,9 @@ A11.
     absence. After a relay's `CLOSED` the first waits to the deadline and shows
     `{ "Closed": .. }`.
   - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
-    URL then account, each `{ relay, account, connected, subscriptions }` with each subscription
-    `{ id, filters, holders, state, message, eose }` ([relays](relays.md) A39); it creates and
-    connects nothing. `$doc = $fava.relays().relay($url, null).nip11()` reads a NIP-11 document,
+    URL then account, each `{ relay, account, connected, subscriptions }`, with each subscription
+    printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
+    it creates and connects nothing. `$doc = $fava.relays().relay($url, null).nip11()` reads a NIP-11 document,
     awaited with `/wait $doc != null`.
   - The explorer's `configure` installs `Outbox` then `Fallback`, both empty
     ([routing](routing.md) A29), and its module returns their handles: `outbox().add($url)` is
@@ -1264,7 +1270,8 @@ A11.
      the REPL spells the app's loop `/wait` (A71). The user's `wait_until_eose(500)` is open
      (A78).
   3. Closing a `Subscription`: fava closes on drop and has no `close()`; the REPL writes
-     `drop($sub)`. The user's `$sub1.close()` is open (A78).
+     `drop($sub)` (A69). A `close(self)` beside drop would be a second way to end it, so none is
+     added.
   4. Live filter inputs: authors that follow the current account or a follow list need
      `Live::map` with a closure (`live_author_filters`), which no REPL line can write. The
      account app's `/follow` and the explorer's `/query` stay app-module functions until fava has
@@ -1281,6 +1288,11 @@ A11.
   8. Every app that needs a subscription's current events writes its own collector
      (`collect_events`). fava A20 and the user's 2026-10-22 ruling keep collections with
      consumers; listed because it is why `subscribe` is the one binding unlike fava (A74).
+  9. Mentions: `fava-event-builder`'s `content!` macro (`content!("hello {}", bob)`, the user's
+     own DSL of 2026-08-19 in [Boundaries](boundaries.md)) is a macro, and a macro cannot be bound
+     as a function. No current script uses mentions. Candidate: a function form of `content!` in
+     `fava-event-builder`, or a `name!(..)` call form in A11; the REPL has neither until one is
+     chosen.
 - A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
   omitted; Design shows them. `R` is a relay URL, `K` a public key.
 
@@ -1328,6 +1340,7 @@ A11.
   | `/router list`; `/router outbox add R` | `outbox().relays()`, `fallback().relays()`; `outbox().add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `/wait` on `$q.events` (explorer module, A75 item 4) |
   | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..)`; `/wait` on its events, then `$sub.requests()` for the relays asked |
+  | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoAccount` from `sign` |
 - A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
   and deletes what it replaces. Until the last step, a line starting with `/` that is not a
   built-in still goes to the app's clap commands, so apps not yet converted keep running.
@@ -1350,12 +1363,12 @@ A11.
   - Whether waiting stays the REPL's `/wait` (A71) or becomes a fava method, as the user's
     `$sub1.wait_until_eose(500)` sketched; the user kept wait combinators out of fava-live on
     2026-09-15.
-  - Whether a subscription closes with `drop($sub)` (A69) or fava adds `Subscription::close(self)`,
-    as the user's `$sub1.close()` sketched.
   - Whether `$event.field = value` assigns `Event`'s public fields, as Rust code can
-    (`event.content = "edited".into()`). Without it, `event-builder`'s `tampering.txt`, which
-    edits a signed event's content, id and signature to show `Id`, `Unsigned` and `Signature`,
-    has no replacement.
+    (`event.content = "edited".into()`). `Event` has public fields and no builder, so this is the
+    Rust idiom; "remove field edits" answered a proposal about the draft edits (`$d.kind = 1`,
+    `$d.tags << ..`). Recommended: allow it for public Rust fields only, converted like an
+    argument (A70). Without it, `event-builder`'s `tampering.txt`, which edits a signed event's
+    content, id and signature to show `Id`, `Unsigned` and `Signature`, has no replacement.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
@@ -1387,7 +1400,8 @@ A11.
   `Subscription::eose() -> Live<Eose>` ([fava-subscriptions](subscriptions.md) A35, [fava](fava.md)
   A23). Shared `e2e-repl` deletes `wait_for_eose` and the subscription object's own fold;
   `wait_for_events` waits on `eose()` and the event predicate, and fails with
-  `<relay> closed the query: <message>` on `Eose::Closed`. Under A74 a script reads it as fava
+  `<relay> closed the query: <message>` on `Eose::Closed`; it stays for the app-module functions
+that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it as fava
   gives it, `/wait $sub.eose() == "Received"`. With no relay request (a scope with no relay work,
   or routers that chose no relay) it reads `Waiting` and stays so. Per-relay displays
   (`$sub.requests()`, `event-samples`' per-relay outcome) read `requests()`, since they show each
