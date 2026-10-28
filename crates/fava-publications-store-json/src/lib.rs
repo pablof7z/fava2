@@ -94,7 +94,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("fava-publications-json-{}", std::process::id()));
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = ResolvedScope::from(Scope::new().on_relays([relay.clone()]));
+        let scope = ResolvedScope::from(Scope::new().with_on_relays([relay.clone()]));
         let event = TestAccount::new("alice").note("offline", 7).await;
         let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         publications.on_event(discarded());

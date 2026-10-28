@@ -76,9 +76,9 @@ impl Commands for App {
                     .ok_or_else(|| {
                         CommandError::new("no current account; supply --as or select an account")
                     })?;
-                let mut scope = Scope::new().account(author);
+                let mut scope = Scope::new().with_account(author);
                 if !relays.is_empty() {
-                    scope = scope.exclusive_relays(relays);
+                    scope = scope.with_exclusive_relays(relays);
                 }
                 let scoped = session.fava().scoped(scope);
                 let event = EventBuilder::new()
@@ -256,8 +256,8 @@ mod tests {
                 event,
                 fava::ResolvedScope::from(
                     Scope::new()
-                        .account(author)
-                        .exclusive_relays([RelayUrl::parse("wss://failure.example").unwrap()]),
+                        .with_account(author)
+                        .with_exclusive_relays([RelayUrl::parse("wss://failure.example").unwrap()]),
                 ),
             )
             .unwrap();

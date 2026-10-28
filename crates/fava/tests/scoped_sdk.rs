@@ -170,8 +170,8 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     fava.accounts().add_signer(signer.signer());
     fava.apply(
         Scope::new()
-            .account(account)
-            .exclusive_relays([relay.clone()]),
+            .with_account(account)
+            .with_exclusive_relays([relay.clone()]),
     );
 
     let filter = Filter::new().kind(Kind::TEXT_NOTE).author(account);
@@ -377,8 +377,8 @@ fn persisted_app(
         .unwrap();
     fava.apply(
         Scope::new()
-            .account(account.public_key())
-            .exclusive_relays([relay.clone()]),
+            .with_account(account.public_key())
+            .with_exclusive_relays([relay.clone()]),
     );
     (fava, backend, sessions)
 }
@@ -643,7 +643,7 @@ async fn scoped_signing_uses_the_scope_account_and_no_other() {
     fava.accounts().select_account(current).unwrap();
 
     let signed = fava
-        .scoped(Scope::new().account(scope_account))
+        .scoped(Scope::new().with_account(scope_account))
         .sign(unsigned_note(author))
         .await
         .unwrap();

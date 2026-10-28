@@ -19,7 +19,7 @@ IDs, not events: an event the cache evicted stays with the app that holds it, an
 keeps it only while some holder still has it.
 
 ```rust
-let offline = fava.scoped(Scope::new().use_relays(false));
+let offline = fava.scoped(Scope::new().with_use_relays(false));
 let drafts = offline.subscribe(
     Filter::new().kind(Kind::TEXT_NOTE).author(me),
     Arc::new(|change| match change {

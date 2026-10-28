@@ -100,8 +100,8 @@ impl EventCommand {
             builder = builder.created_at(Timestamp::from_secs(created_at));
         }
         let scope = Scope::new()
-            .account(publish.account)
-            .exclusive_relays([publish.relay.clone()]);
+            .with_account(publish.account)
+            .with_exclusive_relays([publish.relay.clone()]);
         let fava = session.fava().clone();
         let scoped = fava.scoped(scope);
         let event = scoped
@@ -255,8 +255,8 @@ impl Seed {
             let author = seeder.accounts().add_signer(Arc::new(signer));
             let scoped = seeder.scoped(
                 Scope::new()
-                    .account(author)
-                    .exclusive_relays([self.relay.clone()]),
+                    .with_account(author)
+                    .with_exclusive_relays([self.relay.clone()]),
             );
             let event = scoped
                 .sign(builder.finalize(author).map_err(|error| fail(&error))?)
@@ -358,7 +358,7 @@ impl QueryCommand {
                 live_author,
                 viewer,
             }) => {
-                let scope = fava.scoped(Scope::new().exclusive_relays([relay.clone()]));
+                let scope = fava.scoped(Scope::new().with_exclusive_relays([relay.clone()]));
                 let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
                 let author = Value::new(live_author);
                 let authors = Live::fixed(BTreeSet::from([direct]))

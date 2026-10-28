@@ -38,9 +38,11 @@ impl PublicationOptions {
             .accounts()
             .current_account()
             .ok_or_else(|| CommandError::new("no account selected"))?;
-        let scoped = session
-            .fava()
-            .scoped(Scope::new().account(author).exclusive_relays(self.relays));
+        let scoped = session.fava().scoped(
+            Scope::new()
+                .with_account(author)
+                .with_exclusive_relays(self.relays),
+        );
         let signed = scoped
             .sign(
                 builder

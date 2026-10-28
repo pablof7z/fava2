@@ -61,7 +61,7 @@ leaves the current account selection unchanged.
 # use fava::{Fava, Scope};
 # use fava_primitives::{PublicKey, RelayUrl};
 # fn example(fava: &Fava, account: PublicKey, relay: RelayUrl) {
-let scoped = fava.scoped(Scope::new().account(account).exclusive_relays([relay]));
+let scoped = fava.scoped(Scope::new().with_account(account).with_exclusive_relays([relay]));
 # }
 ```
 
@@ -80,7 +80,7 @@ the account it is about to sign with.
 # use fava_primitives::Kind;
 # async fn example(fava: &Fava, author: fava_primitives::PublicKey) -> Result<(), fava_accounts::SignError> {
 let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap();
-let scoped = fava.scoped(Scope::new().account(author));
+let scoped = fava.scoped(Scope::new().with_account(author));
 let event = scoped.sign(event).await?;
 println!("{} signed {}", event.pubkey, event.id);
 # Ok(())

@@ -381,7 +381,7 @@ existed only in design documents and an unimplemented change.
 
 2026-09-14 20:01, Codex session `01a09f37-cf44-76f1-8504-9f8ecbf5a87b`. Having asked for "less verbose
 approaches for this DSL" (19:55), the user asked for a proposal of the agent's recommendation:
-fluent modifiers such as `fava.account(bob).only(hosts)` for common cases plus `scoped(Scope)` for
+fluent modifiers such as `fava.with_account(bob).only(hosts)` for common cases plus `scoped(Scope)` for
 composition. Changed on 2026-09-17 07:59 (below).
 
 > wht's this "View" thing you keep mentioning? does that exist? what is it?
@@ -775,10 +775,20 @@ given:
 
 > add getters, clean the repl
 
+Asked whether "start from fava's built-in defaults, not the app's" should be a constructor instead of
+clearing field by field:
+
+> ok, Scope::root() is good
+
+Asked whether `Scope`'s getters (`get_account()`) and builder setters (`account(..)`) should follow
+Rust naming:
+
+> yes, switch interfaces to whatever is rust-idiomatic
+
 2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`. The first changes the
 2026-10-07 mixing rule for reads ("if something comes attributed to one of the relays in on_relays
 … accept it"): reads under an exclusive set admit only that set (A22). The second replaces A21's
-"`Scope` is write-only" (A23). [e2e apps](e2e-apps.md) is constrained by both.
+"`Scope` is write-only" (A23). The third adds A24 and the fourth A25. [e2e apps](e2e-apps.md) is constrained by both.
 
 ## Assumptions
 
@@ -788,41 +798,57 @@ given:
   that demand. This replaces A1/A3's cache field/default and A7/A8's bypass mechanics.
 
 - A21. **Scope is built with methods (2026-10-28).** The user approved building a scope as
-  `Scope::new().account(bob).on_relays([relay1])` while reshaping the e2e REPL to expose fava's
+  `Scope::new().with_account(bob).with_on_relays([relay1])` while reshaping the e2e REPL to expose fava's
   public methods one to one: "we are doing this exercise also to model what the fava crates dsl
   should look like; so whatever is unconfortable here is feedback to improve the fava crates".
-  `Scope::new()` sets nothing; `account(PublicKey)`, `use_relays(bool)`,
-  `on_relays(relays)` and `exclusive_relays(relays)` set one setting each, and
+  `Scope::new()` sets nothing; `with_account(PublicKey)`, `with_use_relays(bool)`,
+  `with_on_relays(relays)` and `with_exclusive_relays(relays)` (named so in A25) set one setting each, and
   `clear_account()` and `clear_exclusive_relays()` remove an inherited value. The methods are
   the only way to build a scope (agent decision, one way to do a thing): its fields are private,
   `Sources` and `Update` are removed, and `Scope` has no `Default` and no serde. Its getters are in
-  A23. `on_relays([])` clears inherited
-  on-relays because an empty set is their root default; `exclusive_relays([])` is still an empty
+  A23. `with_on_relays([])` clears inherited
+  on-relays because an empty set is their root default; `with_exclusive_relays([])` is still an empty
   exclusive set that suppresses routers (A4), so only `clear_exclusive_relays()` restores
   routing. This replaces the `{ account, sources: {...} }` shape of A1 and A2 and the user's
   earlier object-literal sketches of a scope.
 - A22. **An exclusive set clears on-relays and is the whole read admission (2026-10-28).** The
   user: "exclusive_relays should clear on_relays, the "only ask relays A, B, C but also accept
-  events from relays A, B, C, D" is YAGNI, we can drop that support". `Scope::exclusive_relays(..)`
+  events from relays A, B, C, D" is YAGNI, we can drop that support". `Scope::with_exclusive_relays(..)`
   also sets `on_relays` to the empty set, so "only this relay" is
-  `Scope::new().exclusive_relays([relay])`, and an inherited on-relay set does not come back when
+  `Scope::new().with_exclusive_relays([relay])`, and an inherited on-relay set does not come back when
   an inner scope later calls `clear_exclusive_relays()`. Under an exclusive set, reads admit only
   events a relay in that set accepted or showed (A6); on-relays take no part in work, publication
-  or admission. An `on_relays(..)` given after `exclusive_relays(..)` is kept and has no effect
+  or admission. A `with_on_relays(..)` given after `with_exclusive_relays(..)` is kept and has no effect
   until the exclusive set is cleared (agent decision: last write wins per setting, and
   `on_relays` does not clear the exclusive set, which the user did not ask for). There is no
   separate admission projection: `ResolvedScope::exclusive_relays()` is both the network work set
   and read admission, and `admitted_relays()` is removed. This replaces the 2026-10-07 read
   admission union (A6, A19) and A4's "without rewriting either relay set".
 - A23. **`Scope` getters (2026-10-28).** The user: "add getters, clean the repl". A `Scope`
-  reads back what it sets: `get_account() -> Setting<PublicKey>`, `get_use_relays() ->
-  Option<bool>`, `get_on_relays() -> Option<&BTreeSet<RelayUrl>>` and `get_exclusive_relays() ->
+  reads back what it sets: `account() -> Setting<PublicKey>`, `use_relays() ->
+  Option<bool>`, `on_relays() -> Option<&BTreeSet<RelayUrl>>` and `exclusive_relays() ->
   Setting<&BTreeSet<RelayUrl>>`. `Setting<T>` is `Inherit`, `Set(T)` or `Clear`; it is also the
   scope's own storage for the two clearable settings, so there is one representation. The
   non-clearable two use `Option` (`None` inherits), since a `Clear` there could not happen. The
-  `get_` prefix is an agent decision: the builder methods own the bare names (A21). Callers that
+  `get_` prefix was an agent decision, removed in A25. Callers that
   show a scope read these instead of keeping a copy; the e2e REPL keeps only the `Scope`
   ([e2e apps](e2e-apps.md) A63). This replaces A21's "`Scope` is write-only".
+- A24. **`Scope::root()` (2026-10-28).** The user: "ok, Scope::root() is good". `Scope::root()`
+  builds a scope that inherits nothing from the app's defaults (`fava.apply(..)`): every setting
+  is set to the root default (A3: account cleared, `use_relays` true, `on_relays` empty,
+  `exclusive_relays` cleared), and builder calls after it change only what they name.
+  `Scope::new()` still sets nothing and inherits all. Callers that reset fields one by one to
+  escape inherited defaults use `root()` instead: a watch of local data only is
+  `Scope::root().with_use_relays(false)`, and "only this relay, no account" is
+  `Scope::root().with_exclusive_relays([relay])`. The getters of a root scope read `Set` / `Some` /
+  `Clear` for every setting (A23). `ResolvedScope::from(Scope::root())` equals
+  `ResolvedScope::default()` (agent decision: one definition of the root defaults).
+- A25. **`Scope` method names are Rust-idiomatic (2026-10-28).** The user: "yes, switch interfaces
+  to whatever is rust-idiomatic". Getters drop the `get_` prefix (Rust API guidelines C-GETTER):
+  `account()`, `use_relays()`, `on_relays()`, `exclusive_relays()`. The consuming builder setters
+  take `with_`: `with_account(..)`, `with_use_relays(..)`, `with_on_relays(..)`,
+  `with_exclusive_relays(..)`. `clear_account()` and `clear_exclusive_relays()` keep their names
+  (agent decision: `clear_` already reads as an action). This replaces the names in A21 and A23.
 - A1. `Scope` holds an account key (`PublicKey`), whether relay work is on, and `on_relays` and
   `exclusive_relays` (sets of `RelayUrl`), set through its methods (A21).
   There is no routing parameter, relay type, policy type, session, signer or recent-check field
@@ -895,7 +921,7 @@ given:
 - A16. Relay sets in a scope are fixed values, never `Live`.
 - A17. A read with an empty exclusive set opens no REQ and no router and admits no event (A22).
   A read that observes events from given relays without asking them is
-  `use_relays(false).exclusive_relays(relays)` (A9). An empty exclusive publication set has no
+  `with_use_relays(false).with_exclusive_relays(relays)` (A9). An empty exclusive publication set has no
   delivery path.
 
 - A18. The 2026-10-07 answers settle the shared policy for reads and writes: remove the
@@ -922,32 +948,36 @@ given:
 ```rust
 impl Scope {
     pub const fn new() -> Self;
-    pub const fn account(self, account: PublicKey) -> Self;
+    pub const fn root() -> Self;
+    pub const fn with_account(self, account: PublicKey) -> Self;
     pub const fn clear_account(self) -> Self;
-    pub const fn use_relays(self, use_relays: bool) -> Self;
-    pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
-    pub fn exclusive_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
+    pub const fn with_use_relays(self, use_relays: bool) -> Self;
+    pub fn with_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
+    pub fn with_exclusive_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
     pub fn clear_exclusive_relays(self) -> Self;
 
-    pub const fn get_account(&self) -> Setting<PublicKey>;
-    pub const fn get_use_relays(&self) -> Option<bool>;
-    pub const fn get_on_relays(&self) -> Option<&BTreeSet<RelayUrl>>;
-    pub const fn get_exclusive_relays(&self) -> Setting<&BTreeSet<RelayUrl>>;
+    pub const fn account(&self) -> Setting<PublicKey>;
+    pub const fn use_relays(&self) -> Option<bool>;
+    pub const fn on_relays(&self) -> Option<&BTreeSet<RelayUrl>>;
+    pub const fn exclusive_relays(&self) -> Setting<&BTreeSet<RelayUrl>>;
 }
 
 pub enum Setting<T> { Inherit, Set(T), Clear }
 ```
 
-- `account`: who publishes and answers relay AUTH for this operation (A12).
-- `use_relays`: whether the operation does relay work at all (A9).
-- `on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
-- `exclusive_relays`: the complete relay set: network work, publication destinations and read
+- `new`: sets nothing, inherits everything. `root`: sets everything to the root defaults (A3),
+  inheriting nothing from the app's defaults (A24).
+- `with_account`: who publishes and answers relay AUTH for this operation (A12).
+- `with_use_relays`: whether the operation does relay work at all (A9).
+- `with_on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
+- `with_exclusive_relays`: the complete relay set: network work, publication destinations and read
   admission, with no router discovery. Setting it clears `on_relays` (A6, A22).
-- `get_*`: what the scope sets, `Inherit` / `None` for a setting it leaves to the outer scope (A23).
+- `account()`, `use_relays()`, `on_relays()`, `exclusive_relays()`: what the scope sets, `Inherit` /
+  `None` for a setting it leaves to the outer scope (A23, A25).
 
 ```rust
 // Illustrative: only this relay.
-let only_relay1 = fava.scoped(Scope::new().exclusive_relays([relay1]));
+let only_relay1 = fava.scoped(Scope::new().with_exclusive_relays([relay1]));
 ```
 
 A `ResolvedScope` starts at the root defaults (A3)
@@ -973,7 +1003,7 @@ is an ordinary `Arc<Event>`.
 // Illustrative.
 use fava_event_builder::EventBuilder;
 
-let bob_on_relay1 = fava.scoped(Scope::new().account(bob).on_relays([relay1]));
+let bob_on_relay1 = fava.scoped(Scope::new().with_account(bob).with_on_relays([relay1]));
 let note = EventBuilder::new().kind(Kind::TEXT_NOTE).content("gm").finalize(bob)?;
 let signed = bob_on_relay1.sign(note).await?; // the scope's account, bob, signs
 bob_on_relay1.publish(Arc::new(signed))?;

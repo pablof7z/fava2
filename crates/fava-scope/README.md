@@ -4,10 +4,14 @@ Owns partial and resolved operation context: account selection, whether relay wo
 additive relay destinations and an optional exclusive relay set. It holds no accounts, routing
 or event state. Every read uses the configured event cache; there is no cache bypass switch.
 
-`Scope` is partial and built with methods from `Scope::new()`. A setting not given inherits its
-outer value. `clear_account()` and `clear_exclusive_relays()` remove an inherited account override
-or exclusive relay set. `get_account()`, `get_use_relays()`, `get_on_relays()` and
-`get_exclusive_relays()` read back what a `Scope` sets; the clearable two return a `Setting`
+`Scope` is partial and built with `with_account`, `with_use_relays`, `with_on_relays` and
+`with_exclusive_relays` from `Scope::new()`. A setting not given inherits its
+outer value. `Scope::root()` instead sets every setting to fava's built-in default (no account,
+relay work on, no on-relays, no exclusive set), so it inherits nothing from the app's defaults and
+later calls change only what they name: `Scope::root().with_use_relays(false)` is local data only.
+`clear_account()` and `clear_exclusive_relays()` remove an inherited account override
+or exclusive relay set. `account()`, `use_relays()`, `on_relays()` and
+`exclusive_relays()` read back what a `Scope` sets; the clearable two return a `Setting`
 (`Inherit`, `Set` or `Clear`). `ResolvedScope` applies a `Scope` and exposes the complete context
 used by other owners.
 
@@ -16,7 +20,7 @@ use fava_primitives::RelayUrl;
 use fava_scope::{ResolvedScope, Scope};
 
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let context = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
+let context = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
 assert_eq!(context.work_relays(), &[relay].into());
 assert!(!context.uses_routers());
 ```

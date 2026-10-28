@@ -91,7 +91,7 @@ impl Commands for AccountApp {
                 let event_id = signed.id;
                 let id = session
                     .fava()
-                    .scoped(Scope::new().exclusive_relays(relays))
+                    .scoped(Scope::new().with_exclusive_relays(relays))
                     .publish(Arc::new(signed))
                     .map_err(|e| CommandError::from_error(&e))?;
                 Ok(Output::record([

@@ -2155,6 +2155,17 @@ fava-scope).
 
   > add getters, clean the repl
 
+- `Scope::root()` (2026-10-28, same session). Asked whether to add a constructor meaning "start from
+  fava's built-in defaults, not the app's" instead of clearing field by field, the user answered:
+
+  > ok, Scope::root() is good
+
+- `Scope` method names (2026-10-28, same session). Asked whether the getters (`get_account()`) and
+  builder setters (`account(..)`) should follow Rust naming (getters without `get_`, setters
+  `with_`), the user answered:
+
+  > yes, switch interfaces to whatever is rust-idiomatic
+
 ## fava
 
 - On 2026-10-17, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the user chose
