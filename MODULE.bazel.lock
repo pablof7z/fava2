@@ -259,6 +259,21 @@
   },
   "selectedYankedVersions": {},
   "moduleExtensions": {
+    "@@protobuf+//python/dist:system_python.bzl%system_python_extension": {
+      "general": {
+        "bzlTransitiveDigest": "qh0n9IrXU/xS94wxKQrG1J63zrLkA1Wy2Y3BQxptPcI=",
+        "usagesDigest": "729NT5g1WOPoRlz1gj2n8O5W61I2KE7oupR2tCn6Xac=",
+        "recordedInputs": [],
+        "generatedRepoSpecs": {
+          "system_python": {
+            "repoRuleId": "@@protobuf+//python/dist:system_python.bzl%system_python",
+            "attributes": {
+              "minimum_python_version": "3.9"
+            }
+          }
+        }
+      }
+    },
     "@@pybind11_bazel+//:internal_configure.bzl%internal_configure_extension": {
       "general": {
         "bzlTransitiveDigest": "NRXra7941UfmNUyIxnLt82V5hULluVGL2nBsijTl4j4=",
@@ -276,6 +291,42 @@
               "urls": [
                 "https://github.com/pybind/pybind11/archive/v2.12.0.zip"
               ]
+            }
+          }
+        }
+      }
+    },
+    "@@rules_android+//bzlmod_extensions:apksig.bzl%apksig_extension": {
+      "general": {
+        "bzlTransitiveDigest": "qEcqhUuyYlPmvAtyYRqS+4Y7cRHA2Vho3JIBJZJJX+s=",
+        "usagesDigest": "zr/niBQ/s2fHozWAsg4vI70wAxcuFjG+QtM15qGkq9o=",
+        "recordedInputs": [
+          "REPO_MAPPING:rules_android+,bazel_tools bazel_tools"
+        ],
+        "generatedRepoSpecs": {
+          "apksig": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "url": "https://android.googlesource.com/platform/tools/apksig/+archive/24e3075e68ebe17c0b529bb24bfda819db5e2f3b.tar.gz",
+              "build_file": "@@rules_android+//bzlmod_extensions:apksig.BUILD"
+            }
+          }
+        }
+      }
+    },
+    "@@rules_android+//bzlmod_extensions:com_android_dex.bzl%com_android_dex_extension": {
+      "general": {
+        "bzlTransitiveDigest": "gTuOqknGgqPw9YQSCY+qXxgxVwiLRGdBCsCe4i4q/xw=",
+        "usagesDigest": "c1Y/KGGjUYCyd8zNIVTUh1bynVXRFz6xGKaSCBpQANM=",
+        "recordedInputs": [
+          "REPO_MAPPING:rules_android+,bazel_tools bazel_tools"
+        ],
+        "generatedRepoSpecs": {
+          "com_android_dex": {
+            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "attributes": {
+              "url": "https://android.googlesource.com/platform/dalvik/+archive/5a81c499a569731e2395f7c8d13c0e0d4e17a2b6.tar.gz",
+              "build_file": "@@rules_android+//bzlmod_extensions:com_android_dex.BUILD"
             }
           }
         }
@@ -519,7 +570,7 @@
           "REPO_MAPPING:rules_rust+,bazel_tools bazel_tools",
           "REPO_MAPPING:rules_rust+,rules_cc rules_cc+",
           "REPO_MAPPING:rules_rust+,rules_rust rules_rust+",
-          "FILE:@@//Cargo.lock 999cdb0b1764bcbecaae3ed7e4894ec95e6f3e86c6e637273f14019791a0eb8e",
+          "FILE:@@//Cargo.lock c4519c8b3444afc45059f13654d8b991f4d9694127de49e56b0bc747a4626e2f",
           "FILE:@@//Cargo.toml bc3be5e8ebd14b14e29341bc271f303b24f6487d667a7678119493a2587f1a21",
           "FILE:@@//examples/crates/e2e-repl/Cargo.toml 5362adf3cac5e288892ce68aa60c0269678304e8325bd546198232d5b54a529c",
           "FILE:@@//examples/crates/e2e-support/Cargo.toml f64517a9af0d1e3754fe1c6446349fc5087390e635f2ce1cc37b4391bfb1925a",
@@ -556,7 +607,7 @@
           "FILE:@@//examples/e2e/event-builder/Cargo.toml 54fb22e4c8910b4c977c50f72219ea06de7368df599aafc8c61050668ee7dbcb",
           "FILE:@@//examples/e2e/nip19/Cargo.toml d4de0969bcc8527ee9a7ca76bfc10f01f8bddf5174c3a5449a6095e9badb77c1",
           "FILE:@@//examples/e2e/replaceable-update/Cargo.toml b3a26a5e40b0853ae592d7abf2d9c1cef27ce5b3aba60b7ddbefcc384b8af6b1",
-          "FILE:@@//examples/e2e/publication-progress/Cargo.toml 0a9f3c76eddff2ab7d8e14d6e3d3ecb1d5d12bae0445cdf897aaa5a816ddde1e",
+          "FILE:@@//examples/e2e/publication-progress/Cargo.toml 7d16883b922c41db945ace295fe6840acb88e12d69172e0c11b62232efe75dc6",
           "FILE:@@//fixtures/nostr-rs-relay/Cargo.lock 6565d9ae386b38722a7eff0c8a504318422c28be6d3cfb1bb491524f7b6ab0a1",
           "FILE:@@//fixtures/nostr-rs-relay/Cargo.toml dd29e21ba3f9d248f5320a2bed59cb42b34c9ba7a7fa4b1dc245d62f66839142"
         ],
@@ -11281,8 +11332,8 @@
     },
     "@@rules_rust+//crate_universe/private:internal_extensions.bzl%cu_nr": {
       "general": {
-        "bzlTransitiveDigest": "5K+Aueh5hXf3rFiS3dDGZeR5yrkq6Vt0UCvOhHlRQBE=",
-        "usagesDigest": "+1w4EnEfZLFpf8Ak18jhmCWsOTE75Noy2i16whyXYWs=",
+        "bzlTransitiveDigest": "XqJHJRrxxYYY/2nBdNEJP9QRNKDLEYcRhetwoZqIAKA=",
+        "usagesDigest": "/bGmDj4Nr856OGWTjcSOPnxG0gSTFtYse380wG1a98A=",
         "recordedInputs": [
           "REPO_MAPPING:apple_support+,bazel_skylib bazel_skylib+",
           "REPO_MAPPING:bazel_features+,bazel_features_globals bazel_features++version_extension+bazel_features_globals",
@@ -11363,7 +11414,7 @@
               "binary": "cargo-bazel",
               "cargo_lockfile": "@@rules_rust+//crate_universe:Cargo.lock",
               "cargo_toml": "@@rules_rust+//crate_universe:Cargo.toml",
-              "version": "1.97.1",
+              "version": "1.99.1",
               "rust_toolchain_cargo_template": "@rust_host_tools//:bin/{tool}",
               "rust_toolchain_rustc_template": "@rust_host_tools//:bin/{tool}",
               "compressed_windows_toolchain_names": false,
