@@ -46,6 +46,7 @@ rust_test(
     data = [
         ":relay-query-routing-explorer",
         "scripts/query.txt",
+        "scripts/relays.txt",
         "scripts/routing.txt",
         "//:nostr-rs-relay",
         "//examples/crates/e2e-support/live:fixture_files",

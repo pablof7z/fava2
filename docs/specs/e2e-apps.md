@@ -641,6 +641,12 @@ referenced transcript's latest request is an Opus-reviewed plan for a shared nam
 workflow. This extends that design request to a NIP-19 REPL; the command spellings above are
 illustrative.
 
+### Relay pool inspection
+
+> we also need a way to see the state of the relay pool and inspect that kind of stuff
+
+2026-10-28, current conversation; exact session and UTC message time unavailable. Answered by A63.
+
 ### Checks and expected failures
 
 > would it make sense to remove /expect-failure and make `/expect` accept some kind of `not` argument? like `/expect not $alice = $bob`
@@ -1099,6 +1105,20 @@ A11.
   not an event; /event sign finalizes it`, as in A61. `scripts/reply.txt` runs a reply and a
   reply to that reply through the real binary; `scripts/comment.txt` runs a comment on a kind
   30023 article and a reply to that comment.
+- A63. **`/relay`, shared (2026-10-28).** The user: "we also need a way to see the state of the
+  relay pool and inspect that kind of stuff". Shared `e2e-repl` owns `/relay` (A52), so it has one
+  meaning in every app that mounts it. `/relay document <url>` and `/relay sent <url> ...` moved
+  there unchanged from `relay-query-routing-explorer`. The agent added `/relay list`, which reads
+  `FavaRelayPools::relays()` and returns `[{ relay, account, connected }]`, and `/relay show <url>
+  [--account <pubkey>]`, which returns `{ relay, account, connected, subscriptions }` with each
+  subscription `{ id, filters, holders, state, message, eose }` from `Relay::subscriptions()`
+  ([relays](relays.md) A39). `state` is `pending`, `active` or `closed`; `message` is the relay's
+  `CLOSED` text and null otherwise. `show` fails, creating nothing, when the pool holds no relay
+  for that URL and account; `list` and `show` neither connect nor read NIP-11, so inspecting does
+  not change what is inspected. A relay with no account and the same URL as one with an account
+  are two entries. `relay-query-routing-explorer/scripts/relays.txt` shows a live query's two
+  REQs with EOSE, a second query sharing both (holders 2), and a finished `/relay sent` leaving
+  none behind.
 
 ## Design
 

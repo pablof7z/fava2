@@ -64,3 +64,8 @@ fn query_script_runs_against_the_ordinary_fixture() {
 fn routing_script_runs_against_the_ordinary_fixture() {
     run_script("routing.txt");
 }
+
+#[test]
+fn relays_script_runs_against_the_ordinary_fixture() {
+    run_script("relays.txt");
+}

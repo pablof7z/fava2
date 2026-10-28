@@ -890,6 +890,13 @@ invokes its ordinary record callback inline; the target callback hands work to t
 instead of running cache reads and observation processing on fava-relay's frame loop. This does not
 promise that an arbitrary user-supplied callback is nonblocking or change fava-relay's input checks.
 
+### Inspecting the pool
+
+> we also need a way to see the state of the relay pool and inspect that kind of stuff
+
+2026-10-28, current conversation; exact session and UTC message time unavailable. Said of the e2e
+REPL ([e2e-apps](e2e-apps.md) A63); A39 is the library side.
+
 ### Relay registry extraction
 
 > complete work of removing relay registry inside fava. Start by propsing a README.md for that crate per $write-readme
@@ -1074,6 +1081,17 @@ logic and consumer-value review before completion.
   placed", 2026-09-09 21:09); the 2026-09-15 11:27 agreement was to a plan about each relay's REQ
   demands and sharing, and says nothing of the registry. A1 and A2 put connection demand on each
   `Relay`; fava-relay-pools only returns the matching identity.
+- A39. **Pool and relay state are readable (2026-10-28, agent decision from the user's "we also
+  need a way to see the state of the relay pool and inspect that kind of stuff").**
+  `FavaRelayPools::relays()` is a `Live<Arc<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>>`: every
+  relay the pool holds. It grows when `relay` creates one and never shrinks (A38); reading it
+  creates nothing. `Relay::subscriptions()` is a `Live<Arc<[RelaySubscription]>>`, one
+  `RelaySubscription { id, filters, holders, progress }` per REQ on the relay, where `holders` is
+  the number of `Req`s sharing it and `progress` is the `ReqProgress` each holder reads (A11, A29).
+  It republishes whenever a REQ opens, moves, closes or changes progress, and a REQ leaves it once
+  its `CLOSE` is written. Both are live because connection state and demand are live. Reading
+  either creates no demand and starts no fetch. NIP-11 (reading `nip11()` starts a fetch, A17)
+  and pending sends are not part of these values.
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
   failing event. Today `accept` returns nothing, so nothing is counted and `Relay::invalid_events`
@@ -1103,6 +1121,8 @@ let progress = req.progress();                          // Live<ReqProgress>
 let sent = relay.send(signed_event).await;              // Option<SendOutcome>
 let document = relay.nip11();                          // Live<Option<Result<RelayDocument, String>>>
 let connected = relay.connected();                     // Live<bool>
+let reqs = relay.subscriptions();                      // Live<Arc<[RelaySubscription]>>
+let held = pools.relays();                             // Live<Arc<BTreeMap<(RelayUrl, Option<PublicKey>), Relay>>>
 ```
 
 ### `Relay` identity

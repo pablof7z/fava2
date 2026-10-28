@@ -10,9 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use e2e_repl::{
-    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, collect_events,
-    live_author_filters, parse_private_key, parse_public_key, subscribe_on, wait_for_events,
-    wait_until,
+    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, RelayCommand, Session,
+    collect_events, listed_events, live_author_filters, parse_private_key, parse_public_key,
+    wait_for_events,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
@@ -40,7 +40,7 @@ enum ExplorerApp {
     /// Events of any kind, published as and read for accounts.
     #[command(subcommand)]
     Event(EventCommand),
-    /// A relay's NIP-11 document and what it sends.
+    /// A relay's NIP-11 document, what it sends, and the relay pool's state.
     #[command(subcommand)]
     Relay(RelayCommand),
     /// Puts an event on a relay without the session's `Fava` learning it.
@@ -137,7 +137,7 @@ impl Commands for ExplorerApp {
             Self::Key(command) => command.run(session).await,
             Self::Account(command) => command.run(session).await,
             Self::Event(command) => command.run(session).await.map(Binding::from),
-            Self::Relay(command) => command.run(session).await.map(Binding::from),
+            Self::Relay(command) => command.run(session).await,
             Self::Seed(seed) => seed.run().await.map(Binding::from),
             Self::Query(command) => command.run(session).await.map(Binding::from),
             Self::Route(command) => command.run(session).await.map(Binding::from),
@@ -178,33 +178,6 @@ fn fail(error: &impl std::fmt::Debug) -> CommandError {
     CommandError::from_error(error)
 }
 
-/// Events as `{ id, created_at, occurrences }`, each with the relays the cache saw it on.
-fn listed<'a>(records: impl IntoIterator<Item = &'a Arc<Event>>, cache: &dyn EventCache) -> Output {
-    let mut records: Vec<_> = records.into_iter().collect();
-    records.sort_by_key(|record| (record.created_at, record.id));
-    Output::List(
-        records
-            .into_iter()
-            .map(|record| {
-                let event = record;
-                let relays = cache
-                    .query(&[Filter::new().id(event.id)])
-                    .first()
-                    .map(|held| held.relays.clone())
-                    .unwrap_or_default();
-                Output::record([
-                    ("id", event.id.into()),
-                    ("created_at", event.created_at.as_secs().into()),
-                    (
-                        "occurrences",
-                        Output::List(relays.iter().map(Into::into).collect()),
-                    ),
-                ])
-            })
-            .collect(),
-    )
-}
-
 fn event_ids(records: &[Arc<Event>]) -> BTreeSet<EventId> {
     records.iter().map(|event| event.id).collect()
 }
@@ -225,102 +198,6 @@ fn demand_replies(subscription: &Subscription) -> Vec<(RelayUrl, &'static str)> 
             (demand.relay.clone(), name)
         })
         .collect()
-}
-
-#[derive(Subcommand)]
-enum RelayCommand {
-    /// Waits for the relay's NIP-11 document: `{ relay, name }`.
-    Document {
-        /// The relay.
-        relay: RelayUrl,
-    },
-    /// What the relay itself sends for a filter, read once it has sent EOSE:
-    /// `{ relay, events: [{ id, created_at, occurrences }] }`.
-    Sent {
-        /// The relay to ask, and only it.
-        relay: RelayUrl,
-        /// Only this event.
-        #[arg(long)]
-        id: Option<EventId>,
-        /// Only this kind.
-        #[arg(long)]
-        kind: Option<u16>,
-        /// Only this author's events.
-        #[arg(long, value_parser = parse_public_key)]
-        author: Option<PublicKey>,
-        /// Only events created within this many seconds before now.
-        #[arg(long)]
-        within_seconds: Option<u64>,
-        /// At most this many events.
-        #[arg(long)]
-        limit: Option<usize>,
-    },
-}
-
-impl RelayCommand {
-    async fn run(self, session: &mut Session) -> Result<Output, CommandError> {
-        let fava = session.fava().clone();
-        match self {
-            Self::Document { relay } => {
-                let mut document = fava.relays().relay(relay.clone(), None).nip11();
-                let level = wait_until(&mut document, |state| match state {
-                    None => Ok(false),
-                    Some(Ok(_)) => Ok(true),
-                    Some(Err(reason)) => Err(CommandError::new(format!(
-                        "the NIP-11 request failed: {reason}"
-                    ))),
-                })
-                .await?;
-                let name = level
-                    .value()
-                    .as_ref()
-                    .and_then(|state| state.as_ref().ok())
-                    .and_then(|document| document.fields.get("name"))
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned);
-                Ok(Output::record([
-                    ("relay", (&relay).into()),
-                    ("name", name.into()),
-                ]))
-            }
-            Self::Sent {
-                relay,
-                id,
-                kind,
-                author,
-                within_seconds,
-                limit,
-            } => {
-                let mut filter = Filter::new();
-                if let Some(id) = id {
-                    filter = filter.id(id);
-                }
-                if let Some(kind) = kind {
-                    filter = filter.kind(Kind::from(kind));
-                }
-                if let Some(author) = author {
-                    filter = filter.author(author);
-                }
-                if let Some(seconds) = within_seconds {
-                    filter = filter.since(Timestamp::from_secs(
-                        Timestamp::now().as_secs().saturating_sub(seconds),
-                    ));
-                }
-                if let Some(limit) = limit {
-                    filter = filter.limit(limit);
-                }
-                let (sent, mut records) = subscribe_on(&fava, relay.clone(), filter);
-                let level = wait_for_events(&sent, &mut records, |_, _| true).await?;
-                Ok(Output::record([
-                    ("relay", (&relay).into()),
-                    (
-                        "events",
-                        listed(level.value().iter(), session.event_cache().as_ref()),
-                    ),
-                ]))
-            }
-        }
-    }
 }
 
 /// `/seed`: an event signed with a private key and published to one relay by a `Fava` of its
@@ -536,7 +413,7 @@ impl QueryCommand {
                 .await?;
                 Ok(Output::record([
                     ("query", (number as u64).into()),
-                    ("events", listed(level.value().iter(), cache.as_ref())),
+                    ("events", listed_events(level.value().iter(), cache.as_ref())),
                 ]))
             }
             Self::Author {
@@ -646,7 +523,7 @@ impl RouteCommand {
                                 .collect(),
                         ),
                     ),
-                    ("events", listed(level.value().iter(), cache.as_ref())),
+                    ("events", listed_events(level.value().iter(), cache.as_ref())),
                 ]))
             }
         }

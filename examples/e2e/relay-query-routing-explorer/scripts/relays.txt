@@ -1,0 +1,58 @@
+# The relay pool's state: which relays it holds, and the REQs a relay has on the wire.
+# Run through the default fixture profile: FAVA_E2E_RELAY_URL is the ordinary relay.
+
+$writer = /key generate
+/account add-signer $writer.private_key
+$note = /event publish "pool inspection" --kind 1 --as $writer.public_key --relay $env.FAVA_E2E_RELAY_URL
+
+# A relay the pool never created is not listed, and showing it creates nothing.
+$before = /relay list
+$unknown = /relay show wss://never-created.example
+/expect $unknown.error == true
+$after = /relay list
+/expect $after.count == $before.count
+
+# The publish created the relay the writer's account requires; it is idle and holds no REQ.
+$idle = /relay show $env.FAVA_E2E_RELAY_URL --account $writer.public_key
+/expect $idle.relay == $env.FAVA_E2E_RELAY_URL
+/expect $idle.account == $writer.public_key
+/expect $idle.connected == false
+/expect $idle.subscriptions.count == 0
+# The same URL without an account is another relay, and the pool does not hold it yet.
+$none = /relay show $env.FAVA_E2E_RELAY_URL
+/expect $none.error == true
+
+# A live query puts two REQs on the account-less relay's wire: the viewer's follow list and the
+# notes. Once the relay has sent EOSE, each says so.
+$viewer = /key generate
+$first = /query open --relay $env.FAVA_E2E_RELAY_URL --direct $writer.public_key --live $writer.public_key --viewer $viewer.public_key
+/query wait $first.query --event $note.event_id
+$one = /relay show $env.FAVA_E2E_RELAY_URL
+/expect $one.connected == true
+/expect $one.subscriptions.count == 2
+/expect $one.subscriptions.0.holders == 1
+/expect $one.subscriptions.0.state == "active"
+/expect $one.subscriptions.0.eose == true
+/expect $one.subscriptions.1.holders == 1
+/expect $one.subscriptions.1.state == "active"
+/expect $one.subscriptions.1.eose == true
+
+# A second query with equal filters shares both REQs: still two subscriptions, two holders each.
+$second = /query open --relay $env.FAVA_E2E_RELAY_URL --direct $writer.public_key --live $writer.public_key --viewer $viewer.public_key
+/query wait $second.query --event $note.event_id
+$shared = /relay show $env.FAVA_E2E_RELAY_URL
+/expect $shared.subscriptions.count == 2
+/expect $shared.subscriptions.0.id == $one.subscriptions.0.id
+/expect $shared.subscriptions.0.holders == 2
+/expect $shared.subscriptions.1.id == $one.subscriptions.1.id
+/expect $shared.subscriptions.1.holders == 2
+
+# The pool now holds both relays.
+$both = /relay list
+/expect $both.count == 2
+
+# A read that finishes gives its REQ up: /relay sent opens one on this relay, takes the relay's
+# answer, and closes it. Afterwards only the two query REQs remain.
+/relay sent $env.FAVA_E2E_RELAY_URL --kind 7
+$closed = /relay show $env.FAVA_E2E_RELAY_URL
+/expect $closed.subscriptions.count == 2

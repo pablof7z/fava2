@@ -2,7 +2,8 @@
 //!
 //! One line grammar serves a person and a script. An app implements
 //! [`Commands`] with one clap `Subcommand` enum, mounts the shared command
-//! modules it needs ([`KeyCommand`], [`AccountCommand`], [`EventCommand`]) and
+//! modules it needs ([`KeyCommand`], [`AccountCommand`], [`EventCommand`],
+//! [`RelayCommand`]) and
 //! calls [`run`].
 #![doc = include_str!("../README.md")]
 
@@ -13,6 +14,7 @@ mod input;
 mod line;
 mod object;
 mod output;
+mod relay;
 mod run;
 mod wait;
 
@@ -26,5 +28,6 @@ pub use object::{Binding, Edit, ObjectId, ObjectRef, Objects, Operand, parse_obj
 pub use output::{
     CommandError, Output, event_output, parse_private_key, parse_public_key, tags_output,
 };
+pub use relay::{RelayCommand, listed_events};
 pub use run::{Commands, Session, States, run};
 pub use wait::wait_until;

@@ -2597,6 +2597,9 @@ writes:
   defining it in a differetn way". Asked whether every command should live in shared `e2e-repl`
   with apps only choosing which to mount, the user answered "ok, that makes sense I think"
   (e2e-apps A52).
+- Inspecting the relay pool from the REPL (2026-10-28, current conversation; exact session and UTC
+  message time unavailable): "we also need a way to see the state of the relay pool and inspect
+  that kind of stuff" (e2e-apps A63, relays A39).
 - What an assignment shows (2026-10-27, current Codex conversation; exact session and UTC message
   time unavailable): the user corrected the output of `$e.kind = 1`, which had printed the whole
   edited event:
