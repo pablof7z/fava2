@@ -239,11 +239,75 @@ impl Engine {
                         .registry
                         .function(&self.expand(path))
                         .map_err(Failure::repl)?;
+                    if function.record {
+                        return Err(Failure::repl(format!(
+                            "`{}` is a struct, written `{}`",
+                            path.join("::"),
+                            function.signature
+                        )));
+                    }
                     let args = self.eval_args(args, env).await?;
+                    self.invoke(function, None, args, env).await
+                }
+                Expr::Struct { path, fields } => {
+                    let function = self
+                        .registry
+                        .function(&self.expand(path))
+                        .map_err(Failure::repl)?;
+                    if !function.record {
+                        return Err(Failure::repl(format!(
+                            "`{}` is a function, called `{}`",
+                            path.join("::"),
+                            function.signature
+                        )));
+                    }
+                    let args = self.eval_fields(path, function, fields, env).await?;
                     self.invoke(function, None, args, env).await
                 }
             }
         })
+    }
+
+    /// Evaluates a struct literal's fields in the order written, then puts them in the struct's
+    /// declaration order. An unknown, repeated or missing field is an error naming it.
+    async fn eval_fields(
+        &self,
+        path: &[String],
+        record: &Function,
+        fields: &[(String, Expr)],
+        env: &mut Env<'_>,
+    ) -> Result<Vec<Evaluated>, Failure> {
+        let name = path.join("::");
+        let mut given: Vec<Option<Evaluated>> = record.params.iter().map(|_| None).collect();
+        for (field, expr) in fields {
+            let Some(index) = record.params.iter().position(|param| param.name == field) else {
+                return Err(Failure::repl(format!(
+                    "`{name}` has no field `{field}`; it is `{}`",
+                    record.signature
+                )));
+            };
+            if given[index].is_some() {
+                return Err(Failure::repl(format!(
+                    "field `{field}` of `{name}` is given twice"
+                )));
+            }
+            given[index] = Some(self.eval(expr, env, false).await?);
+        }
+        let missing: Vec<&str> = record
+            .params
+            .iter()
+            .zip(&given)
+            .filter(|(_, value)| value.is_none())
+            .map(|(param, _)| param.name)
+            .collect();
+        if !missing.is_empty() {
+            return Err(Failure::repl(format!(
+                "`{name}` is missing field(s) {}; it is `{}`",
+                missing.join(", "),
+                record.signature
+            )));
+        }
+        Ok(given.into_iter().flatten().collect())
     }
 
     async fn eval_args(&self, args: &[Expr], env: &mut Env<'_>) -> Result<Vec<Evaluated>, Failure> {

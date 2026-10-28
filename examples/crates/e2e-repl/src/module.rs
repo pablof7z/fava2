@@ -139,6 +139,9 @@ pub struct Function {
     /// The Rust signature, as help shows it.
     pub(crate) signature: &'static str,
     pub(crate) doc: &'static str,
+    /// A struct or struct-like enum variant, written `Path { field: expr }` (A11): its `params`
+    /// are the fields in declaration order.
+    pub(crate) record: bool,
     forward: Forward,
 }
 
@@ -177,7 +180,23 @@ impl Function {
             params,
             signature,
             doc,
+            record: false,
             forward: Arc::new(move |call| Box::pin(forward(call))),
+        }
+    }
+
+    /// A struct or struct-like enum variant built from its fields, which the forward reads as
+    /// arguments in `fields` order. `signature` is `Name { field: Type, .. }`.
+    pub fn record(
+        name: &'static str,
+        fields: &'static [Param],
+        signature: &'static str,
+        doc: &'static str,
+        forward: impl Fn(Call) -> Result<Value, Failure> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            record: true,
+            ..Self::sync(name, None, fields, signature, doc, forward)
         }
     }
 

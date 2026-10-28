@@ -2501,6 +2501,15 @@ fava-scope).
   > I want the same for nip19 support using fava-nip19 crate with commands like /encode $event1 [note1|nevent1|naddr1] or /encode $bob [npub|nprofile] or /decode naddr1.... /decode nevent1.... etc etc
 
   2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
+- Told that the object-shaped REPL could not write `Nip19::Nprofile { public_key, relays }` for
+  want of struct-literal syntax, the user approved an agent's offer of it ("Struct-literal syntax
+  in the REPL, so `Nip19::Nprofile { public_key: $bob, relays: ["wss://a"] }` works … matches Rust
+  exactly and works for any struct or enum variant"):
+
+  > sure
+
+  2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time
+  unavailable (e2e-apps A11, A85).
 - `/account add-signer` accepts both private-key encodings and returns both public-key encodings:
   "add-signer should support both nsec and hex!" and "and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>"
   (2026-10-27, current Codex conversation; exact session and UTC message time unavailable).

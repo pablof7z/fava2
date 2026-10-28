@@ -1,5 +1,5 @@
 //! The object-shaped input grammar (`docs/specs/e2e-apps.md`, A11): `use`, `name!(..)` macros,
-//! calls, methods, fields and JSON literals whose members may be expressions.
+//! calls, struct literals, methods, fields and JSON literals whose members may be expressions.
 //!
 //! A `winnow` parser reads a statement into an [`Expr`] tree. Nothing after parsing re-reads
 //! text. Input that ends inside a string, a bracket or after a trailing `\` is
@@ -188,6 +188,11 @@ pub(crate) enum Expr {
     Call {
         path: Vec<String>,
         args: Vec<Expr>,
+    },
+    /// `Path { field: expr, .. }`: a struct or a struct-like enum variant (A11).
+    Struct {
+        path: Vec<String>,
+        fields: Vec<(String, Expr)>,
     },
     /// `receiver.name(args)`.
     Method {
@@ -577,25 +582,45 @@ fn reference(input: &mut Input<'_>) -> ModalResult<Expr> {
         .parse_next(input)
 }
 
-/// A keyword, or the `path(args)` of a call. A name alone is an error.
+/// A keyword, the `path(args)` of a call or the `path { field: expr }` of a struct literal. A
+/// name alone is an error. A `{` is a struct literal only right after a path, where an object
+/// cannot start, so it never reads as a JSON object argument.
 fn word(input: &mut Input<'_>, nested: bool) -> ModalResult<Expr> {
     if let Some(literal) = opt(keyword).parse_next(input)? {
         return Ok(literal);
     }
     let path = path(input)?;
-    preceded(
-        |input: &mut Input<'_>| gap_for(input, nested),
-        peek(alt(('('.void(), |input: &mut Input<'_>| {
-            if nested && input.is_empty() {
-                incomplete()
-            } else {
-                label("a name is called with `(`; bare words are written as quoted text")
-            }
-        }))),
-    )
+    gap_for(input, nested)?;
+    match input.chars().next() {
+        Some('(') => Ok(Expr::Call {
+            path,
+            args: arguments(input)?,
+        }),
+        Some('{') => {
+            let fields = preceded('{', |input: &mut Input<'_>| {
+                list(input, '}', "`,` or `}`", field_init)
+            })
+            .parse_next(input)?;
+            Ok(Expr::Struct { path, fields })
+        }
+        None if nested => incomplete(),
+        _ => label(
+            "a name is called with `(` or given fields with `{`; bare words are written as quoted text",
+        ),
+    }
+}
+
+/// `field_init = name ":" expr`
+fn field_init(input: &mut Input<'_>) -> ModalResult<(String, Expr)> {
+    let field = require(name(input), "a field name")?;
+    inner(input)?;
+    alt((':'.void(), |_: &mut Input<'_>| {
+        cut("`:` after the field name")
+    }))
     .parse_next(input)?;
-    let args = arguments(input)?;
-    Ok(Expr::Call { path, args })
+    inner(input)?;
+    let value = require(expr(input, true), "a value")?;
+    Ok((field.to_owned(), value))
 }
 
 /// `array = "[" [ expr { "," expr } [ "," ] ] "]"`
@@ -832,6 +857,46 @@ mod tests {
                 Expr::Number(12.into()),
             ])
         );
+    }
+
+    #[test]
+    fn a_struct_literal_names_fields_and_is_no_object() {
+        let Expr::Struct { path, fields } =
+            expression("Nip19::Nprofile { public_key: $bob, relays: [\"wss://a\"], }")
+        else {
+            panic!()
+        };
+        assert_eq!(path, ["Nip19", "Nprofile"]);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(
+            fields[0],
+            ("public_key".to_owned(), Expr::Var("bob".into()))
+        );
+        // Nested in a call, with an object argument beside it.
+        assert!(matches!(
+            expression("f(A::B { x: 1 }, {\"k\": A::B { x: 2 }})"),
+            Expr::Call { .. }
+        ));
+        assert!(matches!(
+            expression("A { }"),
+            Expr::Struct { fields, .. } if fields.is_empty()
+        ));
+        assert!(matches!(
+            expression("A {\n x: 1 }.m()"),
+            Expr::Method { .. }
+        ));
+        assert!(unfinished("A { x:"));
+        assert!(unfinished("f(A {"));
+        for input in [
+            "A { \"x\": 1 }",
+            "A { x 1 }",
+            "A { x: 1 y: 2 }",
+            "A { 1: 1 }",
+            "A",
+            "A::",
+        ] {
+            assert!(parse(input).is_err(), "{input}");
+        }
     }
 
     #[test]
