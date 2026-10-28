@@ -50,20 +50,6 @@ For a well-formed `ncryptsec`, a wrong password or an altered salt, nonce, key s
 ciphertext or tag fails authentication with one error. Malformed encoding, an unsupported version
 and invalid scrypt parameters fail separately.
 
-## Use with a signer
-
-The decrypted bytes go straight to a signer that takes raw private keys, and its key encrypts back.
-
-```rust
-# use fava_nip49::{KeySecurity, decrypt, encrypt};
-# let ncryptsec = encrypt([1u8; 32], "mypassword", 16, KeySecurity::Untracked)?;
-use fava_signer_local::LocalSigner;
-
-let signer = LocalSigner::try_from(decrypt(&ncryptsec, "mypassword")?)?;
-let exported = encrypt(signer.private_key_bytes(), "mypassword", 16, KeySecurity::Untracked)?;
-# Ok::<(), Box<dyn std::error::Error>>(())
-```
-
 ## Format rules
 
 An `ncryptsec` is original Bech32 (not Bech32m) with the prefix `ncryptsec`, canonical padding and

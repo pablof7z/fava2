@@ -63,15 +63,13 @@ assert_eq!(forged.verify(), Err(VerifyError::Signature));
 ```
 
 An id is 32 bytes, so a value that is not 64 hex digits, such as `"invalid-id"` in JSON, is an
-error when the draft is made, not an event that fails verification. Signing replaces the signature:
-a signer signs the event's id as it stands, so a preset wrong id still fails with `Id` after
-signing.
+error when the draft is made, not an event that fails verification.
 
 ## Start from an event
 
 `EventBuilder::from(&event)` starts a draft with the event's kind, tags and content; its id,
 author, creation time and signature are unset, so `finalize` makes a new event for the given
-author at the current time.
+author at the current time. `EventBuilder::from(event)` does the same for an owned `Event`.
 
 ```rust
 # use fava_event_builder::EventBuilder;

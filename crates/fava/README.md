@@ -75,9 +75,9 @@ let scoped = fava.scoped(Scope::new().with_signer(signer).with_exclusive_relays(
 
 ## Sign an event
 
-`Scoped::sign(draft)` takes an `EventBuilder`, or an `Event` or `&Event` (which becomes a fresh
-draft: author, creation time, id and signature are replaced) and returns a future yielding the
-event finalized as the scope's signer and signed. The scope alone chooses the signer: a scope with
+`Scoped::sign(draft)` takes an `EventBuilder`, or an `Event` or `&Event`, and returns a future
+yielding the event finalized as the scope's signer and signed. What the draft keeps and replaces is
+the `Signer::sign` contract of `fava-signer`. The scope alone chooses the signer: a scope with
 no signer fails with `SignError::NoSigner`, whatever the event's author. `Scoped::account()`
 returns the signer's public key (`None` when the scope has none).
 
@@ -102,9 +102,10 @@ The future returns one result; dropping it abandons the request.
 
 `publish(event)` admits an `Arc<Event>` and returns its `PublicationId`. An event with an absent
 signature is admitted when the scope's signer is its author (`PublishError::NoSigner` and
-`PublishError::SignerMismatch` otherwise); `fava-publications` retains it and signs it with that
-signer before relay delivery. A signed event goes through the scope's account connection whoever
-authored it, which is how you republish someone else's event.
+`PublishError::SignerMismatch` otherwise); the event is retained and signed with that signer before
+relay delivery. Signing adds the signature and changes nothing else: id, author, creation time,
+kind, tags and content stay as published. A signed event goes through the scope's account
+connection whoever authored it, which is how you republish someone else's event.
 
 ```rust
 # use std::sync::Arc;
