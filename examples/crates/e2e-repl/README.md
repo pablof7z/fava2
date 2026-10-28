@@ -191,10 +191,39 @@ signed event again to that relay only. A line that binds nothing gets a name for
 two are instructions to the terminal, not statements: a script rejects them. A script draws
 nothing and prints the value as JSON.
 
+The relay pool's relays (`$pool = $fava.relays().relays()`) are a card with a row per relay:
+connected, not connected, or failed with the connection error, and its REQ count. `o` on a row
+runs `$fava.relays().relay("wss://relay.example", null)`, whose `Relay` has its own card: the
+connection, the NIP-11 document once fetched (showing the card fetches it), and each REQ with its
+id, state, EOSE, holders and filters. Neither ends, so each stays until `/hide` or its `x hide`.
+
+```text
+  1 OF 2 CONNECTED   Relay pool  2 relays · 1 failed                       2 REQs
+
+  ● 127.0.0.1:54003   connected      1 REQ
+  ✕ 127.0.0.1:9       failed         1 REQ    IO error: Connection refused (os error 61)
+
+  CONNECTED   Relay  ws://127.0.0.1:54003                                   1 REQ
+
+  NIP-11
+  name         fava2-e2e-isolated
+  description  Disposable loopback-only Fava2 E2E relay
+  software     https://git.sr.ht/~gheartsfield/nostr-rs-relay
+  version      0.8.12
+  NIPs         1, 2, 9, 11, 12, 15, 16, 20, 22, 33, 40, 42
+  limits       payment_required false
+
+  REQs  1 on the wire
+  ● fava-1  active   EOSE ✓   1 holder   [{"kinds":[1]}]
+```
+
 A widget belongs to a value type: the type's binding supplies it with
 `TypeBinding::with_widget(widget)`, where `widget` implements `Widget` (its height, its drawing
 with `ratatui`, its selectable rows and their `Action` lines, whether it is over, its summary).
-The card is `fava_publications`' widget for `PublicationState`.
+A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
+names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
+The cards are `fava_publications`' widget for `PublicationState`, `fava_relay_pools`' for
+`RelayMap` and `fava_relay`'s for `Relay`.
 
 ## An app's own module
 
@@ -227,8 +256,8 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
 | `fava_nip19` | `encode`, `decode`, `Nip19` (`encode_event`, `encode_pubkey`, and the one-field values `Npub`, `Nsec`, `Note`, `Nrelay`; `Nprofile`, `Nevent` and `Naddr` are read by `decode`, the grammar cannot write their fields, A75 item 15) |
 | `fava_live` | `Live` (`snapshot`) |
-| `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`) |
-| `fava_relay` | `Relay` (`connected`, `subscriptions`, `nip11`) |
+| `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
+| `fava_relay` | `Relay` (`connected`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `follow`, `unfollow` |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |

@@ -12,7 +12,7 @@ use fava_nip19::{Nip19, encode};
 use fava_primitives::{Event, PublicKey};
 use fava_publications::{PublicationId, PublicationRecord, PublicationState};
 use fava_relay::{Relay, RelaySubscription, ReqProgress, ReqState};
-use fava_relay_pools::FavaRelayPools;
+use fava_relay_pools::{FavaRelayPools, RelayMap};
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_signer_local::LocalSigner;
@@ -90,6 +90,18 @@ impl LiveView {
         }
     }
 
+    /// The view of a value that is not a `Live` but changes through `Live`s of its own, such as
+    /// a `Relay`: it always reads `value`, and wakes on the cursors `watch` returns.
+    pub(crate) fn changing(
+        value: Value,
+        watch: impl Fn() -> Vec<Changes> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            watch: Arc::new(watch),
+            read: Arc::new(move || value.clone()),
+        }
+    }
+
     /// Also wakes `wait!` for the changes of values nested in this one, such as each relay's
     /// own `Live` fields. `more` returns their cursors.
     #[must_use]
@@ -151,6 +163,8 @@ pub enum Native {
     Subscription(Arc<Collected>),
     Live(LiveView),
     RelayPools(FavaRelayPools),
+    /// What `FavaRelayPools::relays` holds.
+    RelayMap(Arc<RelayMap>),
     Relay(Relay),
     PublicationId(PublicationId),
     PublicationState(PublicationState),
@@ -176,6 +190,7 @@ impl Native {
             Self::Subscription(_) => "Subscription",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
+            Self::RelayMap(_) => "RelayMap",
             Self::Relay(_) => "Relay",
             Self::PublicationId(_) => "PublicationId",
             Self::PublicationState(_) => "PublicationState",
@@ -196,6 +211,7 @@ impl Native {
         match self {
             Self::Live(view) => view.changes(),
             Self::Subscription(collected) => vec![collected.events.changes()],
+            Self::Relay(relay) => relay_changes(relay),
             Self::App(object) => object.watch(),
             _ => Vec::new(),
         }
@@ -250,6 +266,7 @@ impl Native {
             }),
             Self::Live(view) => view.read().to_json(whole),
             Self::RelayPools(_) => json!("FavaRelayPools"),
+            Self::RelayMap(relays) => relay_map_json(relays),
             Self::Relay(_) => json!("Relay"),
             Self::PublicationId(id) => serde_json::to_value(id).expect("an id serializes"),
             Self::PublicationState(state) => {
@@ -338,6 +355,43 @@ pub(crate) fn relay_subscription_json(subscription: &RelaySubscription) -> serde
         "holders": subscription.holders,
         "progress": progress_json(&subscription.progress),
     })
+}
+
+/// Cursors that wake when a relay's connection, last connection error or REQs change. Not its
+/// NIP-11 document: asking for that starts a fetch.
+pub(crate) fn relay_changes(relay: &Relay) -> Vec<Changes> {
+    vec![
+        relay.connected().changes(),
+        relay.connect_error().changes(),
+        relay.subscriptions().changes(),
+    ]
+}
+
+/// A pool's relays as a list, ordered as the pool orders them: each relay's URL, required
+/// account, whether it is connected, why its last connection attempt failed, and its REQs.
+fn relay_map_json(relays: &RelayMap) -> serde_json::Value {
+    relays
+        .iter()
+        .map(|((url, account), relay)| {
+            json!({
+                "relay": url.to_string(),
+                "account": account.map(|key| key.to_hex()),
+                "connected": *relay.connected().snapshot(),
+                "connect_error": relay
+                    .connect_error()
+                    .snapshot()
+                    .as_ref()
+                    .as_ref()
+                    .map(ToString::to_string),
+                "subscriptions": relay
+                    .subscriptions()
+                    .snapshot()
+                    .iter()
+                    .map(relay_subscription_json)
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect()
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -122,6 +122,20 @@ and the REQs on a relay's wire with their holders and progress. `scripts/relays.
 subscription, shares its REQ with a second one (`holders` 2) and drops both. Reading the pool
 creates and connects nothing.
 
+At a terminal the pool is a live card, and `o` on a relay's row opens that relay's own card with
+its NIP-11 document and REQs (`e2e-repl`'s README shows both). With no environment:
+
+```text
+cargo run -p fava2-relay-query-routing-explorer
+use fava::Scope
+$pool = $fava.relays().relays()
+$sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5})
+$damus = $fava.relays().relay("wss://relay.damus.io", null)
+```
+
+`tests/pty.rs` drives both cards through a pseudo-terminal against an ordinary relay of its own and
+a port nothing listens on.
+
 `seed(signer, relay, draft)` signs a draft as `signer` and puts the event on a relay through a
 second `Fava` that shares no cache with the session, and returns the signed event once the relay
 accepted it. The session's `Fava` saves what it publishes, and fava-router-outbox reads relay lists

@@ -38,6 +38,30 @@ rust_test(
 )
 
 rust_test(
+    name = "terminal",
+    crate_name = "fava2_relay_query_routing_explorer_terminal",
+    crate_root = "tests/bazel_terminal.rs",
+    srcs = [
+        "tests/bazel_terminal.rs",
+        "tests/pty.rs",
+    ],
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + [
+        "//examples/crates/e2e-terminal:lib",
+    ],
+    data = [
+        ":relay-query-routing-explorer",
+        "//:nostr-rs-relay",
+        "//examples/crates/e2e-support/live:fixture_files",
+    ],
+    env_inherit = ["PATH"],
+    rustc_env = {
+        "FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)",
+    },
+)
+
+rust_test(
     name = "e2e",
     crate_name = "fava2_relay_query_routing_explorer_e2e",
     srcs = ["tests/bazel_e2e.rs"],

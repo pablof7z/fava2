@@ -805,16 +805,28 @@ Modules:",
         Ok(Reply::Json { shown, note })
     }
 
-    /// The `Live` of a value whose current value has a widget, and that widget.
+    /// The `Live` of a value whose current value has a widget, and that widget. A value that is
+    /// not a `Live` has one when its type's widget says which changes wake it, as a `Relay`'s
+    /// does.
     fn widget_of(&self, value: &Value) -> Option<(LiveView, Arc<dyn Drawing>)> {
-        let Value::Native(Native::Live(view)) = value else {
+        let Value::Native(native) = value else {
             return None;
         };
-        let Value::Native(current) = view.read() else {
+        if let Native::Live(view) = native {
+            let Value::Native(current) = view.read() else {
+                return None;
+            };
+            let drawing = self.registry.widget(current.type_name())?;
+            return Some((view.clone(), drawing));
+        }
+        let drawing = self.registry.widget(native.type_name())?;
+        if drawing.changes(value).is_empty() {
             return None;
-        };
-        let drawing = self.registry.widget(current.type_name())?;
-        Some((view.clone(), drawing))
+        }
+        let watching = Arc::clone(&drawing);
+        let watched = value.clone();
+        let view = LiveView::changing(value.clone(), move || watching.changes(&watched));
+        Some((view, drawing))
     }
 
     /// The name an unbound line's widget gets: `w1`, `w2`, ..., skipping names in use.

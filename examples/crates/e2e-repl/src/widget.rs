@@ -10,6 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use fava_live::Changes;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Span;
@@ -95,6 +96,16 @@ pub trait Widget: Send + Sync + 'static {
 
     /// How the state reads in one line, printed after the widget's variable once it is over.
     fn summary(&self, state: &Self::State) -> Vec<Span<'static>>;
+
+    /// For a type that is not held in a `Live` but changes through `Live`s of its own, such as
+    /// a `Relay`: the cursors that wake when what the widget draws changes. A line whose value
+    /// is of such a type shows the widget as it would a `Live`. It can name more than the
+    /// value's `wait!` cursors when the widget draws more, as the relay card draws the NIP-11
+    /// document. Not asked of a value held in a `Live`, which wakes on the `Live`'s own changes.
+    /// None by default: the widget is drawn only for a `Live` that holds its type.
+    fn changes(&self, _state: &Self::State) -> Vec<Changes> {
+        Vec::new()
+    }
 }
 
 /// A widget the screen is handed: the `Live` a line gave and the widget that draws it.
@@ -122,6 +133,7 @@ pub(crate) trait Drawing: Send + Sync {
     fn rows(&self, value: &Value, variable: &str) -> Vec<Row>;
     fn done(&self, value: &Value) -> bool;
     fn summary(&self, value: &Value) -> Vec<Span<'static>>;
+    fn changes(&self, value: &Value) -> Vec<Changes>;
 }
 
 impl<W: Widget> Drawing for W {
@@ -152,5 +164,9 @@ impl<W: Widget> Drawing for W {
 
     fn summary(&self, value: &Value) -> Vec<Span<'static>> {
         W::state(value).map_or_else(Vec::new, |state| Widget::summary(self, state))
+    }
+
+    fn changes(&self, value: &Value) -> Vec<Changes> {
+        W::state(value).map_or_else(Vec::new, |state| Widget::changes(self, state))
     }
 }

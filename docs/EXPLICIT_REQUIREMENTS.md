@@ -2912,6 +2912,10 @@ fava-scope).
     details are e2e-apps A85. This narrows "the slash
     built-ins are removed from the new language entirely" above: the language has none, and the
     terminal has these two (e2e-apps A85).
+  - An agent offered a relay-pool card, "a live table of every relay with connected or not, the
+    connection error, and its open subscriptions", and said it would invent no action beyond what
+    fava already offers. The user answered: "let's do a relay pool as well as a relay-specific
+    view with some more details of the relay?" (e2e-apps A86).
 
 ## Verification
 
