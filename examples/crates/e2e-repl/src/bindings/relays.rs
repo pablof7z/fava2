@@ -2,6 +2,7 @@
 
 use fava_live::Live;
 use fava_primitives::PublicKey;
+use fava_relay_pools::RelayMap;
 use serde_json::json;
 
 use super::{native, params, this};
@@ -47,11 +48,6 @@ pub fn fava_relay_pools() -> Module {
 
 /// The pool's relays as a list, ordered as the pool orders them. A relay's own `Live` fields
 /// wake `wait!` too.
-/// `fava_relay_pools::RelayMap`, which that crate keeps private while returning it from the
-/// public `FavaRelayPools::relays`.
-type RelayMap =
-    std::collections::BTreeMap<(fava_primitives::RelayUrl, Option<PublicKey>), fava_relay::Relay>;
-
 fn pool_view(live: &Live<std::sync::Arc<RelayMap>>) -> LiveView {
     let watched = live.clone();
     LiveView::new(live.clone(), |relays| {

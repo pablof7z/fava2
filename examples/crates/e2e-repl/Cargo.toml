@@ -9,7 +9,6 @@ publish = false
 [dependencies]
 e2e-support.workspace = true
 fava-signer.workspace = true
-clap.workspace = true
 fava.workspace = true
 fava-primitives.workspace = true
 fava-nip19.workspace = true

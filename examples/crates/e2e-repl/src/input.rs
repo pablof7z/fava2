@@ -9,18 +9,15 @@ use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use clap::Command;
 use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::terminal;
 use reedline::{
-    ColumnarMenu, Completer, CompletionResult, DefaultPrompt, DefaultPromptSegment, Emacs, KeyCode,
-    KeyModifiers, MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, Span, Suggestion,
-    ValidationResult, Validator, default_emacs_keybindings,
+    ColumnarMenu, Completer, DefaultPrompt, DefaultPromptSegment, Emacs, KeyCode, KeyModifiers,
+    MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, ValidationResult, Validator,
+    default_emacs_keybindings,
 };
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-
-use crate::line::Variables;
 
 /// A blocking source of lines and answers.
 pub(crate) trait Input: Send + 'static {
@@ -101,100 +98,6 @@ impl Validator for Continuation {
         } else {
             ValidationResult::Complete
         }
-    }
-}
-
-/// Completes command names and flags from the clap command tree, and `$`
-/// references from the session's variables.
-pub(crate) struct TreeCompleter {
-    root: Command,
-    variables: Variables,
-}
-
-impl Completer for TreeCompleter {
-    fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
-        CompletionResult::fresh(self.suggestions(line, pos))
-    }
-}
-
-impl TreeCompleter {
-    pub(crate) fn new(root: Command, variables: Variables) -> Self {
-        Self { root, variables }
-    }
-
-    fn suggestions(&self, line: &str, pos: usize) -> Vec<Suggestion> {
-        let before = line.get(..pos).unwrap_or(line);
-        let start = before.rfind(char::is_whitespace).map_or(0, |at| at + 1);
-        let word = &before[start..];
-        if word.starts_with('$') {
-            return self
-                .variables
-                .complete(word)
-                .into_iter()
-                .map(|(value, scalar)| Suggestion {
-                    value,
-                    span: Span::new(start, pos),
-                    append_whitespace: scalar,
-                    ..Suggestion::default()
-                })
-                .collect();
-        }
-        let mut done: &[&str] = &before[..start].split_whitespace().collect::<Vec<_>>();
-        // A binding `$name =` leads the command.
-        if done.len() >= 2 && done[0].starts_with('$') && !done[0].contains('.') && done[1] == "=" {
-            done = &done[2..];
-        }
-        // After `$name.field =` or `<<` only a `$` reference is completed.
-        if done.len() >= 2 && done[0].starts_with('$') && matches!(done[1], "=" | "<<") {
-            return Vec::new();
-        }
-        let span = Span::new(start, pos);
-        let suggestion = |value: String, about: Option<String>| Suggestion {
-            value,
-            description: about,
-            span,
-            append_whitespace: true,
-            ..Suggestion::default()
-        };
-        let mut command = &self.root;
-        for (index, name) in done.iter().enumerate() {
-            let name = if index == 0 {
-                name.strip_prefix('/').unwrap_or(name)
-            } else {
-                name
-            };
-            match command.find_subcommand(name) {
-                Some(sub) => command = sub,
-                None => break,
-            }
-        }
-        let about = |command: &Command| command.get_about().map(ToString::to_string);
-        if word.starts_with("--") {
-            return command
-                .get_arguments()
-                .filter_map(|arg| arg.get_long().map(|long| (format!("--{long}"), arg)))
-                .filter(|(flag, _)| flag.starts_with(word))
-                .map(|(flag, arg)| suggestion(flag, arg.get_help().map(ToString::to_string)))
-                .collect();
-        }
-        let top = done.is_empty();
-        if top && !(word.is_empty() || word.starts_with('/')) {
-            return Vec::new();
-        }
-        command
-            .get_subcommands()
-            .filter(|sub| !sub.is_hide_set())
-            .map(|sub| {
-                let name = if top {
-                    format!("/{}", sub.get_name())
-                } else {
-                    sub.get_name().to_owned()
-                };
-                (name, about(sub))
-            })
-            .filter(|(name, _)| name.starts_with(word))
-            .map(|(name, about)| suggestion(name, about))
-            .collect()
     }
 }
 
@@ -456,61 +359,24 @@ impl Reader {
 
 #[cfg(test)]
 mod tests {
-    use clap::Arg;
-
     use super::*;
-    use crate::output::Output;
-
-    fn tree() -> TreeCompleter {
-        let variables = Variables::default();
-        variables.bind(
-            "alice".into(),
-            Output::record([("public_key", "ab".into()), ("tags", Output::List(vec![]))]).into(),
-        );
-        variables.bind("al2".into(), Output::from("x").into());
-        let mut root = Command::new("").no_binary_name(true).subcommand(
-            Command::new("account")
-                .about("Accounts.")
-                .subcommand(
-                    Command::new("sign")
-                        .arg(Arg::new("kind").long("kind"))
-                        .arg(Arg::new("as").long("as")),
-                )
-                .subcommand(Command::new("select")),
-        );
-        root.build();
-        TreeCompleter::new(root, variables)
-    }
-
-    fn values(line: &str) -> Vec<String> {
-        tree()
-            .suggestions(line, line.len())
-            .into_iter()
-            .map(|suggestion| suggestion.value)
-            .collect()
-    }
 
     #[test]
     fn a_script_joins_lines_while_the_statement_is_unfinished() {
         let mut script = Script::new(
             std::io::Cursor::new(
-                "# c\n/a {\n  \"k\": [\n1]\n}\n\n/b one \\\n  two\n/c \"open\nstill\"\n/d {\n",
+                "# c\n$a = f({\n  \"k\": [\n1]\n})\n\n$b = g(1) \\\n  .h()\n$c = \"open\nstill\"\n$d = f({\n",
             ),
-            |text| {
-                matches!(
-                    crate::line::parse(text),
-                    Ok(crate::line::Parsed::Unfinished)
-                )
-            },
+            crate::syntax::unfinished,
         );
         let mut next = || script.line("");
         assert_eq!(next().as_deref(), Some("# c"));
-        assert_eq!(next().as_deref(), Some("/a {\n  \"k\": [\n1]\n}"));
+        assert_eq!(next().as_deref(), Some("$a = f({\n  \"k\": [\n1]\n})"));
         assert_eq!(next().as_deref(), Some(""));
-        assert_eq!(next().as_deref(), Some("/b one \\\n  two"));
-        assert_eq!(next().as_deref(), Some("/c \"open\nstill\""));
+        assert_eq!(next().as_deref(), Some("$b = g(1) \\\n  .h()"));
+        assert_eq!(next().as_deref(), Some("$c = \"open\nstill\""));
         // Input that ends inside a container is handed over as it is.
-        assert_eq!(next().as_deref(), Some("/d {"));
+        assert_eq!(next().as_deref(), Some("$d = f({"));
         assert_eq!(next(), None);
     }
 
@@ -548,37 +414,5 @@ mod tests {
         typed.send("typed late".to_owned()).unwrap();
         assert_eq!(reader.line("> ").await.as_deref(), Some("typed late"));
         assert_eq!(reader.line("> ").await.as_deref(), Some("after"));
-    }
-
-    #[test]
-    fn a_command_name_completes_from_the_tree() {
-        assert_eq!(values("/ac"), ["/account"]);
-        assert_eq!(values("/account s"), ["sign", "select"]);
-        assert_eq!(values("$a = /acc"), ["/account"]);
-    }
-
-    #[test]
-    fn a_reference_completes_wherever_it_can_appear() {
-        assert_eq!(values("$al"), ["$al2", "$alice."]);
-        assert_eq!(values("$alice.p"), ["$alice.public_key"]);
-        assert_eq!(values("$alice."), ["$alice.public_key", "$alice.tags."]);
-        assert_eq!(values("/account sign $alice.pu"), ["$alice.public_key"]);
-        assert_eq!(values("$bob = /account sign $al2"), ["$al2"]);
-        assert_eq!(values("$b"), Vec::<String>::new());
-    }
-
-    #[test]
-    fn an_edit_completes_only_its_reference() {
-        assert_eq!(values("$alice.tags = $al"), ["$al2", "$alice."]);
-        assert_eq!(values("$alice.tags << $al2"), ["$al2"]);
-        assert_eq!(values("$alice.tags = "), Vec::<String>::new());
-        assert_eq!(values("$alice.tags = /ac"), Vec::<String>::new());
-        assert_eq!(values("$al2 = /ac"), ["/account"]);
-    }
-
-    #[test]
-    fn a_flag_completes_from_the_deepest_command() {
-        assert_eq!(values("/account sign --k"), ["--kind"]);
-        assert_eq!(values("/account sign hi --"), ["--kind", "--as", "--help"]);
     }
 }

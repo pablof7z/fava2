@@ -11,12 +11,11 @@ use std::time::Duration;
 use fava_live::Changes;
 use tokio::time::Instant;
 
+use crate::error::CommandError;
 use crate::input::{Passwords, Reader};
-use crate::line::Part;
 use crate::module::{Call, Failure, Function, Receiver, Registry, Session};
-use crate::output::CommandError;
-use crate::run::{Interpreter, Reply};
-use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed};
+use crate::run::Reply;
+use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part};
 use crate::value::{Native, Value};
 
 /// No statement runs longer than this, whatever it does.
@@ -137,7 +136,7 @@ impl Engine {
         Ok(value)
     }
 
-    fn text_of(&self, template: &crate::line::Template) -> Result<String, Failure> {
+    fn text_of(&self, template: &crate::syntax::Template) -> Result<String, Failure> {
         let mut text = String::new();
         for part in &template.0 {
             match part {
@@ -737,16 +736,14 @@ pub(crate) fn native_fields(value: &Value) -> serde_json::Value {
     }
 }
 
-impl Interpreter for Engine {
-    fn prompt(&self) -> String {
-        self.prompt_text()
-    }
-
-    fn attach(&mut self, passwords: Passwords) {
+impl Engine {
+    /// Gives the engine the handle it asks passwords through.
+    pub(crate) fn attach(&mut self, passwords: Passwords) {
         self.passwords = Some(passwords);
     }
 
-    async fn line(
+    /// Runs one statement, which starts on line `number` of the input, within the deadline.
+    pub(crate) async fn line(
         &mut self,
         text: &str,
         number: usize,
@@ -783,6 +780,4 @@ impl Interpreter for Engine {
             }
         }
     }
-
-    async fn finish(self) {}
 }

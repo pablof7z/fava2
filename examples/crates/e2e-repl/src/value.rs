@@ -10,7 +10,7 @@ use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
 use fava_primitives::{Event, PublicKey};
-use fava_publications::{PublicationId, PublicationRecord, PublicationState};
+use fava_publications::{PublicationId, PublicationRecord, PublicationState, RelayAnswer};
 use fava_relay::{Relay, RelaySubscription, ReqProgress, ReqState};
 use fava_relay_pools::FavaRelayPools;
 use fava_router_fallback::Fallback;
@@ -240,12 +240,10 @@ impl Native {
             Self::Relay(_) => json!("Relay"),
             Self::PublicationId(id) => json!(id.to_string()),
             Self::PublicationState(state) => json!({
-                "record": serde_json::to_value(&state.record).expect("a record serializes"),
+                "record": record_json(&state.record),
                 "signing_error": state.signing_error.as_ref().map(|error| format!("{error:?}")),
             }),
-            Self::PublicationRecord(record) => {
-                serde_json::to_value(record).expect("a record serializes")
-            }
+            Self::PublicationRecord(record) => record_json(record),
             Self::Outbox(_) => json!("Outbox"),
             Self::Fallback(_) => json!("Fallback"),
             Self::App(object) => object.render(),
@@ -275,6 +273,30 @@ impl Native {
             _ => unreachable!("rendered by `render`"),
         }
     }
+}
+
+/// A `PublicationRecord` as JSON. Its id renders as the 32 hex digits it displays as, because
+/// `serde_json::Value` has no 128-bit integer; `answers` is a list ordered by relay URL.
+fn record_json(record: &PublicationRecord) -> serde_json::Value {
+    json!({
+        "id": record.id.to_string(),
+        "event": serde_json::to_value(&*record.event).expect("an event serializes"),
+        "account": record.account.map(|key| key.to_hex()),
+        "targets": record.targets.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "answers": record
+            .answers
+            .iter()
+            .map(|(relay, answer)| {
+                let (name, message) = match answer {
+                    RelayAnswer::Accepted { message } => ("Accepted", message),
+                    RelayAnswer::Refused { message } => ("Refused", message),
+                };
+                json!({ "relay": relay.to_string(), "answer": name, "message": message })
+            })
+            .collect::<Vec<_>>(),
+        "routing_finished": record.routing_finished,
+        "stopped": record.stopped,
+    })
 }
 
 /// `Eose` in serde's externally tagged form (A68): `"Waiting"`, `"Received"` or
