@@ -39,9 +39,8 @@ $note.verify()
 assert_eq!($note.pubkey, $alice.pubkey)
 ```
 
-The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A78). Apps that are
-not converted yet (A77) implement `Commands` and call `run_commands`; they keep the slash-command
-language described at the end.
+The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A82). This is the
+one language every app speaks; there are no commands of an app's own.
 
 ## The language
 
@@ -69,7 +68,9 @@ A variable holds plain data or a value of a Rust type the bindings know. A bindi
 as one JSON value: an `Event` as its serialization, an `EventBuilder` as its seven fields (`id`,
 `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, unset ones `null`), a `PublicKey` that is
 a statement's whole value as `{ npub, pubkey }` and as hex inside another value, a `LocalSigner` as
-`{ private_key, public_key, nsec, npub }`, a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
+`{ private_key, public_key, nsec, npub }`, a `PublicationState` as `{ record, signing_error }`
+(a record's `id` in hex, its `answers` a list of `{ relay, answer, message }` ordered by relay,
+`answer` being `"Accepted"` or `"Refused"`), a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
 or `"Clear"` for a `Setting`). `.name` reads the Rust value of a public field where the type has
 one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
 `$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`,
@@ -120,8 +121,7 @@ one by its Rust name and type (`kind: impl Into<Kind>`), and fails in a script.
 arguments as unevaluated expressions and decides itself which to evaluate, and when. The macros are
 always available, with no `use`. A macro is a statement of its own: it is not bound (`$x = assert!(..)`
 fails), chained or passed, and a `!` call is never a fava method (`$x.assert!(..)` fails). No fava
-operation is a macro, and the slash built-ins of the old language (`/expect`, `/help`) are not in
-this one.
+operation is a macro, and no statement starts with `/`.
 
 | Macro | Effect |
 | --- | --- |
@@ -192,13 +192,3 @@ Interactive input is a terminal (`reedline`: line editing, history for the sessi
 input runs as a script: each statement is echoed as `> line`, results print on standard output, the
 run stops at the first failing statement. No pty is involved. Every statement fails after 30
 seconds.
-
-## Commands not yet converted
-
-`Commands` apps (`publication-progress`) still run the
-slash-command language through `run_commands`:
-`/command words`, `$name = /command words`, `$name`, `$name.field.0`, `$name.list.count`, a
-`/inspect $name` copy, `/expect a == b` with bare words, a `{` or `[` argument as JSON, and the shared
-`/key`, `/account` and `/event` commands (`/event new|from|reply|sign|validate`). Drafts there are
-made from JSON with `/event from`; field edits are gone. Each is deleted as its app converts
-(`docs/specs/e2e-apps.md`, A77).

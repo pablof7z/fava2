@@ -6,17 +6,105 @@
 //! [`Parsed::Unfinished`]: a rule reports it as `ErrMode::Incomplete`, the terminal continues the
 //! line and a script joins the next one.
 
+use std::fmt;
+
 use winnow::ascii::{digit1, space0};
 use winnow::combinator::{
     alt, cut_err, delimited, dispatch, empty, eof, not, opt, peek, preceded, repeat, separated,
     terminated,
 };
-use winnow::error::{ErrMode, ModalResult, Needed};
+use winnow::error::{ContextError, ErrMode, ModalResult, Needed, StrContext, StrContextValue};
 use winnow::prelude::*;
 use winnow::token::{any, one_of, take_while};
 
-use crate::line::{Input, Part, Path, Template, cut, expected, label, message, more, require};
-use crate::output::CommandError;
+use crate::error::CommandError;
+
+/// A string's decoded text, with its interpolations left to resolve when the statement runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Template(pub(crate) Vec<Part>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Part {
+    Text(String),
+    /// A `${path}`.
+    Reference(Path),
+}
+
+/// The `$name(.field|.N)*` a reference names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Path {
+    pub(crate) name: String,
+    pub(crate) fields: Vec<String>,
+}
+
+impl fmt::Display for Path {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "${}", self.name)?;
+        self.fields
+            .iter()
+            .try_for_each(|field| write!(f, ".{field}"))
+    }
+}
+
+pub(crate) fn message(error: &ContextError, rest: &str) -> String {
+    let mut expected = Vec::new();
+    for context in error.context() {
+        match context {
+            StrContext::Label(label) => return (*label).to_owned(),
+            StrContext::Expected(value) => expected.push(value.to_string()),
+            _ => {}
+        }
+    }
+    let near = match rest.chars().next() {
+        None => "at the end of the input".to_owned(),
+        Some(_) => format!("near `{}`", rest.chars().take(12).collect::<String>()),
+    };
+    if expected.is_empty() {
+        format!("cannot read this {near}")
+    } else {
+        format!("expected {} {near}", expected.join(" or "))
+    }
+}
+
+pub(crate) type Input<'i> = &'i str;
+
+pub(crate) fn expected<T>(what: &'static str) -> ModalResult<T> {
+    let mut error = ContextError::new();
+    error.push(StrContext::Expected(StrContextValue::Description(what)));
+    Err(ErrMode::Backtrack(error))
+}
+
+pub(crate) fn cut<T>(what: &'static str) -> ModalResult<T> {
+    expected(what).map_err(ErrMode::cut)
+}
+
+/// A failure with its own message.
+pub(crate) fn label<T>(what: &'static str) -> ModalResult<T> {
+    let mut error = ContextError::new();
+    error.push(StrContext::Label(what));
+    Err(ErrMode::Cut(error))
+}
+
+/// The input ran out where more is needed: unfinished. Anything else is an error.
+pub(crate) fn more<T>(input: Input<'_>, what: &'static str) -> ModalResult<T> {
+    if input.is_empty() {
+        Err(ErrMode::Incomplete(Needed::Unknown))
+    } else {
+        cut(what)
+    }
+}
+
+pub(crate) fn describe(what: &'static str) -> StrContext {
+    StrContext::Expected(StrContextValue::Description(what))
+}
+
+/// A rule that must match here: a mismatch is an error that names only what was expected.
+pub(crate) fn require<T>(result: ModalResult<T>, what: &'static str) -> ModalResult<T> {
+    match result {
+        Err(ErrMode::Backtrack(_)) => cut(what),
+        other => other,
+    }
+}
 
 /// What reading a statement's text gave.
 #[derive(Debug, PartialEq)]
@@ -220,7 +308,7 @@ fn is_name_char(c: char) -> bool {
 fn name<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
     (one_of(is_name_start), take_while(0.., is_name_char))
         .take()
-        .context(crate::line::describe("a name"))
+        .context(describe("a name"))
         .parse_next(input)
 }
 
@@ -599,7 +687,7 @@ fn interpolation(input: &mut Input<'_>) -> ModalResult<Path> {
         "${",
         cut_err(terminated(
             (name, repeat(0.., preceded('.', alt((digit1, name))))),
-            '}'.context(crate::line::describe("`}` closing `${`")),
+            '}'.context(describe("`}` closing `${`")),
         )),
     )
     .map(|(name, fields): (&str, Vec<&str>)| Path {

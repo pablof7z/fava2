@@ -941,12 +941,10 @@ A11.
   plumbing every app shares; each app holds only its own commands; `e2e-support` stays the fixture
   owner. It uses `reedline` (line editing, session history) and its terminal backend
   `crossterm`, which the engine does not call itself, and `winnow` for the input grammar (A11).
-  Help and completion come from the bindings (A72), so the engine uses no `clap`; master still
-  uses `clap` until A77's last step lands. The user asked for "a proper and good repl crate" and floated shared crates as an
+  Help and completion come from the bindings (A72), so the engine uses no `clap`. The user asked for "a proper and good repl crate" and floated shared crates as an
   idea; the one-crate split and the crate choices are the agent's. The user's words for the
-  scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is
-  `e2e_repl::wait_until` over a `Live`; the library adds no wait combinator (`live-values.md` A12),
-  and each app uses it when it becomes a REPL instead of a local wait helper.
+  scope of a REPL are "across different verticals" (2026-09-12). Shared waiting is the `wait!`
+  macro over `Live` values (A71); the library adds no wait combinator (`live-values.md` A12).
 - A11. **Input grammar (2026-10-28 design; master runs the 2026-10-27 command grammar until
   A77 lands).** Every statement the REPL reads, at a terminal or from a script, is this grammar,
   parsed by `winnow`. `/` is ordered choice, `[ x ]` optional, `{ x }` zero or more, `{ x }-` one
@@ -1084,13 +1082,13 @@ A11.
   Publishing finalizes the builder for the REPL's author (the scope's account, else the current
   account), signs it through the scoped signing operation and publishes the signed event
   through the same scope.
-- A29. **Live publication demo (2026-10-25).** `publication-progress` admits unsigned events
-  and retains the owner's `Live<PublicationState>` per numeric alias. `show` reads current
-  progress; `wait` awaits a change, returning immediately for a durably terminal record or
-  signing error; `stop` forwards scoped cancellation. Output includes signature presence,
-  targets, pending destinations, exact relay answers, routing completion, stopping and runtime
-  signing errors. The real relay fixture exercises acceptance, refusal, routing and cancellation;
-  a controlled failing signer exercises the same wait/output path. A pending unsigned event is
+- A29. **Live publication demo (2026-10-25; rewritten for the object-shaped REPL, A83).**
+  `publication-progress` publishes unsigned events with `Scoped::publish` and reads each one as
+  the `Live<PublicationState>` of `Scoped::publication(id)`; the script waits on it with `wait!`
+  and stops one with `stop_publication`. The state shows the signature, targets, exact relay
+  answers, routing completion, stopping and any signing error. The real relay fixture exercises
+  acceptance, refusal, routing and cancellation. Signing failure is `fava-publications`' own
+  test: the REPL binds only `LocalSigner`, which does not fail. A pending unsigned event is
   awaiting a signature only while unstopped and without an error. The separate configurable
   published-success policy is not represented as durable terminality.
 - A30. NIP-29 group creation, state, management, saved-group and multi-host behavior remain required
@@ -1120,8 +1118,7 @@ A11.
   not. `assert!(a == b)` and `assert!(a != b)` are the same two checks as Rust writes them, and
   `assert!(a)` holds when `a` evaluates to `true`. On success a macro prints the value of its
   left side (`true` for `assert!(a)`). Resolving a missing variable, field or index is an error,
-  never a pass. The old language's `/expect a == b`, which `run_commands` apps keep until
-  A77 step 5, compares the same way.
+  never a pass.
 - A49. `$x = <expr>` binds `{error: true, message}` and continues the script when a function or
   method the expression calls returns `Err` (A68); the message is the error's `Debug` form, so
   `VerifyError::Id` reads `Id`. The first `Err` in a chain stops it. Errors the REPL raises itself
@@ -1139,9 +1136,8 @@ A11.
   construction: a fava item has one binding, in shared `e2e-repl` (A72), and an app's own
   functions live in a module named by the app's crate (`relay_query_routing_explorer::seed`), so
   no app can give a fava name, or another app's name, a meaning of its own. Not every app mounts
-  every module. Master still runs app-owned slash commands until A77 lands.
-- A67. **Three forms (2026-10-28 design; master runs the slash-command language until A77
-  lands).** The user's words are under "The object-shaped REPL" (Requested). Besides `use` (A72)
+  every module.
+- A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides `use` (A72)
   and `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!` and `help!`
     (A71). A `!` call is never a fava method or an app function, and no statement starts with `/`.
@@ -1383,6 +1379,10 @@ A11.
   13. A script asks which relays a routed read reached by waiting on `requests().count` and the
       pool's REQs: `requests()` is ordered by URL, which the fixture's random ports make
       unpredictable, and the REPL has no list-membership operation (fava has none to bind).
+  14. `PublicationRecord` derives `Serialize`, but `serde_json::to_value` fails on it
+      (`number out of range`): `PublicationId` wraps a `u128`, which `serde_json::Value` cannot
+      hold. The REPL builds the record's JSON by hand and prints the id as its `Display` hex
+      (A83). Candidate: serialize `PublicationId` as its hex text.
 - A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
   omitted; Design shows them. `R` is a relay URL, `K` a public key.
 
@@ -1449,11 +1449,11 @@ A11.
      moves until `Subscription` did. See A79 for how it was built.
   3. `account`, with its module's `follow` (landed, A81).
   4. `replaceable-update`, with `fava_follows` bindings; `/scope` is deleted (landed, A82).
-  5. `publication-progress`, with the publication bindings. Then the shared `/key`, `/account`
-     and `/event` commands, clap, `Commands`, `Objects`, `ObjectRef` and `parse_object` are
-     deleted, along with `Session::signers`, `add_signer`, `signer` and `accounts` in
-     `examples/crates/e2e-repl/src/run.rs`, which exist only for slash commands naming accounts by
-     public key, and `e2e-repl`'s README is rewritten.
+  5. `publication-progress`, with the publication bindings (landed, A83). Then the shared `/key`,
+     `/account` and `/event` commands, clap, `Commands`, `Objects`, `ObjectRef` and
+     `parse_object` are deleted, along with `Session::signers`, `add_signer`, `signer` and
+     `accounts` in `examples/crates/e2e-repl/src/run.rs`, which existed only for slash commands
+     naming accounts by public key, and `e2e-repl`'s README is rewritten. Done.
   6. The NIP-19 proposal (A42 to A47) is rewritten as a `fava_nip19` module.
 - A78. **Open: the user's decisions (2026-10-28).**
   - Whether waiting stays the REPL's `wait!` (A71) or becomes a fava method, as the user's
@@ -1465,11 +1465,8 @@ A11.
     `Unsigned` and `Signature` cases that way.
 - A79. **Step 1 as built (2026-10-28).** Where A67 to A77 leave a detail open, the engine does
   this, and a later step may change it:
-  - The two languages coexist as two entry points: `e2e_repl::run::<App>()` runs the grammar of
-    A11, and `run_commands::<Commands>()` runs the slash-command language of apps not yet
-    converted. Their scripts do not mix, because the old `/expect` takes bare words. Both end in
-    A77 step 5. The shared `/event` keeps `new|from|reply|sign|validate`; the account app's drafts
-    are `/event from {..}` now that field edits are gone.
+  - `e2e_repl::run::<App>()` is the one entry point; the slash-command language and its
+    `run_commands` ended with step 5 (A83).
   - `wait!` is not in step 1: no `Live` value is bound yet (A77 step 2). Step 1 as it landed
     first had slash built-ins; the macros replaced them the same day (A71, Requested).
   - The `not bound:` hint (A69) prints on standard output, on the line after the result.
@@ -1565,7 +1562,7 @@ A11.
     `Scope::new().with_exclusive_relays([R])` is accepted by the relay.
   - Deleted with the app's use of them: the shared `/event` commands (`EventCommand`,
     `stored_event`, `src/event.rs` in `e2e-repl`), whose last consumer was this app.
-    `/key` and `/account` stay for `publication-progress` until step 5. `Call::kind` converts a
+    `/key` and `/account` went with step 5 (A83). `Call::kind` converts a
     number to a `Kind` for an app's module function (A70).
   - Fava gap: none new. The reactive filter is A75 item 4.
 - A82. **Step 4 as built (2026-10-28).** `replaceable-update` mounts `fava`, `fava_signer_local`,
@@ -1588,9 +1585,37 @@ A11.
     the list shown is still the rival; the old script asserted it with no wait, which a relay
     answer could not be shown to precede.
   - Deleted: the shared `/scope` command (`scope.rs`, `ScopeCommand`), whose last consumer was this
-    app. `/key`, `/account` and `/event` stay for `publication-progress` until step 5.
+    app. `/key`, `/account` and `/event` went with step 5 (A83).
   - Fava gap: none new. A tag row with a key is written as `["p", $k.pubkey]`; `tag_pubkey` takes no
     relay hint, and the REPL has no `Tag` binding (a REPL binding, not a fava gap).
+- A83. **Step 5 as built (2026-10-28).** `publication-progress` mounts `fava`,
+  `fava_signer_local`, `fava_event_builder`, `fava_live`, `fava_publications` and
+  `fava_primitives`, defines no function of its own, and keeps one Rust hook: `configure` installs
+  a `Fallback` router targeting the fixture's two relays, as before. The old language is deleted.
+  - Deleted from `e2e-repl`: `run_commands`, `Commands`, `Session`, `States`, clap and its
+    workspace dependency, `KeyCommand` and `AccountCommand` (`/key`, `/account`), the object
+    system (`Objects`, `ObjectRef`, `ObjectId`, `Binding`, `parse_object`), the slash-command
+    parser and evaluator (`/expect`, `/inspect`, `$x.field = ..`), `Output` and its
+    renderers, the clap tree completer, `wait_until`, `parse_public_key`, `parse_private_key`,
+    `event_output` and `tags_output`. `Session::signers`, `add_signer`, `signer` and `accounts`
+    went with `Session`. `Interpreter` had one implementor and became `Engine`'s own methods.
+    `CommandError` stays as the error of a line. The helpers `collect_events`, `subscribe_on`,
+    `wait_for_events` and `live_author_filters` stay, because the `account` and explorer module
+    functions call them.
+  - `/publication publish` is `publish` on a scope with the author's signer (A76). `show` is
+    `publication(id)`, whose variable shows the current state on every read; `wait` is `wait!` on
+    the condition the next line checks (`wait!($p.record.is_terminal() == true)`); `stop` is
+    `$fava.default().stop_publication($id)`.
+  - `PublicationState` prints as `{ record, signing_error }`. A record prints its `id` as hex,
+    its `event`, `account`, `targets`, `routing_finished` and `stopped`, and `answers` as a list
+    of `{ relay, answer, message }` ordered by relay, because a JSON object keyed by relay URL
+    cannot be read by a `.field` path. The old output's `pending` and `awaiting_signature`
+    fields are not printed: `is_terminal()` and the event's `sig` say the same.
+  - Dropped checks. The three unknown-number cases (`wait 999`, `stop 999`, `show 999`) have no
+    equivalent, since the numbers were the app's aliases (A76). The unit test that drove a
+    declining signer through the app's `wait_for_change` is deleted with that helper; signing
+    failure is covered by `fava-publications`' own tests, and the REPL binds no failing signer.
+  - Fava gap: A75 item 14.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
@@ -1662,8 +1687,7 @@ and this spec's Requested section.
 ### The shared REPL
 
 `examples/crates/e2e-repl` is the engine (A10). Interactive input and scripts use the same
-grammar, variables and assertions. As designed on 2026-10-28 (A67 to A77; master still runs the
-slash-command language for the apps not converted), a session reads like the fava code an app
+grammar, variables and assertions. As designed on 2026-10-28 (A67 to A83), a session reads like the fava code an app
 writes: `name!(..)` macros are the REPL's own, everything else is a fava call. A session in `relay-query-routing-explorer`, with
 what it prints:
 
