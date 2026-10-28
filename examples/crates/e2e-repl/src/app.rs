@@ -584,7 +584,7 @@ pub(crate) mod tests {
     const SECRET: [u8; 32] = [7; 32];
 
     fn secret_hex() -> String {
-        use fava_accounts::Signer;
+        use fava::Signer;
         fava_signer_local::LocalSigner::from_private_key_bytes(SECRET)
             .unwrap()
             .public_key()
@@ -679,7 +679,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn accounts_signers_and_scopes_work_through_every_binding() {
+    async fn signers_and_scopes_work_through_every_binding() {
         let outcome = script(&[
             "use fava::Scope",
             "use fava_signer_local::LocalSigner",
@@ -693,46 +693,26 @@ pub(crate) mod tests {
             "/expect $again.public_key == $pk",
             "$nsec = LocalSigner::from_private_key_bytes($signer.nsec)",
             "/expect $nsec.public_key == $pk",
-            // FavaAccounts
-            "$accounts = $fava.accounts()",
-            "/expect $accounts.current_account() == null",
-            "/expect $accounts.add_signer($signer) == $pk",
-            "$other = LocalSigner::generate().public_key()",
-            "$accounts.add_account($other)",
-            "$accounts.select_account($pk)",
-            "/expect $accounts.current_account() == $pk",
-            "$snapshot = $accounts.snapshot()",
-            "/expect $snapshot.current() == $pk",
-            "/expect $snapshot.accounts().count == 2",
-            "$account = $snapshot.account($pk)",
-            "/expect $account.public_key() == $pk",
-            "/expect $account.can_sign() == true",
-            "/expect $account.signer_availability() == \"Available\"",
-            "/expect $snapshot.account($other).can_sign() == false",
-            "/expect $snapshot.account($other).signer_availability() == null",
-            "$accounts.refresh_signer_availability($pk)",
-            "$accounts.clear_current_account()",
-            "/expect $accounts.current_account() == null",
-            "$accounts.remove_account($other)",
-            "/expect $accounts.snapshot().accounts().count == 1",
+            // Fava's default scope has no signer until one is told
+            "/expect $fava.default().account() == null",
             // Scope, Scoped and Fava
-            "/expect Scope::new().account() == \"Inherit\"",
+            "/expect Scope::new().signer() == \"Inherit\"",
             "/expect Scope::new().use_relays() == null",
             "/expect Scope::new().on_relays() == null",
             "/expect Scope::new().exclusive_relays() == \"Inherit\"",
             "/expect Scope::new().with_on_relays([\"wss://a.example\"]).on_relays() == [\"wss://a.example\"]",
-            "$scope = Scope::new().with_account($pk).with_use_relays(false).with_exclusive_relays([\"wss://b.example\"])",
-            "/expect $scope.account() == {\"Set\": \"${pk}\"}",
+            "$scope = Scope::new().with_signer($signer).with_use_relays(false).with_exclusive_relays([\"wss://b.example\"])",
+            "/expect $scope.signer() == {\"Set\": \"${pk}\"}",
             "/expect $scope.use_relays() == false",
             "/expect $scope.exclusive_relays() == {\"Set\": [\"wss://b.example\"]}",
-            "$cleared = $scope.clear_account().clear_exclusive_relays()",
-            "/expect $cleared.account() == \"Clear\"",
+            "$cleared = $scope.clear_signer().clear_exclusive_relays()",
+            "/expect $cleared.signer() == \"Clear\"",
             "/expect $cleared.exclusive_relays() == \"Clear\"",
             "/expect Scope::root().use_relays() != null",
             "$scoped = $fava.scoped($scope)",
             "/expect $scoped.account() == $pk",
             "/expect $scoped.query({\"kinds\": [1]}) == []",
-            "$fava.apply(Scope::new().with_account($pk))",
+            "$fava.apply(Scope::new().with_signer($signer))",
             "/expect $fava.default().account() == $pk",
         ])
         .await;

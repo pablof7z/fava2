@@ -1169,10 +1169,11 @@ A11.
 - A70. **Arguments convert to the parameter's type (2026-10-28 design).** The user: "yes, we
   don't need to make it super verbose on the repl". Each parameter's binding converts its
   argument:
-  - an account (`Account`) to its `PublicKey`: the agent proposed "hex, `npub` or an account to
-    a `PublicKey`" and the user answered "yes, we don't need to make it super verbose on the
-    repl" (2026-10-28, under Requested). `$fava.accounts().snapshot().account($alice)` passes
-    where a `PublicKey` is expected, so no `.public_key()` is written;
+  - a `LocalSigner` to an `Arc<dyn Signer>` parameter (`Scope::with_signer($alice_signer)`); an
+    account is a `PublicKey`, written `$alice_signer.public_key()`, since fava has no `Account`
+    type (the agent had proposed passing an account where a `PublicKey` is expected and the user
+    answered "yes, we don't need to make it super verbose on the repl", 2026-10-28, under
+    Requested);
   - text to `RelayUrl`; to `PublicKey` from hex, `npub` or `nprofile`; to `EventId` from hex,
     `note` or `nevent`; to private-key bytes (`[u8; 32]`) from hex, `nsec`, or `ncryptsec1…`,
     which asks for a password (A60). `fava-nip19` and `fava-nip49` decode;
@@ -1373,7 +1374,7 @@ A11.
   point (A79).
   1. The engine: grammar (A11), evaluation, values, ownership, conversion, `use` and modules
      (A67 to A70, A72), `$fava`, `/expect` and `/help` on expressions, completion
-     from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`), `fava_accounts`,
+     from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`),
      `fava_signer_local`, `fava_event_builder` and `Event`. `event-builder` converts whole, its
      README too, with `tampering.txt` building its events through the builder (A78). Field
      edits are deleted.
