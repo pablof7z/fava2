@@ -1073,7 +1073,7 @@ A11.
   Omitting the account signs through `fava.default()` (the user, 2026-10-27, current Codex
   conversation: "obviously when no account is provided it uses the default fava scope (i.e.
   fava.default().sign(event))"). The command builds the handle first (a named account:
-  `scoped(Scope { account })`; omitted: `fava.default()`) and a draft finalizes for
+  `scoped(Scope::new().account(a))`; omitted: `fava.default()`) and a draft finalizes for
   `Scoped::account()` of that same handle ([fava](fava.md) A22), so the finalizing account and the
   signing account cannot differ. There is no fallback to the event's author or to the current
   account, which signing ignores ([fava-accounts](accounts.md) A24). A finished event with no scope account fails with
