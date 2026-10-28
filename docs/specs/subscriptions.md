@@ -855,6 +855,16 @@ An agent proposed renaming five owner types the way `Events` became `FavaEvents`
 `fava_subscriptions::Subscriptions` is now `fava_subscriptions::FavaSubscriptions`. This renames
 the type only; behavior is unchanged.
 
+### Whether a subscription caught up
+
+> we are doing this exercise also to model what the fava crates dsl should look like; so whatever is unconfortable here is feedback to improve the fava crates
+
+2026-10-28, via the coordinating session; exact session and UTC message time unavailable. Said
+of reshaping the e2e REPL's objects to expose fava's public methods one to one
+([e2e-apps](e2e-apps.md) A66). Every e2e app walked `requests()` and each request's `progress` to
+learn whether a subscription had caught up; told so, the user approved making it a fava change
+(A35).
+
 ### Observation backfills and continued delivery
 
 > of course not!!! a limit:20 means "give me up to 20 stored events", but new events after EOSE continue to arrive!!!! FUCKING OF COURSE! the events that the observer is seeded with from events we already had when the observation started should respect that limit that was provided, but, as new events come in, the observe OF COURSE receives them and grows past fucking 20!!!!!
@@ -886,6 +896,40 @@ unavailable. The complete correction and subsequent approval are recorded in
 fava-subscriptions retains relay demand and progress without collecting selected events.
 
 ## Assumptions
+
+- A35. **Subscription EOSE (2026-10-28 agent API choice; implemented).**
+  `RelayRequests::eose()` returns `Live<Eose>`, folded from `requests()` and each request's
+  `progress`:
+
+  ```rust
+  pub enum Eose { Waiting, Received, Closed { relay: RelayUrl, message: String } }
+
+  match &*subscription.eose().snapshot() {
+      Eose::Received => {}                          // every relay request has EOSE
+      Eose::Closed { relay, message } => {}         // `relay` sent CLOSED with `message`
+      Eose::Waiting => {}                           // a request still owes EOSE, or none exists
+  }
+  ```
+
+  `Closed` names the first relay, in URL order, whose request reads `ReqState::Closed`, and wins
+  over the others. `Received` needs at least one request and every request's EOSE. Anything else
+  is `Waiting`. fava-subscriptions owns the rule because it owns per-relay demand and progress
+  ([Boundaries](boundaries.md#the-owner-map)); `fava::Subscription::eose()` forwards it
+  ([fava](fava.md) A23). The rule is the one the e2e apps already applied by hand
+  ([e2e-apps](e2e-apps.md) A63).
+  - Not a `bool`: a bool reads a closed request as `false`, the same as a relay still answering,
+    so a waiter cannot stop on it. The user asked to "know when the subscription has EOSEd or
+    been closed" (2026-09-14 15:18, above). One relay is named; the rest are in `requests()`.
+  - No request is `Waiting`: an empty request set is also what routers show before they choose a
+    relay, so reading it as caught up would end a wait before any relay is asked. A scope with no
+    relay work therefore never reads `Received`. This replaces A8's "true when the subscription
+    asks no relay", written for the deleted `Results` aggregate.
+  - `Closed` is per connection ([fava-relay and fava-relay-pools](relays.md)): a reconnect resets
+    the request to `Pending`, and `eose()` back to `Waiting`.
+  - On 2026-09-15 the user declined `eosed()` among accessors offered as a follow-up ("no, we can
+    keep the combinators thing out", above); on 2026-10-28 he approved this one.
+  - Open: `Received` does not wait for the route to finish (`RouteState::finished`). An
+    incremental router that adds a relay after `Received` turns it back to `Waiting`.
 
 - A34. **Per-symbol Rustdoc pilot (2026-10-18).** Every public item this crate exports — `Demand`
   and its three fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subscribe`,
@@ -971,7 +1015,7 @@ fava-subscriptions retains relay demand and progress without collecting selected
 - A7. `RelayReply` carries `filters`, `status`, `eosed`, `closed` and `invalid_events`. `closed` is the last CLOSED message from
   the relay even while another REQ is open there, which `status` does not carry. `invalid_events` is the
   relay's lifetime count of events that failed id or signature verification ([fava-relay and fava-relay-pools](relays.md) A36).
-- A8. The aggregate `eose` is true when the subscription asks no relay, false while its held
+- A8. **Historical aggregate, replaced by A35 for the no-request case.** The aggregate `eose` is true when the subscription asks no relay, false while its held
   relay demand has not caught up with the current request, and otherwise true when every routed
   relay has eosed or is Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the
   subscription holds there, after every event it sent before that EOSE. Every read of the

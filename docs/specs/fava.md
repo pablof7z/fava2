@@ -386,7 +386,24 @@ answers, completion and cancellation:
 2026-10-24, current Codex conversation; exact UTC message time and session attribution
 unavailable. Full approval context is in [fava-publications](publications.md#live-publication-progress).
 
+### Whether a subscription caught up
+
+> we are doing this exercise also to model what the fava crates dsl should look like; so whatever is unconfortable here is feedback to improve the fava crates
+
+2026-10-28, via the coordinating session; exact session and UTC message time unavailable. Said
+of reshaping the e2e REPL to expose fava's public methods one to one. Told that every app walked a
+subscription's relay requests by hand to learn whether it had caught up, the user approved making
+it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
+
 ## Assumptions
+
+- A23. **Subscription EOSE forwarding (2026-10-28 agent API choice; implemented).**
+  `Subscription::eose()` returns `Live<Eose>`, forwarding `RelayRequests::eose()` from
+  fava-subscriptions with the subscription owner kept alive, as `requests()` does; `fava`
+  re-exports `Eose`. The rule (`Waiting`, `Received`, `Closed { relay, message }`) is
+  fava-subscriptions' ([fava-subscriptions](subscriptions.md) A35); the facade adds none. An app
+  reads one value instead of walking `requests()` and each request's `progress`
+  ([e2e-apps](e2e-apps.md) A66).
 
 - A22. **A handle reads its own account (2026-10-27 agent API choice).** `Scoped::account()`
   returns `Option<PublicKey>`, forwarding `ResolvedScope::account()` ([fava-scope](scope.md)) for
@@ -579,4 +596,4 @@ The app installs its routers on `fava.routing()` after construction. A router th
 - fava-accounts: `accounts()` only (A6, A7; [fava-accounts](accounts.md)).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
-subscription types (`Subscription`, `FilterInput`, `RelayRequest`) used by normal scoped operations (A11).
+subscription types (`Subscription`, `FilterInput`, `RelayRequest`, `Eose`) used by normal scoped operations (A11).

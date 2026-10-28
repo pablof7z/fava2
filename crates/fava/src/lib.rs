@@ -18,7 +18,7 @@ use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
 pub use fava_scope::{ResolvedScope, Scope};
 use fava_subscriptions::FavaSubscriptions;
-pub use fava_subscriptions::RelayRequest;
+pub use fava_subscriptions::{Eose, RelayRequest};
 
 struct Inner {
     accounts: FavaAccounts,
@@ -218,6 +218,15 @@ impl Subscription {
             .demand
             .requests()
             .keep_alive(Arc::clone(&self.owner))
+    }
+
+    /// Whether this subscription's relays have caught up, live: `Waiting` until every relay
+    /// request has received EOSE (and while it holds none), `Received` then, and `Closed` with
+    /// the relay and its message once a relay closes its request. The rule is
+    /// `fava_subscriptions::RelayRequests::eose`'s. Keeping this value keeps the demand open like
+    /// [`Self::requests`].
+    pub fn eose(&self) -> Live<Eose> {
+        self.owner.demand.eose().keep_alive(Arc::clone(&self.owner))
     }
 }
 

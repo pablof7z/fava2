@@ -4,14 +4,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use clap::Subcommand;
-use fava::{Fava, FilterInput, Scope, Subscription};
+use fava::{Eose, Fava, FilterInput, Scope, Subscription};
 use fava_accounts::Signer;
 use fava_live::{Capture, Live};
 use fava_nip19::{Nip19, encode};
 use fava_primitives::{Event, Filter, Kind, PublicKey, RelayUrl};
-use fava_relay::ReqState;
 use fava_signer_local::LocalSigner;
-use futures_util::stream::{FuturesUnordered, StreamExt};
 
 use crate::{
     Binding, CommandError, ObjectRef, Output, Session, collect_events, parse_private_key,
@@ -143,86 +141,35 @@ pub fn subscribe_on(
     )
 }
 
-/// Waits for every current relay demand to reach EOSE, failing on CLOSED.
-pub async fn wait_for_eose(subscription: &Subscription) -> Result<(), CommandError> {
-    wait_for_eose_after_first_read(subscription, std::future::ready(())).await
-}
-
-async fn wait_for_eose_after_first_read(
-    subscription: &Subscription,
-    after_first_read: impl std::future::Future<Output = ()>,
-) -> Result<(), CommandError> {
-    let mut demands = subscription.requests();
-    let mut after_first_read = Some(after_first_read);
-    loop {
-        let current = demands.capture();
-        let mut complete = !current.value().is_empty();
-        let mut progress_changes = FuturesUnordered::new();
-        for demand in current.value().iter() {
-            let mut progress = demand.progress.clone();
-            let frozen = progress.capture();
-            if let Some(after_first_read) = after_first_read.take() {
-                after_first_read.await;
-            }
-            match &frozen.value().state {
-                ReqState::Closed(message) => {
-                    return Err(CommandError::new(format!(
-                        "{} closed the query: {message}",
-                        demand.relay
-                    )));
-                }
-                _ if frozen.value().eose => {}
-                _ => complete = false,
-            }
-            progress_changes.push(async move { progress.changed().await });
-        }
-        if complete {
-            return Ok(());
-        }
-        tokio::select! {
-            changed = demands.changed() => changed.map_err(|_| CommandError::new("the demand observation closed"))?,
-            _ = progress_changes.next(), if !progress_changes.is_empty() => {}
-        }
-    }
-}
-
-/// Waits for every current relay demand to reach EOSE and for the event
-/// observation to satisfy `done`. EOSE says the relay caught up; it does not
-/// prove that a later accepted event has reached the observation.
-/// `done` receives independently sampled event and demand levels.
+/// Waits for `Subscription::eose` to read `Received` and for the event
+/// observation to satisfy `done`, failing when it reads `Closed`. EOSE says the
+/// relays caught up; it does not prove that a later accepted event has reached
+/// the observation. `done` receives the event level and the demand read together
+/// with that EOSE verdict, sampled independently of the events.
 pub async fn wait_for_events(
     subscription: &Subscription,
     records: &mut Live<Arc<[Arc<Event>]>>,
     mut done: impl FnMut(&[Arc<Event>], &[fava::RelayRequest]) -> bool,
 ) -> Result<Capture<Arc<[Arc<Event>]>>, CommandError> {
-    let mut demands = subscription.requests();
+    let mut relays = subscription.eose().zip(&subscription.requests());
     loop {
         let level = records.capture();
-        let current_demands = demands.snapshot();
-        let mut complete = !current_demands.is_empty();
-        let mut progress_changes = FuturesUnordered::new();
-        for demand in current_demands.iter() {
-            let mut progress = demand.progress.clone();
-            let current = progress.capture();
-            match &current.value().state {
-                ReqState::Closed(message) => {
-                    return Err(CommandError::new(format!(
-                        "{} closed the query: {message}",
-                        demand.relay
-                    )));
-                }
-                _ if current.value().eose => {}
-                _ => complete = false,
+        let current = relays.snapshot();
+        let (eose, requests) = &*current;
+        match &**eose {
+            Eose::Closed { relay, message } => {
+                return Err(CommandError::new(format!(
+                    "{relay} closed the query: {message}"
+                )));
             }
-            progress_changes.push(async move { progress.changed().await });
-        }
-        if complete && done(level.value().as_ref(), current_demands.as_ref()) {
-            return Ok(level);
+            Eose::Received if done(level.value().as_ref(), requests.as_ref()) => {
+                return Ok(level);
+            }
+            _ => {}
         }
         tokio::select! {
             changed = records.changed() => changed.map_err(|_| CommandError::new("the event collection closed"))?,
-            changed = demands.changed() => changed.map_err(|_| CommandError::new("the demand observation closed"))?,
-            _ = progress_changes.next(), if !progress_changes.is_empty() => {}
+            changed = relays.changed() => changed.map_err(|_| CommandError::new("the subscription closed"))?,
         }
     }
 }
@@ -371,11 +318,14 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        tokio::time::timeout(Duration::from_secs(1), wait_for_eose(&subscription))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(records.snapshot().as_ref()[0].id, event.id);
+        let level = tokio::time::timeout(
+            Duration::from_secs(1),
+            wait_for_events(&subscription, &mut records, |_, _| true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(level.value().as_ref()[0].id, event.id);
 
         let mut waited = Box::pin(wait_for_events(
             &subscription,
@@ -473,7 +423,9 @@ mod tests {
             }))
             .await
             .unwrap();
-        wait_for_eose(&subscription).await.unwrap();
+        wait_for_events(&subscription, &mut records, |_, _| true)
+            .await
+            .unwrap();
 
         let event = keys.note("after eose", 1).await;
         let mut waited = Box::pin(wait_for_events(
@@ -497,66 +449,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(level.value().as_ref()[0].id, event.id);
-    }
-
-    #[tokio::test]
-    async fn wait_for_eose_arms_progress_before_the_frozen_read_handoff() {
-        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
-        let fava = Fava::new(
-            MemoryPublicationStore::new(),
-            crate::run::memory_cache(),
-            Arc::new(TestTransport { connects }),
-        )
-        .unwrap();
-        let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let (subscription, _) = subscribe_on(&fava, relay, Filter::new().kind(Kind::TEXT_NOTE));
-
-        let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let (written, mut outbound) = mpsc::unbounded_channel();
-        let (incoming, received) = mpsc::channel(2);
-        assert!(
-            session
-                .send(TransportSession {
-                    writer: Arc::new(TestWriter(written)),
-                    incoming: received,
-                })
-                .is_ok(),
-            "relay dropped the test connection"
-        );
-        let subscription_id = match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
-            .await
-            .unwrap()
-            .unwrap()
-        {
-            OutboundFrame::Req {
-                subscription_id, ..
-            } => subscription_id,
-            frame => panic!("expected a query request, got {frame:?}"),
-        };
-        let mut observed = subscription.requests().snapshot()[0].progress.clone();
-
-        tokio::time::timeout(
-            Duration::from_secs(1),
-            wait_for_eose_after_first_read(&subscription, async move {
-                incoming
-                    .send(Ok(InboundFrame::Eose { subscription_id }))
-                    .await
-                    .unwrap();
-                loop {
-                    let current = observed.capture();
-                    if current.value().eose {
-                        break;
-                    }
-                    observed.changed().await.unwrap();
-                }
-            }),
-        )
-        .await
-        .expect("EOSE after the frozen read wakes the armed cursor")
-        .unwrap();
     }
 
     #[tokio::test]
