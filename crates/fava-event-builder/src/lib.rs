@@ -5,7 +5,7 @@ use std::fmt;
 
 use fava_nip19::Nip19;
 use fava_primitives::{
-    Coordinate, Event, EventId, Kind, PublicKey, Tag, Tags, Timestamp, compute_id,
+    Coordinate, Event, EventId, Kind, PublicKey, Signature, Tag, Tags, Timestamp, compute_id,
 };
 use serde::Serialize;
 
@@ -147,36 +147,63 @@ impl<'a> From<&'a Event> for Mention<'a> {
 
 /// Editable event fields, completed for an author by [`Self::finalize`].
 ///
-/// A draft serializes as `{ kind, content, tags, created_at }`; an unset kind and creation time are
-/// `null`. Serialization is output only: JSON input goes through [`Self::from`].
+/// Every field of an [`Event`] can be set; `finalize` fills only the ones left unset. A draft
+/// serializes in the event's field order, `{ id, pubkey, created_at, kind, tags, content, sig }`,
+/// with every unset field `null`. Serialization is output only: JSON input goes through
+/// [`TryFrom<serde_json::Value>`](#impl-TryFrom%3CValue%3E-for-EventBuilder).
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct EventBuilder {
-    kind: Option<Kind>,
-    content: String,
-    tags: Vec<Tag>,
+    id: Option<EventId>,
+    pubkey: Option<PublicKey>,
     created_at: Option<Timestamp>,
+    kind: Option<Kind>,
+    tags: Vec<Tag>,
+    content: String,
+    sig: Option<Signature>,
 }
 
-impl EventBuilder {
-    /// Starts a draft with empty content and no tags, kind or creation time.
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// A draft from a JSON object the caller has already constructed. Recognized fields are the
+/// event's: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content` and `sig`; `null` leaves a
+/// field unset, other fields are ignored, and a value of the wrong type is the error.
+impl TryFrom<serde_json::Value> for EventBuilder {
+    type Error = serde_json::Error;
 
-    /// Loads fields from a JSON object that the caller has already constructed.
-    pub fn from(object: serde_json::Value) -> Result<Self, serde_json::Error> {
+    fn try_from(object: serde_json::Value) -> Result<Self, Self::Error> {
         let object: serde_json::Map<String, serde_json::Value> = serde_json::from_value(object)?;
         let mut builder = Self::new();
         for (field, value) in object {
             match field.as_str() {
-                "kind" => builder.kind = serde_json::from_value(value)?,
-                "content" => builder.content = serde_json::from_value(value)?,
-                "tags" => builder.tags = serde_json::from_value(value)?,
+                "id" => builder.id = serde_json::from_value(value)?,
+                "pubkey" => builder.pubkey = serde_json::from_value(value)?,
                 "created_at" => builder.created_at = serde_json::from_value(value)?,
+                "kind" => builder.kind = serde_json::from_value(value)?,
+                "tags" => builder.tags = serde_json::from_value(value)?,
+                "content" => builder.content = serde_json::from_value(value)?,
+                "sig" => builder.sig = serde_json::from_value(value)?,
                 _ => {}
             }
         }
         Ok(builder)
+    }
+}
+
+/// A draft of a new event from an existing one: its kind, tags and content, with the id, author,
+/// creation time and signature unset, so finalizing makes a new event for its own author.
+impl From<&Event> for EventBuilder {
+    fn from(event: &Event) -> Self {
+        Self {
+            kind: Some(event.kind),
+            tags: event.tags.iter().cloned().collect(),
+            content: event.content.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+impl EventBuilder {
+    /// Starts a draft with empty content, no tags, and every other field unset.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Sets the event kind.
@@ -207,8 +234,8 @@ impl EventBuilder {
     }
 
     /// Appends `["p", <hex>]` unless the draft already has a `p` row for that key, however the
-    /// existing row was added. Rows added with [`Self::tag`], [`Self::tags`] or [`Self::from`]
-    /// are never deduplicated themselves.
+    /// existing row was added. Rows added with [`Self::tag`], [`Self::tags`], from JSON or from an
+    /// event are never deduplicated themselves.
     pub fn tag_pubkey(self, pubkey: PublicKey) -> Self {
         self.tag_unless_referenced(Tag::public_key(pubkey))
     }
@@ -364,19 +391,45 @@ impl EventBuilder {
         self
     }
 
-    /// Builds an unsigned event for `pubkey`, leaving the draft available for further edits.
+    /// Sets the id; finalization keeps it instead of computing the id of the fields, so an id that
+    /// is not their hash makes an event that fails [`Event::verify`] with `Id`.
+    pub fn id(mut self, id: EventId) -> Self {
+        self.id = Some(id);
+        self
+    }
+
+    /// Sets the author; finalization keeps it instead of the public key it is given.
+    pub fn pubkey(mut self, pubkey: PublicKey) -> Self {
+        self.pubkey = Some(pubkey);
+        self
+    }
+
+    /// Sets the signature; finalization keeps it as it is and never checks it.
+    pub fn sig(mut self, sig: Signature) -> Self {
+        self.sig = Some(sig);
+        self
+    }
+
+    /// Builds the event, leaving the draft available for further edits. Every field the draft
+    /// has is kept as it is; finalization fills only the unset ones: the author with `pubkey`,
+    /// the creation time with the current time, and the id with the hash of the event's fields.
+    /// The signature stays `None` unless the draft has one.
     pub fn finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError> {
         let kind = self.kind.ok_or(BuildError::MissingKind)?;
+        let pubkey = self.pubkey.unwrap_or(pubkey);
         let created_at = self.created_at.unwrap_or_else(Timestamp::now);
         let tags = Tags::from_list(self.tags.clone());
+        let id = self
+            .id
+            .unwrap_or_else(|| compute_id(&pubkey, &created_at, &kind, &tags, &self.content));
         Ok(Event {
-            id: compute_id(&pubkey, &created_at, &kind, &tags, &self.content),
+            id,
             pubkey,
             created_at,
             kind,
             tags,
             content: self.content.clone(),
-            sig: None,
+            sig: self.sig,
         })
     }
 }

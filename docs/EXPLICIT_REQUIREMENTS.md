@@ -323,6 +323,24 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   macro-with-`{}` shape of the content call; the earlier request's code stays illustrative syntax
   and the rest of the implementation is not part of the choice.
 
+- On 2026-10-28, asked whether an e2e REPL script may assign to a finished event's public fields
+  to build a tampered event, the user moved that into the event builder and asked that a draft
+  can start from an existing event:
+
+  > 2. editing an event's public fields; let's keep that to event builder; let's just make it possible for event builder to set any field, including id, sig, etc, so I can do:
+  > $event = EventBuilder::from({ id: 'invalid-id', kind: 1 }).finalize(<pubkey>) -- since id is already set we skip it instead of computing the right id?
+  > $event.verify() // would be false
+  >
+  > we should also make it possible for event builder to start from an existing event like:
+  >
+  > $event1 = <some way in which I get an event that came from a subscription>
+  > $event2 = EventBuilder::from($event1).add_tag(["new-tag"]).finalize(<mypubkey>) --- ::from() here would get the event1's data, null id, sig, pubkey, and created_at, the rest stays the same; the finalized version would be a copy of the original event, adding the "new-tag" tag, etc
+
+  Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unavailable.
+  The code is illustrative syntax. This changes the 2026-10-26 entry above in one respect: a
+  field already set on the draft is kept, so `finalize` sets the pubkey and computes the id only
+  when the draft has none (the creation time already worked this way).
+
 ## fava-nip19
 
 - On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all

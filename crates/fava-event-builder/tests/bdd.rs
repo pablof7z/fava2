@@ -173,7 +173,8 @@ fn empty_draft(w: &mut W) {
 
 #[given("a draft loaded from JSON with the tags")]
 fn draft_from_json(w: &mut W, step: &Step) {
-    w.draft = EventBuilder::from(serde_json::json!({ "kind": 1, "tags": rows(w, step) })).unwrap();
+    w.draft =
+        EventBuilder::try_from(serde_json::json!({ "kind": 1, "tags": rows(w, step) })).unwrap();
 }
 
 #[given(expr = "the event {word} of kind {int} by {word}( with the tags)")]
@@ -183,7 +184,7 @@ fn event(w: &mut W, name: String, kind: u16, author: String, step: &Step) {
     } else {
         Vec::new()
     };
-    let event = EventBuilder::from(serde_json::json!({ "kind": kind, "tags": tags }))
+    let event = EventBuilder::try_from(serde_json::json!({ "kind": kind, "tags": tags }))
         .unwrap()
         .content(name.clone())
         .created_at(Timestamp::from_secs(1_000))

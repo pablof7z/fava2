@@ -1,9 +1,9 @@
 # fava-event-builder
 
-Assemble a Nostr event in Rust from chained calls or from a JSON object, then finalize it for an
-author. `finalize` fills in the author's public key, the creation time and the event id, and returns
-an unsigned `Event`. Drafts can be edited between
-finalizations and shown as JSON.
+Assemble a Nostr event in Rust from chained calls, from a JSON object or from an existing event,
+then finalize it for an author. `finalize` fills in whatever the draft leaves unset among the
+author's public key, the creation time and the event id, and returns an unsigned `Event` unless the
+draft carries a signature. Drafts can be edited between finalizations and shown as JSON.
 
 ## Build an event
 
@@ -32,6 +32,65 @@ println!("{} by {}", event.id, event.pubkey);
 carries the given author, the explicit `created_at` or else the current time, and the id of the
 completed fields. An unset creation time is chosen afresh on each call; an explicit one stays fixed.
 
+## Set the id, author or signature
+
+`id(EventId)`, `pubkey(PublicKey)` and `sig(Signature)` set the remaining event fields. `finalize`
+keeps every field the draft has and fills only the unset ones: a preset id is not recomputed, a
+preset author is kept over the one `finalize` is given, and a preset signature is kept unchecked.
+This is how to build an event that fails `Event::verify`:
+
+```rust
+# use fava_event_builder::EventBuilder;
+# use fava_primitives::{EventId, PublicKey, Signature, VerifyError};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let author = PublicKey::from_byte_array([1; 32]);
+let wrong_id = EventBuilder::new()
+    .kind(1)
+    .id(EventId::from_byte_array([0; 32]))
+    .finalize(author)?;
+assert_eq!(wrong_id.verify(), Err(VerifyError::Id));
+
+let unsigned = EventBuilder::new().kind(1).finalize(author)?;
+assert_eq!(unsigned.verify(), Err(VerifyError::Unsigned));
+
+let forged = EventBuilder::new()
+    .kind(1)
+    .sig(Signature::from_byte_array([7; 64]))
+    .finalize(author)?;
+assert_eq!(forged.verify(), Err(VerifyError::Signature));
+# Ok(())
+# }
+```
+
+An id is 32 bytes, so a value that is not 64 hex digits, such as `"invalid-id"` in JSON, is an
+error when the draft is made, not an event that fails verification. Signing replaces the signature:
+a signer signs the event's id as it stands, so a preset wrong id still fails with `Id` after
+signing.
+
+## Start from an event
+
+`EventBuilder::from(&event)` starts a draft with the event's kind, tags and content; its id,
+author, creation time and signature are unset, so `finalize` makes a new event for the given
+author at the current time.
+
+```rust
+# use fava_event_builder::EventBuilder;
+# use fava_primitives::{PublicKey, Tag};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# let alice = PublicKey::from_byte_array([1; 32]);
+# let bob = PublicKey::from_byte_array([2; 32]);
+let original = EventBuilder::new().kind(1).content("hello").finalize(alice)?;
+let copy = EventBuilder::from(&original)
+    .tag(Tag::hashtag("new-tag"))
+    .finalize(bob)?;
+assert_eq!(copy.content, "hello");
+assert_eq!(copy.pubkey, bob);
+# Ok(())
+# }
+```
+
+The tags are copied as written, like `tag` and `tags`.
+
 ## Tag a public key
 
 `tag_pubkey(pubkey)` appends `["p", "<public key hex>"]` unless the draft already has a tag with
@@ -53,8 +112,8 @@ assert_eq!(event.tags.len(), 1);
 # }
 ```
 
-`tag`, `tags` and `EventBuilder::from` append the rows they are given as written, repeated rows
-included: a caller that writes a tag twice gets it twice.
+`tag`, `tags`, `EventBuilder::try_from` and `EventBuilder::from` append the rows they are given as
+written, repeated rows included: a caller that writes a tag twice gets it twice.
 
 ## Tag an event
 
@@ -214,15 +273,15 @@ it; bind the result first, `let content = content!(…)?;`, to keep the draft.
 
 ## Start from a JSON object
 
-`EventBuilder::from` takes a `serde_json::Value` object, such as one built with `json!` or parsed
-from text the user wrote, and returns a draft that accepts the same edits.
+`EventBuilder::try_from` takes a `serde_json::Value` object, such as one built with `json!` or
+parsed from text the user wrote, and returns a draft that accepts the same edits.
 
 ```rust
 # use fava_event_builder::EventBuilder;
 # use fava_primitives::PublicKey;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let author = PublicKey::from_byte_array([1; 32]);
-let draft = EventBuilder::from(serde_json::json!({
+let draft = EventBuilder::try_from(serde_json::json!({
     "kind": 1,
     "content": "hello world",
     "tags": [["t", "nostr"]]
@@ -235,24 +294,28 @@ assert_eq!(event.content, "edited");
 # }
 ```
 
-- Recognized fields are `kind`, `content`, `tags` and `created_at`; a field of the wrong type is an
-  error. Omitted `content` and `tags` take the empty defaults; other fields, including `id`,
-  `pubkey` and `sig`, are ignored.
+- Recognized fields are the event's: `id`, `pubkey`, `created_at`, `kind`, `tags`, `content` and
+  `sig`; a field of the wrong type is an error. A field that is omitted or `null` stays unset, with
+  `content` and `tags` empty; other fields are ignored. Set fields are kept by `finalize`
+  ([above](#set-the-id-author-or-signature)), so an event's own JSON finalizes to that same event,
+  signature included. To derive a new event from one, use `EventBuilder::from(&event)`.
 - A draft may lack `kind`. `finalize` then fails with `BuildError::MissingKind`; the draft stays
   available, so set the kind and finalize again.
 
 ## Show a draft
 
-A draft implements `serde::Serialize` as `{ kind, content, tags, created_at }`. All four fields
-appear, with an unset `kind` or `created_at` as `null`. Passing that value to `EventBuilder::from`
-rebuilds the same draft, so a draft can be shown as JSON, edited, and loaded back.
+A draft implements `serde::Serialize` in the event's field order,
+`{ id, pubkey, created_at, kind, tags, content, sig }`. Every field appears, an unset one as `null`.
+Passing that value to `EventBuilder::try_from` rebuilds the same draft, so a draft can be shown as
+JSON, edited, and loaded back.
 
 ```rust
 # use fava_event_builder::EventBuilder;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let shown = serde_json::to_value(EventBuilder::new().content("hello world"))?;
-// { "kind": null, "content": "hello world", "tags": [], "created_at": null }
-let draft = EventBuilder::from(shown)?;
+// { "id": null, "pubkey": null, "created_at": null, "kind": null, "tags": [],
+//   "content": "hello world", "sig": null }
+let draft = EventBuilder::try_from(shown)?;
 # let _ = draft;
 # Ok(())
 # }

@@ -32,7 +32,7 @@ ownership and constructor shape. The authorized work starts with documentation.
 
 2026-10-26, current Codex conversation; exact session and UTC message time unavailable. This
 corrects the agent's JSON-text interpretation in A3: the caller supplies a JSON object, and
-`EventBuilder::from` does not own text parsing.
+`EventBuilder::from` does not own text parsing (now `EventBuilder::try_from`, A3).
 
 The agent offered to implement the defined JSON-object contract; the user authorized it:
 
@@ -86,6 +86,29 @@ recommended, closest to the requested call, was a template macro with `{}` place
 message time unavailable. The user's words are only the quoted choice; the proposal above is the
 agent's.
 
+Asked whether an e2e REPL script may assign to a finished event's public fields to build an event
+that fails verification ([E2E apps](e2e-apps.md) A78), the user answered:
+
+> 2. editing an event's public fields; let's keep that to event builder; let's just make it possible for event builder to set any field, including id, sig, etc, so I can do:
+> $event = EventBuilder::from({ id: 'invalid-id', kind: 1 }).finalize(<pubkey>) -- since id is already set we skip it instead of computing the right id?
+> $event.verify() // would be false
+>
+> we should also make it possible for event builder to start from an existing event like:
+>
+> $event1 = <some way in which I get an event that came from a subscription>
+> $event2 = EventBuilder::from($event1).add_tag(["new-tag"]).finalize(<mypubkey>) --- ::from() here would get the event1's data, null id, sig, pubkey, and created_at, the rest stays the same; the finalized version would be a copy of the original event, adding the "new-tag" tag, etc
+
+2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time
+unavailable. The code is illustrative syntax (`add_tag` is this crate's `tag`). A preset field is
+kept by `finalize`; this changes the first request's "sets … pubkey and calls something to
+calculate the id" to "when the draft has none" (A16 to A19). In the same session, about `Scope`
+and the REPL's builder calls, the user said:
+
+> yes, switch interfaces to whatever is rust-idiomatic
+
+2026-10-28, same session ([fava-scope](scope.md), [E2E apps](e2e-apps.md)). The constructors
+of A3 and A19 follow it.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -93,34 +116,44 @@ agent's.
   uses the canonical id operation from `fava-primitives`.
 - A2. **Rust API.** `EventBuilder::new() -> Self` starts a draft. `kind(impl Into<Kind>)` and
   `content(impl Into<Content>)` set fields (text converts as before; a `Content` built by
-  `content!` also adds its rows, A15); `created_at(Timestamp)` sets the time. Existing
+  `content!` also adds its rows, A15); `created_at(Timestamp)` sets the time; `id(EventId)`,
+  `pubkey(PublicKey)` and `sig(Signature)` set the remaining event fields (A16). Existing
   `tag(Tag)` and `tags(impl IntoIterator<Item = Tag>)` append tags in order. Setters consume and
   return `Self`. `finalize(&self, pubkey: PublicKey) -> Result<Event, BuildError>` borrows the
   draft so failure leaves it editable. `BuildError::MissingKind` identifies the required field.
-- A3. **JSON object.** `EventBuilder::from(object: serde_json::Value) -> Result<Self, serde_json::Error>` is an
-  inherent, fallible constructor, not the infallible `std::convert::From` trait. The caller
-  supplies an already constructed object, for example with `serde_json::json!`, and owns any
-  preceding text parsing. A missing `kind` is accepted in the draft; finalization reports the
+- A3. **JSON object (constructor renamed 2026-10-28).** `impl TryFrom<serde_json::Value> for
+  EventBuilder` with `Error = serde_json::Error`, called as `EventBuilder::try_from(object)`. It
+  was an inherent `EventBuilder::from(Value) -> Result`; a `from` that can fail is not the Rust
+  idiom, which reserves `from` for the infallible `From` trait, so under the user's "switch
+  interfaces to whatever is rust-idiomatic" it became `TryFrom` and the inherent `from` is
+  deleted. That frees `EventBuilder::from` for the infallible `From<&Event>` (A19), so the user's
+  two `EventBuilder::from(..)` calls map to `try_from` for JSON and `from` for an event. The
+  caller supplies an already constructed object, for example with `serde_json::json!`, and owns
+  any preceding text parsing. A missing `kind` is accepted in the draft; finalization reports the
   missing required field. `serde_json::from_value` converts the existing field types during
   construction and returns their serde errors. The object is read as a JSON map before its
   fields are converted; `EventBuilder` has no `Deserialize` implementation or JSON text
   constructor.
-- A4. **Event result.** Finalization returns the ordinary `fava_primitives::Event` with
-  `sig == None`. Signing stays a separate operation, as previously requested.
-- A5. **Draft defaults and JSON fields.** Empty content and no tags are the defaults for both
-  `new()` and omitted JSON fields. Kind and creation time remain unset until supplied or, for
-  creation time, chosen by finalization. Deserialization ignores other JSON fields, including
-  supplied `id`, `pubkey` and `sig`; finalization supplies the author, canonical id and `None`
-  signature. This uses the draft defaults and the existing serde field conversions.
+- A4. **Event result.** Finalization returns the ordinary `fava_primitives::Event`, with
+  `sig == None` unless the draft carries a signature (A16). Signing stays a separate operation, as
+  previously requested.
+- A5. **Draft defaults and JSON fields (changed 2026-10-28).** Empty content and no tags are the
+  defaults for both `new()` and omitted JSON fields; every other field stays unset until supplied.
+  The recognized JSON fields are the event's seven: `id`, `pubkey`, `created_at`, `kind`, `tags`,
+  `content` and `sig`, each converted by its type's serde conversion; `null` leaves a field unset
+  and other fields are ignored. Until 2026-10-28 `id`, `pubkey` and `sig` were ignored; the user's
+  `EventBuilder::from({ id: 'invalid-id', kind: 1 })` asks for them to be read (A16).
 - A6. **Borrowed finalization.** Finalization clones the draft's content and tags. With an
   unset creation time, each invocation chooses the current time anew; an explicit time remains
   fixed. `fava-primitives::compute_id` is the public pure operation called by both construction
   and `Event::compute_id`.
-- A7. **Output-only serialization (2026-10-27).** `EventBuilder` implements `serde::Serialize`
-  and nothing else of serde. It serializes as `{ kind, content, tags, created_at }`, the four
-  fields in that order, all always present; an unset kind and creation time are `null`, and tags
-  keep their order. It has no `Deserialize` and no JSON text constructor: input stays
-  `EventBuilder::from` (A3), which reads the serialized form back into the same draft. A caller
+- A7. **Output-only serialization (2026-10-27; seven fields 2026-10-28).** `EventBuilder`
+  implements `serde::Serialize` and nothing else of serde. It serializes in `Event`'s field order,
+  `{ id, pubkey, created_at, kind, tags, content, sig }`, all always present; an unset field is
+  `null`, and tags keep their order. (It was `{ kind, content, tags, created_at }` until the draft
+  carried every field; the event's order makes a draft and an event read alike.) It has no
+  `Deserialize` and no JSON text constructor: input stays `EventBuilder::try_from` (A3), which
+  reads the serialized form back into the same draft. A caller
   that inspects a draft or edits it as JSON uses this serialization instead of a second copy of
   the fields; no setters were added for it.
 - A8. **Owner of semantic tagging (2026-10-27).** The user asked to "add support on event builder
@@ -135,8 +168,8 @@ agent's.
   `0b54c4d1c70b046fbb2e3c599c09b641e00f5dcd`). Names and values compare exactly, as strings:
   `P` and `p` are different references. Only the semantic helpers skip a row whose reference is
   already in the draft, whichever call added the existing row, and the existing row stays as it
-  is: no relay hint, marker or author is merged into it. `tag`, `tags` and `EventBuilder::from`
-  append rows verbatim, repeated rows included, so a draft keeps every row the caller wrote
+  is: no relay hint, marker or author is merged into it. `tag`, `tags`, `EventBuilder::try_from`
+  and `EventBuilder::from(&Event)` append rows verbatim, repeated rows included, so a draft keeps every row the caller wrote
   (the user wants a kind 3 with broken rows written "as-is", [product](product.md), and
   `fava-follows` appends through `tag`). One private helper decides whether a reference is
   present, and later helpers reuse it.
@@ -262,8 +295,8 @@ agent's.
     any `Into<String>`, so `EventBuilder::content(impl Into<Content>)` stays the one content
     setter. A mention is `Mention`, built only from a `PublicKey` or an `&Event`. The two
     `#[doc(hidden)]` methods on `Content` exist only because the macro expands in the caller's
-    crate. The draft still stores `content: String`; `Serialize`, `EventBuilder::from` and the
-    REPL's JSON edits are unchanged.
+    crate. The draft still stores `content: String`; `Serialize` and JSON input (A3) do not
+    change for mentions.
   - **Template.** One string literal, `format!` rules: each `{}` takes one mention in order, `{{`
     and `}}` are literal braces, a wrong count is a compile error, and a named capture such as
     `{alice}` is refused (the template passes through `concat!`, so `format_args!` will not
@@ -290,6 +323,51 @@ agent's.
     dropped. The draft is untouched because the error comes before `content` runs. In
     `builder.content(content!(…)?)` the `?` returns from the caller's function with the builder,
     so a caller that keeps the draft binds the `Content` first.
+- A16. **A draft carries every event field (2026-10-28).** The user: "make it possible for event
+  builder to set any field, including id, sig, etc". The draft holds `id: Option<EventId>`,
+  `pubkey: Option<PublicKey>`, `created_at: Option<Timestamp>`, `kind: Option<Kind>`,
+  `tags: Vec<Tag>`, `content: String` and `sig: Option<Signature>`, the field types of `Event`.
+  They are set from JSON (A5) or by `id(EventId)`, `pubkey(PublicKey)` and `sig(Signature)`,
+  named like the existing `kind` and `created_at` setters. No setter clears a field: a script
+  that wants a field unset builds the draft without it, as A76 of [E2E apps](e2e-apps.md)
+  already does for tags and kind.
+- A17. **Finalization fills only unset fields (2026-10-28).** The user: "since id is already set
+  we skip it instead of computing the right id". `finalize(&self, pubkey)` keeps every field the
+  draft has and fills the unset ones: the author with the `pubkey` argument, the creation time
+  with the current time, the id with `compute_id` over the event's fields (the preset author and
+  time included), and the signature with `None`. A preset id is not checked against the fields
+  and a preset signature is not verified; that is how a script builds an event that fails
+  `Event::verify` with `Id` (a preset id) or `Signature` (a preset signature over a computed id);
+  a draft with no signature gives `Unsigned`. Only a missing kind fails finalization.
+- A18. **A preset author wins over the `finalize` argument (2026-10-28).** When the draft has a
+  `pubkey` and `finalize` names another, the draft's is kept, silently. Reasons: the user's rule
+  is that a set field is kept (A17), and the same holds for `created_at` since 2026-10-26; the
+  user asked that a draft made from an event have its pubkey "null", which only matters if a set
+  pubkey survives `finalize`; and a mismatched author is one more way to build a tampered event.
+  Rejected: the argument wins (a preset pubkey would then be a field nothing reads, against "set
+  any field"), and an error on a mismatch (a check on a path whose purpose is building unchecked
+  events). The cost: `finalize(bob)` on a draft with `pubkey` alice makes alice's event, and a
+  signer for bob then refuses it ([fava-accounts](accounts.md) A24).
+- A19. **A draft from an event (2026-10-28).** The user: "::from() here would get the event1's
+  data, null id, sig, pubkey, and created_at, the rest stays the same". `impl From<&Event> for
+  EventBuilder`, called as `EventBuilder::from(&event)`, copies `kind`, `tags` (verbatim, A9) and
+  `content` and leaves `id`, `pubkey`, `created_at` and `sig` unset, so `finalize` makes a new
+  event for its author at the current time. It borrows like `tag_event` and `reply`; no
+  by-value `From<Event>` is added. `EventWithRelays` is not a source: its `event` is the `Event`.
+  The JSON path differs on purpose: `try_from` of an event's JSON keeps all seven fields, so it
+  finalizes to that same event (A5), while `from(&event)` derives a new one.
+- A20. **An id that is not an event id (2026-10-28).** The user's `'invalid-id'` is read as
+  illustrative of "a wrong id that fails verify". `Event::id` is an `EventId`, 32 bytes, and
+  `fava-primitives` owns that type, so `"invalid-id"` cannot be an event's id: `try_from` returns
+  `EventId`'s serde error for it, and the draft is not made. A wrong id that fails `verify` is any
+  64-hex id that is not the hash of the fields, such as all zeros or another event's id. Widening
+  `Event::id` to hold arbitrary text would change `fava-primitives`' event type for every
+  consumer to serve one test script, and is not done.
+- A21. **Signing replaces a preset signature (2026-10-28).** `FavaAccounts::sign` sets
+  `event.sig` to the signer's signature whatever it was, and `LocalSigner` signs `event.id` as it
+  stands and refuses an event of another author ([fava-accounts](accounts.md)). So a preset
+  signature survives only on an event that is not signed afterwards, and a preset wrong id still
+  fails with `Id` after signing, because `verify` checks the id first. Nothing in signing changes.
 
 ## Design
 
@@ -297,17 +375,20 @@ agent's.
 `fava-primitives` owns `Event`, its field types and the canonical id calculation. Protocol
 construction composes the DSL; signing receives the resulting event through its separate owner.
 
-A draft can be incomplete. Callers either start empty and set fields through chained methods or
-supply a JSON object and continue editing through those same methods. Finalization requires `kind`,
-sets the author's public key, chooses the explicit creation time or the current time, and calls
-the id operation from `fava-primitives`. Failure identifies the missing `kind` and leaves the
-draft available to complete and finalize again.
+A draft can be incomplete and can carry any event field. Callers start empty, from a JSON object
+(`try_from`) or from an existing event (`from(&Event)`, which keeps kind, tags and content), and
+edit through the same chained methods. Finalization requires `kind` and keeps every field the
+draft has; it fills an unset author from its argument, an unset creation time with the current
+time, and an unset id with the id operation from `fava-primitives` (A16 to A19). Failure
+identifies the missing `kind` and leaves the draft available to complete and finalize again.
 
 Semantic helpers such as `tag_pubkey`, `tag_event` and `reply` skip a row the draft already
-references; raw `tag`, `tags` and `from` keep every row as written (A9 to A14).
+references; raw `tag`, `tags`, `try_from` and `from(&Event)` keep every row as written (A9 to
+A14).
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.
 
-A draft can be shown: its `Serialize` output is the four editable fields (A7). Showing a draft
-and rebuilding it through `EventBuilder::from` are the whole of the crate's JSON surface.
+A draft can be shown: its `Serialize` output is the event's seven fields, unset ones `null` (A7).
+Showing a draft and rebuilding it through `EventBuilder::try_from` are the whole of the crate's
+JSON surface.

@@ -747,6 +747,19 @@ An agent had proposed that an argument convert to the parameter's Rust type: `"w
 An agent had built a prototype of the REPL on the Rune scripting language. The design extends the
 REPL's own `winnow` grammar instead (A11).
 
+> 2. editing an event's public fields; let's keep that to event builder; let's just make it possible for event builder to set any field, including id, sig, etc, so I can do:
+> $event = EventBuilder::from({ id: 'invalid-id', kind: 1 }).finalize(<pubkey>) -- since id is already set we skip it instead of computing the right id?
+> $event.verify() // would be false
+>
+> we should also make it possible for event builder to start from an existing event like:
+>
+> $event1 = <some way in which I get an event that came from a subscription>
+> $event2 = EventBuilder::from($event1).add_tag(["new-tag"]).finalize(<mypubkey>) --- ::from() here would get the event1's data, null id, sig, pubkey, and created_at, the rest stays the same; the finalized version would be a copy of the original event, adding the "new-tag" tag, etc
+
+2026-10-28, same session. This answers A78's question on assigning an event's public fields: no
+assignment; the event builder sets every field ([fava-event-builder](event-builder.md) A16 to
+A21).
+
 ### Configuring the routers from the REPL
 
 > ```
@@ -971,7 +984,7 @@ A11.
   So this continues at a terminal and works in a script:
 
   ```text
-  $draft = EventBuilder::from({
+  $draft = EventBuilder::try_from({
     "content": "hello world",
     "created_at": 10000
   })
@@ -1212,10 +1225,12 @@ A11.
     `add_signer(LocalSigner::from_private_key_bytes(<hex, nsec or ncryptsec1>))` imports one;
     `$fava.accounts().select_account($alice)` selects one. Adding selects nothing and changes no
     default scope.
-  - `EventBuilder::new()`, `EventBuilder::from(<json>)` and `EventBuilder::reply($parent)` make
-    drafts; `.kind`, `.content`, `.created_at`, `.tag`, `.tags`, `.tag_pubkey` and `.tag_event`
-    build them, and the builder chooses every row ([fava-event-builder](event-builder.md) A10,
-    A11, A13, A14).
+  - `EventBuilder::new()`, `EventBuilder::try_from(<json>)`, `EventBuilder::from($event)` and
+    `EventBuilder::reply($parent)` make drafts; `.kind`, `.content`, `.created_at`, `.id`,
+    `.pubkey`, `.sig`, `.tag`, `.tags`, `.tag_pubkey` and `.tag_event` build them, and the
+    builder chooses every row ([fava-event-builder](event-builder.md) A3, A10, A11, A13, A14,
+    A16, A19). The user's `EventBuilder::from({ .. })` is written `try_from`, as in Rust, so a
+    `from` with an object is not a second spelling.
   - Signing is fava's two steps: `$d.finalize($pubkey)` returns the unsigned `Event` (failing
     `MissingKind` without a kind, A22) and `$scoped.sign($event)` returns it signed. As a named
     account: `$fava.scoped(Scope::new().with_account($alice)).sign($d.finalize($alice))`. Through
@@ -1305,13 +1320,13 @@ A11.
   | `/account select $a.pubkey` | `$fava.accounts().select_account($a)` |
   | `/status` (`account`) | `$fava.accounts().snapshot()` |
   | `$e = /event new` | `$e = EventBuilder::new()` |
-  | `$e = /event from {..}` | `$e = EventBuilder::from({..})` |
+  | `$e = /event from {..}` | `$e = EventBuilder::try_from({..})` |
   | `$e.kind = 1`, `$e.content = "hi"` | `$e = $e.kind(1).content("hi")` |
   | `$e.created_at = 10000` | `$e = $e.created_at(10000)` |
   | `$e.tags << ["client", "repl"]` | `$e = $e.tag(["client", "repl"])` |
   | `$e.tags << $alice`; `$e.tags << $note` | `$e = $e.tag_pubkey($alice)`; `$e = $e.tag_event($note)` |
   | `$e.tags = [..]`, `$e.kind = null` (a draft) | none: `EventBuilder` has no method that replaces tags or clears a kind; the script builds the draft again |
-  | `$event.id = ..`, `$event.sig = null` (a finished event) | open (A78) |
+  | `$event.id = ..`, `$event.sig = null` (a finished event) | none: build the event with the fields preset, `EventBuilder::try_from({"id": X, "kind": 1}).finalize(K)` or `EventBuilder::new().kind(1).sig($other.sig).finalize(K)`; an unsigned event is one never signed; `EventBuilder::from($event)` derives a new event from one ([fava-event-builder](event-builder.md) A16 to A19) |
   | `$r = /event reply $note` | `$r = EventBuilder::reply($note)` |
   | `/event sign $e $alice` | `$e = $fava.scoped(Scope::new().with_account($alice)).sign($e.finalize($alice))` |
   | `/event sign $e` | `$s = $fava.default()`, `$e = $s.sign($e.finalize($s.account()))` |
@@ -1348,7 +1363,8 @@ A11.
      (A67 to A70, A72), `$fava`, `/expect`, `/inspect` and `/help` on expressions, completion
      from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`), `fava_accounts`,
      `fava_signer_local`, `fava_event_builder` and `Event`. `event-builder` converts whole, its
-     README too; `tampering.txt` waits on A78. Field edits are deleted.
+     README too, with `tampering.txt` building its events through the builder (A78). Field
+     edits are deleted.
   2. `relay-query-routing-explorer`: `subscribe`, `Subscription`, `Live`, `drop` and `/wait`
      (A71, A74), `fava_relay_pools` and `fava_relay` bindings, and the explorer module (`seed`,
      `sent`, `query`, `outbox`, `fallback`). `/subscribe`, `/wait`, `/close`, `/relay` and
@@ -1363,12 +1379,10 @@ A11.
   - Whether waiting stays the REPL's `/wait` (A71) or becomes a fava method, as the user's
     `$sub1.wait_until_eose(500)` sketched; the user kept wait combinators out of fava-live on
     2026-09-15.
-  - Whether `$event.field = value` assigns `Event`'s public fields, as Rust code can
-    (`event.content = "edited".into()`). `Event` has public fields and no builder, so this is the
-    Rust idiom; "remove field edits" answered a proposal about the draft edits (`$d.kind = 1`,
-    `$d.tags << ..`). Recommended: allow it for public Rust fields only, converted like an
-    argument (A70). Without it, `event-builder`'s `tampering.txt`, which edits a signed event's
-    content, id and signature to show `Id`, `Unsigned` and `Signature`, has no replacement.
+  - Answered 2026-10-28 (Requested): `$event.field = value` is not added; the event builder sets
+    every field, including `id` and `sig`, and `finalize` keeps them
+    ([fava-event-builder](event-builder.md) A16 to A21). `tampering.txt` builds its `Id`,
+    `Unsigned` and `Signature` cases that way.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
