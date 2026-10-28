@@ -1444,10 +1444,7 @@ mod tests {
     }
 
     fn public_hex() -> String {
-        LocalSigner::from_private_key_bytes(KEY)
-            .unwrap()
-            .public_key()
-            .to_hex()
+        LocalSigner::try_from(KEY).unwrap().public_key().to_hex()
     }
 
     #[tokio::test]

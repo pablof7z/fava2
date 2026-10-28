@@ -2,7 +2,7 @@
 //! conversion exists; a failed one names the parameter and its type and is the REPL's error.
 
 use fava::Scope;
-use fava_event_builder::Content;
+use fava_event_builder::{Content, EventBuilder};
 use fava_nip19::{Nip19, decode};
 use fava_primitives::{
     Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp,
@@ -129,6 +129,16 @@ pub(crate) fn event(value: &Value) -> Converted<&Event> {
     match value {
         Value::Native(Native::Event(event)) => Ok(event),
         other => expected("Event", other),
+    }
+}
+
+/// An `EventBuilder`, or an `Event`, which converts as `impl Into<EventBuilder>` does: a fresh
+/// draft with its author, time, id and signature unset.
+pub(crate) fn draft(value: &Value) -> Converted<EventBuilder> {
+    match value {
+        Value::Native(Native::Builder(builder)) => Ok(builder.clone()),
+        Value::Native(Native::Event(event)) => Ok(EventBuilder::from(event)),
+        other => expected("EventBuilder or Event", other),
     }
 }
 

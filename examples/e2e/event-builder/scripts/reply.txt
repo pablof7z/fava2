@@ -14,7 +14,7 @@ $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 $as_carol = $fava.scoped(Scope::new().with_signer($carol_signer))
 
-$note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello", "tags": [["p", "${carol.pubkey}"]]}).finalize($alice))
+$note = $as_alice.sign(EventBuilder::try_from({"kind": 1, "content": "hello", "tags": [["p", "${carol.pubkey}"]]}))
 
 # A reply to the root: one root e row with the author, then the author's p rows.
 $first = EventBuilder::reply($note)
@@ -27,7 +27,7 @@ $first = EventBuilder::reply($note)
 /expect $first.tags.0.4 == $alice.pubkey
 /expect $first.tags.1.1 == $alice.pubkey
 /expect $first.tags.2.1 == $carol.pubkey
-$first_event = $as_bob.sign($first.content("hi alice").finalize($bob))
+$first_event = $as_bob.sign($first.content("hi alice"))
 
 # A reply to that reply: the root row again, then the parent as the reply row.
 $second = EventBuilder::reply($first_event)
@@ -38,5 +38,5 @@ $second = EventBuilder::reply($first_event)
 /expect $second.tags.1.3 == "reply"
 /expect $second.tags.1.4 == $bob.pubkey
 /expect $second.tags.2.1 == $bob.pubkey
-$second_event = $as_carol.sign($second.content("hi both").finalize($carol))
+$second_event = $as_carol.sign($second.content("hi both"))
 $second_event.verify()

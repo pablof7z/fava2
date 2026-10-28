@@ -13,10 +13,7 @@ const PASSWORD: &str = "pässword-секрет";
 const CURSOR_QUERY: &str = "\x1b[6n";
 
 fn public_key() -> String {
-    LocalSigner::from_private_key_bytes(KEY)
-        .unwrap()
-        .public_key()
-        .to_hex()
+    LocalSigner::try_from(KEY).unwrap().public_key().to_hex()
 }
 
 fn ncryptsec() -> String {

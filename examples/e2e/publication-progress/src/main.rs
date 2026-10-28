@@ -228,7 +228,7 @@ mod tests {
         fn public_key(&self) -> PublicKey {
             self.0
         }
-        fn sign(&self, _: &Event) -> SignFuture {
+        fn signature(&self, _: &Event) -> SignFuture {
             Box::pin(async { Err(SignerError::new("Alice declined signing")) })
         }
     }

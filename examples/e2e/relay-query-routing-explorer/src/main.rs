@@ -15,7 +15,7 @@ use e2e_repl::{
     parse_public_key, wait_for_events,
 };
 use e2e_support::MemoryPublicationStore;
-use fava::{Fava, RelayRequest, Scope, Signer, Subscription};
+use fava::{Fava, RelayRequest, Scope, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -104,14 +104,7 @@ impl EventCommand {
             .with_exclusive_relays([publish.relay.clone()]);
         let fava = session.fava().clone();
         let scoped = fava.scoped(scope);
-        let event = scoped
-            .sign(
-                builder
-                    .finalize(publish.account)
-                    .map_err(|error| fail(&error))?,
-            )
-            .await
-            .map_err(|error| fail(&error))?;
+        let event = scoped.sign(builder).await.map_err(|error| fail(&error))?;
         let event_id = event.id;
         let publication = scoped
             .publish(Arc::new(event))
@@ -251,18 +244,14 @@ impl Seed {
             if let Some(seconds) = self.created_at {
                 builder = builder.created_at(Timestamp::from_secs(seconds));
             }
-            let signer = LocalSigner::from_private_key_bytes(self.private_key)
-                .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
-            let author = signer.public_key();
+            let signer = LocalSigner::try_from(self.private_key)
+                .map_err(|error| CommandError::new(error.to_string()))?;
             let scoped = seeder.scoped(
                 Scope::new()
                     .with_signer(Arc::new(signer))
                     .with_exclusive_relays([self.relay.clone()]),
             );
-            let event = scoped
-                .sign(builder.finalize(author).map_err(|error| fail(&error))?)
-                .await
-                .map_err(|error| fail(&error))?;
+            let event = scoped.sign(builder).await.map_err(|error| fail(&error))?;
             let event_id = event.id;
             let publication = scoped
                 .publish(Arc::new(event))

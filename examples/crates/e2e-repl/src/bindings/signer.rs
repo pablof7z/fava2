@@ -4,7 +4,7 @@ use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 
 use super::{native, params, this};
-use crate::module::{Function, Module, Receiver, TypeBinding};
+use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::Value;
 
 pub fn fava_signer_local() -> Module {
@@ -22,15 +22,16 @@ pub fn fava_signer_local() -> Module {
                     |_| Ok(native!(Signer, LocalSigner::generate())),
                 ),
                 Function::asynchronous(
-                    "from_private_key_bytes",
+                    "try_from",
                     None,
                     params![("bytes", "[u8; 32]")],
-                    "pub fn from_private_key_bytes(bytes: [u8; 32]) -> Option<Self>",
-                    "Wraps a private key given as hex, nsec or a password-protected ncryptsec1, or null when it is not a valid secp256k1 private key.",
+                    "fn try_from(bytes: [u8; 32]) -> Result<Self, fava_signer_local::Error>",
+                    "Wraps a private key given as hex, nsec or a password-protected ncryptsec1; an error when it is not a valid secp256k1 private key.",
                     |call| async move {
                         let bytes = call.private_key(0).await?;
-                        Ok(LocalSigner::from_private_key_bytes(bytes)
-                            .map_or(Value::Null, |signer| native!(Signer, signer)))
+                        LocalSigner::try_from(bytes)
+                            .map(|signer| native!(Signer, signer))
+                            .map_err(|error| Failure::call(&error))
                     },
                 ),
                 Function::sync(

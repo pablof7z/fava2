@@ -1234,7 +1234,8 @@ A11.
   `/account` and `/event` commands, the field edits and their tagging rules. The behaviour is
   fava's:
   - `LocalSigner::generate()` makes a key and its signer; `.public_key()` is its account, a
-    `PublicKey`. `LocalSigner::from_private_key_bytes(<hex, nsec or ncryptsec1>)` imports one.
+    `PublicKey`. `LocalSigner::try_from(<hex, nsec or ncryptsec1>)` imports one: the REPL converts the text to
+    the `[u8; 32]` that `TryFrom<[u8; 32]>` takes (A70), and an invalid key is the returned error.
     fava keeps no registry of accounts: the script holds its signers in variables.
     `$fava.apply(Scope::new().with_signer($alice_signer))` makes one the default signer and
     changes the default scope; nothing else selects an account.
@@ -1244,16 +1245,16 @@ A11.
     builder chooses every row ([fava-event-builder](event-builder.md) A3, A10, A11, A13, A14,
     A16, A19). The user's `EventBuilder::from({ .. })` is written `try_from`, as in Rust, so a
     `from` with an object is not a second spelling.
-  - Signing is fava's two steps: `$d.finalize($pubkey)` returns the unsigned `Event` (failing
-    `MissingKind` without a kind, A22) and `$scoped.sign($event)` returns it signed. As a named
-    account: `$fava.scoped(Scope::new().with_signer($alice_signer)).sign($d.finalize($alice))`. Through
-    the default scope (the user, 2026-10-27: "obviously when no account is provided it uses the
-    default fava scope (i.e. fava.default().sign(event))"): `$s = $fava.default()`, then
-    `$s.sign($d.finalize($s.account()))`, so finalizing and signing read one handle
-    ([fava](fava.md) A22). With no default signer, `finalize(null)` fails to convert and signing
-    a finished event fails `NoSigner`. A failed signing leaves the bound unsigned event as it was,
-    so a retry signs it unchanged. The signer rejects an event of another author
-    ([fava-signer](signer.md) A3).
+  - `$d.finalize($pubkey)` returns the unsigned `Event` (failing `MissingKind` without a kind,
+    A22). Signing takes the draft: `$scoped.sign($d)` finalizes it as the scope's signer, keeps the
+    fields the draft sets, and returns the event signed. As a named account:
+    `$fava.scoped(Scope::new().with_signer($alice_signer)).sign($d)`. Through the default scope
+    (the user, 2026-10-27: "obviously when no account is provided it uses the default fava scope
+    (i.e. fava.default().sign(event))"): `$fava.default().sign($d)`. With no default signer,
+    signing fails `NoSigner`. A failed signing leaves the bound draft as it was. Since 2026-10-28
+    `Scoped::sign` also takes an `Event`, which becomes a fresh draft (author, time, id and
+    signature replaced), so an event of another author is re-authored rather than rejected
+    ([fava-signer](signer.md) A3 still binds `Signer::signature`, which no binding exposes).
   - `$e.verify()` is `Event::verify`: `null` when valid, else `Id`, `Unsigned` or `Signature`
     (`$v = $e.verify()`, `/expect $v.message == "Id"`).
 - A74. **Scopes, subscriptions, relays, routers and publications (2026-10-28 design).** These
@@ -1309,10 +1310,15 @@ A11.
      `/relay sent` reads the event cache it built itself (`listed_events`). The relay-information
      API is undecided ([Boundaries](boundaries.md) A17), so `sent` stays an explorer-module
      function.
-  6. A private key from text: `LocalSigner::from_private_key_bytes` takes bytes; an app decodes
-     hex or `nsec` itself through `fava-nip19`. The REPL's conversion does it (A70).
-  7. Signing a draft names the account twice, in the scope and in `finalize`. fava A22 rejected
-     `Scoped::sign(EventBuilder)`; the line shows the cost, and the decision is not reopened here.
+  6. Resolved 2026-10-28: a private key from text is `LocalSigner::try_from(fava_nip19::decode(nsec)?)`
+     or `LocalSigner::try_from(fava_nip49::decrypt(ncryptsec, password)?)`
+     ([fava-signer](signer.md) A8). The REPL's `LocalSigner::try_from` binding converts hex,
+     `nsec` and `ncryptsec1` text (A70) to the bytes `TryFrom<[u8; 32]>` takes.
+  7. Resolved 2026-10-28: signing a draft no longer names the account twice;
+     `Scoped::sign(draft)` takes an `EventBuilder` (or an `Event`, which becomes a fresh draft)
+     and finalizes as the scope's signer ([fava](fava.md) A22, [fava-signer](signer.md) A10). The
+     `Scoped.sign` binding takes the same `EventBuilder` or `Event`, and the e2e scripts pass
+     drafts.
   8. Every app that needs a subscription's current events writes its own collector
      (`collect_events`). fava A20 and the user's 2026-10-22 ruling keep collections with
      consumers; listed because it is why `subscribe` is the one binding unlike fava (A74).
@@ -1329,7 +1335,7 @@ A11.
   | `$k = /key generate` | `$k = LocalSigner::generate()` |
   | `$a = /account new` | `$a_signer = LocalSigner::generate()`, `$a = $a_signer.public_key()` |
   | `$a = /account add-signer $k.private_key` | `$a_signer = $k`, `$a = $a_signer.public_key()` |
-  | `/account add-signer ncryptsec1…`, `Password:` | `LocalSigner::from_private_key_bytes("ncryptsec1…")`, `Password:` |
+  | `/account add-signer ncryptsec1…`, `Password:` | `LocalSigner::try_from("ncryptsec1…")`, `Password:` |
   | `/account select $a.pubkey` | `$fava.apply(Scope::new().with_signer($a_signer))` |
   | `/status` (`account`) | `$fava.defaults().account()` and the script's own variables |
   | `$e = /event new` | `$e = EventBuilder::new()` |
@@ -1341,8 +1347,8 @@ A11.
   | `$e.tags = [..]`, `$e.kind = null` (a draft) | none: `EventBuilder` has no method that replaces tags or clears a kind; the script builds the draft again |
   | `$event.id = ..`, `$event.sig = null` (a finished event) | none: build the event with the fields preset, `EventBuilder::try_from({"id": X, "kind": 1}).finalize(K)` or `EventBuilder::new().kind(1).sig($other.sig).finalize(K)`; an unsigned event is one never signed; `EventBuilder::from($event)` derives a new event from one ([fava-event-builder](event-builder.md) A16 to A19) |
   | `$r = /event reply $note` | `$r = EventBuilder::reply($note)` |
-  | `/event sign $e $alice` | `$e = $fava.scoped(Scope::new().with_signer($alice_signer)).sign($e.finalize($alice))` |
-  | `/event sign $e` | `$s = $fava.default()`, `$e = $s.sign($e.finalize($s.account()))` |
+  | `/event sign $e $alice` | `$e = $fava.scoped(Scope::new().with_signer($alice_signer)).sign($e)` |
+  | `/event sign $e` | `$e = $fava.default().sign($e)` |
   | `/event validate $e`; `$v = /event validate $e` | `$e.verify()`; `$v = $e.verify()` |
   | `/scope apply --relay R` | `$fava.apply(Scope::new().with_on_relays([R]))` |
   | `$s = /scope new --exclusive-relay R --account K` | `$s = Scope::new().with_exclusive_relays([R]).with_signer($k_signer)` |
@@ -1355,7 +1361,7 @@ A11.
   | `/follow --kind 1` (`account`) | `$f = follow(1)` (`account` module, A75 item 4) |
   | `/changed $f $e` (`account`) | `/wait $f.events.0.id == $e.id` |
   | `/publish $e --relay R` (`account`) | `$id = $fava.scoped(Scope::new().with_exclusive_relays([R])).publish($e)` |
-  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c").finalize(K))`, `$id = $s.publish($e)`, `/wait $s.publication($id).snapshot().record.is_terminal() == true` |
+  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c"))`, `$id = $s.publish($e)`, `/wait $s.publication($id).snapshot().record.is_terminal() == true` |
   | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))` with the author's signer in the scope: without it `publish` fails at once with `NoSigner` |
   | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
   | `/publication wait N` | `/wait` on the condition the next line checks |
@@ -1411,7 +1417,7 @@ A11.
     sig, tags}` whatever order `EventBuilder` serializes in.
   - `Fava` prints as `"Fava"`, `Scoped` as `{ account }`;
     `LocalSigner::private_key_bytes()` returns hex
-    text, and `from_private_key_bytes` of a key the curve rejects returns `null` (`None`).
+    text, and `LocalSigner::try_from` of a key the curve rejects returns the error value.
   - There is no `/inspect` (A71): a bare expression line prints the same thing. Of `/`
     lines, only `/expect` and `/help` exist, and neither is bindable: A11 puts built-ins outside
     `binding`.
@@ -1444,11 +1450,11 @@ A11.
 - A60. **Encrypted private keys (2026-10-27; moved to argument conversion 2026-10-28).** The
   user's `ncryptsc11...` is read as the protocol's `ncryptsec1`; no misspelt alias is accepted.
   Converting text whose first ten characters are `ncryptsec1` (any letter case) to private-key
-  bytes (A70), as in `LocalSigner::from_private_key_bytes("ncryptsec1…")`, asks for one
+  bytes (A70), as in `LocalSigner::try_from("ncryptsec1…")`, asks for one
   `Password:` and decrypts with `fava-nip49`. Hex and nsec convert as in A41. The prompt exists
   only at a terminal. In a script the conversion fails with `a password is needed but this input
   cannot ask for one`, and, unlike other conversion failures (A49), a capturing binding
-  (`$e = LocalSigner::from_private_key_bytes("ncryptsec1…")`)
+  (`$e = LocalSigner::try_from("ncryptsec1…")`)
   receives that error and the script continues, as it did before; no following line is read as a
   password. A bound call at a terminal prompts as usual. Typing is masked with `*`; Backspace erases, Enter accepts, Ctrl-C or Ctrl-D
   cancels (`password entry cancelled`). The password is read outside the line grammar (A59): it
@@ -1523,7 +1529,7 @@ $d = EventBuilder::new().kind(1).content("hello")
 $d.tag_pubkey($alice)
 # {"content":"hello","created_at":null,"kind":1,"tags":[["p","3bf0…"]]}
 # not bound: $d is unchanged; $d = $d.tag_pubkey($alice) keeps it
-$note = $as_alice.sign($d.finalize($alice))
+$note = $as_alice.sign($d)
 $note.verify()
 # null
 $id = $as_alice.publish($note)

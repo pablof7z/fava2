@@ -8,3 +8,4 @@ description = "The Signer trait and signing errors for fava2"
 
 [dependencies]
 fava-primitives.workspace = true
+fava-event-builder.workspace = true

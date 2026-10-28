@@ -1422,7 +1422,7 @@ connection, so the record keeps the connection account apart from the author (A4
   `targets` "to which relays will this publication be sent?"; the cache does not know.
 
 - A37. **Who signs (2026-10-28).** An unsigned event is signed by the signer whose key is its
-  author (`event.pubkey`). The signer is asked once, directly (`Signer::sign(&event)`); the
+  author (`event.pubkey`). The signer is asked once, directly (`Signer::signature(&event)`, so id and author stay fixed); the
   signature attaches to that same author, fields and ID, and the result replaces the retained
   event. `publish` of an unsigned event takes that signer from the publishing scope: with no
   scope signer it fails with `PublishError::NoSigner`, and with a scope signer that is not the

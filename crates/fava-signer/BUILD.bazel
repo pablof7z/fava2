@@ -1,5 +1,11 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
-load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
+
+rust_test(
+    name = "tests",
+    crate = ":lib",
+    deps = all_crate_deps(normal_dev = True),
+)
 
 rust_doc_test(
     name = "doc",
@@ -15,6 +21,7 @@ rust_library(
     aliases = aliases(),
     deps = all_crate_deps(normal = True) + [
         "//crates/fava-primitives:lib",
+        "//crates/fava-event-builder:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml", "README.md"],

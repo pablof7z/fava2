@@ -402,8 +402,10 @@ ordinary state, not a failure.
 A signer is asked for a signature over an already-fixed payload and returns a signature string,
 which is attached to the event as it stands.
 
-`Signer::sign` returns one owned future yielding a signature or an error; `Scoped::sign(event)`
-asks the scope's signer and returns the event signed. An event keeps its author, fields and ID. A
+`Signer::signature` returns one owned future yielding a signature or an error; the retained event of
+a publication is signed through it and keeps its author, fields and ID. `Signer::sign(draft)` and
+`Scoped::sign(draft)` take an `EventBuilder`, `Event` or `&Event`, finalize as the signer (an event
+becomes a fresh draft) and return the event signed. A
 signer that cannot answer yet leaves the future pending, and the signer owns that waiting; later
 default changes cannot retarget it. Dropping the future abandons the request.
 

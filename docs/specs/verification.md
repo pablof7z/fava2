@@ -719,7 +719,7 @@ the existing cache-visibility expectation.
   macOS answers `killpg(group, 0)` with `EPERM` for a group holding only zombies, so the launcher
   reads that as dead unless the process table shows a non-zombie member. These Python fixture scripts are part of
   the test suite, unlike the agent-side Python wrappers the user rejected on 2026-09-09.
-- A7. Tests sign through `Signer::sign` with `fava-signer-local`, using `TestAccount` from `fava-test-support`; example apps generate their own keys with `LocalSigner::generate`. No test holds a key pair of its own ([fava-primitives](primitives.md) A14).
+- A7. Tests sign through `Signer::signature` or `Signer::sign` with `fava-signer-local`, using `TestAccount` from `fava-test-support`; example apps generate their own keys with `LocalSigner::generate`. No test holds a key pair of its own ([fava-primitives](primitives.md) A14).
 - A8. Benchmarks are release-only `#[ignore]` tests, run by hand from an idle checkout, not gates.
   `crates/fava/tests/multiplexing.rs` also holds two non-ignored checks of its own harness that run
   in the gates. The benchmark data is `tmp/bench/signed-1m.jsonl`: 1,000,000 events signed by

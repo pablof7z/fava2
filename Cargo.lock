@@ -922,6 +922,7 @@ dependencies = [
 name = "fava-signer"
 version = "0.1.0"
 dependencies = [
+ "fava-event-builder",
  "fava-primitives",
 ]
 
@@ -930,6 +931,7 @@ name = "fava-signer-local"
 version = "0.1.0"
 dependencies = [
  "fava-event-builder",
+ "fava-nip19",
  "fava-primitives",
  "fava-signer",
  "secp256k1",

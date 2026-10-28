@@ -17,7 +17,7 @@ impl TestAccount {
         let mut private_key = [0u8; 32];
         private_key[0] = 1;
         private_key[1..=name.len()].copy_from_slice(name.as_bytes());
-        let signer = Arc::new(LocalSigner::from_private_key_bytes(private_key).unwrap());
+        let signer = Arc::new(LocalSigner::try_from(private_key).unwrap());
         let public_key = signer.public_key();
         Self { signer, public_key }
     }
@@ -33,7 +33,7 @@ impl TestAccount {
 
     /// Signs `event`, which this account must have authored.
     pub async fn sign(&self, mut event: Event) -> Event {
-        event.sig = Some(self.signer.sign(&event).await.unwrap());
+        event.sig = Some(self.signer.signature(&event).await.unwrap());
         event
     }
 

@@ -586,6 +586,20 @@ signer (2026-08-12 to 2026-10-27) are gone; "account" stays only as the public k
 (its event's author, which an unsigned event always has) and why a publication keeps its connection
 account apart from the author.
 
+### Signer construction and direct signing input
+
+The user asked, in this order:
+
+> can we do LocalSigner::from(nip19::decode(<nsec>)) so that it also works with LocalSigner::from(nip49::decrypt(<ncryptsec>, <password>)) ?
+
+> should we make accounts.sign be able to take a non-finalized event builder so that it calls finalize internally?
+
+> what if we also make the signer itself accept a fava-event-builder
+
+2026-10-28, Codex session `01a181ef-db13-7233-8deb-49cbf0a40588`; exact earlier UTC times
+unavailable. "accounts" is the registry that has since been deleted; the question now applies to
+`Scoped::sign` and the signer. Specified in A2, A8 and A10.
+
 ### Direct signing may derive a fresh event
 
 An agent explained that converting an existing event through `EventBuilder::from(&event)`
@@ -597,28 +611,31 @@ The user permitted that behavior for the proposed direct signing operation:
 2026-10-28 12:14, Codex session `01a181ef-db13-7233-8deb-49cbf0a40588`. This permits direct
 `signer.sign(event)` to derive a fresh event instead of preserving the original author, time,
 id and signature. It does not change `EventBuilder::finalize`'s rule that explicitly set draft
-fields are kept ([fava-event-builder](event-builder.md) A17). The direct event-returning API is
-still proposed.
+fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
 
 ## Assumptions
 
-- A1. A signer is a public key and an asynchronous `sign`. The signer object always exists, whether
-  its operations can be fulfilled right now or not.
-- A2. `Signer::sign(&Event)` returns a `SignFuture`, a boxed `Send + 'static` future of
-  `Result<Signature, SignerError>`, the same shape as `fava-relay`'s `BoxFuture`. An unreachable
+- A1. A signer is a public key and an asynchronous signature over a finalized event (the backend
+  `signature`, A2); the public `sign(draft)` built on it returns the signed event (A10). The signer
+  object always exists, whether its operations can be fulfilled right now or not.
+- A2. `Signer::signature(&Event)` is the backend primitive. It returns a `SignFuture`, a boxed
+  `Send + 'static` future of `Result<Signature, SignerError>`, the same shape as `fava-relay`'s
+  `BoxFuture`. An unreachable
   remote signer leaves its future pending and shows its own reachability; `Err` is a final
   refusal. fava2 adds no availability poll and no timeout. Dropping the future abandons the
   request. An agent API choice following the 2026-10-28 words.
 - A3. A signer signs only events whose `pubkey` equals its own `public_key()`;
-  `LocalSigner::sign` compares them and returns a `SignerError` whose message reports a pubkey
+  `LocalSigner::signature` compares them and returns a `SignerError` whose message reports a pubkey
   mismatch. Nothing else compares. The error text is an agent choice.
-- A4. `fava-signer` holds only `Signer`, `SignFuture`, `SignerError` and `SignError`. There is no
+- A4. `fava-signer` holds only `Signer` (with its provided `sign`, A10), `SignFuture`,
+  `SignerError` and `SignError`, and depends on `fava-primitives` and `fava-event-builder`. There is no
   registry, no current signer, no availability and no persistence. The app holds its signers and
   its own list of accounts; it restores them on each start and passes them to `Fava::new`
   ([fava](fava.md)).
 - A5. `SignError` is `NoSigner` (the scope or publication has no signer), `SignerUnavailable(pubkey)`
   (the author's signer was not provided to this process) or `Signer(SignerError)` (the signer
-  refused). All three implement `Display` and `std::error::Error`.
+  refused) or `Build(BuildError)` (the draft has no kind). All implement `Display` and
+  `std::error::Error`.
 - A6. The signature is attached to the event as the signer returned it. Nothing verifies the event
   id or the signature, and our own signer's signature is not checked by anything downstream (the
   2026-10-01, 2026-10-10 and 2026-10-14 rulings above).
@@ -628,34 +645,49 @@ still proposed.
   `Fava::new` by its event's author ([fava-publications](publications.md)).
 - A8. `LocalSigner`, a key held in memory, is the only signer fava2 ships; its future is ready at
   once. Remote (NIP-46) and encrypting signers, and per-capability checks such as `.can_<x>?`, are
-  parked (2026-09-24, 2026-09-07). `LocalSigner::from_private_key_bytes([u8; 32])` takes decoded
-  private key bytes and `private_key_bytes()` returns them; key text is hex, `nsec` and `npub` name
-  Bech32 encodings, and text conversion belongs at the application edges.
+  parked (2026-09-24, 2026-09-07). `LocalSigner` converts with `TryFrom<[u8; 32]>` (the one raw-key
+  validation; the output of `fava_nip49::decrypt`) and `TryFrom<Nip19>` (an `Nsec` delegates to it,
+  any other entity is an error), so `LocalSigner::try_from(fava_nip19::decode(nsec)?)?` and
+  `LocalSigner::try_from(fava_nip49::decrypt(ncryptsec, password)?)?` work with `?`. The error is
+  `fava_signer_local::Error`, a `std::error::Error`. There is no `from_nsec` shortcut and no
+  `from_private_key_bytes`. `private_key_bytes()` returns the bytes. `fava-signer-local` depends on
+  `fava-nip19`, not on a runtime.
 - A9. An event waiting for its signer carries an absent signature (`fava_primitives::Event.sig:
   Option<Signature>` is `None`; [fava-publications](publications.md) A4). The user's wish for
   `null`, `""` or `"signature-pending"` (2026-08-12) and "an empty sig field" (2026-09-15) do not
   specify the exact representation.
-- A10. **Direct signing input, open.** The proposed direct event-returning operation may derive
-  a fresh draft from an existing event, clearing its author, creation time, id and signature as
-  permitted above. Its interface and relationship to A2's current signature-producing primitive
-  remain to be specified before implementation; this permission does not change the retained
-  event signing described in [fava-publications](publications.md).
+- A10. `Signer::sign(draft: impl Into<EventBuilder>)` is a provided method returning the signed
+  `Event`: it finalizes the draft as `public_key()`, asks `signature`, and attaches the result. An
+  `Event` or `&Event` converts through the one `EventBuilder` conversion from an event (author,
+  creation time, id and signature cleared; kind, tags and content kept, as permitted above); an
+  `EventBuilder`'s explicit fields follow `finalize`. A draft without a kind fails with
+  `SignError::Build`. `sign` is skipped by the vtable (`where Self: Sized`) and
+  `impl Signer for Arc<S: ?Sized>` forwards the two required methods, so `Arc<dyn Signer>` and
+  `LocalSigner` share one operation with one import. `Scoped::sign` delegates to it. Work on an
+  event whose id and author must stay fixed, such as a retained publication
+  ([fava-publications](publications.md)), calls `signature`. Agent design, reviewed by Opus.
 
 ## Design
 
 ### The signer
 
-A signer implements `Signer`: `public_key()` and `sign(&Event) -> SignFuture`, the signature over
+A signer implements `Signer`: `public_key()` and `signature(&Event) -> SignFuture`, the signature over
 `event.id` or a `SignerError` (A1, A2, A3). A remote signer owns its waiting: the order can be
 given before it can be fulfilled, and the future stays pending until it can (A2). Each kind of
 signer is its own crate. `fava-signer-local` provides `LocalSigner`: `generate()`,
-`from_private_key_bytes` and BIP-340 signing (A8).
+the `TryFrom` conversions and BIP-340 signing (A8).
 
 ```rust
 pub trait Signer: Send + Sync + 'static {
     fn public_key(&self) -> PublicKey;
-    fn sign(&self, event: &Event) -> SignFuture;
+    fn signature(&self, event: &Event) -> SignFuture;
+    fn sign(&self, draft: impl Into<EventBuilder>)
+        -> impl Future<Output = Result<Event, SignError>> + Send + 'static
+    where
+        Self: Sized; // provided (A10)
 }
+
+impl<S: Signer + ?Sized> Signer for Arc<S> { /* forwards public_key and signature */ }
 ```
 
 ### Who signs
@@ -666,7 +698,7 @@ fava which one to use by default, and `Fava::defaults()` is live, so values that
 current account follow a switch ([fava](fava.md)). A scope's account is its signer's public key and
 names the `(relay, account)` connection reads and publishes use.
 
-`Scoped::sign(event)` asks the scope's signer and attaches the signature, or fails with
+`Scoped::sign(draft)` is `Signer::sign` on the scope's signer (A10), or fails with
 `SignError::NoSigner` when the scope has none. [fava-publications](publications.md) signs an
 unsigned event with the signer whose key is its author: the scope's signer when it is published,
 the signer given to `Fava::new` after a restart, and `SignError::SignerUnavailable(pubkey)` when

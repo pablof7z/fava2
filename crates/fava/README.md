@@ -75,11 +75,11 @@ let scoped = fava.scoped(Scope::new().with_signer(signer).with_exclusive_relays(
 
 ## Sign an event
 
-`Scoped::sign(event)` takes a `fava_primitives::Event` and returns a future yielding the same event
-with its signature; await it within Tokio. It asks the scope's signer. The scope alone chooses the
-signer: a scope with no signer fails with `SignError::NoSigner`, whatever the event's author.
-`Scoped::account()` returns the signer's public key (`None` when the scope has none), for an app
-that must finalize a draft for the account it is about to sign with.
+`Scoped::sign(draft)` takes an `EventBuilder`, or an `Event` or `&Event` (which becomes a fresh
+draft: author, creation time, id and signature are replaced) and returns a future yielding the
+event finalized as the scope's signer and signed. The scope alone chooses the signer: a scope with
+no signer fails with `SignError::NoSigner`, whatever the event's author. `Scoped::account()`
+returns the signer's public key (`None` when the scope has none).
 
 ```rust
 # use std::sync::Arc;
@@ -87,10 +87,8 @@ that must finalize a draft for the account it is about to sign with.
 # use fava_event_builder::EventBuilder;
 # use fava_primitives::Kind;
 # async fn example(fava: &Fava, signer: Arc<dyn Signer>) -> Result<(), SignError> {
-let author = signer.public_key();
-let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap();
 let scoped = fava.scoped(Scope::new().with_signer(signer));
-let event = scoped.sign(event).await?;
+let event = scoped.sign(EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello")).await?;
 println!("{} signed {}", event.pubkey, event.id);
 # Ok(())
 # }

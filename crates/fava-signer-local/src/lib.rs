@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey, Signature};
 use fava_signer::{SignFuture, Signer, SignerError};
 use secp256k1::{Keypair, SecretKey};
@@ -33,13 +34,6 @@ impl LocalSigner {
         Self::from_keypair(Keypair::new(&mut secp256k1::rand::rng()))
     }
 
-    /// Wraps the private key `bytes`, or `None` when they are not a valid secp256k1 private key.
-    pub fn from_private_key_bytes(bytes: [u8; 32]) -> Option<Self> {
-        SecretKey::from_secret_bytes(bytes)
-            .ok()
-            .map(|private_key| Self::from_keypair(Keypair::from_secret_key(&private_key)))
-    }
-
     /// The private key bytes, for an application that shows or stores it.
     pub fn private_key_bytes(&self) -> [u8; 32] {
         self.keypair.to_secret_bytes()
@@ -50,6 +44,42 @@ impl LocalSigner {
         Self {
             public_key: PublicKey::from_byte_array(x_only.to_byte_array()),
             keypair: Arc::new(keypair),
+        }
+    }
+}
+
+/// Why a key could not become a [`LocalSigner`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error(&'static str);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Wraps 32 decoded private-key bytes, such as the output of `fava_nip49::decrypt`. Fails when
+/// they are not a valid secp256k1 private key (all zeros, for example).
+impl TryFrom<[u8; 32]> for LocalSigner {
+    type Error = Error;
+
+    fn try_from(bytes: [u8; 32]) -> Result<Self, Error> {
+        let private_key = SecretKey::from_secret_bytes(bytes)
+            .map_err(|_| Error("not a valid secp256k1 private key"))?;
+        Ok(Self::from_keypair(Keypair::from_secret_key(&private_key)))
+    }
+}
+
+/// Wraps a decoded `nsec`. Any other NIP-19 entity fails.
+impl TryFrom<Nip19> for LocalSigner {
+    type Error = Error;
+
+    fn try_from(entity: Nip19) -> Result<Self, Error> {
+        match entity {
+            Nip19::Nsec(bytes) => Self::try_from(bytes),
+            _ => Err(Error("NIP-19 entity is not an nsec")),
         }
     }
 }
@@ -67,7 +97,7 @@ impl Signer for LocalSigner {
     ///
     /// * `event` - finalized event whose author matches the wrapped public key; a different
     ///   author is refused
-    fn sign(&self, event: &Event) -> SignFuture {
+    fn signature(&self, event: &Event) -> SignFuture {
         let result = if event.pubkey != self.public_key {
             Err(SignerError::new(format!(
                 "pubkey mismatch: signer is {}, event is authored by {}",

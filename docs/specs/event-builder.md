@@ -352,8 +352,10 @@ of A3 and A19 follow it.
   data, null id, sig, pubkey, and created_at, the rest stays the same". `impl From<&Event> for
   EventBuilder`, called as `EventBuilder::from(&event)`, copies `kind`, `tags` (verbatim, A9) and
   `content` and leaves `id`, `pubkey`, `created_at` and `sig` unset, so `finalize` makes a new
-  event for its author at the current time. It borrows like `tag_event` and `reply`; no
-  by-value `From<Event>` is added. `EventWithRelays` is not a source: its `event` is the `Event`.
+  event for its author at the current time. `impl From<Event> for EventBuilder` is the same
+  conversion by value (`Self::from(&event)`), so `signer.sign(event)` and `signer.sign(&event)`
+  share one rule ([fava-signer](signer.md) A10); this is an engineering choice that supports that
+  call syntax, not a separate user request. `EventWithRelays` is not a source: its `event` is the `Event`.
   The JSON path differs on purpose: `try_from` of an event's JSON keeps all seven fields, so it
   finalizes to that same event (A5), while `from(&event)` derives a new one.
 - A20. **An id that is not an event id (2026-10-28).** The user's `'invalid-id'` is read as

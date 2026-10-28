@@ -33,7 +33,7 @@ $alice = $alice_signer.public_key()
 # {"npub":"npub1…","pubkey":"3bf0…"}
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 $draft = EventBuilder::new().kind(1).content("hello").tag_pubkey($alice)
-$note = $as_alice.sign($draft.finalize($alice))
+$note = $as_alice.sign($draft)
 $note.verify()
 # null
 /expect $note.pubkey == $alice.pubkey

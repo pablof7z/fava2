@@ -35,8 +35,9 @@ pub enum EventCommand {
         #[arg(value_parser = parse_object)]
         event: ObjectId,
     },
-    /// Signs an event and returns it. A draft is finalized for the account first; a finished event
-    /// is signed as it stands. Without an account, the default scope's account signs.
+    /// Signs an event and returns it. A draft is finalized as the account and keeps the fields it
+    /// sets; a finished event becomes a fresh draft (its author, time, id and signature are
+    /// replaced). Without an account, the default scope's account signs.
     Sign {
         /// The event, such as `$event1`.
         #[arg(value_parser = parse_object)]
@@ -87,8 +88,8 @@ fn new_draft(session: &mut Session, draft: EventBuilder) -> Binding {
 /// Signs through a scope that selects `account` alone, or through the default scope when there is
 /// none.
 ///
-/// The finalized event is stored before the signer is awaited, so an error or the command deadline
-/// leaves it as it was: a retry signs the same event again and never finalizes the draft anew.
+/// The object is replaced only by the signed event, so an error or the command deadline leaves it
+/// as it was.
 async fn sign(
     session: &mut Session,
     id: ObjectId,
@@ -101,11 +102,9 @@ async fn sign(
         }
         None => session.fava().default(),
     };
-    let event = session
-        .state::<EventObjects>()
-        .prepare(id, scoped.account())?;
+    let draft = session.state::<EventObjects>().draft(id)?;
     let signed = scoped
-        .sign(event)
+        .sign(draft)
         .await
         .map_err(|error| CommandError::from_error(&error))?;
     session
@@ -159,22 +158,12 @@ impl EventObjects {
             .ok_or_else(|| CommandError::new("no such event"))
     }
 
-    /// The event to sign. A draft is finalized for `account` and the result replaces it; a draft
-    /// with no account is an error and stays as it was; a finished event is returned as stored.
-    fn prepare(&mut self, id: ObjectId, account: Option<PublicKey>) -> Result<Event, CommandError> {
-        let event = match (self.get(id)?, account) {
-            (EventObject::Draft(draft), Some(account)) => draft
-                .finalize(account)
-                .map_err(|error| CommandError::from_error(&error))?,
-            (EventObject::Draft(_), None) => {
-                return Err(CommandError::new(
-                    "no account to finalize the draft: /event sign <event> <account>",
-                ));
-            }
-            (EventObject::Event(event), _) => event.clone(),
-        };
-        self.0.insert(id, EventObject::Event(event.clone()));
-        Ok(event)
+    /// The draft to sign: the stored draft, or a fresh draft from a finished event.
+    fn draft(&self, id: ObjectId) -> Result<EventBuilder, CommandError> {
+        Ok(match self.get(id)? {
+            EventObject::Draft(draft) => draft.clone(),
+            EventObject::Event(event) => EventBuilder::from(event),
+        })
     }
 }
 
@@ -189,7 +178,7 @@ mod tests {
     use std::time::Duration;
 
     use fava::Signer;
-    use fava_primitives::Kind;
+    use fava_primitives::{Kind, Timestamp};
     use fava_signer_local::LocalSigner;
 
     use super::*;
@@ -218,7 +207,7 @@ mod tests {
             self.0
         }
 
-        fn sign(&self, _: &Event) -> fava_signer::SignFuture {
+        fn signature(&self, _: &Event) -> fava_signer::SignFuture {
             Box::pin(std::future::pending())
         }
     }
@@ -269,67 +258,58 @@ mod tests {
     }
 
     #[test]
-    fn preparing_a_draft_stores_the_finalized_event_and_a_retry_returns_it_unchanged() {
+    fn a_finished_event_becomes_a_fresh_draft_and_a_draft_is_kept_as_it_is() {
         let (mut objects, id) = objects();
-        let author = account();
-        assert!(objects.prepare(id, Some(author)).is_err(), "no kind yet");
-        assert!(matches!(objects.get(id), Ok(EventObject::Draft(_))));
-        objects
-            .0
-            .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
-        let first = objects.prepare(id, Some(author)).unwrap();
-        assert!(matches!(objects.get(id), Ok(EventObject::Event(stored)) if *stored == first));
-        // A retry after an error or a timeout must not finalize again, even for another account.
-        let retry = objects.prepare(id, Some(account())).unwrap();
-        assert_eq!(retry, first);
-        assert_eq!(first.kind, Kind::TEXT_NOTE);
-        assert_eq!(first.pubkey, author);
-        assert_eq!(first.sig, None);
+        let draft = EventBuilder::new()
+            .kind(1)
+            .created_at(Timestamp::from_secs(7));
+        objects.0.insert(id, EventObject::Draft(draft));
+        let kept = objects.draft(id).unwrap().finalize(account()).unwrap();
+        assert_eq!(kept.kind, Kind::TEXT_NOTE);
+        assert_eq!(kept.created_at, Timestamp::from_secs(7));
+
+        let finished = EventBuilder::new()
+            .kind(1)
+            .content("hi")
+            .created_at(Timestamp::from_secs(7))
+            .finalize(account())
+            .unwrap();
+        objects.0.insert(id, EventObject::Event(finished.clone()));
+        let fresh = objects.draft(id).unwrap().finalize(account()).unwrap();
+        assert_eq!(fresh.content, "hi");
+        assert_ne!(fresh.pubkey, finished.pubkey);
+        assert_ne!(fresh.created_at, finished.created_at);
     }
 
     #[tokio::test]
-    async fn a_timed_out_signing_keeps_the_finalized_event_for_the_retry() {
+    async fn a_timed_out_signing_leaves_the_draft_as_it_was() {
         let mut session = Session::new::<Mount>().unwrap();
         // An offline remote signer: its sign request stays pending.
         let waiting = session.add_signer(std::sync::Arc::new(OfflineSigner(account())));
         let id = session.new_object::<EventObjects>();
-        let mut draft = EventBuilder::new().kind(1);
-        draft = draft.content("keep me");
+        let draft = EventBuilder::new().kind(1).content("keep me");
         session
             .state::<EventObjects>()
             .0
             .insert(id, EventObject::Draft(draft));
+        let before = text(session.state::<EventObjects>(), id);
 
         let attempt = tokio::time::timeout(
             Duration::from_millis(50),
             sign(&mut session, id, Some(waiting)),
         )
         .await;
-        assert!(attempt.is_err(), "signing should still be waiting");
-        let stored = session
-            .state::<EventObjects>()
-            .prepare(id, Some(account()))
-            .unwrap();
-        assert_eq!(stored.pubkey, waiting);
-        assert_eq!(stored.sig, None);
 
-        let again = tokio::time::timeout(
-            Duration::from_millis(50),
-            sign(&mut session, id, Some(waiting)),
-        )
-        .await;
-        assert!(again.is_err());
-        assert_eq!(
-            session
-                .state::<EventObjects>()
-                .prepare(id, Some(account()))
-                .unwrap(),
-            stored
-        );
+        assert!(attempt.is_err(), "signing should still be waiting");
+        assert!(matches!(
+            session.state::<EventObjects>().get(id),
+            Ok(EventObject::Draft(_))
+        ));
+        assert_eq!(text(session.state::<EventObjects>(), id), before);
     }
 
     #[tokio::test]
-    async fn a_pubkey_mismatch_comes_from_the_signer() {
+    async fn signing_a_finished_event_as_another_account_derives_a_fresh_event() {
         let mut session = Session::new::<Mount>().unwrap();
         let signer = LocalSigner::generate();
         let author = session.add_signer(std::sync::Arc::new(signer));
@@ -340,12 +320,11 @@ mod tests {
             .0
             .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
         sign(&mut session, id, Some(author)).await.unwrap();
-        // The finished event names `author`; the other account's signer refuses it.
-        let error = sign(&mut session, id, Some(other)).await.unwrap_err();
-        assert!(
-            error.message().contains("pubkey mismatch"),
-            "mismatch comes from the signer: {error}"
-        );
+        // `Scoped::sign` wipes the author, time, id and signature of a finished event.
+        sign(&mut session, id, Some(other)).await.unwrap();
+        let event = current(&mut session, id);
+        assert_eq!(event.pubkey, other);
+        assert_eq!(event.verify(), Ok(()));
     }
 
     #[tokio::test]
@@ -381,10 +360,7 @@ mod tests {
             .insert(id, EventObject::Draft(EventBuilder::new().kind(1)));
         let before = text(session.state::<EventObjects>(), id);
         let error = sign(&mut session, id, None).await.unwrap_err();
-        assert_eq!(
-            error.message(),
-            "no account to finalize the draft: /event sign <event> <account>"
-        );
+        assert_eq!(error.message(), "NoSigner");
         assert!(matches!(
             session.state::<EventObjects>().get(id),
             Ok(EventObject::Draft(_))

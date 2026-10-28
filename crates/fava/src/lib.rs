@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use fava_event_builder::EventBuilder;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Live, Value};
@@ -169,19 +170,16 @@ impl Scoped {
             }),
         }
     }
-    /// Asks this scope's signer to sign `event` and returns it with the signature. A scope
-    /// without a signer fails with `SignError::NoSigner`. An offline remote signer keeps the
-    /// future pending; dropping it abandons the request.
+    /// Asks this scope's signer to finalize and sign `draft` ([`Signer::sign`]) and returns the
+    /// signed event. An `Event` or `&Event` becomes a fresh draft: its author, creation time, id
+    /// and signature are replaced. A scope without a signer fails with `SignError::NoSigner`. An
+    /// offline remote signer keeps the future pending; dropping it abandons the request.
     pub fn sign(
         &self,
-        mut event: Event,
+        draft: impl Into<EventBuilder>,
     ) -> impl std::future::Future<Output = Result<Event, SignError>> + Send + 'static {
-        let signer = self.scope.signer().cloned();
-        async move {
-            let signer = signer.ok_or(SignError::NoSigner)?;
-            event.sig = Some(signer.sign(&event).await.map_err(SignError::Signer)?);
-            Ok(event)
-        }
+        let signing = self.scope.signer().map(|signer| signer.sign(draft));
+        async move { signing.ok_or(SignError::NoSigner)?.await }
     }
     /// This handle's account: who signs and publishes for its operations, `None` when the scope
     /// has none.

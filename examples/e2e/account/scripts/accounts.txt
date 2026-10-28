@@ -11,7 +11,7 @@ $attached_nsec = /account add-signer $alice.nsec
 $note = /event from {"kind": 1, "content": "hello world"}
 $u = /event sign $note
 /expect $u.error == true
-/expect $u.message == "no account to finalize the draft: /event sign <event> <account>"
+/expect $u.message == "NoSigner"
 /account select $alice.public_key
 $status = /status
 /expect $status.current == $alice.public_key

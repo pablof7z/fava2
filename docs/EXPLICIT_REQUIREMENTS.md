@@ -545,6 +545,16 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   > that's fine signer.sign(event) can wipe those fields
 
+- Signer construction and direct signing input (2026-10-28, Codex session
+  `01a181ef-db13-7233-8deb-49cbf0a40588`; exact earlier UTC times unavailable). The user asked, in
+  this order:
+
+  > can we do LocalSigner::from(nip19::decode(<nsec>)) so that it also works with LocalSigner::from(nip49::decrypt(<ncryptsec>, <password>)) ?
+
+  > should we make accounts.sign be able to take a non-finalized event builder so that it calls finalize internally?
+
+  > what if we also make the signer itself accept a fava-event-builder
+
 ## Authentication
 
 - NIP-42 is something the app gets called by when a relay says it needs authentication, not

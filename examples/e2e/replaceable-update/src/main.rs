@@ -33,21 +33,11 @@ impl PublicationOptions {
         if let Some(at) = self.created_at {
             builder = builder.created_at(Timestamp::from_secs(at));
         }
-        let author = session
-            .fava()
-            .defaults()
-            .snapshot()
-            .account()
-            .ok_or_else(|| CommandError::new("no account selected"))?;
         let scoped = session
             .fava()
             .scoped(Scope::new().with_exclusive_relays(self.relays));
         let signed = scoped
-            .sign(
-                builder
-                    .finalize(author)
-                    .map_err(|e| CommandError::from_error(&e))?,
-            )
+            .sign(builder)
             .await
             .map_err(|e| CommandError::from_error(&e))?;
         let output = event_output(&signed);

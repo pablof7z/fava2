@@ -327,7 +327,7 @@ fn a_local_signer_key_is_exported_and_imported_through_ncryptsec() {
     let signer = LocalSigner::generate();
     let ncryptsec = fast_ncryptsec(signer.private_key_bytes(), "pw");
 
-    let imported = LocalSigner::from_private_key_bytes(decrypt(&ncryptsec, "pw").unwrap()).unwrap();
+    let imported = LocalSigner::try_from(decrypt(&ncryptsec, "pw").unwrap()).unwrap();
 
     assert_eq!(imported.private_key_bytes(), signer.private_key_bytes());
 }

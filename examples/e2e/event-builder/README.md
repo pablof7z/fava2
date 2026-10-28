@@ -118,7 +118,7 @@ comment with the root scope in uppercase tags and the parent in lowercase tags.
 
 ```text
 $first = EventBuilder::reply($note).content("hi alice")
-$first_event = $as_bob.sign($first.finalize($bob))
+$first_event = $as_bob.sign($first)
 $second = EventBuilder::reply($first_event).content("hi both")
 ```
 

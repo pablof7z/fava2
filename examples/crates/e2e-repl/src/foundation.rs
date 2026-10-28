@@ -94,8 +94,8 @@ impl AccountCommand {
                 } else {
                     parse_private_key(&private_key)?
                 };
-                let signer = LocalSigner::from_private_key_bytes(private_key)
-                    .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
+                let signer = LocalSigner::try_from(private_key)
+                    .map_err(|error| CommandError::new(error.to_string()))?;
                 Ok(attach(session, signer))
             }
             Self::Select { public_key } => {
