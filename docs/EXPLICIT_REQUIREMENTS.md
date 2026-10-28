@@ -2133,6 +2133,11 @@ writes:
 - Whether `Fava` is one non-cloneable owner or stays cloneable beside `FavaHandle`: the user called
   it "an implementation detail" and asked for the agent's recommendation (2026-09-24). The agent
   recommended keeping `Fava` cloneable, as on master; the user agreed ("ok", 2026-09-24).
+- Rough edges the e2e REPL exposes are feedback on fava's own API: "we are doing this exercise also
+  to model what the fava crates dsl should look like; so whatever is unconfortable here is feedback
+  to improve the fava crates" (2026-10-28, Claude Code session
+  `db811207-3f40-4f03-ae87-698c2e5b1d16`). The user approved building a scope with methods,
+  `Scope::new().account(bob).on_relays([relay1])`, in place of nested struct literals (same session).
 
 ## fava
 

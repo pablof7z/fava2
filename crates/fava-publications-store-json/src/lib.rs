@@ -71,7 +71,7 @@ mod tests {
     use fava_event_model::EventCallback;
     use fava_primitives::{Event, Kind, RelayUrl};
     use fava_publications::FavaPublications;
-    use fava_scope::{ResolvedScope, Scope, Sources};
+    use fava_scope::{ResolvedScope, Scope};
     use fava_test_support::TestAccount;
 
     use super::JsonPublicationStore;
@@ -94,13 +94,7 @@ mod tests {
         let directory =
             std::env::temp_dir().join(format!("fava-publications-json-{}", std::process::id()));
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = ResolvedScope::from(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::from([relay.clone()])),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        let scope = ResolvedScope::from(Scope::new().on_relays([relay.clone()]));
         let event = TestAccount::new("alice").note("offline", 7).await;
         let publications = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         publications.on_event(discarded());

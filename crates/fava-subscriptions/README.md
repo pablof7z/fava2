@@ -96,7 +96,7 @@ not drop the REQ; its filters move and its `progress` keeps reporting.
 use std::sync::Arc;
 use fava_live::Value;
 use fava_routing::FavaRouting;
-use fava_scope::{ResolvedScope, Scope, Sources};
+use fava_scope::{ResolvedScope, Scope};
 use fava_subscriptions::FavaSubscriptions;
 use fava_primitives::{Filter, Kind};
 
@@ -106,10 +106,7 @@ let subscriptions = FavaSubscriptions::new(
     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-let local = ResolvedScope::from(Scope {
-    sources: Sources { use_relays: Some(false), ..Default::default() },
-    ..Default::default()
-});
+let local = ResolvedScope::from(Scope::new().use_relays(false));
 let demand = subscriptions.subscribe(filters.live(), local);
 assert!(demand.requests().snapshot().is_empty());
 ```
@@ -121,7 +118,7 @@ use std::sync::Arc;
 use fava_live::Value;
 use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
 use fava_routing::FavaRouting;
-use fava_scope::{ResolvedScope, Scope, Sources, Update};
+use fava_scope::{ResolvedScope, Scope};
 use fava_subscriptions::FavaSubscriptions;
 use fava_primitives::{Filter, Kind, RelayUrl};
 
@@ -141,13 +138,7 @@ let owner = FavaSubscriptions::new(
     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-let scope = ResolvedScope::from(Scope {
-    sources: Sources {
-        exclusive_relays: Update::set(Some([relay.clone()].into())),
-        ..Default::default()
-    },
-    ..Default::default()
-});
+let scope = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
 
 let subscription = owner.subscribe(filters.live(), scope);
 let demands = subscription.requests();

@@ -108,14 +108,7 @@ routing case starts from data the session never saw.
 A live query's authors are one `Live` set built from three branches, and the filter takes it:
 
 ```rust
-let scope = fava.scoped(Scope {
-    sources: Sources {
-        on_relays: Some(BTreeSet::new()),
-        exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
-        ..Sources::default()
-    },
-    ..Scope::default()
-});
+let scope = fava.scoped(Scope::new().on_relays([]).exclusive_relays([relay]));
 let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
 let author = Value::new(live_author);                    // /query author sets it
 let authors = Live::fixed(BTreeSet::from([direct]))
@@ -146,7 +139,7 @@ fallback.add(relay);      // from `/router fallback add`
 (shared `e2e-repl` does this in `install_routers` and `/router`.)
 
 Public surface exercised includes `Fava::{new, relays, routing, scoped, default, apply}`, `FavaRelayPools::relay`, `Scoped::{sign,
-publish, subscribe}`, `Scope`, `Sources`, `Update`, `Filter` builders, `EventCache`, `EventStore`, `SqliteStoreBackend`,
+publish, subscribe}`, `Scope::{new, account, on_relays, exclusive_relays}`, `Filter` builders, `EventCache`, `EventStore`, `SqliteStoreBackend`,
 `Routers::{new, with}`, `Outbox::{new, add, relays}`, `Fallback::{new, add, relays}`, `Relay::nip11`, `Relay::subscriptions`,
 `FavaRelayPools::relays`, `fava_follows::follows`,
 `Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::requests`, `ObservationChange`,

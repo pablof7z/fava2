@@ -4,7 +4,7 @@ use e2e_repl::{
     AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, States,
     parse_public_key,
 };
-use fava::{Fava, Scope, Sources, Update};
+use fava::{Fava, Scope};
 use fava_event_builder::EventBuilder;
 use fava_live::Live;
 use fava_primitives::{PublicKey, RelayUrl};
@@ -76,17 +76,11 @@ impl Commands for App {
                     .ok_or_else(|| {
                         CommandError::new("no current account; supply --as or select an account")
                     })?;
-                let scoped = session.fava().scoped(Scope {
-                    account: Update::set(Some(author)),
-                    sources: Sources {
-                        exclusive_relays: if relays.is_empty() {
-                            Update::Inherit
-                        } else {
-                            Update::set(Some(relays.into_iter().collect()))
-                        },
-                        ..Default::default()
-                    },
-                });
+                let mut scope = Scope::new().account(author);
+                if !relays.is_empty() {
+                    scope = scope.exclusive_relays(relays);
+                }
+                let scoped = session.fava().scoped(scope);
                 let event = EventBuilder::new()
                     .kind(kind)
                     .content(content)
@@ -260,15 +254,11 @@ mod tests {
         let id = owner
             .publish(
                 event,
-                fava::ResolvedScope::from(Scope {
-                    account: Update::set(Some(author)),
-                    sources: Sources {
-                        exclusive_relays: Update::set(Some(
-                            [RelayUrl::parse("wss://failure.example").unwrap()].into(),
-                        )),
-                        ..Default::default()
-                    },
-                }),
+                fava::ResolvedScope::from(
+                    Scope::new()
+                        .account(author)
+                        .exclusive_relays([RelayUrl::parse("wss://failure.example").unwrap()]),
+                ),
             )
             .unwrap();
         let mut progress = owner.publication(id).unwrap();

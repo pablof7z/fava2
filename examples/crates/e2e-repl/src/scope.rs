@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clap::Subcommand;
-use fava::{Scope, Sources, Update};
+use fava::Scope;
 use fava_primitives::{PublicKey, RelayUrl};
 
 use crate::{
@@ -44,7 +44,7 @@ impl ScopeCommand {
         match self {
             Self::Apply { relays } => {
                 let relays: BTreeSet<_> = relays.into_iter().collect();
-                session.fava().apply(default_relay_scope(relays.clone()));
+                session.fava().apply(Scope::new().on_relays(relays.clone()));
                 Ok(Output::record([("relays", relay_list(&relays))]).into())
             }
             Self::New {
@@ -52,17 +52,29 @@ impl ScopeCommand {
                 exclusive_relays,
                 account,
             } => {
-                let scope = Scope {
-                    account: account.map_or(Update::Inherit, |account| Update::set(Some(account))),
-                    sources: Sources {
-                        on_relays: given(relays),
-                        exclusive_relays: given(exclusive_relays)
-                            .map_or(Update::Inherit, |relays| Update::set(Some(relays))),
-                        ..Default::default()
-                    },
-                };
+                let relays = given(relays);
+                let exclusive_relays = given(exclusive_relays);
+                // `fava::Scope` is write-only, so the object keeps what was given to show it.
+                let shown = Output::record([
+                    ("account", account.map_or(Output::Null, Output::from)),
+                    ("relays", relays.as_ref().map_or(Output::Null, relay_list)),
+                    (
+                        "exclusive_relays",
+                        exclusive_relays.as_ref().map_or(Output::Null, relay_list),
+                    ),
+                ]);
+                let mut scope = Scope::new();
+                if let Some(account) = account {
+                    scope = scope.account(account);
+                }
+                if let Some(relays) = relays {
+                    scope = scope.on_relays(relays);
+                }
+                if let Some(relays) = exclusive_relays {
+                    scope = scope.exclusive_relays(relays);
+                }
                 let id = session.new_object::<ScopeObjects>();
-                session.state::<ScopeObjects>().0.insert(id, scope);
+                session.state::<ScopeObjects>().0.insert(id, (scope, shown));
                 Ok(ObjectRef::App(id).into())
             }
         }
@@ -77,22 +89,16 @@ fn relay_list(relays: &BTreeSet<RelayUrl>) -> Output {
     Output::List(relays.iter().map(Into::into).collect())
 }
 
-fn default_relay_scope(relays: BTreeSet<RelayUrl>) -> Scope {
-    Scope {
-        sources: Sources {
-            on_relays: Some(relays),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
-/// The session's scope objects.
+/// The session's scope objects, each with the record `/inspect` shows for it.
 #[derive(Default)]
-pub(crate) struct ScopeObjects(BTreeMap<ObjectId, Scope>);
+pub(crate) struct ScopeObjects(BTreeMap<ObjectId, (Scope, Output)>);
 
 impl ScopeObjects {
     pub(crate) fn get(&self, id: ObjectId) -> Result<&Scope, CommandError> {
+        self.entry(id).map(|(scope, _)| scope)
+    }
+
+    fn entry(&self, id: ObjectId) -> Result<&(Scope, Output), CommandError> {
         self.0
             .get(&id)
             .ok_or_else(|| CommandError::new("not a scope: expected a `/scope new` result"))
@@ -101,29 +107,7 @@ impl ScopeObjects {
 
 impl Objects for ScopeObjects {
     fn inspect(&self, id: ObjectId) -> Result<Output, CommandError> {
-        let scope = self.get(id)?;
-        let account = scope
-            .account
-            .value()
-            .copied()
-            .flatten()
-            .map_or(Output::Null, Output::from);
-        let relays = scope
-            .sources
-            .on_relays
-            .as_ref()
-            .map_or(Output::Null, relay_list);
-        let exclusive = scope
-            .sources
-            .exclusive_relays
-            .value()
-            .and_then(Option::as_ref)
-            .map_or(Output::Null, relay_list);
-        Ok(Output::record([
-            ("account", account),
-            ("relays", relays),
-            ("exclusive_relays", exclusive),
-        ]))
+        self.entry(id).map(|(_, shown)| shown.clone())
     }
 
     fn edit(&mut self, id: ObjectId, _: &str, _: Edit) -> Result<(), CommandError> {
@@ -140,19 +124,6 @@ mod tests {
 
     fn relay(name: &str) -> RelayUrl {
         RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
-    }
-
-    #[test]
-    fn default_scope_adds_its_relays_without_making_them_exclusive() {
-        let first = relay("first");
-        let second = relay("second");
-        let scope = default_relay_scope(BTreeSet::from([first.clone(), second.clone()]));
-
-        assert_eq!(
-            scope.sources.on_relays,
-            Some(BTreeSet::from([first, second]))
-        );
-        assert_eq!(scope.sources.exclusive_relays, Update::Inherit);
     }
 
     #[test]

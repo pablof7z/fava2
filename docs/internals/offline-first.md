@@ -10,7 +10,7 @@ this guide assumes them and goes deeper only where offline behavior adds somethi
 
 ## 1. Reading without a relay
 
-A read's relay work and a read's result are two different things. `Scope.sources.use_relays` decides
+A read's relay work and a read's result are two different things. `Scope::use_relays` decides
 whether a `subscribe` opens any REQs at all; it has no effect on what that same read can already
 see. With relay work off, or with every relay simply unreachable, a read still resolves against
 the cache, which holds every unfinished publication published in this process, signed or
@@ -19,10 +19,7 @@ IDs, not events: an event the cache evicted stays with the app that holds it, an
 keeps it only while some holder still has it.
 
 ```rust
-let offline = fava.scoped(Scope {
-    sources: Sources { use_relays: Some(false), ..Default::default() },
-    ..Default::default()
-});
+let offline = fava.scoped(Scope::new().use_relays(false));
 let drafts = offline.subscribe(
     Filter::new().kind(Kind::TEXT_NOTE).author(me),
     Arc::new(|change| match change {

@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, ObservationChange, Scope, Scoped, Sources, Subscription, Update};
+use fava::{Fava, ObservationChange, Scope, Scoped, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
@@ -168,13 +168,11 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
     fava.accounts().add_signer(signer.signer());
-    fava.apply(Scope {
-        account: Update::set(Some(account)),
-        sources: Sources {
-            exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-            ..Default::default()
-        },
-    });
+    fava.apply(
+        Scope::new()
+            .account(account)
+            .exclusive_relays([relay.clone()]),
+    );
 
     let filter = Filter::new().kind(Kind::TEXT_NOTE).author(account);
     let cache_filter = Filter::new().kind(Kind::METADATA);
@@ -213,15 +211,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         .await
         .unwrap();
     let event = signed.clone();
-    let id = fava
-        .scoped(Scope {
-            sources: Sources {
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .publish(Arc::new(event))
-        .unwrap();
+    let id = fava.scoped(Scope::new()).publish(Arc::new(event)).unwrap();
 
     let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
         .await
@@ -385,13 +375,11 @@ fn persisted_app(
     fava.accounts()
         .select_account(account.public_key())
         .unwrap();
-    fava.apply(Scope {
-        account: Update::set(Some(account.public_key())),
-        sources: Sources {
-            exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-            ..Default::default()
-        },
-    });
+    fava.apply(
+        Scope::new()
+            .account(account.public_key())
+            .exclusive_relays([relay.clone()]),
+    );
     (fava, backend, sessions)
 }
 
@@ -655,10 +643,7 @@ async fn scoped_signing_uses_the_scope_account_and_no_other() {
     fava.accounts().select_account(current).unwrap();
 
     let signed = fava
-        .scoped(Scope {
-            account: Update::set(Some(scope_account)),
-            ..Default::default()
-        })
+        .scoped(Scope::new().account(scope_account))
         .sign(unsigned_note(author))
         .await
         .unwrap();

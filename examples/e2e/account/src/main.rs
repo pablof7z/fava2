@@ -9,7 +9,7 @@ use e2e_repl::{
     Session, event_output, live_author_filters, parse_object, stored_event, subscribe_on,
     wait_for_events,
 };
-use fava::{FilterInput, Scope, Sources, Subscription, Update};
+use fava::{FilterInput, Scope, Subscription};
 use fava_primitives::{EventId, Filter, Kind, RelayUrl};
 
 #[derive(Subcommand)]
@@ -91,13 +91,7 @@ impl Commands for AccountApp {
                 let event_id = signed.id;
                 let id = session
                     .fava()
-                    .scoped(Scope {
-                        sources: Sources {
-                            exclusive_relays: Update::set(Some(relays.into_iter().collect())),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    })
+                    .scoped(Scope::new().exclusive_relays(relays))
                     .publish(Arc::new(signed))
                     .map_err(|e| CommandError::from_error(&e))?;
                 Ok(Output::record([

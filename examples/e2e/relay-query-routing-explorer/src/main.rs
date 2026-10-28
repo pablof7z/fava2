@@ -15,7 +15,7 @@ use e2e_repl::{
     parse_public_key, wait_for_events,
 };
 use e2e_support::MemoryPublicationStore;
-use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
+use fava::{Fava, RelayRequest, Scope, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -99,13 +99,9 @@ impl EventCommand {
         if let Some(created_at) = publish.created_at {
             builder = builder.created_at(Timestamp::from_secs(created_at));
         }
-        let scope = Scope {
-            account: Update::set(Some(publish.account)),
-            sources: Sources {
-                exclusive_relays: Update::set(Some(BTreeSet::from([publish.relay.clone()]))),
-                ..Default::default()
-            },
-        };
+        let scope = Scope::new()
+            .account(publish.account)
+            .exclusive_relays([publish.relay.clone()]);
         let fava = session.fava().clone();
         let scoped = fava.scoped(scope);
         let event = scoped
@@ -257,13 +253,11 @@ impl Seed {
             let signer = LocalSigner::from_private_key_bytes(self.private_key)
                 .ok_or_else(|| CommandError::new("not a valid secp256k1 private key"))?;
             let author = seeder.accounts().add_signer(Arc::new(signer));
-            let scoped = seeder.scoped(Scope {
-                account: Update::set(Some(author)),
-                sources: Sources {
-                    exclusive_relays: Update::set(Some(BTreeSet::from([self.relay.clone()]))),
-                    ..Default::default()
-                },
-            });
+            let scoped = seeder.scoped(
+                Scope::new()
+                    .account(author)
+                    .exclusive_relays([self.relay.clone()]),
+            );
             let event = scoped
                 .sign(builder.finalize(author).map_err(|error| fail(&error))?)
                 .await
@@ -364,14 +358,8 @@ impl QueryCommand {
                 live_author,
                 viewer,
             }) => {
-                let scope = fava.scoped(Scope {
-                    sources: Sources {
-                        on_relays: Some(BTreeSet::new()),
-                        exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-                        ..Sources::default()
-                    },
-                    ..Scope::default()
-                });
+                let scope =
+                    fava.scoped(Scope::new().on_relays([]).exclusive_relays([relay.clone()]));
                 let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
                 let author = Value::new(live_author);
                 let authors = Live::fixed(BTreeSet::from([direct]))

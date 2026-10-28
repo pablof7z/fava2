@@ -578,5 +578,5 @@ The app installs its routers on `fava.routing()` after construction. A router th
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 - fava-accounts: `accounts()` only (A6, A7; [fava-accounts](accounts.md)).
 
-`fava` re-exports the scope types (`Scope`, `Sources`, `Update`, `ResolvedScope`) and the
+`fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
 subscription types (`Subscription`, `FilterInput`, `RelayRequest`) used by normal scoped operations (A11).

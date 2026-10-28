@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Fava, ObservationChange, Scope, Sources, Subscription, Update};
+use fava::{Fava, ObservationChange, Scope, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
@@ -42,14 +42,13 @@ impl Outbox {
     ///
     /// Without indexers an unknown author stays unresolved until [`Outbox::add`] gives one.
     pub fn new(fava: &Fava, config: OutboxConfig) -> Self {
-        let local = fava.scoped(Scope {
-            account: Update::set(None),
-            sources: Sources {
-                use_relays: Some(false),
-                on_relays: Some(BTreeSet::new()),
-                exclusive_relays: Update::set(None),
-            },
-        });
+        let local = fava.scoped(
+            Scope::new()
+                .clear_account()
+                .use_relays(false)
+                .on_relays([])
+                .clear_exclusive_relays(),
+        );
         Self {
             shared: Arc::new(Shared {
                 fava: fava.clone(),
@@ -271,14 +270,13 @@ struct Searches {
 impl Lookup {
     /// Asks `relay` alone, through an unrouted subscription, for the relay lists of `keys`.
     fn search(self: &Arc<Self>, relay: RelayUrl, keys: BTreeSet<PublicKey>) {
-        let on_indexer = self.shared.fava.scoped(Scope {
-            account: Update::set(None),
-            sources: Sources {
-                use_relays: Some(true),
-                on_relays: Some(BTreeSet::new()),
-                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-            },
-        });
+        let on_indexer = self.shared.fava.scoped(
+            Scope::new()
+                .clear_account()
+                .use_relays(true)
+                .on_relays([])
+                .exclusive_relays([relay.clone()]),
+        );
         let subscription = on_indexer.subscribe(
             Filter::new().kind(Kind::RELAY_LIST).authors(keys),
             Arc::new(|_| {}),

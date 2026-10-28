@@ -11,7 +11,7 @@ use e2e_repl::{
     AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, ScopeCommand, Session,
     collect_events, event_output, parse_public_key, tags_output, wait_until,
 };
-use fava::{Scope, Sources, Subscription, Update};
+use fava::{Scope, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_follows::{follow, unfollow};
 use fava_primitives::{EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
@@ -38,13 +38,9 @@ impl PublicationOptions {
             .accounts()
             .current_account()
             .ok_or_else(|| CommandError::new("no account selected"))?;
-        let scoped = session.fava().scoped(Scope {
-            account: Update::set(Some(author)),
-            sources: Sources {
-                exclusive_relays: Update::set(Some(self.relays.into_iter().collect())),
-                ..Default::default()
-            },
-        });
+        let scoped = session
+            .fava()
+            .scoped(Scope::new().account(author).exclusive_relays(self.relays));
         let signed = scoped
             .sign(
                 builder

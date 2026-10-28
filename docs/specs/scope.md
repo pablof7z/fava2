@@ -770,13 +770,27 @@ event's own `pubkey` ([fava-accounts](accounts.md) A24).
   still determines whether an observation creates relay work; stored matches do not suppress
   that demand. This replaces A1/A3's cache field/default and A7/A8's bypass mechanics.
 
-- A1. `Scope` has two fields: `account`, an account key (`PublicKey`), and `sources` with
-  `relays` (yes/no), `on_relays` and `exclusive_relays` (sets of `RelayUrl`).
+- A21. **Scope is built with methods (2026-10-28).** The user approved building a scope as
+  `Scope::new().account(bob).on_relays([relay1])` while reshaping the e2e REPL to expose fava's
+  public methods one to one: "we are doing this exercise also to model what the fava crates dsl
+  should look like; so whatever is unconfortable here is feedback to improve the fava crates".
+  `Scope::new()` sets nothing; `account(PublicKey)`, `use_relays(bool)`,
+  `on_relays(relays)` and `exclusive_relays(relays)` set one setting each, and
+  `clear_account()` and `clear_exclusive_relays()` remove an inherited value. The methods are
+  the only way to build a scope (agent decision, one way to do a thing): its fields are private,
+  `Sources` and `Update` are removed, and `Scope` has no `Default` and no serde. `Scope` is
+  write-only; a caller that shows what it set keeps that itself. `on_relays([])` clears inherited
+  on-relays because an empty set is their root default; `exclusive_relays([])` is still an empty
+  exclusive set that suppresses routers (A4), so only `clear_exclusive_relays()` restores
+  routing. This replaces the `{ account, sources: {...} }` shape of A1 and A2 and the user's
+  earlier object-literal sketches of a scope.
+- A1. `Scope` holds an account key (`PublicKey`), whether relay work is on, and `on_relays` and
+  `exclusive_relays` (sets of `RelayUrl`), set through its methods (A21).
   There is no routing parameter, relay type, policy type, session, signer or recent-check field
   in it.
-- A2. Every field is partial: `Option` means "not supplied, inherit". `account` and
-  `exclusive_relays` also need "clear", so they are `Update<Option<_>>`
-  (`Update::Inherit` or `Update::Set(value)`, where `Set(None)` clears).
+- A2. Every setting is partial: one the scope does not set inherits. `account` and
+  `exclusive_relays` also need "clear", which `clear_account()` and `clear_exclusive_relays()`
+  give (A21).
 - A3. The root defaults are: no account override, `relays` true, empty `on_relays`, no
   `exclusive_relays`. A scope with no account names none, and signing under it fails (A12).
 - A4. fava-scope applies supplied values without rewriting either relay set. `on_relays` is
@@ -861,18 +875,17 @@ event's own `pubkey` ([fava-accounts](accounts.md) A24).
 
 ### `Scope`
 
-`fava_scope::Scope` is a partial operation context (A1, A2):
+`fava_scope::Scope` is a partial operation context, built only with its methods (A1, A2, A21):
 
 ```rust
-pub struct Scope {
-    pub account: Update<Option<PublicKey>>,
-    pub sources: Sources,
-}
-
-pub struct Sources {
-    pub use_relays: Option<bool>,
-    pub on_relays: Option<BTreeSet<RelayUrl>>,
-    pub exclusive_relays: Update<Option<BTreeSet<RelayUrl>>>,
+impl Scope {
+    pub const fn new() -> Self;
+    pub const fn account(self, account: PublicKey) -> Self;
+    pub const fn clear_account(self) -> Self;
+    pub const fn use_relays(self, use_relays: bool) -> Self;
+    pub fn on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
+    pub fn exclusive_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
+    pub fn clear_exclusive_relays(self) -> Self;
 }
 ```
 
@@ -902,13 +915,10 @@ cloneable handle returned by `fava.scoped(scope)` or `fava.default()`. It provid
 is an ordinary `Arc<Event>`.
 
 ```rust
-// Illustrative; later convenience methods remain open.
+// Illustrative.
 use fava_event_builder::EventBuilder;
 
-let bob_on_relay1 = fava.scoped(Scope {
-    account: Update::set(Some(bob)),
-    sources: Sources { on_relays: Some(BTreeSet::from([relay1])), ..Default::default() },
-});
+let bob_on_relay1 = fava.scoped(Scope::new().account(bob).on_relays([relay1]));
 let note = EventBuilder::new().kind(Kind::TEXT_NOTE).content("gm").finalize(bob)?;
 let signed = bob_on_relay1.sign(note).await?; // the scope's account, bob, signs
 bob_on_relay1.publish(Arc::new(signed))?;

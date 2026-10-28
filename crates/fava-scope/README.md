@@ -4,22 +4,17 @@ Owns partial and resolved operation context: account selection, whether relay wo
 additive relay destinations and an optional exclusive relay set. It holds no accounts, routing
 or event state. Every read uses the configured event cache; there is no cache bypass switch.
 
-`Scope` is partial. An omitted field inherits its outer value. `Update::set(None)` clears an
-account override or exclusive relay set; `Update::Inherit` preserves it. `ResolvedScope` applies
-these updates and exposes the complete context used by other owners.
+`Scope` is partial and built with methods from `Scope::new()`. A setting not given inherits its
+outer value. `clear_account()` and `clear_exclusive_relays()` remove an inherited account override
+or exclusive relay set. `ResolvedScope` applies a `Scope` and exposes the complete context used by
+other owners.
 
 ```rust
 use fava_primitives::RelayUrl;
-use fava_scope::{ResolvedScope, Scope, Sources, Update};
+use fava_scope::{ResolvedScope, Scope};
 
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
-let context = ResolvedScope::from(Scope {
-    sources: Sources {
-        exclusive_relays: Update::set(Some([relay.clone()].into())),
-        ..Default::default()
-    },
-    ..Default::default()
-});
+let context = ResolvedScope::from(Scope::new().exclusive_relays([relay.clone()]));
 assert_eq!(context.work_relays(), &[relay].into());
 assert!(!context.uses_routers());
 ```
@@ -29,7 +24,7 @@ and suppresses routers. Read admission is unrestricted without exclusivity; with
 an event qualifies once a relay in either the exclusive or additive set accepts it or returns it
 on a REQ. A publication awaiting its first qualifying relay remains outside that selection.
 
-`use_relays: false` prevents REQs and publishing delivery; it does not hide events already known
+`use_relays(false)` prevents REQs and publishing delivery; it does not hide events already known
 locally. Publishing with relay work disabled fails rather than creating an undeliverable intent.
 An empty exclusive set suppresses routing and creates no relay work. Defaults use relay work,
 no account override, no additive destinations and no exclusive set.

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use clap::Subcommand;
-use fava::{Fava, FilterInput, Scope, Sources, Subscription, Update};
+use fava::{Fava, FilterInput, Scope, Subscription};
 use fava_accounts::Signer;
 use fava_live::{Capture, Live};
 use fava_nip19::{Nip19, encode};
@@ -138,14 +138,7 @@ pub fn subscribe_on(
     filter_input: impl Into<FilterInput>,
 ) -> (Subscription, Live<Arc<[Arc<Event>]>>) {
     collect_events(
-        &fava.scoped(Scope {
-            sources: Sources {
-                on_relays: Some(BTreeSet::new()),
-                exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
-                ..Default::default()
-            },
-            ..Default::default()
-        }),
+        &fava.scoped(Scope::new().on_relays([]).exclusive_relays([relay])),
         filter_input,
     )
 }

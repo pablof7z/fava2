@@ -136,7 +136,7 @@ let event = EventBuilder::new()
     .tags([])
     .created_at(Timestamp::from_secs(1_700_000_000))
     .finalize(author)?;              // sig == None
-let signed = fava.scoped(Scope { account: Update::set(Some(author)), ..Default::default() })
+let signed = fava.scoped(Scope::new().account(author))
     .sign(event).await?; // the scope's account signs
 fava.publish(Arc::new(signed))?;
 ```

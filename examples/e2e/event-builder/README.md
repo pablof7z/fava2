@@ -54,7 +54,7 @@ The account is optional: `/event sign $event` signs through `fava.default()`, an
 account (`Scoped::account()`) finalizes a draft and signs. No command in this app sets that
 account, so omitting it fails here: a finished event fails with `NoAccount`, and a draft fails with
 `no account to finalize the draft: /event sign <event> <account>` and stays unchanged. An app that
-puts an account in the default scope (`fava.apply(Scope { account: .. })` in `configure`) makes the
+puts an account in the default scope (`fava.apply(Scope::new().account(..))` in `configure`) makes the
 omitted form sign as it. The current account that `/account select` chooses is not used for signing.
 
 `/event validate $event` calls `Event::verify` and changes nothing. A valid event is returned as it

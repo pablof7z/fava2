@@ -16,7 +16,7 @@ use fava_publications::{
 use fava_relay::Transport;
 use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
-pub use fava_scope::{ResolvedScope, Scope, Sources, Update};
+pub use fava_scope::{ResolvedScope, Scope};
 use fava_subscriptions::FavaSubscriptions;
 pub use fava_subscriptions::RelayRequest;
 
@@ -283,10 +283,7 @@ mod tests {
         fava.accounts().add_signer(account.signer());
 
         let event = fava
-            .scoped(Scope {
-                account: Update::set(Some(public_key)),
-                ..Default::default()
-            })
+            .scoped(Scope::new().account(public_key))
             .sign(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
@@ -312,22 +309,13 @@ mod tests {
         let bob = TestAccount::new("bob").public_key();
         assert_eq!(fava.default().account(), None);
 
-        fava.apply(Scope {
-            account: Update::set(Some(alice)),
-            ..Default::default()
-        });
+        fava.apply(Scope::new().account(alice));
         assert_eq!(fava.default().account(), Some(alice));
-        assert_eq!(fava.scoped(Scope::default()).account(), Some(alice));
+        assert_eq!(fava.scoped(Scope::new()).account(), Some(alice));
 
-        let overridden = fava.scoped(Scope {
-            account: Update::set(Some(bob)),
-            ..Default::default()
-        });
+        let overridden = fava.scoped(Scope::new().account(bob));
         assert_eq!(overridden.account(), Some(bob));
-        let cleared = fava.scoped(Scope {
-            account: Update::set(None),
-            ..Default::default()
-        });
+        let cleared = fava.scoped(Scope::new().clear_account());
         assert_eq!(cleared.account(), None);
         assert_eq!(fava.default().account(), Some(alice));
     }
@@ -341,20 +329,12 @@ mod tests {
         )
         .unwrap();
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let _subscription = fava
-            .scoped(Scope {
-                sources: Sources {
-                    use_relays: Some(false),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
-            .subscribe(
-                Filter::new().kind(Kind::TEXT_NOTE),
-                Arc::new(move |change| {
-                    let _ = output.send(change);
-                }),
-            );
+        let _subscription = fava.scoped(Scope::new().use_relays(false)).subscribe(
+            Filter::new().kind(Kind::TEXT_NOTE),
+            Arc::new(move |change| {
+                let _ = output.send(change);
+            }),
+        );
         let producer = fava.publications.clone();
         drop(fava);
         let event = TestAccount::new("alice").note("still observed", 1).await;
@@ -376,13 +356,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
-            .scoped(Scope {
-                sources: Sources {
-                    exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
+            .scoped(Scope::new().exclusive_relays([relay.clone()]))
             .publish(Arc::new(event))
             .unwrap();
 
@@ -403,13 +377,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
         let subscription = fava
-            .scoped(Scope {
-                sources: Sources {
-                    exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
-                    ..Default::default()
-                },
-                ..Default::default()
-            })
+            .scoped(Scope::new().exclusive_relays([relay.clone()]))
             .subscribe(Filter::new().kind(Kind::TEXT_NOTE), Arc::new(|_| {}));
 
         let requests = subscription.requests().snapshot();

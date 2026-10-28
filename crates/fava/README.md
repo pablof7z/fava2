@@ -58,16 +58,10 @@ let relay = fava.relays().relay(url, Some(account));
 leaves the current account selection unchanged.
 
 ```rust
-# use fava::{Fava, Scope, Sources, Update};
+# use fava::{Fava, Scope};
 # use fava_primitives::{PublicKey, RelayUrl};
 # fn example(fava: &Fava, account: PublicKey, relay: RelayUrl) {
-let scoped = fava.scoped(Scope {
-    account: Update::set(Some(account)),
-    sources: Sources {
-        exclusive_relays: Update::set(Some([relay].into())),
-        ..Default::default()
-    },
-});
+let scoped = fava.scoped(Scope::new().account(account).exclusive_relays([relay]));
 # }
 ```
 
@@ -81,12 +75,12 @@ returns that account (`None` when the scope has none), for an app that must fina
 the account it is about to sign with.
 
 ```rust
-# use fava::{Fava, Scope, Update};
+# use fava::{Fava, Scope};
 # use fava_event_builder::EventBuilder;
 # use fava_primitives::Kind;
 # async fn example(fava: &Fava, author: fava_primitives::PublicKey) -> Result<(), fava_accounts::SignError> {
 let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello").finalize(author).unwrap();
-let scoped = fava.scoped(Scope { account: Update::set(Some(author)), ..Default::default() });
+let scoped = fava.scoped(Scope::new().account(author));
 let event = scoped.sign(event).await?;
 println!("{} signed {}", event.pubkey, event.id);
 # Ok(())

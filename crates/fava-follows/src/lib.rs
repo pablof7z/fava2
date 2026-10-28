@@ -198,7 +198,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use fava::{Fava, Scope, Sources, Update};
+    use fava::{Fava, Scope};
     use fava_live::Value;
     use fava_primitives::{RelayUrl, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
@@ -287,13 +287,7 @@ mod tests {
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let scope = fava.scoped(Scope {
-            sources: Sources {
-                exclusive_relays: Update::set(Some(BTreeSet::from([relay]))),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
+        let scope = fava.scoped(Scope::new().exclusive_relays([relay]));
         let first_viewer = TestAccount::new("first-viewer");
         let second_viewer = TestAccount::new("second-viewer");
         let first_follow = TestAccount::new("first-follow").public_key();
