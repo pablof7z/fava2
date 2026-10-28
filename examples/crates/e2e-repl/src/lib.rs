@@ -19,15 +19,14 @@ mod object;
 mod output;
 mod render;
 mod run;
-mod scope;
 mod syntax;
 mod value;
 mod wait;
 
 pub use app::{App, run};
 pub use bindings::{
-    fava, fava_event_builder, fava_live, fava_primitives, fava_publications, fava_relay,
-    fava_relay_pools, fava_router_fallback, fava_router_outbox, fava_signer_local,
+    fava, fava_event_builder, fava_follows, fava_live, fava_primitives, fava_publications,
+    fava_relay, fava_relay_pools, fava_router_fallback, fava_router_outbox, fava_signer_local,
 };
 pub use collect::collect_events;
 pub use foundation::{
@@ -39,6 +38,5 @@ pub use output::{
     CommandError, Output, event_output, parse_private_key, parse_public_key, tags_output,
 };
 pub use run::{Commands, Session, States, run_commands};
-pub use scope::ScopeCommand;
 pub use value::{AppObject, Collected, LiveView, Native, Value};
 pub use wait::wait_until;

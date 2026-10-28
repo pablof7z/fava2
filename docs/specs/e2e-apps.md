@@ -1427,9 +1427,9 @@ A11.
   | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))` with the author's signer in the scope: without it `publish` fails at once with `NoSigner` |
   | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
   | `/publication wait N` | `wait!` on the condition the next line checks |
-  | `/follow winner K E` (`replaceable-update`) | a kind-3 `subscribe` for `K` and `wait!($w.events.0.id == E)` |
+  | `/follow winner K E` (`replaceable-update`) | `$w = $fava.default().subscribe({"kinds": [3], "authors": [K]})` and `wait!($w.events == [$e])` (A82) |
   | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = fava_follows::follow($w.events.0, [k1, k2])`; `fava_follows::unfollow($w.events.0, [k1])` |
-  | `/follow publish N --relay R` | sign and publish `$edit` as above |
+  | `/follow publish N --relay R [--created-at T]` | sign and publish `$edit` as above; `--created-at T` is `$edit.created_at(T)` before `finalize` |
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
   | `/relay document R` | `$doc = $fava.relays().relay(R, null).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5); `occurrences(X)` reads the relays the session's cache saw an event on |
@@ -1452,7 +1452,7 @@ A11.
      `/close`, `/relay` and `/router` are deleted, with `Native::Once`, which existed to test
      moves until `Subscription` did. See A79 for how it was built.
   3. `account`, with its module's `follow` (landed, A81).
-  4. `replaceable-update`, with `fava_follows` bindings; `/scope` is deleted.
+  4. `replaceable-update`, with `fava_follows` bindings; `/scope` is deleted (landed, A82).
   5. `publication-progress`, with the publication bindings. Then the shared `/key`, `/account`
      and `/event` commands, clap, `Commands`, `Objects`, `ObjectRef` and `parse_object` are
      deleted, along with `Session::signers`, `add_signer`, `signer` and `accounts` in
@@ -1572,6 +1572,29 @@ A11.
     `/key` and `/account` stay for `publication-progress` until step 5. `Call::kind` converts a
     number to a `Kind` for an app's module function (A70).
   - Fava gap: none new. The reactive filter is A75 item 4.
+- A82. **Step 4 as built (2026-10-28).** `replaceable-update` mounts `fava`, `fava_signer_local`,
+  `fava_event_builder`, `fava_follows`, `fava_live`, `fava_publications` and `fava_primitives`, and
+  defines no function of its own: `Follows`, `PublicationOptions`, `EventCommand` and the clap
+  enum are gone.
+  - `fava_follows` is the new binding in `e2e-repl`: `follow(base, keys)` and
+    `unfollow(base, keys)` as free functions of the module (`use fava_follows::{follow,
+    unfollow}`). `follow`'s `base` is `null` for a new list.
+  - `/follow winner K E` is `$list = $fava.default().subscribe({"kinds": [3], "authors": [K]})` and
+    `wait!($list.events == [$e])`; the comparison replaces the old command's "exactly this one
+    list, signed" check, and `wait!($list.events.0.id == E)` would fail on an empty list (A75 item
+    11). `/follow add` and `remove` are `follow($list.events.0, [..])` and
+    `unfollow($list.events.0, [..])`, which the script reads as the draft (`$edit.tags.4.1`).
+  - `--created-at` on `/follow publish` is the builder's `created_at` before `finalize`, so an
+    unset time is stamped when the edit is signed, not when it is published. The script's
+    "stamped now" check reads the signed event's `created_at`.
+  - The race check waits for the late edit's publication to be terminal
+    (`wait!($s.publication($id).snapshot().record.is_terminal() == true)`) before asserting that
+    the list shown is still the rival; the old script asserted it with no wait, which a relay
+    answer could not be shown to precede.
+  - Deleted: the shared `/scope` command (`scope.rs`, `ScopeCommand`), whose last consumer was this
+    app. `/key`, `/account` and `/event` stay for `publication-progress` until step 5.
+  - Fava gap: none new. A tag row with a key is written as `["p", $k.pubkey]`; `tag_pubkey` takes no
+    relay hint, and the REPL has no `Tag` binding (a REPL binding, not a fava gap).
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
