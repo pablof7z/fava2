@@ -1110,7 +1110,7 @@ A11.
 - A67. **Three forms (2026-10-28 design; master runs the slash-command language until A77
   lands).** The user's words are under "The object-shaped REPL" (Requested). Besides `use` (A72)
   and `$x = ` binding, a statement is one of three forms:
-  - `/name ...` is the REPL's own: `/expect`, `/wait`, `/inspect` and `/help` (A71). No fava
+  - `/name ...` is the REPL's own: `/expect`, `/wait` and `/help` (A71). No fava
     operation and no app operation starts with `/`.
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()` after
@@ -1127,11 +1127,12 @@ A11.
   the one exception is argument conversion (A70), which the user approved and which hides gaps 1
   and 6 of A75.
 - A68. **Values (2026-10-28 design).** A variable holds one value: a value of a Rust type
-  `e2e-repl` has a binding for (A72), or plain data (JSON from a literal or an `/inspect`).
+  `e2e-repl` has a binding for (A72), or plain data (JSON from a literal).
   - A call's result maps as in Rust: `Ok(x)` is `x`, and `Err(e)` fails the line, captured by
     `$e =` (A49); `Some(x)` is `x` and `None` is `null`; `()` is `null`.
   - A binding renders its type as one JSON value; that is what the line prints. `Event` renders
-    as its serialization; `EventBuilder` as its `Serialize`, `{ content, created_at, kind, tags }`
+    as its serialization; `EventBuilder` as its `Serialize`, the seven fields of an event
+    `{ id, pubkey, created_at, kind, tags, content, sig }`, each unset one `null`
     ([fava-event-builder](event-builder.md) A7); a `PublicKey` that is a line's whole value as
     `{ npub, pubkey }` (the user, 2026-10-27, of `add-signer`'s result: "the result should show me
     npub: <npub1....> as well as pubkey: <hex-pubkey>") and as hex inside another value;
@@ -1141,9 +1142,13 @@ A11.
   - `.name` reads a field: the Rust value of a public field where the type has one (so
     `$p.snapshot().record.is_terminal()` calls a method on it), else the field of the rendering
     (`$k.nsec`, `$sub.events`). `.N` indexes a list and `.count` is a list's length (A50). A
-    read renders the value when it runs, so a subscription's events or a `Live` show their
-    current state; `/inspect` freezes a copy. Whether a public Rust field may be assigned is open
-    (A78).
+    read gives the value when it runs, so a subscription's events or a `Live` show their
+    current state; there is no operation that copies a value, since a read is the Rust value and
+    a variable keeps what it was bound to (A71).
+    Whether a public Rust field may be assigned is open (A78). Keys read as hex wherever they
+    show or compare (`/expect`, interpolation), so `$event.pubkey == $alice.pubkey` holds
+    whether each side is a `PublicKey` or its hexadecimal text (the user: "public key is
+    ALWAYS hex").
   - A call whose result type has no binding fails naming the type; the fix is the binding.
 - A69. **Calls and ownership (2026-10-28 design).** The user: "yes, switch interfaces to
   whatever is rust-idiomatic". A receiver and an argument are passed as their Rust signature
@@ -1164,6 +1169,10 @@ A11.
 - A70. **Arguments convert to the parameter's type (2026-10-28 design).** The user: "yes, we
   don't need to make it super verbose on the repl". Each parameter's binding converts its
   argument:
+  - an account (`Account`) to its `PublicKey`: the agent proposed "hex, `npub` or an account to
+    a `PublicKey`" and the user answered "yes, we don't need to make it super verbose on the
+    repl" (2026-10-28, under Requested). `$fava.accounts().snapshot().account($alice)` passes
+    where a `PublicKey` is expected, so no `.public_key()` is written;
   - text to `RelayUrl`; to `PublicKey` from hex, `npub` or `nprofile`; to `EventId` from hex,
     `note` or `nevent`; to private-key bytes (`[u8; 32]`) from hex, `nsec`, or `ncryptsec1…`,
     which asks for a password (A60). `fava-nip19` and `fava-nip49` decode;
@@ -1193,7 +1202,10 @@ A11.
     `Live` (`nothing in this line can change`), or at the 30 s deadline, showing the last value.
     It is the loop an app writes over `snapshot()` and `changed()` ([fava-live](live-values.md)
     A12), and calls no fava operation. Whether fava should own this wait is open (A78).
-  - `/inspect <expr>` returns a frozen copy of what the expression shows now, as plain data.
+  - There is no `/inspect`: a line that is an expression prints its value (A67), and a field
+    read is the Rust value (A68), so a copy would freeze nothing that `$x = <expr>` does not. The
+    user's list "/expect, /inspect, etc" named it before the object-shaped language gave every
+    expression a printed value.
   - `/help` lists the forms and the mounted modules; `/help <path>` and `/help $x` list an item's
     or a value's functions and methods with their Rust signatures and doc lines (A72).
 
@@ -1357,10 +1369,10 @@ A11.
   | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..)`; `/wait` on its events, then `$sub.requests()` for the relays asked |
   | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoAccount` from `sign` |
 - A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
-  and deletes what it replaces. Until the last step, a line starting with `/` that is not a
-  built-in still goes to the app's clap commands, so apps not yet converted keep running.
+  and deletes what it replaces. Apps not yet converted keep running through their own entry
+  point (A79).
   1. The engine: grammar (A11), evaluation, values, ownership, conversion, `use` and modules
-     (A67 to A70, A72), `$fava`, `/expect`, `/inspect` and `/help` on expressions, completion
+     (A67 to A70, A72), `$fava`, `/expect` and `/help` on expressions, completion
      from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`), `fava_accounts`,
      `fava_signer_local`, `fava_event_builder` and `Event`. `event-builder` converts whole, its
      README too, with `tampering.txt` building its events through the builder (A78). Field
@@ -1397,7 +1409,26 @@ A11.
   - `Fava` prints as `"Fava"`, `FavaAccounts` as `"FavaAccounts"`, `Scoped` as `{ account }`,
     `AccountsSnapshot` as `{ current, accounts }`; `LocalSigner::private_key_bytes()` returns hex
     text, and `from_private_key_bytes` of a key the curve rejects returns `null` (`None`).
-  - `/inspect` prints a frozen copy and is not bindable: A11 puts built-ins outside `binding`.
+  - There is no `/inspect` (A71): a bare expression line prints the same thing. Of `/`
+    lines, only `/expect` and `/help` exist, and neither is bindable: A11 puts built-ins outside
+    `binding`.
+  - Field reads (A68): `Event` is the one bound type with public fields, and `pubkey` is the
+    only one whose type has a binding, so `$event.pubkey` is the `PublicKey` (`$event.pubkey.to_hex()`
+    calls `fava_primitives::PublicKey::to_hex`, bound for this) and the other fields (`id`,
+    `created_at`, `kind`, `tags`, `content`, `sig`) read as they print. A type with no public
+    field (`EventBuilder`, `Account`, `Scope`, `LocalSigner`) reads the field of its rendering. A
+    `PublicKey` prints as `{ npub, pubkey }` alone and as hex inside another value, and
+    `/expect` compares and a string interpolates it as hex, so `/expect $event1.pubkey ==
+    $alice.pubkey` holds.
+  - A by-value argument or receiver is moved when the call returns `Ok` or `Err`, as in Rust. It
+    is not moved when the REPL itself rejects the call (an argument that does not convert, A70).
+  - `Scope::new()` without `use fava::Scope` fails naming the path: ``Scope is not in scope;
+    `use fava::Scope` first``. `is not mounted in this app` is for a module no mounted crate names.
+  - Text typed for a prompt the 30 s deadline abandoned is the next line the REPL reads, not
+    lost.
+  - Bindings cannot read how a forward uses an argument (a forward is a closure), so each
+    function lists its receiver and parameters beside its Rust signature; a test holds the two to
+    each other.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after

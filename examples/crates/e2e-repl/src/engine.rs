@@ -301,16 +301,20 @@ impl Engine {
             params: function.params,
             passwords: self.passwords.clone(),
         };
-        let value = function.invoke(call).await?;
-        if let (Some(this), Some(Receiver::Value)) = (&this, function.receiver) {
-            self.consume(this, env.line);
-        }
-        for (arg, param) in args.iter().zip(function.params) {
-            if !param.by_reference() {
-                self.consume(arg, env.line);
+        let outcome = function.invoke(call).await;
+        // Rust moves a by-value argument into the call whether it returns `Ok` or `Err`. Only a
+        // failure of the REPL's own (an argument that did not convert) means the call never ran.
+        if !matches!(outcome, Err(Failure::Repl(_))) {
+            if let (Some(this), Some(Receiver::Value)) = (&this, function.receiver) {
+                self.consume(this, env.line);
+            }
+            for (arg, param) in args.iter().zip(function.params) {
+                if !param.by_reference() {
+                    self.consume(arg, env.line);
+                }
             }
         }
-        Ok(Evaluated::of(value))
+        Ok(Evaluated::of(outcome?))
     }
 
     async fn value_of(
@@ -374,7 +378,7 @@ impl Engine {
     }
 
     fn comparison_text(value: &Value) -> String {
-        value.to_json(true).to_string()
+        value.compared().to_string()
     }
 
     async fn compare(
@@ -385,10 +389,9 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         let left = self.value_of(&comparison.left, line, reader).await?;
         let right = self.value_of(&comparison.right, line, reader).await?;
-        let (shown_left, shown_right) = (left.to_json(true), right.to_json(true));
-        if (shown_left == shown_right) == comparison.equal {
+        if (left.compared() == right.compared()) == comparison.equal {
             Ok(Reply::Json {
-                shown: shown_left,
+                shown: left.to_json(true),
                 note: None,
             })
         } else if comparison.equal {
@@ -414,16 +417,8 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         match builtin {
             Builtin::Expect(Some(comparison)) => self.compare(&comparison, line, reader).await,
-            Builtin::Inspect(Some(expr)) => {
-                let value = self.value_of(&expr, line, reader).await?;
-                Ok(Reply::Json {
-                    shown: value.to_json(true),
-                    note: None,
-                })
-            }
             Builtin::Help(target) => self.help(target.as_ref(), line, reader).await,
             Builtin::Expect(None) => self.ask_operands("expect", line, reader).await,
-            Builtin::Inspect(None) => self.ask_operands("inspect", line, reader).await,
         }
     }
 
@@ -444,10 +439,6 @@ impl Engine {
                 Kind::Builtin(Builtin::Expect(Some(comparison))) => {
                     self.compare(&comparison, line, reader).await
                 }
-                Kind::Builtin(Builtin::Inspect(Some(expr))) => Ok(Reply::Json {
-                    shown: self.value_of(&expr, line, reader).await?.to_json(true),
-                    note: None,
-                }),
                 _ => Err(missing()),
             },
             _ => Err(missing()),
@@ -482,7 +473,6 @@ impl Engine {
   \"hi ${x.field}\"                        a string interpolates `${name.field}`; `\\$` is a literal `$`
   drop($x)                               ends a value
   /expect <a> == <b>                     fails unless the comparison holds; `!=` also works
-  /inspect <expr>                        prints what the expression shows now
   /help [path | $x]                      lists modules, an item's functions or a value's methods
   An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.
 
@@ -522,10 +512,7 @@ Modules:",
 
     fn path_help(&self, path: &[String]) -> Result<String, CommandError> {
         let Some(module) = self.registry.module(&path[0]) else {
-            return Err(CommandError::new(format!(
-                "{} is not mounted in this app",
-                path[0]
-            )));
+            return Err(CommandError::new(self.registry.not_mounted(&path[0])));
         };
         match path {
             [_] => {

@@ -72,6 +72,20 @@ impl Native {
         }
     }
 
+    /// `.name` (A68): the Rust value of a public field where the type has one and the REPL
+    /// binds the field's type (`Event::pubkey` is a `PublicKey`, so `$e.pubkey.to_hex()` calls
+    /// a method on it); else the field of the rendering. The other public fields of `Event`
+    /// (`id`, `created_at`, `kind`, `tags`, `content`, `sig`) are of types with no binding, so
+    /// they read as they print.
+    fn field(&self, name: &str) -> Result<Value, String> {
+        if let (Self::Event(event), "pubkey") = (self, name) {
+            return Ok(Value::Native(Self::PublicKey(event.pubkey)));
+        }
+        Value::from_json(self.render(true))
+            .field(name)
+            .map_err(|_| format!("{} has no field `{name}`", self.type_name()))
+    }
+
     /// The value as one JSON value. A `PublicKey` is `{ npub, pubkey }` when it is a line's whole
     /// value (`whole`) and hex inside another value.
     fn render(&self, whole: bool) -> serde_json::Value {
@@ -201,10 +215,21 @@ impl Value {
         }
     }
 
-    /// The text an interpolation inserts: text as it is, anything else as one line of JSON.
+    /// The value as `/expect` compares it: a public key is its hex whatever form it prints in,
+    /// so `$event.pubkey == $alice.pubkey` holds.
+    pub(crate) fn compared(&self) -> serde_json::Value {
+        match self {
+            Self::Native(Native::PublicKey(key)) => json!(key.to_hex()),
+            other => other.to_json(true),
+        }
+    }
+
+    /// The text an interpolation inserts: text as it is, a public key as hex, anything else as
+    /// one line of JSON.
     pub(crate) fn interpolated(&self) -> String {
         match self {
             Self::Text(text) => text.clone(),
+            Self::Native(Native::PublicKey(key)) => key.to_hex(),
             other => other.to_json(true).to_string(),
         }
     }
@@ -241,9 +266,7 @@ impl Value {
                     )
                 })
             }
-            Self::Native(native) => Self::from_json(native.render(true))
-                .field(name)
-                .map_err(|_| format!("{} has no field `{name}`", native.type_name())),
+            Self::Native(native) => native.field(name),
             other => Err(format!("{} has no field `{name}`", other.type_name())),
         }
     }

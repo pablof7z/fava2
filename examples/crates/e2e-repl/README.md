@@ -51,7 +51,7 @@ language described at the end.
   `{"authors": [$alice]}`). There are no bare words: text is a quoted string, so a relay is
   `"wss://a"`.
 - **Strings** decode JSON's escapes plus `\$`, may contain line breaks, and interpolate
-  `${name.field}`: text as it is, anything else as one line of JSON. A `$` not followed by `{` is
+  `${name.field}`: text as it is, a public key as hex, anything else as one line of JSON. A `$` not followed by `{` is
   text.
 - **Continuation.** A string, bracket or parenthesis left open, or a trailing `\`, continues on the
   next line: at a terminal the line editor's validator asks the parser, and a script joins lines
@@ -69,7 +69,11 @@ as one JSON value: an `Event` as its serialization, an `EventBuilder` as its sev
 `pubkey`, `created_at`, `kind`, `tags`, `content`, `sig`, unset ones `null`), a `PublicKey` that is
 a statement's whole value as `{ npub, pubkey }` and as hex inside another value, a `LocalSigner` as
 `{ private_key, public_key, nsec, npub }`, a `Scope` from its getters (`"Inherit"`, `{"Set": ..}`
-or `"Clear"` for a `Setting`). `.name` reads a field of the rendering; keys print sorted.
+or `"Clear"` for a `Setting`). `.name` reads the Rust value of a public field where the type has
+one and the REPL binds the field's type (`$event.pubkey` is the `PublicKey`, so
+`$event.pubkey.to_hex()` calls a method on it), else a field of the rendering (`$event.kind`,
+`$signer.nsec`). `/expect` and interpolation show a key as hex, so `$event.pubkey == $alice.pubkey`
+holds. Keys print sorted.
 
 Arguments and receivers follow the Rust signature:
 
@@ -117,7 +121,6 @@ one by its Rust name and type (`kind: impl Into<Kind>`), and fails in a script.
 | Built-in | Effect |
 | --- | --- |
 | `/expect <a> == <b>`, `/expect <a> != <b>` | Fails unless the comparison holds. Both sides compare as the JSON they print, so `1 == 1` holds and `"1" == 1` does not. A missing variable, field or index is an error. |
-| `/inspect <expr>` | Prints what the expression shows now. |
 | `/help`, `/help <path>`, `/help $x` | Lists the forms and mounted modules; an item's functions; a value's methods and fields, with their Rust signatures and doc lines. |
 
 ## Modules
@@ -127,7 +130,8 @@ Rust that calls the item: one forward per function or method, converting the arg
 rendering the result, so a change to fava's API breaks the forward when it compiles. No fava crate
 knows the REPL. An app mounts the modules it uses; `use module::Item` or `use module::{A, B}`
 brings items into scope and `module::Item::f()` works without `use`. Either fails when the module
-is not mounted: `fava_router_outbox is not mounted in this app`. A value's methods are callable
+is not mounted: `fava_router_outbox is not mounted in this app`. `Scope::new()` without a `use`
+fails naming the path that brings it in: `` `use fava::Scope` first ``. A value's methods are callable
 whatever crate its type is from, so `$fava.accounts()` works in every app.
 
 | Module | Bound |
@@ -136,7 +140,7 @@ whatever crate its type is from, so `$fava.accounts()` works in every app.
 | `fava_accounts` | `FavaAccounts`, `AccountsSnapshot`, `Account` |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
-| `fava_primitives` | `Event` (`verify`, `compute_id`, `coordinate`) |
+| `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
 
 Tab completes `/` built-ins, `$` names, the methods and fields of `$x.` and, after `use ` and
 `Path::`, the mounted modules and their items. The prompt shows the current account (shortened

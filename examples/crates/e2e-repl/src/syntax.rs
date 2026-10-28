@@ -1,15 +1,21 @@
 //! The object-shaped input grammar (`docs/specs/e2e-apps.md`, A11): `use`, `/` built-ins,
 //! calls, methods, fields and JSON literals whose members may be expressions.
 //!
-//! A `winnow`-style parser reads a statement into an [`Expr`] tree. Nothing after parsing re-reads
+//! A `winnow` parser reads a statement into an [`Expr`] tree. Nothing after parsing re-reads
 //! text. Input that ends inside a string, a bracket or after a trailing `\` is
-//! [`Parsed::Unfinished`]: the terminal continues the line and a script joins the next one.
+//! [`Parsed::Unfinished`]: a rule reports it as `ErrMode::Incomplete`, the terminal continues the
+//! line and a script joins the next one.
 
-use winnow::error::{ErrMode, ModalResult, Needed};
-
-use crate::line::{
-    Input, Json, Template, cut, expected, label, message, more, number, require, string,
+use winnow::ascii::{digit1, space0};
+use winnow::combinator::{
+    alt, cut_err, delimited, dispatch, empty, eof, not, opt, peek, preceded, repeat, separated,
+    terminated,
 };
+use winnow::error::{ContextError, ErrMode, ModalResult, Needed};
+use winnow::prelude::*;
+use winnow::token::{any, one_of, take_while};
+
+use crate::line::{Input, Part, Path, Template, cut, expected, label, message, more, require};
 use crate::output::CommandError;
 
 /// What reading a statement's text gave.
@@ -46,7 +52,6 @@ pub(crate) enum Kind {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Builtin {
     Expect(Option<Comparison>),
-    Inspect(Option<Expr>),
     Help(Option<HelpTarget>),
 }
 
@@ -109,116 +114,15 @@ pub(crate) fn parse(text: &str) -> Result<Parsed, CommandError> {
     }
 }
 
-/// Whether the text ends inside a construct the next line finishes.
-pub(crate) fn unfinished(text: &str) -> bool {
-    matches!(parse(text), Ok(Parsed::Unfinished))
-}
-
-fn incomplete<T>() -> ModalResult<T> {
-    Err(ErrMode::Incomplete(Needed::Unknown))
-}
-
-/// Spaces, tabs and `\` line breaks; inside a bracket, line breaks too. A `\` that ends the input
-/// is unfinished.
-fn gap(input: &mut Input<'_>, nested: bool) -> ModalResult<()> {
-    loop {
-        let rest: &str = input;
-        if let Some(after) = rest.strip_prefix([' ', '\t']) {
-            *input = after;
-        } else if let Some(after) = nested.then(|| rest.strip_prefix(['\n', '\r'])).flatten() {
-            *input = after;
-        } else if let Some(after) = rest.strip_prefix('\\') {
-            if after.is_empty() {
-                return incomplete();
-            }
-            match after
-                .strip_prefix("\r\n")
-                .or_else(|| after.strip_prefix('\n'))
-            {
-                Some(after) => *input = after,
-                None => return Ok(()),
-            }
-        } else {
-            return Ok(());
-        }
-    }
-}
-
-/// Input ran out where more is needed: unfinished inside a bracket, an error outside.
-fn needs(input: Input<'_>, nested: bool, what: &'static str) -> ModalResult<()> {
-    if nested && input.is_empty() {
-        incomplete()
-    } else {
-        cut(what)
-    }
-}
-
-fn is_name_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_'
-}
-
-fn is_name_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
-}
-
-fn name<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
-    let rest: &'i str = input;
-    if !rest.starts_with(is_name_start) {
-        return expected("a name");
-    }
-    let end = rest.find(|c| !is_name_char(c)).unwrap_or(rest.len());
-    *input = &rest[end..];
-    Ok(&rest[..end])
-}
-
-/// `path = name { "::" name }`
-fn path(input: &mut Input<'_>) -> ModalResult<Vec<String>> {
-    let mut path = vec![name(input)?.to_owned()];
-    while let Some(after) = input.strip_prefix("::") {
-        *input = after;
-        path.push(require(name(input), "a name after `::`")?.to_owned());
-    }
-    Ok(path)
-}
-
-fn statement(input: &mut Input<'_>) -> ModalResult<Option<Kind>> {
-    gap(input, false)?;
-    if input.is_empty() || input.starts_with('#') {
-        *input = "";
-        return Ok(None);
-    }
-    let kind = if input.starts_with('/') {
-        builtin(input)?
-    } else if let Some(rest) = input
-        .strip_prefix("use")
-        .filter(|rest| rest.starts_with([' ', '\t', '\\']))
-    {
-        *input = rest;
-        use_statement(input)?
-    } else {
-        let binding = binding(input)?;
-        let expr = require(expr(input, false), "an expression")?;
-        Kind::Expr { binding, expr }
-    };
-    gap(input, false)?;
-    if !input.is_empty() {
-        return cut("the end of the statement");
-    }
-    Ok(Some(kind))
-}
-
 /// Reads a prompt's answer as one expression (A13). An answer does not continue.
 pub(crate) fn parse_expression(text: &str) -> Result<Expr, CommandError> {
     let mut rest = text;
     let result = (|| {
-        gap(&mut rest, false)?;
+        gap(&mut rest)?;
         let value = expr(&mut rest, false)?;
-        gap(&mut rest, false)?;
-        if rest.is_empty() {
-            Ok(value)
-        } else {
-            cut("the end of the answer")
-        }
+        gap(&mut rest)?;
+        terminated_by_end(&mut rest, "the end of the answer")?;
+        Ok(value)
     })();
     match result {
         Ok(value) => Ok(value),
@@ -231,300 +135,485 @@ pub(crate) fn parse_expression(text: &str) -> Result<Expr, CommandError> {
     }
 }
 
-/// `binding = "$" name "="`, when the statement starts with one.
-fn binding(input: &mut Input<'_>) -> ModalResult<Option<String>> {
-    let mut probe = *input;
-    if probe.strip_prefix('$').is_none() {
+/// Whether the text ends inside a construct the next line finishes.
+pub(crate) fn unfinished(text: &str) -> bool {
+    matches!(parse(text), Ok(Parsed::Unfinished))
+}
+
+fn incomplete<T>() -> ModalResult<T> {
+    Err(ErrMode::Incomplete(Needed::Unknown))
+}
+
+/// The input has to end here.
+fn terminated_by_end(input: &mut Input<'_>, what: &'static str) -> ModalResult<()> {
+    require(eof.void().parse_next(input), what)
+}
+
+/// What follows a `\`: a line break, or the end of the input, which is unfinished.
+fn continuation(input: &mut Input<'_>) -> ModalResult<()> {
+    preceded(
+        '\\',
+        alt((alt(("\r\n", "\n")).void(), |input: &mut Input<'_>| {
+            if input.is_empty() {
+                incomplete()
+            } else {
+                expected("a line break after `\\`")
+            }
+        })),
+    )
+    .parse_next(input)
+}
+
+/// Spaces, tabs and `\` line breaks.
+fn gap(input: &mut Input<'_>) -> ModalResult<()> {
+    repeat(0.., alt((one_of([' ', '\t']).void(), continuation))).parse_next(input)
+}
+
+/// `gap` with line breaks, inside a bracket.
+fn blank(input: &mut Input<'_>) -> ModalResult<()> {
+    repeat(
+        0..,
+        alt((one_of([' ', '\t', '\n', '\r']).void(), continuation)),
+    )
+    .parse_next(input)
+}
+
+/// `blank`, then more input: inside a bracket, the end of the input is unfinished.
+fn inner(input: &mut Input<'_>) -> ModalResult<()> {
+    blank(input)?;
+    if input.is_empty() {
+        incomplete()
+    } else {
+        Ok(())
+    }
+}
+
+fn gap_for(input: &mut Input<'_>, nested: bool) -> ModalResult<()> {
+    if nested { blank(input) } else { gap(input) }
+}
+
+fn is_name_start(c: char) -> bool {
+    c.is_ascii_alphabetic() || c == '_'
+}
+
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// `name = ( letter / "_" ) { letter / digit / "_" }`
+fn name<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
+    (one_of(is_name_start), take_while(0.., is_name_char))
+        .take()
+        .context(crate::line::describe("a name"))
+        .parse_next(input)
+}
+
+fn name_after_colons<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
+    require(name(input), "a name after `::`")
+}
+
+/// `path = name { "::" name }`
+fn path(input: &mut Input<'_>) -> ModalResult<Vec<String>> {
+    let (first, rest): (&str, Vec<&str>) =
+        (name, repeat(0.., preceded("::", name_after_colons))).parse_next(input)?;
+    Ok(std::iter::once(first)
+        .chain(rest)
+        .map(str::to_owned)
+        .collect())
+}
+
+fn statement(input: &mut Input<'_>) -> ModalResult<Option<Kind>> {
+    gap(input)?;
+    if input.is_empty() || input.starts_with('#') {
+        *input = "";
         return Ok(None);
     }
-    probe = &probe[1..];
-    let Ok(bound) = name(&mut probe) else {
-        return Ok(None);
-    };
-    gap(&mut probe, false)?;
-    let Some(after) = probe
-        .strip_prefix('=')
-        .filter(|rest| !rest.starts_with('='))
-    else {
-        return Ok(None);
-    };
+    let kind = alt((builtin, use_statement, expression_statement)).parse_next(input)?;
+    gap(input)?;
+    terminated_by_end(input, "the end of the statement")?;
+    Ok(Some(kind))
+}
+
+/// `[ binding ] expr`
+fn expression_statement(input: &mut Input<'_>) -> ModalResult<Kind> {
+    let binding = opt(binding).parse_next(input)?;
+    let expr = require(expr(input, false), "an expression")?;
+    Ok(Kind::Expr { binding, expr })
+}
+
+/// `binding = "$" name "="` where `=` does not start `==`; `$env` and `$fava` stay unbound.
+fn binding(input: &mut Input<'_>) -> ModalResult<String> {
+    let bound = delimited('$', name, (gap, '=', not('='))).parse_next(input)?;
     if bound == "env" || bound == "fava" {
         return label("`$env` and `$fava` cannot be bound");
     }
-    *input = after;
-    gap(input, false)?;
-    Ok(Some(bound.to_owned()))
+    gap(input)?;
+    Ok(bound.to_owned())
 }
 
 /// `use = "use" ws path [ "::" "{" name { "," name } [ "," ] "}" ]`
 fn use_statement(input: &mut Input<'_>) -> ModalResult<Kind> {
-    gap(input, false)?;
-    let mut path = vec![require(name(input), "a module path")?.to_owned()];
-    while let Some(after) = input.strip_prefix("::") {
-        *input = after;
-        if let Some(after) = input.strip_prefix('{') {
-            *input = after;
-            let mut items = Vec::new();
-            loop {
-                gap(input, true)?;
-                if input.is_empty() {
-                    return incomplete();
-                }
-                if let Some(after) = input.strip_prefix('}') {
-                    *input = after;
-                    break;
-                }
-                items.push(require(name(input), "a name")?.to_owned());
-                gap(input, true)?;
-                if let Some(after) = input.strip_prefix(',') {
-                    *input = after;
-                } else if !input.starts_with('}') {
-                    needs(input, true, "`,` or `}`")?;
-                }
-            }
-            return Ok(Kind::Use { path, items });
-        }
-        path.push(require(name(input), "a name after `::`")?.to_owned());
-    }
+    ("use", peek(one_of([' ', '\t', '\\'])), gap).parse_next(input)?;
+    let first = require(name(input), "a module path")?;
+    let rest: Vec<&str> =
+        repeat(0.., preceded(("::", not('{')), name_after_colons)).parse_next(input)?;
+    let items = opt(preceded(("::", '{'), |input: &mut Input<'_>| {
+        list(input, '}', "`,` or `}`", |input| {
+            require(name(input), "a name").map(str::to_owned)
+        })
+    }))
+    .parse_next(input)?;
     Ok(Kind::Use {
-        path,
-        items: Vec::new(),
+        path: std::iter::once(first)
+            .chain(rest)
+            .map(str::to_owned)
+            .collect(),
+        items: items.unwrap_or_default(),
     })
 }
 
 /// `builtin = "/" name [ ws operands ]`
 fn builtin(input: &mut Input<'_>) -> ModalResult<Kind> {
-    *input = &input[1..];
-    let command = require(name(input), "a built-in name")?;
-    gap(input, false)?;
+    let command = preceded('/', builtin_name).parse_next(input)?;
+    gap(input)?;
     let built = match command {
-        "expect" => Builtin::Expect(comparison(input)?),
-        "inspect" => Builtin::Inspect(if input.is_empty() {
-            None
-        } else {
-            Some(require(expr(input, false), "an expression")?)
-        }),
-        "help" => Builtin::Help(if input.is_empty() {
-            None
-        } else if input.starts_with('$') {
-            Some(HelpTarget::Value(expr(input, false)?))
-        } else {
-            Some(HelpTarget::Path(require(
-                path(input),
-                "a path or a `$` value",
-            )?))
-        }),
+        "expect" => Builtin::Expect(opt_operand(comparison).parse_next(input)?),
+        "help" => Builtin::Help(opt_operand(help_target).parse_next(input)?),
         _ => return label("unknown built-in; `/help` lists them"),
     };
     Ok(Kind::Builtin(built))
 }
 
-/// `expr ( "==" / "!=" ) expr`, or nothing when the line has no operand.
-fn comparison(input: &mut Input<'_>) -> ModalResult<Option<Comparison>> {
-    if input.is_empty() {
-        return Ok(None);
-    }
+fn builtin_name<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
+    require(name(input), "a built-in name")
+}
+
+/// An operand, or nothing when the line ends.
+fn opt_operand<'i, T>(
+    operand: impl FnMut(&mut Input<'i>) -> ModalResult<T>,
+) -> impl Parser<Input<'i>, Option<T>, ErrMode<ContextError>> {
+    alt((eof.map(|_| None), operand.map(Some)))
+}
+
+/// `expr ( "==" / "!=" ) expr`
+fn comparison(input: &mut Input<'_>) -> ModalResult<Comparison> {
     let left = require(expr(input, false), "an expression")?;
-    gap(input, false)?;
-    let equal = if let Some(after) = input.strip_prefix("==") {
-        *input = after;
-        true
-    } else if let Some(after) = input.strip_prefix("!=") {
-        *input = after;
-        false
-    } else {
-        return cut("`==` or `!=`");
-    };
-    gap(input, false)?;
+    gap(input)?;
+    let equal = require(
+        alt(("==".value(true), "!=".value(false))).parse_next(input),
+        "`==` or `!=`",
+    )?;
+    gap(input)?;
     let right = require(expr(input, false), "an expression")?;
-    Ok(Some(Comparison { left, equal, right }))
+    Ok(Comparison { left, equal, right })
 }
 
-/// `expr = primary { "." ( name "(" [ args ] ")" / field ) }`
-pub(crate) fn expr(input: &mut Input<'_>, nested: bool) -> ModalResult<Expr> {
-    let mut value = primary(input, nested)?;
-    loop {
-        let mut probe = *input;
-        gap(&mut probe, nested)?;
-        let Some(after) = probe.strip_prefix('.') else {
-            return Ok(value);
-        };
-        // A number such as `1.5` is lexed whole, so a `.` here starts a member.
-        *input = after;
-        let member = if input.starts_with(|c: char| c.is_ascii_digit()) {
-            let end = input
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(input.len());
-            let digits = &input[..end];
-            *input = &input[end..];
-            digits
-        } else {
-            require(name(input), "a method or field name after `.`")?
-        };
-        let mut probe = *input;
-        gap(&mut probe, nested)?;
-        if !member.starts_with(|c: char| c.is_ascii_digit()) && probe.starts_with('(') {
-            *input = &probe[1..];
-            let args = arguments(input)?;
-            value = Expr::Method {
-                receiver: Box::new(value),
-                name: member.to_owned(),
-                args,
-            };
-        } else {
-            value = Expr::Field {
-                receiver: Box::new(value),
-                name: member.to_owned(),
-            };
-        }
-    }
+/// A `$` value, or a path.
+fn help_target(input: &mut Input<'_>) -> ModalResult<HelpTarget> {
+    alt((
+        peek('$')
+            .flat_map(|_| |input: &mut Input<'_>| expr(input, false))
+            .map(HelpTarget::Value),
+        (|input: &mut Input<'_>| require(path(input), "a path or a `$` value"))
+            .map(HelpTarget::Path),
+    ))
+    .parse_next(input)
 }
 
-/// Arguments after an opening `(`, through the closing `)`.
+/// `[ item { "," item } [ "," ] ] close`, after the opening bracket. Line breaks are free, and
+/// the end of the input is unfinished.
+fn list<'i, T>(
+    input: &mut Input<'i>,
+    close: char,
+    what: &'static str,
+    item: impl FnMut(&mut Input<'i>) -> ModalResult<T>,
+) -> ModalResult<Vec<T>> {
+    let items = separated(
+        0..,
+        delimited(inner, preceded(not(close), item), inner),
+        ',',
+    )
+    .parse_next(input)?;
+    opt(',').parse_next(input)?;
+    inner(input)?;
+    alt((close.void(), |_: &mut Input<'_>| cut(what))).parse_next(input)?;
+    Ok(items)
+}
+
+fn argument(input: &mut Input<'_>) -> ModalResult<Expr> {
+    require(expr(input, true), "an argument")
+}
+
+/// `arguments = "(" [ args ] ")"`
 fn arguments(input: &mut Input<'_>) -> ModalResult<Vec<Expr>> {
-    let mut args = Vec::new();
-    loop {
-        gap(input, true)?;
-        if input.is_empty() {
-            return incomplete();
-        }
-        if let Some(after) = input.strip_prefix(')') {
-            *input = after;
-            return Ok(args);
-        }
-        args.push(require(expr(input, true), "an argument")?);
-        gap(input, true)?;
-        if let Some(after) = input.strip_prefix(',') {
-            *input = after;
-        } else if !input.starts_with(')') {
-            needs(input, true, "`,` or `)`")?;
-        }
-    }
+    preceded('(', |input: &mut Input<'_>| {
+        list(input, ')', "`,` or `)`", argument)
+    })
+    .parse_next(input)
 }
 
-fn keyword(input: &mut Input<'_>, word: &str) -> bool {
-    match input.strip_prefix(word) {
-        Some(rest) if !rest.starts_with(is_name_char) && !rest.starts_with("::") => {
-            // `true(` would be a call of a function named `true`.
-            if rest.trim_start_matches([' ', '\t']).starts_with('(') {
-                return false;
-            }
-            *input = rest;
-            true
-        }
-        _ => false,
+/// `expr = primary { "." ( name arguments / field ) }`. A `.` starts a member only after a
+/// finished primary, since a number such as `1.5` is read whole. `nested` is true inside a
+/// bracket, where the chain may break lines.
+pub(crate) fn expr<'i>(input: &mut Input<'i>, nested: bool) -> ModalResult<Expr> {
+    let value = primary(input, nested)?;
+    let members: Vec<(&str, Option<Vec<Expr>>)> =
+        repeat(0.., |input: &mut Input<'i>| member(input, nested)).parse_next(input)?;
+    Ok(members
+        .into_iter()
+        .fold(value, |receiver, (name, args)| match args {
+            Some(args) => Expr::Method {
+                receiver: Box::new(receiver),
+                name: name.to_owned(),
+                args,
+            },
+            None => Expr::Field {
+                receiver: Box::new(receiver),
+                name: name.to_owned(),
+            },
+        }))
+}
+
+/// `"." ( name [ arguments ] / digits )`; only a name takes arguments.
+fn member<'i>(input: &mut Input<'i>, nested: bool) -> ModalResult<(&'i str, Option<Vec<Expr>>)> {
+    (|input: &mut Input<'_>| gap_for(input, nested), '.').parse_next(input)?;
+    let member = require(
+        alt((digit1, name)).parse_next(input),
+        "a method or field name after `.`",
+    )?;
+    if member.starts_with(|c: char| c.is_ascii_digit()) {
+        return Ok((member, None));
     }
+    let args = opt(preceded(
+        |input: &mut Input<'_>| gap_for(input, nested),
+        peek('(').flat_map(|_| arguments),
+    ))
+    .parse_next(input)?;
+    Ok((member, args))
+}
+
+/// `true`, `false` and `null`; `true(` would call a function named `true`.
+fn keyword(input: &mut Input<'_>) -> ModalResult<Expr> {
+    terminated(
+        alt((
+            "true".value(Expr::Bool(true)),
+            "false".value(Expr::Bool(false)),
+            "null".value(Expr::Null),
+        )),
+        not(alt((
+            one_of(is_name_char).void(),
+            "::".void(),
+            (space0, '(').void(),
+        ))),
+    )
+    .parse_next(input)
 }
 
 fn primary(input: &mut Input<'_>, nested: bool) -> ModalResult<Expr> {
-    let Some(first) = input.chars().next() else {
-        return needs(input, nested, "an expression").map(|()| Expr::Null);
-    };
-    match first {
-        '$' => {
-            *input = &input[1..];
-            Ok(Expr::Var(
-                require(name(input), "a variable name after `$`")?.to_owned(),
-            ))
-        }
-        '"' => Ok(Expr::String(string(input)?)),
-        '[' => array(input),
-        '{' => object(input),
-        '-' | '0'..='9' => match number(input, nested)? {
-            Json::Number(number) => Ok(Expr::Number(number)),
-            _ => unreachable!("`number` reads a number"),
-        },
-        c if is_name_start(c) => {
-            if keyword(input, "true") {
-                return Ok(Expr::Bool(true));
-            }
-            if keyword(input, "false") {
-                return Ok(Expr::Bool(false));
-            }
-            if keyword(input, "null") {
-                return Ok(Expr::Null);
-            }
-            let path = path(input)?;
-            let mut probe = *input;
-            gap(&mut probe, nested)?;
-            let Some(after) = probe.strip_prefix('(') else {
-                return if probe.is_empty() && nested {
-                    incomplete()
-                } else {
-                    label("a name is called with `(`; bare words are written as quoted text")
-                };
-            };
-            *input = after;
-            Ok(Expr::Call {
-                path,
-                args: arguments(input)?,
-            })
-        }
-        _ => cut("an expression"),
+    if input.is_empty() {
+        return if nested {
+            incomplete()
+        } else {
+            cut("an expression")
+        };
     }
+    dispatch! { peek(any);
+        '$' => reference,
+        '"' => string.map(Expr::String),
+        '[' => array,
+        '{' => object,
+        '-' | '0'..='9' => (move |input: &mut Input<'_>| number(input, nested)).map(Expr::Number),
+        c if is_name_start(c) => (move |input: &mut Input<'_>| word(input, nested)),
+        _ => (|_: &mut Input<'_>| cut("an expression")),
+    }
+    .parse_next(input)
+}
+
+fn variable_name<'i>(input: &mut Input<'i>) -> ModalResult<&'i str> {
+    require(name(input), "a variable name after `$`")
+}
+
+/// `reference = "$" name`
+fn reference(input: &mut Input<'_>) -> ModalResult<Expr> {
+    preceded('$', variable_name)
+        .map(|name: &str| Expr::Var(name.to_owned()))
+        .parse_next(input)
+}
+
+/// A keyword, or the `path(args)` of a call. A name alone is an error.
+fn word(input: &mut Input<'_>, nested: bool) -> ModalResult<Expr> {
+    if let Some(literal) = opt(keyword).parse_next(input)? {
+        return Ok(literal);
+    }
+    let path = path(input)?;
+    preceded(
+        |input: &mut Input<'_>| gap_for(input, nested),
+        peek(alt(('('.void(), |input: &mut Input<'_>| {
+            if nested && input.is_empty() {
+                incomplete()
+            } else {
+                label("a name is called with `(`; bare words are written as quoted text")
+            }
+        }))),
+    )
+    .parse_next(input)?;
+    let args = arguments(input)?;
+    Ok(Expr::Call { path, args })
 }
 
 /// `array = "[" [ expr { "," expr } [ "," ] ] "]"`
 fn array(input: &mut Input<'_>) -> ModalResult<Expr> {
-    *input = &input[1..];
-    let mut items = Vec::new();
-    loop {
-        gap(input, true)?;
-        if input.is_empty() {
-            return incomplete();
-        }
-        if let Some(after) = input.strip_prefix(']') {
-            *input = after;
-            return Ok(Expr::Array(items));
-        }
-        items.push(require(expr(input, true), "a value")?);
-        gap(input, true)?;
-        if let Some(after) = input.strip_prefix(',') {
-            *input = after;
-        } else if !input.starts_with(']') {
-            needs(input, true, "`,` or `]`")?;
-        }
-    }
+    preceded('[', |input: &mut Input<'_>| {
+        list(input, ']', "`,` or `]`", |input| {
+            require(expr(input, true), "a value")
+        })
+    })
+    .map(Expr::Array)
+    .parse_next(input)
 }
 
-/// `object = "{" [ member { "," member } [ "," ] ] "}"`, `member = string ":" expr`
+/// `object = "{" [ member { "," member } [ "," ] ] "}"`
 fn object(input: &mut Input<'_>) -> ModalResult<Expr> {
-    *input = &input[1..];
-    let mut members = Vec::new();
-    loop {
-        gap(input, true)?;
-        if input.is_empty() {
-            return incomplete();
-        }
-        if let Some(after) = input.strip_prefix('}') {
-            *input = after;
-            return Ok(Expr::Object(members));
-        }
-        if !input.starts_with('"') {
-            return cut("a string key");
-        }
-        let key = string(input)?;
-        gap(input, true)?;
-        if let Some(after) = input.strip_prefix(':') {
-            *input = after;
-        } else {
-            return more(input, "`:`");
-        }
-        gap(input, true)?;
-        members.push((key, require(expr(input, true), "a value")?));
-        gap(input, true)?;
-        if let Some(after) = input.strip_prefix(',') {
-            *input = after;
-        } else if !input.starts_with('}') {
-            needs(input, true, "`,` or `}`")?;
+    preceded('{', |input: &mut Input<'_>| {
+        list(input, '}', "`,` or `}`", entry)
+    })
+    .map(Expr::Object)
+    .parse_next(input)
+}
+
+/// `member = string ":" expr`
+fn entry(input: &mut Input<'_>) -> ModalResult<(Template, Expr)> {
+    let key = alt((string, |_: &mut Input<'_>| cut("a string key"))).parse_next(input)?;
+    inner(input)?;
+    alt((':'.void(), |_: &mut Input<'_>| cut("`:`"))).parse_next(input)?;
+    inner(input)?;
+    let value = require(expr(input, true), "a value")?;
+    Ok((key, value))
+}
+
+/// An RFC 8259 number. Inside a bracket (`nested`) a number that stops short of its digits is
+/// unfinished.
+fn number(input: &mut Input<'_>, nested: bool) -> ModalResult<serde_json::Number> {
+    let digits = |input: &mut Input<'_>| -> ModalResult<()> {
+        alt((digit1.void(), |input: &mut Input<'_>| {
+            if nested {
+                more(input, "a digit")
+            } else {
+                cut("a digit")
+            }
+        }))
+        .parse_next(input)
+    };
+    let text = (
+        opt('-'),
+        alt(('0'.void(), digits)),
+        opt(('.', digits)),
+        opt((one_of(['e', 'E']), opt(one_of(['+', '-'])), digits)),
+    )
+        .take()
+        .parse_next(input)?;
+    text.parse().or_else(|_| cut("a number JSON can hold"))
+}
+
+/// `string`, as a template: JSON escapes, `\$`, and `${path}` interpolations; line breaks are
+/// text. The end of the input inside a string is unfinished.
+fn string(input: &mut Input<'_>) -> ModalResult<Template> {
+    let pieces: Vec<Part> = preceded('"', repeat(0.., piece)).parse_next(input)?;
+    alt(('"'.void(), |_: &mut Input<'_>| incomplete())).parse_next(input)?;
+    let mut parts: Vec<Part> = Vec::new();
+    for piece in pieces {
+        match (piece, parts.last_mut()) {
+            (Part::Text(text), Some(Part::Text(last))) => last.push_str(&text),
+            (piece, _) => parts.push(piece),
         }
     }
+    if parts.is_empty() {
+        parts.push(Part::Text(String::new()));
+    }
+    Ok(Template(parts))
+}
+
+fn piece(input: &mut Input<'_>) -> ModalResult<Part> {
+    alt((
+        take_while(1.., |c| !matches!(c, '"' | '\\' | '$'))
+            .map(|text: &str| Part::Text(text.to_owned())),
+        preceded('\\', escape).map(|escaped| Part::Text(escaped.to_string())),
+        interpolation.map(Part::Reference),
+        '$'.value(Part::Text("$".to_owned())),
+    ))
+    .parse_next(input)
+}
+
+/// `interp = "${" name { "." field } "}"`
+fn interpolation(input: &mut Input<'_>) -> ModalResult<Path> {
+    preceded(
+        "${",
+        cut_err(terminated(
+            (name, repeat(0.., preceded('.', alt((digit1, name))))),
+            '}'.context(crate::line::describe("`}` closing `${`")),
+        )),
+    )
+    .map(|(name, fields): (&str, Vec<&str>)| Path {
+        name: name.to_owned(),
+        fields: fields.into_iter().map(str::to_owned).collect(),
+    })
+    .parse_next(input)
+}
+
+/// The character after a `\` in a string.
+fn escape(input: &mut Input<'_>) -> ModalResult<char> {
+    dispatch! { alt((any, |_: &mut Input<'_>| incomplete()));
+        '"' => empty.value('"'),
+        '\\' => empty.value('\\'),
+        '/' => empty.value('/'),
+        '$' => empty.value('$'),
+        'b' => empty.value('\u{8}'),
+        'f' => empty.value('\u{c}'),
+        'n' => empty.value('\n'),
+        'r' => empty.value('\r'),
+        't' => empty.value('\t'),
+        'u' => unicode,
+        _ => (|_: &mut Input<'_>| cut("a JSON escape or `\\$`")),
+    }
+    .parse_next(input)
+}
+
+/// The four hexadecimal digits of `\u`, and for a high surrogate the `\u` pair that completes it.
+fn unicode(input: &mut Input<'_>) -> ModalResult<char> {
+    let first = hex4(input)?;
+    let scalar = match first {
+        0xD800..=0xDBFF => {
+            alt(("\\u".void(), |input: &mut Input<'_>| {
+                if "\\u".starts_with(*input) {
+                    incomplete()
+                } else {
+                    cut("a low surrogate `\\u` escape")
+                }
+            }))
+            .parse_next(input)?;
+            let low = hex4(input)?;
+            if !(0xDC00..=0xDFFF).contains(&low) {
+                return cut("a low surrogate `\\u` escape");
+            }
+            0x10000 + ((first - 0xD800) << 10) + (low - 0xDC00)
+        }
+        0xDC00..=0xDFFF => return cut("a `\\u` escape that is not a lone surrogate"),
+        _ => first,
+    };
+    char::from_u32(scalar).map_or_else(|| cut("a valid `\\u` escape"), Ok)
+}
+
+fn hex4(input: &mut Input<'_>) -> ModalResult<u32> {
+    let digits = take_while(0..=4, |c: char| c.is_ascii_hexdigit()).parse_next(input)?;
+    if digits.len() < 4 {
+        return more(input, "four hexadecimal digits");
+    }
+    Ok(u32::from_str_radix(digits, 16).expect("four hexadecimal digits"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::line::Part;
 
     fn kind(text: &str) -> Kind {
         match parse(text).unwrap() {
@@ -596,6 +685,16 @@ mod tests {
         assert_eq!(items[3], Expr::Null);
         assert_eq!(items[4], Expr::Bool(true));
         assert!(matches!(items[5], Expr::Object(_)));
+        assert_eq!(expression("[1, 2,]"), expression("[1,2]"));
+        assert_eq!(expression("[ ]"), Expr::Array(vec![]));
+        assert_eq!(
+            expression("[-1.5e3, 0, 12]"),
+            Expr::Array(vec![
+                Expr::Number(serde_json::Number::from_f64(-1500.0).unwrap()),
+                Expr::Number(0.into()),
+                Expr::Number(12.into()),
+            ])
+        );
     }
 
     #[test]
@@ -619,15 +718,11 @@ mod tests {
     }
 
     #[test]
-    fn built_ins_take_comparisons_and_expressions() {
+    fn built_ins_take_comparisons_and_paths() {
         let Kind::Builtin(Builtin::Expect(Some(comparison))) = kind("/expect $a.b != \"x\"") else {
             panic!()
         };
         assert!(!comparison.equal);
-        assert!(matches!(
-            kind("/inspect $a"),
-            Kind::Builtin(Builtin::Inspect(Some(_)))
-        ));
         assert!(matches!(
             kind("/help fava::Scope"),
             Kind::Builtin(Builtin::Help(Some(HelpTarget::Path(_))))
@@ -640,8 +735,10 @@ mod tests {
             kind("/expect"),
             Kind::Builtin(Builtin::Expect(None))
         ));
+        assert!(matches!(kind("/help"), Kind::Builtin(Builtin::Help(None))));
         assert!(parse("/expect $a").is_err());
         assert!(parse("/nope").is_err());
+        assert!(parse("/inspect $a").is_err());
     }
 
     #[test]
@@ -661,10 +758,19 @@ mod tests {
             "$a = $b.c(\n",
             "$a = $b \\",
             "$a = {\"k\":",
+            "$a = [1, -",
+            "$a = \"\\u12",
+            "$a = f(g",
         ] {
             assert!(unfinished(input), "{input}");
         }
-        for input in ["$a = $b.", "$a = 1 2", "$a = )"] {
+        for input in [
+            "$a = $b.",
+            "$a = 1 2",
+            "$a = )",
+            "$a = \"${a\"",
+            "$a = [1 2]",
+        ] {
             assert!(!unfinished(input) && parse(input).is_err(), "{input}");
         }
     }
@@ -701,5 +807,18 @@ mod tests {
             panic!()
         };
         assert_eq!(template.0.len(), 3);
+        assert_eq!(expression("\"a\\u00e9\\ud83d\\ude00 \\$ $\""), {
+            Expr::String(text("a\u{e9}\u{1f600} $ $"))
+        });
+        assert_eq!(expression("\"\""), Expr::String(text("")));
+        assert!(parse("\"\\q\"").is_err());
+        assert!(parse("\"\\ud83d\"").is_err());
+    }
+
+    #[test]
+    fn a_prompt_answer_is_one_expression_that_does_not_continue() {
+        assert_eq!(parse_expression(" 1 ").unwrap(), Expr::Number(1.into()));
+        assert!(parse_expression("1 2").is_err());
+        assert!(parse_expression("[1,").is_err());
     }
 }
