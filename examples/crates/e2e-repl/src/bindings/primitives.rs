@@ -15,6 +15,7 @@ pub fn fava_primitives() -> Module {
 fn public_key_type() -> TypeBinding {
     TypeBinding {
         name: "PublicKey",
+        widget: None,
         functions: vec![Function::sync(
             "to_hex",
             Some(Receiver::Ref),
@@ -29,6 +30,7 @@ fn public_key_type() -> TypeBinding {
 fn event_type() -> TypeBinding {
     TypeBinding {
         name: "Event",
+        widget: None,
         functions: vec![
             Function::sync(
                 "verify",

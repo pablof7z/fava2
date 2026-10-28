@@ -1,12 +1,16 @@
 # Follow a publication's signature and actual relay acceptance. Run through the publication-progress
-# fixture profile: FAVA_E2E_ACCEPT_URL accepts events, FAVA_E2E_REFUSE_URL refuses them, and the
-# app's fallback router targets both.
+# fixture profile: FAVA_E2E_ACCEPT_URL accepts events and FAVA_E2E_REFUSE_URL refuses them. The
+# app's fallback router starts with no relay; the script gives it both.
 use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
+use publication_progress::fallback
 
 $accept = $env.FAVA_E2E_ACCEPT_URL
 $refuse = $env.FAVA_E2E_REFUSE_URL
+fallback().add($accept)
+fallback().add($refuse)
+assert_eq!(fallback().relays().count, 2)
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $to_accept = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$accept]))

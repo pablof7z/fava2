@@ -12,6 +12,7 @@ pub fn fava_signer_local() -> Module {
         name: "fava_signer_local",
         types: vec![TypeBinding {
             name: "LocalSigner",
+            widget: None,
             functions: vec![
                 Function::sync(
                     "generate",

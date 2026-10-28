@@ -16,7 +16,8 @@ use crate::error::CommandError;
 use crate::module::{Call, Failure, Function, Receiver, Registry, Session};
 use crate::run::Reply;
 use crate::syntax::{self, Comparison, Expr, HelpTarget, Kind, Macro, Parsed, Part};
-use crate::value::{Native, Value};
+use crate::value::{LiveView, Native, Value};
+use crate::widget::{Drawing, Shown};
 
 /// No statement runs longer than this, whatever it does.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -89,6 +90,10 @@ pub(crate) struct Engine {
     passwords: Option<Console>,
     /// What the running `wait!` last found, which the deadline error shows.
     last_wait: Arc<Mutex<Option<String>>>,
+    /// The widget each variable holds the value of, by the number the screen knows it by (A85).
+    widgets: BTreeMap<String, u64>,
+    /// The widgets shown so far.
+    shown: u64,
 }
 
 impl Engine {
@@ -102,6 +107,8 @@ impl Engine {
             imports: BTreeMap::new(),
             passwords: None,
             last_wait: Arc::default(),
+            widgets: BTreeMap::new(),
+            shown: 0,
         }
     }
 
@@ -683,6 +690,37 @@ Modules:",
             None
         };
         let shown = value.to_json(true);
+        if let Some(name) = &binding {
+            // The name no longer holds what its widget was shown for.
+            self.widgets.remove(name);
+        }
+        // A bare variable prints its value; `/show` brings its widget back.
+        let widget = if reader.interactive() && !matches!(expr, Expr::Var(_)) {
+            self.widget_of(&value)
+        } else {
+            None
+        };
+        let drawn = widget.is_some();
+        if let Some((view, drawing)) = widget {
+            let name = match &binding {
+                Some(name) => name.clone(),
+                None => self.widget_name(),
+            };
+            self.shown += 1;
+            self.widgets.insert(name.clone(), self.shown);
+            reader.show(Shown {
+                id: self.shown,
+                name: format!("${name}"),
+                view,
+                drawing,
+            });
+            if binding.is_none() {
+                self.bindings.bind(&name, value);
+                return Ok(Reply::Help(format!(
+                    "not bound: its widget names it ${name}"
+                )));
+            }
+        }
         if let Some(name) = binding {
             // `$y = $x` moves a value that is not `Clone`.
             if let Expr::Var(from) = &expr {
@@ -696,7 +734,82 @@ Modules:",
             }
             self.bindings.bind(&name, value);
         }
+        // At a terminal the widget is the value's drawing, in place of its JSON.
+        if drawn {
+            return Ok(Reply::Silent);
+        }
         Ok(Reply::Json { shown, note })
+    }
+
+    /// The `Live` of a value whose current value has a widget, and that widget.
+    fn widget_of(&self, value: &Value) -> Option<(LiveView, Arc<dyn Drawing>)> {
+        let Value::Native(Native::Live(view)) = value else {
+            return None;
+        };
+        let Value::Native(current) = view.read() else {
+            return None;
+        };
+        let drawing = self.registry.widget(current.type_name())?;
+        Some((view.clone(), drawing))
+    }
+
+    /// The name an unbound line's widget gets: `w1`, `w2`, ..., skipping names in use.
+    fn widget_name(&self) -> String {
+        let taken = self.bindings.names();
+        (1..)
+            .map(|number| format!("w{number}"))
+            .find(|name| !taken.contains(name))
+            .expect("a free name")
+    }
+
+    /// A screen instruction (A85): `/show $p` puts the widget `$p`'s value had back on the
+    /// screen, `/hide $p` takes it off. They are the terminal's, not the language's: a script
+    /// cannot use them.
+    pub(crate) async fn screen_instruction(
+        &self,
+        text: &str,
+        reader: &Console,
+    ) -> Result<Reply, CommandError> {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let visible = match words.first().copied() {
+            Some("/show") => true,
+            Some("/hide") => false,
+            _ => {
+                return Err(CommandError::new(format!(
+                    "`{}` is not a terminal instruction; the terminal has `/show $x` and `/hide $x`",
+                    words.first().copied().unwrap_or("/")
+                )));
+            }
+        };
+        let instruction = words[0];
+        if !reader.interactive() {
+            return Err(CommandError::new(format!(
+                "`{instruction}` is a terminal instruction, not part of the language: a script cannot use it"
+            )));
+        }
+        let name = match words.as_slice() {
+            [_, variable] => variable.strip_prefix('$').filter(|name| {
+                !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            }),
+            _ => None,
+        }
+        .ok_or_else(|| {
+            CommandError::new(format!(
+                "`{instruction}` takes one variable, such as `{instruction} $p`"
+            ))
+        })?;
+        self.read(name)
+            .map_err(|failure| CommandError::new(failure.message()))?;
+        let Some(id) = self.widgets.get(name) else {
+            return Err(CommandError::new(format!(
+                "{instruction}: ${name} never had a widget"
+            )));
+        };
+        reader
+            .set_visible(*id, visible)
+            .await
+            .map_err(|message| CommandError::new(format!("{instruction}: {message}")))?;
+        Ok(Reply::Silent)
     }
 
     async fn run(

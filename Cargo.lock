@@ -1215,8 +1215,8 @@ name = "fava2-publication-progress"
 version = "0.1.0"
 dependencies = [
  "e2e-repl",
+ "e2e-terminal",
  "fava",
- "fava-primitives",
  "fava-router-fallback",
  "fava-routing",
 ]

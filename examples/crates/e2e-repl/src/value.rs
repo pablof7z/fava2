@@ -109,6 +109,11 @@ impl LiveView {
     pub fn read(&self) -> Value {
         (self.read)()
     }
+
+    /// New cursors that wake on the next change of what this view shows.
+    pub(crate) fn changes(&self) -> Vec<Changes> {
+        (self.watch)()
+    }
 }
 
 /// A Rust value an app's module defines, with the views the REPL needs of it. Its methods are
@@ -189,7 +194,7 @@ impl Native {
     /// Cursors that wake when something this value shows changes (A71).
     pub(crate) fn watch(&self) -> Vec<Changes> {
         match self {
-            Self::Live(view) => (view.watch)(),
+            Self::Live(view) => view.changes(),
             Self::Subscription(collected) => vec![collected.events.changes()],
             Self::App(object) => object.watch(),
             _ => Vec::new(),
@@ -208,6 +213,12 @@ impl Native {
             }
             (Self::PublicationState(state), "record") => {
                 return Ok(Value::Native(Self::PublicationRecord(state.record.clone())));
+            }
+            (Self::PublicationRecord(record), "id") => {
+                return Ok(Value::Native(Self::PublicationId(record.id)));
+            }
+            (Self::PublicationRecord(record), "event") => {
+                return Ok(Value::Native(Self::Event(record.event.as_ref().clone())));
             }
             (Self::Subscription(collected), "events") => {
                 return Ok(Value::Native(Self::Live(collected.events_view())));

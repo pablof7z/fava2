@@ -21,7 +21,7 @@ pub(crate) fn memory_cache() -> std::sync::Arc<dyn EventCache> {
 pub(crate) enum Reply {
     /// No result to print.
     Silent,
-    /// Help text, printed as it is.
+    /// Help text, or a note about a line whose value a widget draws, printed as it is.
     Help(String),
     /// A result, printed as one JSON value, then `note` if any.
     Json {
@@ -60,7 +60,12 @@ pub(crate) async fn drive_with(mut engine: Engine, console: Console) -> bool {
         // A statement may span lines; an error points at the line it starts on.
         let start = number + 1;
         number += text.split('\n').count();
-        let result: Result<Reply, CommandError> = engine.line(&text, start, &console).await;
+        // A line starting with `/` is an instruction to the terminal, never the language (A85).
+        let result: Result<Reply, CommandError> = if text.trim_start().starts_with('/') {
+            engine.screen_instruction(&text, &console).await
+        } else {
+            engine.line(&text, start, &console).await
+        };
         match result {
             Ok(Reply::Silent) => {}
             Ok(Reply::Help(help)) => console.print(Printed::Help(help)),

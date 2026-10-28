@@ -148,6 +148,47 @@ closes it once no `Live` taken from it is still bound. `$sub.close()` releases t
 once while such a `Live` is bound (events still reach `$sub` by other means), and `$sub.stop()`
 also stops delivery. A `Live` taken from it (`$sub.eose()`) keeps it alive while that variable is bound.
 
+## Live widgets
+
+At a terminal, a line whose value is a `Live` holding a type with a widget draws it between the
+output and the prompt, in place of its JSON, and redraws it as it changes while you type other
+lines. A live publication is drawn as a card:
+
+```text
+$s = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays(["ws://127.0.0.1:9"]))
+$p = $s.publication($s.publish(EventBuilder::new().kind(1).content("hello").finalize($k.public_key())))
+```
+
+```text
+  SENDING   Publication  kind 1                                   ⠋ 1.1 s
+
+  “hello”
+  ✓ signed   event 6fa07be0…3cbac705
+
+  ◌ 127.0.0.1:9   sending
+
+  ━━━━━━━━━━━━━━━━━━━━━━━━  0 of 1 relays answered
+
+esc select a widget
+fava>
+```
+
+When the value is over the widget leaves, and its summary (`$p: delivered to 1 of 1 relays`)
+goes into the output at that moment and scrolls with it. Esc selects a row, ↑ and ↓ move, and the
+keys the hint lists run an ordinary line on the value's variable as if you typed it: `s` runs
+`$fava.default().stop_publication($p.record.id)`, and `r` on a relay that refused publishes the
+signed event again to that relay only. A line that binds nothing gets a name for its widget
+(`not bound: its widget names it $w1`).
+
+`/show $p` brings a widget back, live, until `/hide $p` takes it away and prints its summary. These
+two are instructions to the terminal, not statements: a script rejects them. A script draws
+nothing and prints the value as JSON.
+
+A widget belongs to a value type: the type's binding supplies it with
+`TypeBinding::with_widget(widget)`, where `widget` implements `Widget` (its height, its drawing
+with `ratatui`, its selectable rows and their `Action` lines, whether it is over, its summary).
+The card is `fava_publications`' widget for `PublicationState`.
+
 ## An app's own module
 
 An app adds functions of its own as a module named by its crate (`Module::new`, `.function(..)`,
@@ -182,7 +223,7 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`) |
 | `fava_relay` | `Relay` (`connected`, `subscriptions`, `nip11`) |
 | `fava_follows` | `follow`, `unfollow` |
-| `fava_publications` | `PublicationState` (the `record` field), `PublicationRecord` (`is_terminal`, `accepted_relays`) |
+| `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and, after `use ` and

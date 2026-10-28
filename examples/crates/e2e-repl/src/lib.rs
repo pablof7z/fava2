@@ -20,6 +20,7 @@ mod screen;
 mod syntax;
 mod value;
 mod wait;
+mod widget;
 
 pub use app::{App, run};
 pub use bindings::{
@@ -30,4 +31,6 @@ pub use bindings::{
 pub use collect::{collect_events, live_author_filters, subscribe_on, wait_for_events};
 pub use error::CommandError;
 pub use module::{Call, Failure, Function, Module, Param, Receiver, State, TypeBinding};
+pub use ratatui;
 pub use value::{AppObject, Collected, LiveView, Native, Value};
+pub use widget::{Action, Pulse, Row, Widget};

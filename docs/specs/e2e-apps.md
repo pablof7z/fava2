@@ -814,8 +814,38 @@ A21).
 unavailable. The first asks for a REPL that can show output that changes. The second chooses an
 agent's second option (the REPL's terminal drawn by a TUI library) and allows refactoring the
 harness. The third chooses an inline viewport (under the shell's scrollback, not the alternate
-screen) and the agent's option A. A84 is the front end; the widgets themselves are a later
-change.
+screen) and the agent's option A. A84 is the front end; A85 is the widgets.
+
+### Live widgets
+
+> I do want each command writing its own drawing code.
+
+> keyboard is enough
+
+Same session; exact UTC message times unavailable. The first is said of the commands of the
+language then current; in the object-shaped REPL, the binding of the value's type owns its
+drawing. The second answers how a person acts on a widget: retrying a relay, stopping delivery.
+The user then set the layout: live widgets sit between the REPL's output and its input, and when
+one completes it prints a one-line summary into the output at that moment, which then scrolls
+with the rest, "that way it doesn't look like the live widget's are jumping around".
+
+> I like proposal A the most
+
+Said of an agent's drawings of the publication widget: proposal A is a card with a status badge,
+the event, a row per relay and a progress bar. The user agreed that on a stopped publication a
+relay that never answered reads `not sent · stopped`, and the progress line
+`N of M relays answered · stopped`.
+
+> go with /show and /hide
+
+> no, I like /show and /hide better than show!
+
+The first answers how a finished widget comes back and goes away. The second answers an agent
+who, under the macros ruling (A71), proposed `show!`. A slash line is an instruction to the
+terminal's screen, never part of the language: a script rejects it, and nothing else uses a
+slash. `/show $p` brings a finished widget back, live, until it is hidden; `/hide $p` removes it
+and prints its summary; a widget shown again offers `x hide`; `/show` on a value that never had a
+widget is an error. Answered by A85.
 
 ### Configuring the routers from the REPL
 
@@ -1166,7 +1196,8 @@ A11.
 - A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides `use` (A72)
   and `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!` and `help!`
-    (A71). A `!` call is never a fava method or an app function, and no statement starts with `/`.
+    (A71). A `!` call is never a fava method or an app function, and no statement starts with `/`
+    (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
     `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()` after
     `use fava_event_builder::EventBuilder`.
@@ -1255,7 +1286,7 @@ A11.
   macros are always available without `use`, as Rust's standard macros are, and are a statement of
   their own (A11). They are the REPL's own and no fava operation: `assert_eq!`, `assert_ne!` and
   `assert!` take Rust's names, `wait!` and `help!` exist only here. The slash built-ins are not in
-  this language.
+  this language; the terminal's `/show` and `/hide` are not statements (A85).
   - `assert_eq!(a, b)` and `assert_ne!(a, b)`, `assert!(a == b)`, `assert!(a != b)` and
     `assert!(a)` (A48).
   - `wait!(<expr> == <expr>)` and `!=` evaluate as `assert!` does. While the comparison fails, the
@@ -1629,6 +1660,9 @@ A11.
   `fava_signer_local`, `fava_event_builder`, `fava_live`, `fava_publications` and
   `fava_primitives`, defines no function of its own, and keeps one Rust hook: `configure` installs
   a `Fallback` router targeting the fixture's two relays, as before. The old language is deleted.
+  Changed by A85: `configure` installs the `Fallback` empty, so the app starts with no
+  environment, and the app's module `publication_progress` has one function, `fallback()`, as the
+  explorer's has (A74); the script gives it the fixture's two relays with `fallback().add(..)`.
   - Deleted from `e2e-repl`: `run_commands`, `Commands`, `Session`, `States`, clap and its
     workspace dependency, `KeyCommand` and `AccountCommand` (`/key`, `/account`), the object
     system (`Objects`, `ObjectRef`, `ObjectId`, `Binding`, `parse_object`), the slash-command
@@ -1681,6 +1715,65 @@ A11.
     through `vt100` and answers the program's cursor-position queries. The `account` app's
     terminal tests (`tests/pty.rs`) use it for password entry, line editing, completion, paste,
     the viewport's height changes and a window resize.
+- A85. **Live widgets (2026-10-28; the user's words are under "Live widgets", Requested).** At a
+  terminal, a value that keeps changing is drawn and redrawn between the output and the prompt.
+  - A widget belongs to a value type, not to a call. The binding of a type supplies it
+    (`TypeBinding::with_widget`), beside the type's methods, so the code that owns the type's
+    rendering owns its drawing; an app gives a type of its own a widget the same way. The
+    engine and the screen know nothing about what a widget draws. A widget says its height,
+    draws into the area it is given, lists the rows a person can select with each row's key
+    actions, says when the value is over, and gives a one-line summary.
+  - A line at a terminal whose value is a `Live` currently holding a type with a widget shows the
+    widget in place of the value's JSON, and the widget follows the `Live`'s changes while the
+    person types other lines. A line that only reads a variable (`$p`) prints it; `/show` brings
+    its widget back. In a script nothing is drawn and the value prints as JSON, as before.
+  - A widget's actions are ordinary lines, which it writes on the value's variable. A key runs
+    the line as if typed: echoed, answered to the prompt and kept in the history, so an action
+    has no second path into fava (one door). What was half typed comes back at the next prompt.
+  - An unbound line whose value has a widget is bound to `$w1`, `$w2`, ... (the first name not
+    in use) so the actions and `/show` can name it, and prints
+    `not bound: its widget names it $w1`, in the manner of A69's hint. Binding a name to another
+    value forgets its widget.
+  - Layout: the viewport holds a blank row, the widgets in start order (the newest keep their
+    rows when the window is short), a dim hint row, the entry and its menu. A widget whose value
+    is over leaves, and its summary (`$p: ...`) goes into the scrollback between blank rows at
+    that moment, after the output of a line still running, and then scrolls with the rest. A
+    widget's animation ticks every 100 ms while one is on screen; a value is read only when it
+    changes.
+  - Keyboard: Esc at the prompt (no menu open) selects the first row; ↑ and ↓ move through every
+    widget's rows; a listed key runs its action; Esc goes back to the prompt.
+  - Slash lines: a line starting with `/` is an instruction to the terminal, read before the
+    grammar and never part of the language. There are two: `/show $p` puts the widget of `$p`'s
+    value back on screen, live, until hidden, even once its value is over, with `x hide` added to
+    its rows; `/hide $p` takes a widget off and prints its summary. `$p` must be bound and hold
+    the value a line showed a widget for (`/show: $p never had a widget` otherwise). A script
+    rejects either: `` `/show` is a terminal instruction, not part of the language: a script cannot
+    use it``.
+  - The publication card is `fava_publications`' widget for `PublicationState` (proposal A): a
+    title bar with a status badge (awaiting signature, sending, delivered, partly delivered,
+    refused, stopped, signing failed), a spinner and the seconds shown, the content, the
+    signature and event id, a row per target relay, and a progress bar with
+    `N of M relays answered`. A stopped publication's unanswered relay reads
+    `not sent · stopped` and the bar `N of M relays answered · stopped`; a stop leaves the
+    destination unsettled ([publications](publications.md) A14), so a late answer still turns
+    the row. The title bar and each relay row offer `s stop` while delivery goes on:
+    `$fava.default().stop_publication($p.record.id)`. A relay that refused a signed event offers
+    `r retry`, publications A25's new publication of the signed event to that relay only, read
+    as a live publication so it gets its own card:
+    `$fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays(["R"])).publish($p.record.event))`.
+    It needs `fava` mounted, as every app does. The summary says how it ended:
+    `delivered to 1 of 2 relays (r refused: ..)`, `stopped after N of M relays answered`.
+  - The REPL binding these lines needed: `PublicationRecord`'s public fields `id` and `event` read
+    as the bound `PublicationId` and `Event` (A68's field rule), so they pass where fava takes
+    them. No fava change.
+  - `publication-progress` starts with no environment (A83): `cargo run -p
+    fava2-publication-progress`, then `publication_progress::fallback().add(..)` or exclusive
+    relays in a scope.
+  - The pty tests (`examples/e2e/publication-progress/tests/pty.rs`) run the app with no
+    environment against a port nothing listens on and a refusing relay of their own: the card
+    and its live redraw, the summary's place and scroll, selection and stop by key, the retry
+    line, `/show` and `/hide`, the last rows and a resize. The engine's tests check the card's
+    lines run as ordinary lines, the `$w1` naming and that a script rejects slash lines.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after

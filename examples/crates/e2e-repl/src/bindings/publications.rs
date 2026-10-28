@@ -1,12 +1,14 @@
-//! `fava_publications`: `PublicationState` and `PublicationRecord`.
+//! `fava_publications`: `PublicationState`, whose live value a terminal draws as a card, and
+//! `PublicationRecord`.
 
+use super::publication_card::Card;
 use super::{params, this};
 use crate::module::{Function, Module, Receiver, TypeBinding};
 use crate::value::Value;
 
 pub fn fava_publications() -> Module {
     Module::new("fava_publications")
-        .with_type(TypeBinding::new("PublicationState", Vec::new()))
+        .with_type(TypeBinding::new("PublicationState", Vec::new()).with_widget(Card))
         .with_type(TypeBinding::new(
             "PublicationRecord",
             vec![

@@ -11,6 +11,7 @@ pub fn fava_event_builder() -> Module {
         name: "fava_event_builder",
         types: vec![TypeBinding {
             name: "EventBuilder",
+            widget: None,
             functions: vec![
                 Function::sync(
                     "new",
