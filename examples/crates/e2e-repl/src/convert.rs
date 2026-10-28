@@ -140,6 +140,38 @@ pub(crate) fn signer(value: &Value) -> Converted<std::sync::Arc<dyn fava::Signer
     }
 }
 
+pub(crate) fn local_signer(value: &Value) -> Converted<&fava_signer_local::LocalSigner> {
+    match value {
+        Value::Native(Native::Signer(signer)) => Ok(signer),
+        other => expected("a signer (LocalSigner)", other),
+    }
+}
+
+pub(crate) fn builder(value: &Value) -> Converted<&fava_event_builder::EventBuilder> {
+    match value {
+        Value::Native(Native::Builder(builder)) => Ok(builder),
+        other => expected("EventBuilder", other),
+    }
+}
+
+/// `null` is `None`; anything else is converted.
+pub(crate) fn optional<'a, T>(
+    value: &'a Value,
+    convert: impl FnOnce(&'a Value) -> Converted<T>,
+) -> Converted<Option<T>> {
+    match value {
+        Value::Null => Ok(None),
+        other => convert(other).map(Some),
+    }
+}
+
+pub(crate) fn publication_id(value: &Value) -> Converted<fava_publications::PublicationId> {
+    match value {
+        Value::Native(Native::PublicationId(id)) => Ok(*id),
+        other => expected("PublicationId", other),
+    }
+}
+
 pub(crate) fn scope(value: &Value) -> Converted<&Scope> {
     match value {
         Value::Native(Native::Scope(scope)) => Ok(scope),
@@ -230,12 +262,52 @@ impl Call {
         convert(self.arg(index)).map_err(|message| self.bad(index, &message))
     }
 
-    pub(crate) fn public_key(&self, index: usize) -> Result<PublicKey, Failure> {
+    /// Argument `index` as a `PublicKey`.
+    pub fn public_key(&self, index: usize) -> Result<PublicKey, Failure> {
         self.convert(index, public_key)
     }
 
-    pub(crate) fn event(&self, index: usize) -> Result<&Event, Failure> {
+    /// Argument `index` as an `Event`.
+    pub fn event(&self, index: usize) -> Result<&Event, Failure> {
         self.convert(index, event)
+    }
+
+    /// Argument `index` as an `EventId`.
+    pub fn event_id(&self, index: usize) -> Result<EventId, Failure> {
+        self.convert(index, event_id)
+    }
+
+    /// Argument `index` as a `RelayUrl`.
+    pub fn relay_url(&self, index: usize) -> Result<RelayUrl, Failure> {
+        self.convert(index, relay_url)
+    }
+
+    /// Argument `index` as a list of filters.
+    pub fn filters(&self, index: usize) -> Result<Vec<Filter>, Failure> {
+        self.convert(index, filters)
+    }
+
+    /// Argument `index` as an `EventBuilder`.
+    pub fn builder(&self, index: usize) -> Result<&fava_event_builder::EventBuilder, Failure> {
+        self.convert(index, builder)
+    }
+
+    /// Argument `index` as a `LocalSigner`.
+    pub fn local_signer(&self, index: usize) -> Result<&fava_signer_local::LocalSigner, Failure> {
+        self.convert(index, local_signer)
+    }
+
+    /// The receiver, as the app type `T` its module defined.
+    pub fn app<T: 'static>(&self) -> Result<&T, Failure> {
+        match &self.this {
+            Some(Value::Native(Native::App(object))) => object
+                .as_any()
+                .downcast_ref::<T>()
+                .ok_or_else(|| Failure::repl("internal: the receiver is not the bound type")),
+            _ => Err(Failure::repl(
+                "internal: the receiver is not the bound type",
+            )),
+        }
     }
 
     /// Private-key bytes from hex, nsec or `ncryptsec1…`, which asks for its `Password:` (A60).

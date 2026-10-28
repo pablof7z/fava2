@@ -1,86 +1,80 @@
-# Scopes and subscriptions as objects. Run through the default fixture profile: FAVA_E2E_RELAY_URL
-# is the ordinary relay (A) and FAVA_E2E_FALLBACK_URL another relay (B).
+# Scopes and subscriptions as values. Run through the default fixture profile:
+# FAVA_E2E_RELAY_URL is the ordinary relay (A) and FAVA_E2E_FALLBACK_URL another relay (B).
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+use relay_query_routing_explorer::seed
 
-$author = /key generate
-/account add-signer $author.private_key
+$author_signer = LocalSigner::generate()
+$author = $author_signer.public_key()
 
 # A scope exclusive to relay A, and one exclusive to relay B. A scope reads as what was given;
-# `null` is a field that inherits the default scope. An exclusive set clears `relays`.
-$on_a = /scope new --exclusive-relay $env.FAVA_E2E_RELAY_URL
-$on_b = /scope new --exclusive-relay $env.FAVA_E2E_FALLBACK_URL
-/expect $on_a.exclusive_relays.0 == $env.FAVA_E2E_RELAY_URL
-/expect $on_a.exclusive_relays.count == 1
-/expect $on_a.relays.count == 0
-/expect $on_a.account == null
+# `null` is a field that inherits the default scope, and an exclusive set clears `on_relays`
+# to the empty set.
+$on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
+$on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
+assert_eq!($on_a.exclusive_relays(), {"Set": [$env.FAVA_E2E_RELAY_URL]})
+assert_eq!($on_a.signer(), "Inherit")
+assert_eq!($on_a.on_relays(), [])
+assert_eq!($on_a.use_relays(), null)
 
 # An event published before the subscription, by a client that shares no cache with this session,
 # so the only way for the subscription to hold it is the relay's backfill.
-$early = /seed "published before" --kind 1 --private-key $author.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000001
+$early = seed($author_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("published before").created_at(1700000001))
 
-# The subscription backfills it. `/wait` returns once every relay request has EOSE and the
-# subscription holds exactly one event.
-$sub = /subscribe --scope $on_a {"authors":["${author.public_key}"],"kinds":[1]}
-/wait $sub --event-count 1
-/expect $sub.eose == true
-/expect $sub.closed == false
-/expect $sub.event_count == 1
-/expect $sub.events.0.id == $early.event_id
-/expect $sub.events.0.content == "published before"
+# The subscription backfills it. It holds exactly one event once every relay request has EOSE.
+$sub = $fava.scoped($on_a).subscribe({"authors": [$author], "kinds": [1]})
+wait!($sub.eose() == "Received")
+wait!($sub.event_count == 1)
+assert_eq!($sub.events.0.id, $early.id)
+assert_eq!($sub.events.0.content, "published before")
 
 # A live arrival: published to relay A by the other client after the subscription opened, so only
 # the relay's push can bring it. Events read newest first.
-$live = /seed "arrived live" --kind 1 --private-key $author.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000002
-/wait $sub --event-count 2
-/expect $sub.events.0.id == $live.event_id
-/expect $sub.events.1.id == $early.event_id
+$live = seed($author_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("arrived live").created_at(1700000002))
+wait!($sub.event_count == 2)
+assert_eq!($sub.events.0.id, $live.id)
+assert_eq!($sub.events.1.id, $early.id)
 
 # Admission. Both events were only on relay A, so a subscription exclusive to relay B does not
 # hold them. Its EOSE says relay B finished replying, and the subscription above shows the session
 # already holds both events, so the empty result is relay admission and not an unfinished read.
-$sub_b = /subscribe --scope $on_b {"authors":["${author.public_key}"],"kinds":[1]}
-/wait $sub_b
-/expect $sub_b.eose == true
-/expect $sub_b.event_count == 0
+$sub_b = $fava.scoped($on_b).subscribe({"authors": [$author], "kinds": [1]})
+wait!($sub_b.eose() == "Received")
+assert_eq!($sub_b.event_count, 0)
 
 # An event only on relay B arrives live in the subscription exclusive to B, and the one exclusive
 # to A, which had its EOSE long before, does not take it in.
-$only_b = /seed "only on B" --kind 1 --private-key $author.private_key --relay $env.FAVA_E2E_FALLBACK_URL --created-at 1700000003
-/wait $sub_b --event-count 1
-/expect $sub_b.events.0.id == $only_b.event_id
-/expect $sub.event_count == 2
+$only_b = seed($author_signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).content("only on B").created_at(1700000003))
+wait!($sub_b.event_count == 1)
+assert_eq!($sub_b.events.0.id, $only_b.id)
+assert_eq!($sub.event_count, 2)
 
 # A NIP-09 deletion by the author, published through this session, removes the live event the
 # subscription holds.
-/event publish "" --kind 5 --as $author.public_key --relay $env.FAVA_E2E_RELAY_URL --tags e $live.event_id
-/wait $sub --event-count 1
-/expect $sub.events.0.id == $early.event_id
+$as_author = $fava.scoped($on_a.with_signer($author_signer))
+$deletion = $as_author.sign(EventBuilder::new().kind(5).tag(["e", $live.id]).finalize($author))
+$published = $as_author.publish($deletion)
+wait!($as_author.publication($published).snapshot().record.is_terminal() == true)
+wait!($sub.event_count == 1)
+assert_eq!($sub.events.0.id, $early.id)
 
-# `/close` drops the subscription; it reads closed and empty, and a second close fails.
-$closed = /close $sub
-/expect $closed.closed == true
-/expect $sub.closed == true
-/expect $sub.event_count == 0
-/expect $sub.eose == false
-$again = /close $sub
-/expect $again.error == true
-/expect $again.message == "the subscription is already closed"
-$late = /wait $sub
-/expect $late.message == "the subscription is closed"
-
-# The other subscription is unaffected by the close.
-/expect $sub_b.closed == false
-/expect $sub_b.event_count == 1
-/close $sub_b
+# Dropping a subscription closes it, and leaves the other one as it was.
+drop($sub)
+assert_eq!($sub_b.event_count, 1)
+drop($sub_b)
 
 # `limit` bounds the backfill only: of two stored notes the subscription backfills the newest, and
 # a later live note is added beyond the limit.
-$writer = /key generate
-$first = /seed "first" --kind 1 --private-key $writer.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000011
-$second = /seed "second" --kind 1 --private-key $writer.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000012
-$limited = /subscribe --scope $on_a {"authors":["${writer.public_key}"],"kinds":[1],"limit":1}
-/wait $limited --event-count 1
-/expect $limited.events.0.id == $second.event_id
-$third = /seed "third" --kind 1 --private-key $writer.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000013
-/wait $limited --event-count 2
-/expect $limited.events.0.id == $third.event_id
-/expect $limited.events.1.id == $second.event_id
+$writer_signer = LocalSigner::generate()
+$writer = $writer_signer.public_key()
+$first = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("first").created_at(1700000011))
+$second = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("second").created_at(1700000012))
+$limited = $fava.scoped($on_a).subscribe({"authors": [$writer], "kinds": [1], "limit": 1})
+wait!($limited.eose() == "Received")
+wait!($limited.event_count == 1)
+assert_eq!($limited.events.0.id, $second.id)
+$third = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("third").created_at(1700000013))
+wait!($limited.event_count == 2)
+assert_eq!($limited.events.0.id, $third.id)
+assert_eq!($limited.events.1.id, $second.id)

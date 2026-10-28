@@ -4,12 +4,20 @@
 
 mod event_builder;
 mod fava;
+mod live;
 mod primitives;
+mod publications;
+mod relays;
+mod routers;
 mod signer;
 
 pub use event_builder::fava_event_builder;
 pub use fava::fava;
+pub use live::fava_live;
 pub use primitives::fava_primitives;
+pub use publications::fava_publications;
+pub use relays::{fava_relay, fava_relay_pools};
+pub use routers::{fava_router_fallback, fava_router_outbox};
 pub use signer::fava_signer_local;
 
 use crate::module::Module;
@@ -21,13 +29,20 @@ pub(crate) fn all() -> Vec<Module> {
         fava_signer_local(),
         fava_event_builder(),
         fava_primitives(),
+        fava_live(),
+        fava_relay_pools(),
+        fava_relay(),
+        fava_publications(),
+        fava_router_outbox(),
+        fava_router_fallback(),
     ]
 }
 
-/// The parameters of one function, as `&'static [Param]`.
+/// The parameters of one function, as `&'static [Param]`: `params![("kind", "Kind")]`.
+#[macro_export]
 macro_rules! params {
     ($(($name:expr, $ty:expr)),* $(,)?) => {{
-        const PARAMS: &[$crate::module::Param] = &[$($crate::module::Param::new($name, $ty)),*];
+        const PARAMS: &[$crate::Param] = &[$($crate::Param::new($name, $ty)),*];
         PARAMS
     }};
 }
@@ -53,7 +68,8 @@ macro_rules! native {
     };
 }
 
-pub(crate) use {native, params, this};
+pub(crate) use crate::params;
+pub(crate) use {native, this};
 
 #[cfg(test)]
 mod tests {

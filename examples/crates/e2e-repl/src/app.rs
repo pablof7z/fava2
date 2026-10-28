@@ -318,42 +318,41 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_value_that_is_not_clone_is_moved() {
-        let engine_check = {
-            let bindings = Bindings::default();
-            let engine = engine::<Mounts>(bindings.clone()).unwrap();
-            bindings.bind(
-                "once",
-                crate::value::Value::Native(crate::value::Native::Once(7)),
-            );
-            engine
-        };
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let reader = Reader::spawn(Lines {
-            lines: VecDeque::from([
-                "$copy = $once".to_owned(),
-                "$once".to_owned(),
-                "drop($copy)".to_owned(),
-                "$copy".to_owned(),
-            ]),
-            answers: VecDeque::new(),
-            passwords: VecDeque::new(),
-            interactive: false,
-            asked,
-        });
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let passed = drive_with(engine_check, reader, &mut out, &mut err).await;
-        let (out, err) = (
-            String::from_utf8(out).unwrap(),
-            String::from_utf8(err).unwrap(),
-        );
-        assert!(!passed);
+    async fn a_subscription_is_not_clone_so_it_is_moved() {
+        let outcome = script(&[
+            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "$copy = $sub",
+            "$sub",
+        ])
+        .await;
+        assert!(!outcome.passed);
         assert!(
-            err.starts_with("line 2: $once was moved on line 1"),
-            "{err}"
+            outcome.err.starts_with("line 3: $sub was moved on line 2"),
+            "{}",
+            outcome.err
         );
-        // Clones are free, and a dropped value is gone.
-        let _ = out;
+        // A dropped subscription is gone, and a second drop fails: the variable is unbound.
+        let outcome = script(&[
+            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "drop($sub)",
+            "drop($sub)",
+        ])
+        .await;
+        assert!(
+            outcome.err.starts_with("line 3: $sub was moved on line 2"),
+            "{}",
+            outcome.err
+        );
+        // A `Live` a subscription returned is a handle: it is copied, not moved.
+        let outcome = script(&[
+            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "$eose = $sub.eose()",
+            "$again = $eose",
+            "assert_eq!($eose, \"Waiting\")",
+            "assert_eq!($again, \"Waiting\")",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
     }
 
     #[tokio::test]
@@ -579,8 +578,8 @@ pub(crate) mod tests {
         assert!(!outcome.out.contains("\"Fava\"\n"));
     }
 
-    /// An app with one function that takes a `Once` by value and one by reference, both of which
-    /// return `Err`.
+    /// An app with one function that takes a `Subscription` by value and one by reference, both
+    /// of which return `Err`.
     struct Takes;
 
     impl App for Takes {
@@ -594,16 +593,16 @@ pub(crate) mod tests {
                     Function::sync(
                         "by_value",
                         None,
-                        params![("once", "Once")],
-                        "pub fn by_value(once: Once) -> Result<(), E>",
+                        params![("subscription", "Subscription")],
+                        "pub fn by_value(subscription: Subscription) -> Result<(), E>",
                         "Takes it and fails.",
                         |_| Err(Failure::Call("E".to_owned())),
                     ),
                     Function::sync(
                         "by_ref",
                         None,
-                        params![("once", "&Once")],
-                        "pub fn by_ref(once: &Once) -> Result<(), E>",
+                        params![("subscription", "&Subscription")],
+                        "pub fn by_ref(subscription: &Subscription) -> Result<(), E>",
                         "Borrows it and fails.",
                         |_| Err(Failure::Call("E".to_owned())),
                     ),
@@ -614,20 +613,16 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_by_value_argument_is_moved_even_when_the_call_returns_err() {
-        let bindings = Bindings::default();
-        bindings.bind(
-            "once",
-            crate::value::Value::Native(crate::value::Native::Once(7)),
-        );
         let outcome = play_in::<Takes>(
-            bindings,
+            Bindings::default(),
             false,
             &[
-                "$e = takes::by_ref($once)",
+                "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+                "$e = takes::by_ref($sub)",
                 "assert_eq!($e.error, true)",
-                "$e = takes::by_value($once)",
+                "$e = takes::by_value($sub)",
                 "assert_eq!($e.message, \"E\")",
-                "$once",
+                "$sub",
             ],
             &[],
             &[],
@@ -635,7 +630,248 @@ pub(crate) mod tests {
         .await;
         assert!(!outcome.passed);
         assert!(
-            outcome.err.starts_with("line 5: $once was moved on line 3"),
+            outcome.err.starts_with("line 6: $sub was moved on line 4"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    /// An app type whose methods are its module's `TypeBinding`.
+    struct Counter(fava_live::Value<u64>);
+
+    impl crate::value::AppObject for Counter {
+        fn type_name(&self) -> &'static str {
+            "Counter"
+        }
+
+        fn render(&self) -> serde_json::Value {
+            serde_json::json!({ "count": *self.0.snapshot() })
+        }
+
+        fn field(&self, name: &str) -> Option<crate::value::Value> {
+            (name == "live").then(|| {
+                crate::value::Value::Native(crate::value::Native::Live(
+                    crate::value::LiveView::new(self.0.live(), |count| {
+                        crate::value::Value::Number((*count).into())
+                    }),
+                ))
+            })
+        }
+
+        fn watch(&self) -> Vec<fava_live::Changes> {
+            vec![self.0.live().changes()]
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct Counting;
+
+    impl App for Counting {
+        fn modules() -> Vec<Module> {
+            use crate::bindings::params;
+            use crate::module::{Failure, Function, Receiver, TypeBinding};
+            use crate::value::{Native, Value};
+            vec![
+                Module::new("counting")
+                    .function(Function::sync(
+                        "counter",
+                        None,
+                        params![],
+                        "pub fn counter() -> Counter",
+                        "A counter at zero.",
+                        |_| {
+                            Ok(Value::Native(Native::App(std::sync::Arc::new(Counter(
+                                fava_live::Value::new(0),
+                            )))))
+                        },
+                    ))
+                    .with_type(TypeBinding::new(
+                        "Counter",
+                        vec![Function::sync(
+                            "bump",
+                            Some(Receiver::Ref),
+                            params![("by", "u64")],
+                            "pub fn bump(&self, by: u64)",
+                            "Adds to the count.",
+                            |call| {
+                                let counter = call.app::<Counter>()?;
+                                let Value::Number(by) = call.arg(0).clone() else {
+                                    return Err(Failure::repl("by is a number"));
+                                };
+                                let next = *counter.0.snapshot() + by.as_u64().unwrap_or(0);
+                                counter.0.set(next).map_err(|error| Failure::call(&error))?;
+                                Ok(Value::Null)
+                            },
+                        )],
+                    )),
+            ]
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_module_defines_functions_and_a_type_with_methods_fields_and_wake_ups() {
+        let outcome = play_in::<Counting>(
+            Bindings::default(),
+            false,
+            &[
+                "use counting::counter",
+                "$c = counter()",
+                "assert_eq!($c.count, 0)",
+                "$c.bump(2)",
+                "assert_eq!($c.live, 2)",
+                "assert_eq!($c.live.snapshot(), 2)",
+                "wait!($c.live == 2)",
+                "help!(counting)",
+                "help!($c)",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains("pub fn bump(&self, by: u64)"),
+            "{}",
+            outcome.out
+        );
+        let outcome = play_in::<Counting>(
+            Bindings::default(),
+            false,
+            &["use counting::counter", "$c = counter()", "$c.nope()"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(
+            outcome.err.contains("`Counter` has no method `nope`"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn the_relay_pool_lists_nothing_before_a_relay_is_used() {
+        let outcome = script(&[
+            "assert_eq!($fava.relays().relays(), [])",
+            "assert_eq!($fava.relays().relays().snapshot(), [])",
+            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "assert_eq!($sub.requests(), [])",
+            "assert_eq!($sub.eose(), \"Waiting\")",
+            "assert_eq!($sub.event_count, 0)",
+            "assert_eq!($sub.events, [])",
+            "assert_eq!($sub, {\"eose\": \"Waiting\", \"event_count\": 0, \"events\": []})",
+            "assert_eq!($fava.default().publication($fava.relays()), null)",
+        ])
+        .await;
+        // A relay pool is not a publication id: the REPL's own conversion error.
+        assert!(!outcome.passed);
+        assert!(
+            outcome
+                .err
+                .starts_with("line 9: argument `id: PublicationId`: expected PublicationId"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_evaluates_again_on_each_change_of_a_live_value_it_read() {
+        use crate::value::{LiveView, Native, Value};
+        let counter = fava_live::Value::new(0_u64);
+        let bindings = Bindings::default();
+        bindings.bind(
+            "count",
+            Value::Native(Native::Live(LiveView::new(counter.live(), |count| {
+                Value::Number((*count).into())
+            }))),
+        );
+        let bump = tokio::spawn({
+            let counter = counter.clone();
+            async move {
+                for next in 1..=3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    counter.set(next).unwrap();
+                }
+            }
+        });
+        let outcome = play_in::<Mounts>(
+            bindings,
+            false,
+            &["wait!($count == 3)", "assert_eq!($count, 3)"],
+            &[],
+            &[],
+        )
+        .await;
+        bump.await.unwrap();
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains("> wait!($count == 3)\n3\n"),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_fails_when_nothing_can_change_or_a_live_value_closes() {
+        let outcome = script(&["wait!(1 == 2)"]).await;
+        assert!(
+            outcome
+                .err
+                .starts_with("line 1: nothing in this line can change: expected 2, got 1"),
+            "{}",
+            outcome.err
+        );
+        use crate::value::{LiveView, Native, Value};
+        let counter = fava_live::Value::new(0_u64);
+        let bindings = Bindings::default();
+        bindings.bind(
+            "count",
+            Value::Native(Native::Live(LiveView::new(counter.live(), |count| {
+                Value::Number((*count).into())
+            }))),
+        );
+        let close = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            drop(counter);
+        });
+        let outcome = play_in::<Mounts>(bindings, false, &["wait!($count == 1)"], &[], &[]).await;
+        close.await.unwrap();
+        assert!(
+            outcome
+                .err
+                .contains("every value this line waits on closed: expected 1, got 0"),
+            "{}",
+            outcome.err
+        );
+        // A wait is a comparison.
+        let outcome = script(&["wait!($fava)", "wait!(1, 2)"]).await;
+        assert!(
+            outcome.err.contains("`wait!` takes a comparison"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_that_runs_out_of_time_shows_the_last_value_it_found() {
+        use crate::value::{LiveView, Native, Value};
+        let counter = fava_live::Value::new(0_u64);
+        let bindings = Bindings::default();
+        bindings.bind(
+            "count",
+            Value::Native(Native::Live(LiveView::new(counter.live(), |count| {
+                Value::Number((*count).into())
+            }))),
+        );
+        let outcome = play_in::<Mounts>(bindings, false, &["wait!($count == 1)"], &[], &[]).await;
+        drop(counter);
+        assert!(
+            outcome.err.starts_with(
+                "line 1: did not finish within the 30 s command deadline: expected 1, got 0"
+            ),
             "{}",
             outcome.err
         );

@@ -1,47 +1,52 @@
 # A read with no relay named goes to the relays the routers choose: fava-router-outbox, whose
-# relay lists come from the indexer, then fava-router-fallback. Run through the default fixture profile:
-# FAVA_E2E_RELAY_URL is the ordinary relay, _INDEXER_URL holds relay lists, _FALLBACK_URL is the
-# fallback.
+# relay lists come from the indexer, then fava-router-fallback. Run through the default fixture
+# profile: FAVA_E2E_RELAY_URL is the ordinary relay, _INDEXER_URL holds relay lists,
+# _FALLBACK_URL is the fallback.
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+use relay_query_routing_explorer::{seed, occurrences, outbox, fallback}
 
 # The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.
-$routers = /router list
-/expect $routers.0.router == outbox
-/expect $routers.0.relays.count == 0
-/expect $routers.1.router == fallback
-/expect $routers.1.relays.count == 0
-/router outbox add $env.FAVA_E2E_INDEXER_URL
-/router fallback add $env.FAVA_E2E_FALLBACK_URL
-$routers = /router list
-/expect $routers.0.relays.0 == $env.FAVA_E2E_INDEXER_URL
-/expect $routers.1.relays.0 == $env.FAVA_E2E_FALLBACK_URL
+assert_eq!(outbox().relays(), [])
+assert_eq!(fallback().relays(), [])
+outbox().add($env.FAVA_E2E_INDEXER_URL)
+fallback().add($env.FAVA_E2E_FALLBACK_URL)
+assert_eq!(outbox().relays(), [$env.FAVA_E2E_INDEXER_URL])
+assert_eq!(fallback().relays(), [$env.FAVA_E2E_FALLBACK_URL])
 
-$ordinary = /key generate
-$empty = /key generate
+$ordinary_signer = LocalSigner::generate()
+$ordinary = $ordinary_signer.public_key()
+$empty_signer = LocalSigner::generate()
+$empty = $empty_signer.public_key()
 
 # Seed through another client, so the session's cache knows neither the notes nor the relay list
 # and only what the routed reads fetch reaches it: a note on the ordinary relay, that author's
 # relay list on the indexer, and another author's note on the fallback with no list anywhere.
-$ordinary_note = /seed "routing ordinary" --kind 1 --private-key $ordinary.private_key --relay $env.FAVA_E2E_RELAY_URL --created-at 1700000001
-$empty_note = /seed "routing empty discovery" --kind 1 --private-key $empty.private_key --relay $env.FAVA_E2E_FALLBACK_URL --created-at 1700000002
-/seed "" --kind 10002 --private-key $ordinary.private_key --relay $env.FAVA_E2E_INDEXER_URL --created-at 1700000003 --tags r $env.FAVA_E2E_RELAY_URL write
+$ordinary_note = seed($ordinary_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("routing ordinary").created_at(1700000001))
+$empty_note = seed($empty_signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).content("routing empty discovery").created_at(1700000002))
+$relay_list = seed($ordinary_signer, $env.FAVA_E2E_INDEXER_URL, EventBuilder::new().kind(10002).created_at(1700000003).tag(["r", $env.FAVA_E2E_RELAY_URL, "write"]))
 
-# With an accepted relay list on the indexer: the route opens asking the fallback alone, since
+# With an accepted relay list on the indexer: the read opens asking the fallback alone, since
 # fava-router-outbox knows no list yet and fava-router-fallback does not wait for discovery.
 # Then fava-router-outbox adds the listed relay and the fallback stays, because routes only grow.
-# The note was seen on the ordinary
-# relay only.
-$first = /route open $ordinary.public_key
-/expect $first.asked.count == 1
-/expect $first.asked.0 == $env.FAVA_E2E_FALLBACK_URL
-$ordinary_read = /route wait $first.route --asked $env.FAVA_E2E_FALLBACK_URL --asked $env.FAVA_E2E_RELAY_URL --event $ordinary_note.event_id
-/expect $ordinary_read.events.0.occurrences.count == 1
-/expect $ordinary_read.events.0.occurrences.0 == $env.FAVA_E2E_RELAY_URL
+# The note was seen on the ordinary relay only.
+$first = $fava.default().subscribe({"authors": [$ordinary], "kinds": [1]})
+assert_eq!($first.requests().count, 1)
+assert_eq!($first.requests().0.relay, $env.FAVA_E2E_FALLBACK_URL)
+wait!($first.requests().count == 2)
+wait!($first.event_count == 1)
+wait!($first.eose() == "Received")
+assert_eq!($first.events.0.id, $ordinary_note.id)
+assert_eq!($fava.relays().relay($env.FAVA_E2E_RELAY_URL, null).subscriptions().count, 1)
+assert_eq!(occurrences($ordinary_note.id), [$env.FAVA_E2E_RELAY_URL])
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note
 # by anyone else.
-$second = /route open $empty.public_key
-/expect $second.asked.count == 1
-/expect $second.asked.0 == $env.FAVA_E2E_FALLBACK_URL
-$empty_read = /route wait $second.route --asked $env.FAVA_E2E_FALLBACK_URL --event $empty_note.event_id
-/expect $empty_read.events.0.occurrences.count == 1
-/expect $empty_read.events.0.occurrences.0 == $env.FAVA_E2E_FALLBACK_URL
+$second = $fava.default().subscribe({"authors": [$empty], "kinds": [1]})
+assert_eq!($second.requests().count, 1)
+assert_eq!($second.requests().0.relay, $env.FAVA_E2E_FALLBACK_URL)
+wait!($second.event_count == 1)
+wait!($second.eose() == "Received")
+assert_eq!($second.requests().count, 1)
+assert_eq!($second.events.0.id, $empty_note.id)
+assert_eq!(occurrences($empty_note.id), [$env.FAVA_E2E_FALLBACK_URL])

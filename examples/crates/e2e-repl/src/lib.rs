@@ -18,31 +18,29 @@ mod line;
 mod module;
 mod object;
 mod output;
-mod relay;
 mod render;
-mod router;
 mod run;
 mod scope;
-mod subscription;
 mod syntax;
 mod value;
 mod wait;
 
 pub use app::{App, run};
-pub use bindings::{fava, fava_event_builder, fava_primitives, fava_signer_local};
+pub use bindings::{
+    fava, fava_event_builder, fava_live, fava_primitives, fava_publications, fava_relay,
+    fava_relay_pools, fava_router_fallback, fava_router_outbox, fava_signer_local,
+};
 pub use collect::collect_events;
 pub use event::{EventCommand, stored_event};
 pub use foundation::{
     AccountCommand, KeyCommand, live_author_filters, subscribe_on, wait_for_events,
 };
-pub use module::Module;
+pub use module::{Call, Failure, Function, Module, Param, Receiver, TypeBinding};
 pub use object::{Binding, ObjectId, ObjectRef, Objects, parse_object};
 pub use output::{
     CommandError, Output, event_output, parse_private_key, parse_public_key, tags_output,
 };
-pub use relay::{RelayCommand, listed_events};
-pub use router::{RouterCommand, install_routers};
 pub use run::{Commands, Session, States, run_commands};
 pub use scope::ScopeCommand;
-pub use subscription::{CloseCommand, SubscribeCommand, WaitCommand};
+pub use value::{AppObject, Collected, LiveView, Native, Value};
 pub use wait::wait_until;

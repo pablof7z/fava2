@@ -1,18 +1,71 @@
 //! `fava`: `Fava`, `Scoped` and `Scope`.
 
+use std::sync::Arc;
+
 use fava::{Scope, Setting};
 use serde_json::json;
 
 use super::{native, params, this};
+use crate::collect::collect_events;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
-use crate::value::Value;
+use crate::value::{Collected, LiveView, Value, eose_json, request_json};
 
 pub fn fava() -> Module {
     Module {
         name: "fava",
-        types: vec![fava_type(), scoped_type(), scope_type()],
+        types: vec![
+            fava_type(),
+            scoped_type(),
+            scope_type(),
+            subscription_type(),
+        ],
         functions: Vec::new(),
+    }
+}
+
+fn subscription_type() -> TypeBinding {
+    TypeBinding {
+        name: "Subscription",
+        functions: vec![
+            Function::sync(
+                "eose",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn eose(&self) -> Live<Eose>",
+                "Whether this subscription's relays have caught up: Waiting, Received, or Closed with the relay and its message. Keeping it keeps the subscription open.",
+                |call| {
+                    let collected = this!(call, Subscription);
+                    Ok(native!(
+                        Live,
+                        LiveView::new(collected.subscription.eose(), |eose| Value::from_json(
+                            eose_json(eose)
+                        ))
+                    ))
+                },
+            ),
+            Function::sync(
+                "requests",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn requests(&self) -> Live<Arc<[RelayRequest]>>",
+                "The relay demand this subscription opened: each relay and the filters sent to it, with its progress. Keeping it keeps the subscription open.",
+                |call| {
+                    let collected = this!(call, Subscription);
+                    Ok(native!(
+                        Live,
+                        LiveView::new(collected.subscription.requests(), |requests| {
+                            Value::List(
+                                requests
+                                    .iter()
+                                    .map(|request| Value::from_json(request_json(request)))
+                                    .collect(),
+                            )
+                        })
+                    ))
+                },
+            ),
+        ],
     }
 }
 
@@ -50,6 +103,14 @@ fn fava_type() -> TypeBinding {
                 "A handle whose operations use the current defaults, with no override.",
                 |call| Ok(native!(Scoped, this!(call, Fava).default())),
             ),
+            Function::sync(
+                "relays",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn relays(&self) -> FavaRelayPools",
+                "The relay pool: every relay fava holds. Reading it creates and connects nothing.",
+                |call| Ok(native!(RelayPools, this!(call, Fava).relays())),
+            ),
         ],
     }
 }
@@ -85,6 +146,70 @@ fn scoped_type() -> TypeBinding {
                             .map(|event| native!(Event, event.as_ref().clone()))
                             .collect(),
                     ))
+                },
+            ),
+            Function::sync(
+                "subscribe",
+                Some(Receiver::Ref),
+                params![("filter_input", "impl Into<FilterInput>")],
+                "pub fn subscribe(&self, filter_input: impl Into<FilterInput>, on_change: ObservationChangeCallback) -> Subscription",
+                "A live subscription to the filters. Takes one argument where Rust takes two: the REPL has no closures, so the callback is its collector, and the Subscription holds the events collected (`events`, `event_count`).",
+                |call| {
+                    let filters = call.convert(0, convert::filters)?;
+                    let (subscription, events) = collect_events(this!(call, Scoped), filters);
+                    Ok(native!(
+                        Subscription,
+                        Arc::new(Collected::new(subscription, events))
+                    ))
+                },
+            ),
+            Function::sync(
+                "publish",
+                Some(Receiver::Ref),
+                params![("event", "Arc<Event>")],
+                "pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError>",
+                "Starts publishing the event to this scope's destinations; an unsigned event is signed by this scope's signer.",
+                |call| {
+                    let event = call.event(0)?.clone();
+                    this!(call, Scoped)
+                        .publish(Arc::new(event))
+                        .map(|id| native!(PublicationId, id))
+                        .map_err(|error| Failure::call(&error))
+                },
+            ),
+            Function::sync(
+                "publication",
+                Some(Receiver::Ref),
+                params![("id", "PublicationId")],
+                "pub fn publication(&self, id: PublicationId) -> Option<Live<PublicationState>>",
+                "The current state of a publication started from any scope, or null for an unknown id.",
+                |call| {
+                    let id = call.convert(0, convert::publication_id)?;
+                    Ok(this!(call, Scoped)
+                        .publication(id)
+                        .map_or(Value::Null, |live| {
+                            native!(
+                                Live,
+                                LiveView::new(live, |state| native!(
+                                    PublicationState,
+                                    state.clone()
+                                ))
+                            )
+                        }))
+                },
+            ),
+            Function::sync(
+                "stop_publication",
+                Some(Receiver::Ref),
+                params![("id", "PublicationId")],
+                "pub fn stop_publication(&self, id: PublicationId) -> Result<(), StoreFailure>",
+                "Stops this publication's remaining delivery work, keeping its readable progress.",
+                |call| {
+                    let id = call.convert(0, convert::publication_id)?;
+                    this!(call, Scoped)
+                        .stop_publication(id)
+                        .map(|()| Value::Null)
+                        .map_err(|error| Failure::call(&error))
                 },
             ),
             Function::asynchronous(

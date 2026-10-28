@@ -270,7 +270,12 @@ mod tests {
         assert_eq!(words("use fava_e"), ["fava_event_builder::"]);
         assert_eq!(
             words("use fava::"),
-            ["fava::Fava::", "fava::Scoped::", "fava::Scope::"]
+            [
+                "fava::Fava::",
+                "fava::Scoped::",
+                "fava::Scope::",
+                "fava::Subscription::"
+            ]
         );
         assert_eq!(
             words("$d = fava_event_builder::EventBuilder::r"),
