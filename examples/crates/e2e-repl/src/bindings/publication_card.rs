@@ -6,25 +6,16 @@ use fava_primitives::RelayUrl;
 use fava_publications::{PublicationRecord, PublicationState, RelayAnswer};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget as _};
 
+use super::card::{
+    AMBER, BAR, BG, BLUE, DIM, FAINT, FG, GREEN, RED, Selection, badge, blank, bold, host, pad,
+    row, short_id, styled,
+};
 use crate::value::{Native, Value};
 use crate::widget::{Action, Pulse, Row, Widget};
-
-// The card brings its own 256-colour palette, so it reads the same on a dark or a light terminal.
-const BG: Color = Color::Indexed(236);
-const BAR: Color = Color::Indexed(238);
-const SELECTED: Color = Color::Indexed(240);
-const FG: Color = Color::Indexed(253);
-const DIM: Color = Color::Indexed(245);
-const FAINT: Color = Color::Indexed(240);
-const GREEN: Color = Color::Indexed(114);
-const RED: Color = Color::Indexed(210);
-const AMBER: Color = Color::Indexed(221);
-const BLUE: Color = Color::Indexed(111);
-const INK: Color = Color::Indexed(234);
 
 /// Rows above the relays: the title bar, a gap, the content, the signature and a gap.
 const HEAD: usize = 5;
@@ -85,105 +76,6 @@ fn status(state: &PublicationState) -> (&'static str, Color) {
     }
 }
 
-fn host(relay: &RelayUrl) -> String {
-    let url = relay.as_str();
-    let url = url
-        .strip_prefix("wss://")
-        .or_else(|| url.strip_prefix("ws://"))
-        .unwrap_or(url);
-    url.trim_end_matches('/').to_owned()
-}
-
-fn short_id(id: &str) -> String {
-    if id.len() > 16 {
-        format!("{}…{}", &id[..8], &id[id.len() - 8..])
-    } else {
-        id.to_owned()
-    }
-}
-
-fn spans_width(spans: &[Span<'_>]) -> usize {
-    spans.iter().map(Span::width).sum()
-}
-
-/// Cuts `spans` to `width` columns, ending in `…` when anything was cut.
-fn cut(spans: Vec<Span<'static>>, width: usize) -> Vec<Span<'static>> {
-    if spans_width(&spans) <= width {
-        return spans;
-    }
-    let mut kept = Vec::new();
-    let mut used = 0;
-    for span in spans {
-        let mut text = String::new();
-        for character in span.content.chars() {
-            let columns = Span::raw(character.to_string()).width();
-            if used + columns + 1 > width {
-                text.push('…');
-                kept.push(Span::styled(text, span.style));
-                return kept;
-            }
-            text.push(character);
-            used += columns;
-        }
-        kept.push(Span::styled(text, span.style));
-    }
-    kept
-}
-
-/// One card row: `left`, then `right` flush with the right edge, padded with `background`.
-fn row(
-    left: Vec<Span<'static>>,
-    right: Vec<Span<'static>>,
-    width: usize,
-    background: Color,
-) -> Line<'static> {
-    let right_width = spans_width(&right);
-    let mut spans = cut(
-        left,
-        width.saturating_sub(right_width + usize::from(right_width > 0)),
-    );
-    let gap = width.saturating_sub(spans_width(&spans) + right_width);
-    spans.push(Span::raw(" ".repeat(gap)));
-    spans.extend(right);
-    Line::from(
-        spans
-            .into_iter()
-            .map(|span| {
-                let style = if span.style.bg.is_none() {
-                    span.style.bg(background)
-                } else {
-                    span.style
-                };
-                let style = if style.fg.is_none() {
-                    style.fg(FG)
-                } else {
-                    style
-                };
-                Span::styled(span.content, style)
-            })
-            .collect::<Vec<_>>(),
-    )
-}
-
-fn blank(width: usize) -> Line<'static> {
-    row(Vec::new(), Vec::new(), width, BG)
-}
-
-fn styled(text: impl Into<String>, color: Color) -> Span<'static> {
-    Span::styled(text.into(), Style::new().fg(color))
-}
-
-fn bold(text: impl Into<String>, color: Color) -> Span<'static> {
-    Span::styled(
-        text.into(),
-        Style::new().fg(color).add_modifier(Modifier::BOLD),
-    )
-}
-
-fn pad(text: &str, width: usize) -> String {
-    format!("{text:<width$}")
-}
-
 /// A relay's mark, word, colour and message, given whether the event is signed yet and whether
 /// the publication was stopped. A stop leaves a destination without an answer unsettled
 /// (publications A14), so a late answer can still replace "not sent".
@@ -225,21 +117,9 @@ impl Card {
         let record = &state.record;
         let signed = record.event.sig.is_some();
         let (word, colour) = status(state);
-        let background = |index: usize, plain: Color| {
-            if focus == Some(index) {
-                SELECTED
-            } else {
-                plain
-            }
-        };
-        // The pointer takes the place of the margin's last column, so nothing shifts.
-        let margin = |index: usize, plain: &'static str| {
-            if focus == Some(index) {
-                bold(format!("{}▸", &plain[..plain.len() - 1]), FG)
-            } else {
-                Span::raw(plain)
-            }
-        };
+        let selection = Selection(focus);
+        let background = |index: usize, plain| selection.background(index, plain);
+        let margin = |index: usize, plain| selection.margin(index, plain);
         let mark = if finished(state) {
             bold("✓", GREEN)
         } else {
@@ -249,10 +129,7 @@ impl Card {
         let mut lines = vec![row(
             vec![
                 margin(0, " "),
-                Span::styled(
-                    format!(" {} ", word.to_uppercase()),
-                    Style::new().fg(INK).bg(colour).add_modifier(Modifier::BOLD),
-                ),
+                badge(word, colour),
                 Span::raw("  "),
                 bold("Publication", FG),
                 styled(format!("  kind {}", record.event.kind), DIM),

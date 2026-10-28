@@ -861,6 +861,13 @@ slash. `/show $p` brings a finished widget back, live, until it is hidden; `/hid
 and prints its summary; a widget shown again offers `x hide`; `/show` on a value that never had a
 widget is an error. Answered by A85.
 
+> let's do a relay pool as well as a relay-specific view with some more details of the relay?
+
+2026-10-28, same session; exact UTC message time unavailable. Said after an agent offered a
+relay-pool card ("a live table of every relay with connected or not, the connection error, and its
+open subscriptions") and said it would invent no action beyond what fava already offers.
+Answered by A86.
+
 ### Configuring the routers from the REPL
 
 > ```
@@ -1800,6 +1807,44 @@ A11.
     and its live redraw, the summary's place and scroll, selection and stop by key, the retry
     line, `/show` and `/hide`, the last rows and a resize. The engine's tests check the card's
     lines run as ordinary lines, the `$w1` naming and that a script rejects slash lines.
+- A86. **Relay pool and relay cards (2026-10-28; the user's words are under "Live widgets",
+  Requested).** Two more widgets in the publication card's visual language (A85), sharing its
+  palette and row drawing.
+  - The pool card is `fava_relay_pools`' widget for `RelayMap`, the value
+    `$fava.relays().relays()` holds. That `Live` now holds the `RelayMap` itself
+    (`Native::RelayMap`), which prints as the same list as before, so scripts are unchanged. A
+    title bar with a badge `N OF M CONNECTED`, the relay count, how many failed and the REQs on
+    every wire; then a row per relay in the pool's order: its host, `connected`, `not connected`
+    or `failed` with the connection error, its REQ count, and its required account when it has
+    one. These are what fava-relay exposes: `connected`, `connect_error` and `subscriptions`.
+    It has no "connecting" state and no connection time, so the card shows neither.
+  - A relay row offers `o open`, the line `$fava.relays().relay("URL", null)` (the account's hex
+    in place of `null` for a relay with one). `FavaRelayPools::relay` returns the pool's relay for
+    that key, so the line reads the relay the row shows; no binding was added.
+  - The relay card is `fava_relay`'s widget for `Relay`: a badge with the connection state, the
+    URL and the REQ count; the last connection error when the relay is not connected; the NIP-11
+    document's `name`, `description`, `pubkey`, `contact`, `software`, `version`,
+    `supported_nips` and `limitation` (the fields present), or that it is being fetched, or why
+    there is none; and each REQ on the wire with its id, `pending`/`active`/`closed` (with the
+    relay's message), EOSE, holders and filters. Showing the card calls `Relay::nip11`, which
+    starts the fetch: the person asked for the relay's details, and the document is one.
+  - A `Relay` is not a `Live`: it changes through `Live`s of its own. A widget can name the
+    changes that wake its type (`Widget::changes`, empty by default); a line whose value is of a
+    type whose widget names some draws it as A85 draws a `Live`. The relay card names
+    `connected`, `connect_error`, `subscriptions` and `nip11`; the pool's `Live` already wakes on
+    each relay's first three. Nothing polls.
+  - Neither card ends: the pool and its relays live as long as fava. Each stays until `/hide`;
+    every row offers `x hide` (A85's `x hide`, offered from the start). The summaries:
+    `$pool: 2 relays, 1 connected, 1 failed, 2 REQs (127.0.0.1:9: <error>)` and
+    `$w1: wss://relay.example connected, 1 REQ`.
+  - Actions: fava offers no operation on a relay's REQ by id (a REQ closes when its last `Req`
+    holder drops), so the relay card offers only `x hide`. `drop($sub)` on the subscription that
+    holds a REQ closes it, and both cards follow.
+  - The pty test (`examples/e2e/relay-query-routing-explorer/tests/pty.rs`) runs the app with no
+    environment, against an ordinary relay of its own and a port nothing listens on: the empty
+    pool, a row connecting and one failing, `o open` and the relay card with the fixture's NIP-11
+    name and an active REQ with EOSE, the REQ leaving both cards on `drop`, and `/hide` and
+    `x hide` with their summaries.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after

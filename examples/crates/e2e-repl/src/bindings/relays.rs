@@ -1,17 +1,22 @@
-//! `fava_relay_pools`: `FavaRelayPools`, and `fava_relay`: `Relay`.
+//! `fava_relay_pools`: `FavaRelayPools` and its `RelayMap`, and `fava_relay`: `Relay`. A live
+//! `RelayMap` and a `Relay` are drawn as cards (A85, A86).
+
+use std::sync::Arc;
 
 use fava_live::Live;
-use fava_primitives::PublicKey;
 use fava_relay_pools::RelayMap;
 use serde_json::json;
 
+use super::relay_cards::{PoolCard, RelayCard};
 use super::{native, params, this};
 use crate::convert;
 use crate::module::{Function, Module, Receiver, TypeBinding};
-use crate::value::{LiveView, Value, relay_subscription_json};
+use crate::value::{LiveView, Native, Value, relay_subscription_json};
 
 pub fn fava_relay_pools() -> Module {
-    Module::new("fava_relay_pools").with_type(TypeBinding::new(
+    Module::new("fava_relay_pools")
+        .with_type(TypeBinding::new("RelayMap", Vec::new()).with_widget(PoolCard))
+        .with_type(TypeBinding::new(
         "FavaRelayPools",
         vec![
             Function::sync(
@@ -46,35 +51,12 @@ pub fn fava_relay_pools() -> Module {
     ))
 }
 
-/// The pool's relays as a list, ordered as the pool orders them. A relay's own `Live` fields
-/// wake `wait!` too.
-fn pool_view(live: &Live<std::sync::Arc<RelayMap>>) -> LiveView {
+/// The pool's relays, which print as a list ordered as the pool orders them. A relay's own
+/// `Live` fields wake `wait!` and the pool's card too.
+fn pool_view(live: &Live<Arc<RelayMap>>) -> LiveView {
     let watched = live.clone();
     LiveView::new(live.clone(), |relays| {
-        Value::List(
-            relays
-                .iter()
-                .map(|((url, account), relay)| {
-                    Value::from_json(json!({
-                        "relay": url.to_string(),
-                        "account": account.map(|key: PublicKey| key.to_hex()),
-                        "connected": *relay.connected().snapshot(),
-                        "connect_error": relay
-                            .connect_error()
-                            .snapshot()
-                            .as_ref()
-                            .as_ref()
-                            .map(ToString::to_string),
-                        "subscriptions": relay
-                            .subscriptions()
-                            .snapshot()
-                            .iter()
-                            .map(relay_subscription_json)
-                            .collect::<Vec<_>>(),
-                    }))
-                })
-                .collect(),
-        )
+        Value::Native(Native::RelayMap(Arc::clone(relays)))
     })
     .also_watching(move || {
         watched
@@ -170,5 +152,6 @@ pub fn fava_relay() -> Module {
                 },
             ),
         ],
-    ))
+    )
+    .with_widget(RelayCard))
 }

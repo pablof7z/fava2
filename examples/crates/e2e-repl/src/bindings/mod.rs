@@ -2,6 +2,7 @@
 //! or method: it converts the arguments (A70), calls the item and renders the result (A68). No
 //! fava crate knows the REPL.
 
+mod card;
 mod event_builder;
 mod fava;
 mod follows;
@@ -10,6 +11,7 @@ mod nip19;
 mod primitives;
 pub(crate) mod publication_card;
 mod publications;
+mod relay_cards;
 mod relays;
 mod routers;
 mod signer;

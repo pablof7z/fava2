@@ -1229,6 +1229,7 @@ version = "0.1.0"
 dependencies = [
  "e2e-repl",
  "e2e-support",
+ "e2e-terminal",
  "fava",
  "fava-event-builder",
  "fava-event-model",
