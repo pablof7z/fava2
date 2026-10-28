@@ -7,7 +7,7 @@ use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_observations::{FavaObservations, Observation};
-pub use fava_observations::{FilterInput, ObservationChange, ObservationChangeCallback};
+pub use fava_observations::{FilterInput, Items, ObservationChange, ObservationChangeCallback};
 use fava_primitives::{Event, Filter, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
@@ -435,7 +435,14 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(change, ObservationChange::AddedOrUpdated(event) if event.id == id));
+        assert!(change.removed.is_empty());
+        assert!(
+            change
+                .added_or_updated
+                .iter()
+                .map(|event| event.id)
+                .eq([id])
+        );
     }
 
     #[tokio::test]
@@ -495,7 +502,14 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(matches!(change, ObservationChange::AddedOrUpdated(event) if event.id == first_id));
+        assert!(change.removed.is_empty());
+        assert!(
+            change
+                .added_or_updated
+                .iter()
+                .map(|event| event.id)
+                .eq([first_id])
+        );
 
         subscription.stop();
         subscription.stop();

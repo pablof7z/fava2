@@ -187,10 +187,10 @@ app: scoped.subscribe(request, on_change)
                 │
                 ▼
          route matching arrivals and resolved replaces/deletes IDs to affected observations;
-         update held membership and deliver individual changes
+         update held membership and deliver one change per store step
                 │
                 ▼
-app: on_change(AddedOrUpdated(event)) or on_change(Removed(id))
+app: on_change(ObservationChange { added_or_updated, removed })
 ```
 
 ### One selection, two owners

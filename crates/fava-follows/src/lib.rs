@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use fava::{FilterInput, ObservationChange, Scoped};
+use fava::{FilterInput, Scoped};
 use fava_event_builder::EventBuilder;
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, Tag};
@@ -43,19 +43,18 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
         Arc::new(move |change| {
             let changed = {
                 let mut lists = lists.lock().expect("follow lists poisoned");
-                match change {
-                    ObservationChange::AddedOrUpdated(event) => {
-                        if let std::collections::btree_map::Entry::Vacant(entry) =
-                            lists.entry(event.id)
-                        {
-                            entry.insert(followed_keys(&event));
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    ObservationChange::Removed(id) => lists.remove(&id).is_some(),
+                let mut changed = false;
+                for id in change.removed {
+                    changed |= lists.remove(&id).is_some();
                 }
+                for event in change.added_or_updated {
+                    if let std::collections::btree_map::Entry::Vacant(entry) = lists.entry(event.id)
+                    {
+                        entry.insert(followed_keys(&event));
+                        changed = true;
+                    }
+                }
+                changed
             };
             if changed {
                 revision

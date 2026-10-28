@@ -144,6 +144,16 @@ matching, timestamp-free inputs, consumer migration and renewed measurements. Th
 unavailable. This replaces observation snapshot delivery, not the readable state-value contract
 of fava-live. Exact-ID replacement and backfill-only limits still apply.
 
+### One change per store step
+
+> the observation change for a replaced event should set both, AddedOrUpdated(new_event), Removed(old_event_id)
+
+> yes, the backfill is right like that
+
+2026-10-28, Claude Code session; exact UTC time and session identifier unavailable. Changes the
+2026-10-22 per-item delivery: a replacement is one change listing both, and the backfill is one
+change. Recorded in A15.
+
 ### Observations hold event IDs
 
 > "for observations holding events; I thought we had agreed that fava-observations was just going to communicate changes in the items, but that it wasn't going to hold the list of items; I think the only reason we were going to keep the list of events is so that we know to tell the consumer of fava-observations to add/replace/remove an item"
@@ -160,13 +170,20 @@ A9.
 
 ## Assumptions
 
-- A15. **Per-item delivery (2026-10-22 agent API decision).**
+- A15. **One change per store step (2026-10-28, replaces the 2026-10-22 per-item delivery).**
   `observe(filters, admitted_relays, on_change)` installs an `ObservationChangeCallback` before
-  backfilling. It delivers `ObservationChange::AddedOrUpdated(Arc<Event>)` or
-  `ObservationChange::Removed(EventId)`; backfill calls the same handler synchronously before
-  `observe` returns. Delivery is serialized per observation. Membership and holder indexes are
-  committed before callbacks, which run outside membership and registry locks. Closing from a
-  callback stops further delivery. No atomic multi-item replacement is promised.
+  backfilling. Every store step reaches the callback as one `ObservationChange`: a struct with
+  `added_or_updated: Items<Arc<Event>>` (newly selected events and same-ID signature upgrades) and
+  `removed: Items<EventId>` (replaced, deleted, expired or refiltered out). The two lists share no
+  ID, and no change is sent when both would be empty. An arriving event is one change with
+  everything it replaces or deletes; a refilter is one change; the backfill is one change, sent
+  synchronously before `observe` returns. `Items<T>` keeps its first item inline (`Option<T>` plus
+  a `Vec<T>` for the rest), so a single new event or a replacement allocates nothing beyond the
+  list. A consumer applies the whole change and publishes once, so it never holds neither the old
+  nor the new version of a replaced event. There is no separate replace variant. Delivery is
+  serialized per observation. Membership and holder indexes are committed before callbacks, which
+  run outside membership and registry locks. Closing from a callback stops further delivery. A
+  cap on the backfill's size is a separate, open decision.
   **Held state is IDs (2026-10-23, user-agreed; replaces the earlier rule that held state retained
   event Arcs).** An observation's state is its held event IDs and its filters, plus two subsets of
   the held IDs: those marked replaced and those whose event had no signature when last seen
@@ -296,7 +313,7 @@ A9.
   fava-subscriptions do not import each other.
 - A8. **Per-symbol Rustdoc pilot, second of the pair (2026-10-18; interfaces updated 2026-10-21).**
   Public `FilterInput`, `FavaObservations` and `Observation` interfaces carry standalone
-  Rustdoc. Examples exercise opening, resolved changes, per-item delivery, one-shot
+  Rustdoc. Examples exercise opening, resolved changes, one-change-per-step delivery, one-shot
   query, live filter changes and close through this crate's own interfaces over a real
   `FavaEvents` on an in-memory SQLite cache. Getters and constructors refer to the relevant entry-point
   example instead of repeating setup. README samples and those doctests compile through the

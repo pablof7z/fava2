@@ -12,18 +12,33 @@ use fava_events::FavaEvents;
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, Filter, PreparedEvent, RelayUrl};
 
+mod items;
 mod routing;
 mod selection;
+pub use items::Items;
 use routing::Routing;
-use selection::{Delta, Generation, Selection};
+use selection::{Generation, Selection};
 
-/// One change to an observation's selected events.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ObservationChange {
-    /// A newly selected event or a same-ID signature upgrade.
-    AddedOrUpdated(Arc<Event>),
-    /// An event no longer selected after replacement, deletion, expiry or refiltering.
-    Removed(EventId),
+/// Everything one store step changed in an observation's selected events: an arriving event
+/// with what it replaces or deletes, a refilter, or the backfill. Never empty when delivered;
+/// the two lists share no ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ObservationChange {
+    /// Newly selected events and same-ID signature upgrades.
+    pub added_or_updated: Items<Arc<Event>>,
+    /// IDs no longer selected after replacement, deletion, expiry or refiltering.
+    pub removed: Items<EventId>,
+}
+impl ObservationChange {
+    pub fn is_empty(&self) -> bool {
+        self.added_or_updated.is_empty() && self.removed.is_empty()
+    }
+    fn touched(&self) -> impl Iterator<Item = EventId> + '_ {
+        self.added_or_updated
+            .iter()
+            .map(|event| event.id)
+            .chain(self.removed.iter().copied())
+    }
 }
 /// Receives changes for one observation, starting with its backfill.
 pub type ObservationChangeCallback = Arc<dyn Fn(ObservationChange) + Send + Sync>;
@@ -332,20 +347,13 @@ impl View {
             };
             let delta = selection.apply(change, slots, self.admitted_relays.as_ref());
             let mut registry = self.registry.lock().expect("observations lock poisoned");
-            registry.memberships(
-                self.id,
-                &selection,
-                delta.effects().filter_map(|effect| effect.membership),
-            );
+            registry.memberships(self.id, &selection, delta.touched());
             delta
         };
         self.emit(delta);
     }
-    fn emit(&self, delta: Delta) {
-        for change in delta.into_changes() {
-            if self.closed.load(Ordering::Acquire) {
-                break;
-            }
+    fn emit(&self, change: ObservationChange) {
+        if !change.is_empty() && !self.closed.load(Ordering::Acquire) {
             (self.on_change)(change);
         }
     }

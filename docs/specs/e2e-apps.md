@@ -1382,11 +1382,11 @@ A11.
      as a function. No current script uses mentions. Candidate: a function form of `content!` in
      `fava-event-builder`; a `!` call is the REPL's own (A71) and never a fava operation, so the
      REPL has no way to write mentions until one is chosen.
-  11. A replaceable event reaches a subscription's `on_change` as `Removed` then
-      `AddedOrUpdated`, so a collection of one replaceable event reads empty between them: a
+  11. A replaceable event reached a subscription's `on_change` as `Removed` then
+      `AddedOrUpdated`, so a collection of one replaceable event read empty between them: a
       script's `wait!($sub.events.0.id == $new.id)` ended with `0 is past the end` (observed in
-      `query.txt` while the follow list was replaced). The script checks the follow list through
-      the live query it drives instead. Candidate: deliver a replacement as one change.
+      `query.txt` while the follow list was replaced). Resolved 2026-10-28: a replacement is one
+      change listing both ([fava-observations](observations.md) A15).
   12. A dropped `Subscription` releases its relay request after the drop: the REQ stays in
       `Relay::subscriptions()` with fewer holders until its `CLOSE` is written ([relays](relays.md)
       A39), so a script waits on the pool (`wait!($fava.relays().relays().0.subscriptions.count

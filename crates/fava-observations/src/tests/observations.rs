@@ -1,4 +1,4 @@
-use super::support::{CollectedObservation, Source, TestCache, observations};
+use super::support::{CollectedObservation, Source, TestCache, observations, observed};
 use crate::*;
 use fava_event_builder::EventBuilder;
 use fava_event_model::CoordinateState;
@@ -736,7 +736,7 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
             filters
                 .set(vec![Filter::new().kind(Kind::TEXT_NOTE)])
                 .unwrap();
-            if matches!(change, ObservationChange::Removed(_)) {
+            if !change.removed.is_empty() {
                 held.lock().unwrap().as_ref().unwrap().close();
             }
         })
@@ -746,14 +746,15 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
     let keys = TestAccount::new("k28");
     let first = record(&keys, Kind::METADATA, 1, None).await;
     source.put(first.clone());
-    // One arrival removes the held version and adds its replacement. Closing on the removal
-    // stops the remaining addition and clears memo state installed before callbacks.
-    source.put(record(&keys, Kind::METADATA, 2, None).await);
+    // One arrival adds its replacement and removes the held version in one change. Closing
+    // from it clears memo state installed before callbacks.
+    let second = record(&keys, Kind::METADATA, 2, None).await;
+    source.put(second.clone());
     assert_eq!(
         received.lock().unwrap().as_slice(),
         &[
-            ObservationChange::AddedOrUpdated(Arc::clone(&first.event)),
-            ObservationChange::Removed(first.id()),
+            observed(&[&first.event], &[]),
+            observed(&[&second.event], &[first.id()]),
         ]
     );
     let observation = held.lock().unwrap().take().unwrap();
@@ -829,10 +830,7 @@ async fn callback_filter_changes_refilter_after_delivery_and_invalidate_complete
     );
     assert_eq!(
         output.lock().unwrap().as_slice(),
-        &[
-            ObservationChange::AddedOrUpdated(Arc::clone(&event.event)),
-            ObservationChange::Removed(event.id())
-        ]
+        &[observed(&[&event.event], &[]), observed(&[], &[event.id()])]
     );
 }
 
@@ -862,8 +860,37 @@ async fn callback_registration_clears_completion_before_the_next_duplicate() {
     source.put(event.clone());
     assert_eq!(
         output.lock().unwrap().as_slice(),
-        &[ObservationChange::AddedOrUpdated(Arc::clone(&event.event))]
+        &[observed(&[&event.event], &[])]
     );
     first.close();
     late.lock().unwrap().take().unwrap().close();
+}
+
+#[tokio::test]
+async fn backfill_is_one_change_and_empty_backfill_sends_none() {
+    let source = Source::new();
+    let keys = TestAccount::new("k33");
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let collect = |output: &Arc<Mutex<Vec<ObservationChange>>>| {
+        let output = Arc::clone(output);
+        Arc::new(move |change| output.lock().unwrap().push(change)) as ObservationChangeCallback
+    };
+    let empty = source
+        .views
+        .0
+        .observe(Filter::new().kind(Kind::TEXT_NOTE), None, collect(&output));
+    assert!(output.lock().unwrap().is_empty());
+    empty.close();
+    let first = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    let second = record(&keys, Kind::TEXT_NOTE, 2, None).await;
+    source.put(first.clone());
+    source.put(second.clone());
+    let _view = source
+        .views
+        .0
+        .observe(Filter::new().kind(Kind::TEXT_NOTE), None, collect(&output));
+    let received = output.lock().unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].added_or_updated.len(), 2);
+    assert!(received[0].removed.is_empty());
 }
