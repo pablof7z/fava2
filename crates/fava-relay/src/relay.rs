@@ -95,6 +95,21 @@ pub enum ReqState {
     Closed(String),
 }
 
+/// One REQ on the wire, which every [`Req`] with equal filters shares. Read
+/// through [`Relay::subscriptions`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelaySubscription {
+    /// The subscription id written in the `REQ` frame.
+    pub id: String,
+    /// The filters this REQ asks for.
+    pub filters: Vec<Filter>,
+    /// How many retained [`Req`]s share this REQ. It is 0 while the `CLOSE`
+    /// is not yet written.
+    pub holders: usize,
+    /// This REQ's wire progress, as every holder's [`Req::progress`] reads it.
+    pub progress: ReqProgress,
+}
+
 /// One retained relay demand for a REQ subscription, from [`Relay::request`].
 /// Dropping it sends CLOSE when the relay is connected and this was the
 /// subscription's last holder.
@@ -376,6 +391,7 @@ struct Inner {
     document_requested: AtomicBool,
     document_fetch_order: Mutex<u64>,
     connected: Value<bool>,
+    subscriptions: Value<Arc<[RelaySubscription]>>,
     wake: Arc<Wake>,
 }
 
@@ -506,6 +522,7 @@ impl Relay {
             document_requested: AtomicBool::new(false),
             document_fetch_order: Mutex::new(0),
             connected: Value::new(false),
+            subscriptions: Value::new(Arc::from([])),
             wake: Arc::clone(&wake),
         }));
         tokio::spawn(run(Arc::downgrade(&relay.0), wake));
@@ -670,6 +687,14 @@ impl Relay {
         }
     }
 
+    /// This relay's REQs, republished whenever one opens, moves, closes or
+    /// changes progress. Observing it creates no demand and opens no
+    /// connection; a REQ leaves the list once its `CLOSE` is written or the
+    /// connection ends with no holder left.
+    pub fn subscriptions(&self) -> Live<Arc<[RelaySubscription]>> {
+        self.0.subscriptions.live()
+    }
+
     /// Whether an actual transport session is open: true from the moment one
     /// is acquired until it ends, whether through a failed initial write, no
     /// work, or a read failure. Observing it opens no connection. See
@@ -817,6 +842,25 @@ fn detach_demand(inner: &Inner, demand: u64) {
     for request in requests.values_mut() {
         request.demands.remove(&demand);
     }
+    publish_subscriptions(inner, &requests);
+}
+
+/// Republishes [`Relay::subscriptions`] from `requests` when it differs from
+/// what is published. Callers hold the `requests` lock, so publications
+/// arrive in mutation order.
+fn publish_subscriptions(inner: &Inner, requests: &BTreeMap<String, Request>) {
+    let subscriptions: Arc<[RelaySubscription]> = requests
+        .iter()
+        .map(|(id, request)| RelaySubscription {
+            id: id.clone(),
+            filters: request.filters.clone(),
+            holders: request.demands.len(),
+            progress: request.progress.clone(),
+        })
+        .collect();
+    if *inner.subscriptions.snapshot() != subscriptions {
+        let _ = inner.subscriptions.set(subscriptions);
+    }
 }
 
 fn move_demand(inner: &Inner, demand: u64, progress: Value<ReqProgress>, filters: Vec<Filter>) {
@@ -849,6 +893,7 @@ fn move_demand(inner: &Inner, demand: u64, progress: Value<ReqProgress>, filters
     });
     let _ = progress.set(request.progress.clone());
     request.demands.insert(demand, progress);
+    publish_subscriptions(inner, &requests);
 }
 
 fn set_progress(request: &mut Request, progress: ReqProgress) {
@@ -998,6 +1043,7 @@ fn disconnect_requests(inner: &Inner) {
         set_progress(request, ReqProgress::default());
         true
     });
+    publish_subscriptions(inner, &requests);
 }
 
 async fn write_pending(
@@ -1030,6 +1076,7 @@ async fn write_pending(
     let requests = {
         let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
         requests.retain(|_, request| !request.demands.is_empty() || request.sent_on == connection);
+        publish_subscriptions(inner, &requests);
         requests
             .iter()
             .filter_map(|(id, request)| {
@@ -1063,6 +1110,8 @@ async fn write_pending(
         };
         if closing && request.demands.is_empty() {
             requests.remove(&subscription_id);
+            publish_subscriptions(inner, &requests);
+            continue;
         } else if closing {
             request.sent_on = 0;
             set_progress(request, ReqProgress::default());
@@ -1079,48 +1128,41 @@ async fn write_pending(
                 );
             }
         }
+        publish_subscriptions(inner, &requests);
     }
     Ok(())
+}
+
+fn receive_progress(inner: &Inner, subscription_id: &str, progress: ReqProgress) {
+    let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+    if let Some(request) = requests.get_mut(subscription_id) {
+        set_progress(request, progress);
+        publish_subscriptions(inner, &requests);
+    }
 }
 
 fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
     match frame {
         InboundFrame::Event { event, .. } => emit(inner, event),
-        InboundFrame::Eose { subscription_id } => {
-            if let Some(request) = inner
-                .requests
-                .lock()
-                .expect("relay requests lock poisoned")
-                .get_mut(&subscription_id)
-            {
-                set_progress(
-                    request,
-                    ReqProgress {
-                        state: ReqState::Active,
-                        eose: true,
-                    },
-                );
-            }
-        }
+        InboundFrame::Eose { subscription_id } => receive_progress(
+            inner,
+            &subscription_id,
+            ReqProgress {
+                state: ReqState::Active,
+                eose: true,
+            },
+        ),
         InboundFrame::Closed {
             subscription_id,
             message,
-        } => {
-            if let Some(request) = inner
-                .requests
-                .lock()
-                .expect("relay requests lock poisoned")
-                .get_mut(&subscription_id)
-            {
-                set_progress(
-                    request,
-                    ReqProgress {
-                        state: ReqState::Closed(message),
-                        eose: false,
-                    },
-                );
-            }
-        }
+        } => receive_progress(
+            inner,
+            &subscription_id,
+            ReqProgress {
+                state: ReqState::Closed(message),
+                eose: false,
+            },
+        ),
         InboundFrame::Ok {
             event_id,
             accepted,
@@ -1352,6 +1394,94 @@ mod tests {
             serde_json::json!({"name": "connected"})
         );
         drop(request);
+    }
+
+    async fn subscriptions_until(
+        live: &mut Live<Arc<[RelaySubscription]>>,
+        ready: impl Fn(&[RelaySubscription]) -> bool,
+    ) -> Arc<[RelaySubscription]> {
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                let snapshot = (*live.snapshot()).clone();
+                if ready(&snapshot) {
+                    return snapshot;
+                }
+                live.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("subscriptions did not reach the expected state")
+    }
+
+    #[tokio::test]
+    async fn subscriptions_follow_requests_holders_progress_and_close() {
+        let (connects, mut connection_requests) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let mut subscriptions = relay.subscriptions();
+        assert!(subscriptions.snapshot().is_empty());
+        // Observing opens nothing.
+        assert!(matches!(
+            connection_requests.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+
+        let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+        let first = relay.request(notes.clone());
+        let second = relay.request(notes.clone());
+        let listed = subscriptions_until(&mut subscriptions, |all| {
+            all.len() == 1 && all[0].holders == 2
+        })
+        .await;
+        assert_eq!(listed[0].filters, notes);
+        assert_eq!(listed[0].progress, ReqProgress::default());
+        let id = listed[0].id.clone();
+
+        let (mut written, incoming, connection) = session();
+        assert!(connection_requests.recv().await.unwrap().send(connection).is_ok());
+        assert!(matches!(
+            written.recv().await,
+            Some(OutboundFrame::Req { subscription_id, .. }) if subscription_id == id
+        ));
+        let listed = subscriptions_until(&mut subscriptions, |all| {
+            all[0].progress.state == ReqState::Active
+        })
+        .await;
+        assert!(!listed[0].progress.eose);
+
+        incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: id.clone(),
+            }))
+            .await
+            .unwrap();
+        subscriptions_until(&mut subscriptions, |all| all[0].progress.eose).await;
+
+        // Moving one holder splits the shared REQ; the other keeps its progress.
+        let metadata = vec![Filter::new().kind(Kind::METADATA)];
+        first.set_filters(metadata.clone());
+        let listed = subscriptions_until(&mut subscriptions, |all| {
+            all.len() == 2 && all.iter().all(|one| one.holders == 1)
+        })
+        .await;
+        let kept = listed.iter().find(|one| one.id == id).unwrap();
+        assert_eq!(kept.filters, notes);
+        assert!(kept.progress.eose);
+        let moved = listed.iter().find(|one| one.id != id).unwrap();
+        assert_eq!(moved.filters, metadata);
+        assert!(!moved.progress.eose);
+
+        drop(second);
+        subscriptions_until(&mut subscriptions, |all| {
+            all.len() == 1 && all[0].filters == metadata
+        })
+        .await;
+        drop(first);
+        subscriptions_until(&mut subscriptions, |all| all.is_empty()).await;
+        drop(incoming);
     }
 
     fn session() -> (

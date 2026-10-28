@@ -35,6 +35,11 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   value — but a `Req` that joins an existing subscription has its value brought up to that
   subscription's current `state`/`eose` facts immediately, and every demand's value is then kept
   in step as those facts change.
+- `relay.subscriptions()` lists the relay's REQs as `RelaySubscription { id, filters, holders,
+  progress }`, republished whenever one opens, moves, closes or changes progress. `holders` counts
+  the `Req`s sharing the REQ; the same `ReqProgress` reaches each of them. A REQ leaves the list
+  once its `CLOSE` is written, or when a disconnect finds no holder left. Reading it is passive,
+  like `connected()`.
 - `relay.connected()` is fully passive: reading it never has a side effect. `relay.nip11()` is not:
   its first call always starts one HTTP fetch — a real side effect — even though it never opens a
   WebSocket, and it arms every later connection (opened for some other reason) to fetch again. A
@@ -163,6 +168,7 @@ impl Relay {
     fn send(&self, event: fava_primitives::Event) -> SendHandle
     fn request(&self, filters: Vec<Filter>) -> Req
     fn connected(&self) -> Live<bool>
+    fn subscriptions(&self) -> Live<Arc<[RelaySubscription]>>
     fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>
 }
 // Relay: Clone
@@ -182,6 +188,7 @@ impl Req {
 enum SendOutcome { Accepted { message: String }, Refused { message: String } }
 struct SendProgress { attempts: u32 }
 struct ReqProgress { state: ReqState, eose: bool }
+struct RelaySubscription { id: String, filters: Vec<Filter>, holders: usize, progress: ReqProgress }
 enum ReqState { Pending, Active, Closed(String) }
 struct RelayDocument { fields: serde_json::Value, self_key: Option<fava_primitives::PublicKey> }
 type EventCallback = Arc<dyn Fn(fava_event_model::EventWithRelays) + std::marker::Send + Sync>
