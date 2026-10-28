@@ -1826,13 +1826,16 @@ A11.
     document's `name`, `description`, `pubkey`, `contact`, `software`, `version`,
     `supported_nips` and `limitation` (the fields present), or that it is being fetched, or why
     there is none; and each REQ on the wire with its id, `pending`/`active`/`closed` (with the
-    relay's message), EOSE, holders and filters. Showing the card calls `Relay::nip11`, which
-    starts the fetch: the person asked for the relay's details, and the document is one.
+    relay's message), EOSE, holders and filters. A line at a terminal whose value is a `Relay`
+    asks the card what wakes it, and that first `Relay::nip11` call starts the fetch: the person
+    asked for the relay's details, and the document is one. A script never fetches it this way.
   - A `Relay` is not a `Live`: it changes through `Live`s of its own. A widget can name the
-    changes that wake its type (`Widget::changes`, empty by default); a line whose value is of a
-    type whose widget names some draws it as A85 draws a `Live`. The relay card names
-    `connected`, `connect_error`, `subscriptions` and `nip11`; the pool's `Live` already wakes on
-    each relay's first three. Nothing polls.
+    changes that wake its type (`Widget::changes`, empty by default, not asked of a value held in
+    a `Live`); a line whose value is of a type whose widget names some draws it as A85 draws a
+    `Live`. A relay's `connected`, `connect_error` and `subscriptions` are one list
+    (`relay_changes`): `wait!` on a `Relay` wakes on them, the pool's `Live` wakes on every
+    relay's, and the relay card adds `nip11`. `wait!` leaves `nip11` out because asking for it
+    starts a fetch. Nothing polls.
   - Neither card ends: the pool and its relays live as long as fava. Each stays until `/hide`;
     every row offers `x hide` (A85's `x hide`, offered from the start). The summaries:
     `$pool: 2 relays, 1 connected, 1 failed, 2 REQs (127.0.0.1:9: <error>)` and

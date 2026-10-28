@@ -197,5 +197,9 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
     let summary = line_with(&screen, "$pool: 2 relays");
     assert!(summary.contains("1 failed"), "{screen}");
     assert!(summary.contains("(127.0.0.1:9: "), "{screen}");
-    assert!(!screen.contains("error:"), "{screen}");
+    // No line failed; the connection error in the summary is the relay's.
+    assert!(
+        !screen.lines().any(|line| line.starts_with("error:")),
+        "{screen}"
+    );
 }

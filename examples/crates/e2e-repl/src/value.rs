@@ -211,6 +211,7 @@ impl Native {
         match self {
             Self::Live(view) => view.changes(),
             Self::Subscription(collected) => vec![collected.events.changes()],
+            Self::Relay(relay) => relay_changes(relay),
             Self::App(object) => object.watch(),
             _ => Vec::new(),
         }
@@ -354,6 +355,16 @@ pub(crate) fn relay_subscription_json(subscription: &RelaySubscription) -> serde
         "holders": subscription.holders,
         "progress": progress_json(&subscription.progress),
     })
+}
+
+/// Cursors that wake when a relay's connection, last connection error or REQs change. Not its
+/// NIP-11 document: asking for that starts a fetch.
+pub(crate) fn relay_changes(relay: &Relay) -> Vec<Changes> {
+    vec![
+        relay.connected().changes(),
+        relay.connect_error().changes(),
+        relay.subscriptions().changes(),
+    ]
 }
 
 /// A pool's relays as a list, ordered as the pool orders them: each relay's URL, required

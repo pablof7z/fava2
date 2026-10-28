@@ -99,8 +99,10 @@ pub trait Widget: Send + Sync + 'static {
 
     /// For a type that is not held in a `Live` but changes through `Live`s of its own, such as
     /// a `Relay`: the cursors that wake when what the widget draws changes. A line whose value
-    /// is of such a type shows the widget as it would a `Live`. None by default: the widget
-    /// is drawn only for a `Live` that holds its type.
+    /// is of such a type shows the widget as it would a `Live`. It can name more than the
+    /// value's `wait!` cursors when the widget draws more, as the relay card draws the NIP-11
+    /// document. Not asked of a value held in a `Live`, which wakes on the `Live`'s own changes.
+    /// None by default: the widget is drawn only for a `Live` that holds its type.
     fn changes(&self, _state: &Self::State) -> Vec<Changes> {
         Vec::new()
     }

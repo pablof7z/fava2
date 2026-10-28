@@ -11,7 +11,7 @@ use super::relay_cards::{PoolCard, RelayCard};
 use super::{native, params, this};
 use crate::convert;
 use crate::module::{Function, Module, Receiver, TypeBinding};
-use crate::value::{LiveView, Native, Value, relay_subscription_json};
+use crate::value::{LiveView, Native, Value, relay_changes, relay_subscription_json};
 
 pub fn fava_relay_pools() -> Module {
     Module::new("fava_relay_pools")
@@ -62,13 +62,7 @@ fn pool_view(live: &Live<Arc<RelayMap>>) -> LiveView {
         watched
             .snapshot()
             .values()
-            .flat_map(|relay| {
-                [
-                    relay.connected().changes(),
-                    relay.connect_error().changes(),
-                    relay.subscriptions().changes(),
-                ]
-            })
+            .flat_map(relay_changes)
             .collect()
     })
 }

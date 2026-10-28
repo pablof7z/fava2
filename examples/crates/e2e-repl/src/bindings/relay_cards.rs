@@ -19,7 +19,7 @@ use super::card::{
     AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, host, pad, row, short_id,
     styled,
 };
-use crate::value::{Native, Value};
+use crate::value::{Native, Value, relay_changes};
 use crate::widget::{Action, Pulse, Row, Widget};
 
 /// Whether a relay's transport session is open, as `Relay::connected` and
@@ -439,15 +439,13 @@ impl Widget for RelayCard {
         vec![Span::raw(text)]
     }
 
-    /// The connection, the REQs and the NIP-11 document. Showing the card is what asks for the
-    /// document: `Relay::nip11` starts the fetch on its first call.
+    /// What a `Relay` wakes `wait!` on, and its NIP-11 document, which only the card asks for:
+    /// the engine asks the card for these when a line's value is a `Relay`, and that first
+    /// `Relay::nip11` call starts the fetch.
     fn changes(&self, relay: &Relay) -> Vec<Changes> {
-        vec![
-            relay.connected().changes(),
-            relay.connect_error().changes(),
-            relay.subscriptions().changes(),
-            relay.nip11().changes(),
-        ]
+        let mut changes = relay_changes(relay);
+        changes.push(relay.nip11().changes());
+        changes
     }
 }
 
