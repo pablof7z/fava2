@@ -1,9 +1,9 @@
 # publication-progress
 
 Publish an event and follow its signature, routing and per-relay delivery progress through the
-scoped `fava` API. The demo admits an unsigned event so its signature can arrive later.
+scoped `fava` API.
 
-## Publish before attaching a signer
+## Publish and follow
 
 Start the app with `tools/cargow run -p fava2-publication-progress`. The accepting and refusing
 relay URLs come from the fixture: set `FAVA_E2E_ORDINARY_RELAY_BIN` to the ordinary relay
@@ -18,12 +18,14 @@ FAVA_E2E_PROFILE=publication-progress python3 examples/crates/e2e-support/live/r
 
 ```text
 $alice = /key generate
-$sent = /publication publish "hello" --kind 1 --as $alice.public_key --relay $env.FAVA_E2E_ACCEPT_URL
-/publication show $sent.publication
 /account add-signer $alice.private_key
+/account select $alice.public_key
+$sent = /publication publish "hello" --kind 1 --relay $env.FAVA_E2E_ACCEPT_URL
+/publication show $sent.publication
 /publication wait $sent.publication
 ```
 
+The event's author needs a signer in scope: publishing without one fails at once with `NoSigner`.
 `publish` returns a publication number and its initial state. `show` reads its current state;
 `wait` awaits its next change and returns the updated state. A state with a durable terminal
 record or a signing error is returned immediately. Repeat `wait` to follow subsequent changes.

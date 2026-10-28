@@ -1,17 +1,14 @@
-# Admit before a signer exists, then follow its signature and actual relay acceptance.
+# Follow a publication's signature and actual relay acceptance.
 $alice = /key generate
-$accepted_target = /publication publish "inspect acceptance here" --kind 1 --as $alice.public_key --relay $env.FAVA_E2E_ACCEPT_URL
-/expect $accepted_target.signed == false
-/expect $accepted_target.awaiting_signature == true
+/account add-signer $alice.private_key
+/account select $alice.public_key
+$accepted_target = /publication publish "inspect acceptance here" --kind 1 --relay $env.FAVA_E2E_ACCEPT_URL
 /expect $accepted_target.signing_error == null
 /expect $accepted_target.routing_finished == true
 /expect $accepted_target.stopped == false
 /expect $accepted_target.targets.0 == $env.FAVA_E2E_ACCEPT_URL
 $first = /publication show $accepted_target.publication
 /expect $first.event_id == $accepted_target.event_id
-/account add-signer $alice.private_key
-/account select $alice.public_key
-/publication wait $accepted_target.publication
 $accepted = /publication wait $accepted_target.publication
 /expect $accepted.signed == true
 /expect $accepted.answers.0.answer == Accepted
@@ -40,16 +37,13 @@ $finished = /publication wait $routed.publication
 $current = /publication show $routed.publication
 /expect $current.event_id == $routed.event_id
 
-# Stopping an unsigned publication ends the wait while retaining its receipt.
-$bob = /key generate
-$waiting = /publication publish "cancel before signing" --kind 1 --as $bob.public_key --relay $env.FAVA_E2E_ACCEPT_URL
-/expect $waiting.awaiting_signature == true
+# Stopping a publication retains its receipt.
+$waiting = /publication publish "stop after publishing" --kind 1 --relay $env.FAVA_E2E_ACCEPT_URL
 $stopped = /publication stop $waiting.publication
 /expect $stopped.stopped == true
 /expect $stopped.awaiting_signature == false
-$retained = /publication wait $waiting.publication
+$retained = /publication show $waiting.publication
 /expect $retained.stopped == true
-/expect $retained.signed == false
 /expect $retained.event_id == $waiting.event_id
 $e_wait = /publication wait 999
 /expect $e_wait.error == true

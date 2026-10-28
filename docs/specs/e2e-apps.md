@@ -1356,7 +1356,7 @@ A11.
   | `/changed $f $e` (`account`) | `/wait $f.events.0.id == $e.id` |
   | `/publish $e --relay R` (`account`) | `$id = $fava.scoped(Scope::new().with_exclusive_relays([R])).publish($e)` |
   | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c").finalize(K))`, `$id = $s.publish($e)`, `/wait $s.publication($id).snapshot().record.is_terminal() == true` |
-  | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))`, unsigned until a signer exists |
+  | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))` with the author's signer in the scope: without it `publish` fails at once with `NoSigner` |
   | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
   | `/publication wait N` | `/wait` on the condition the next line checks |
   | `/follow winner K E` (`replaceable-update`) | a kind-3 `subscribe` for `K` and `/wait $w.events.0.id == E` |
@@ -1368,7 +1368,7 @@ A11.
   | `/router list`; `/router outbox add R` | `outbox().relays()`, `fallback().relays()`; `outbox().add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `/wait` on `$q.events` (explorer module, A75 item 4) |
   | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..)`; `/wait` on its events, then `$sub.requests()` for the relays asked |
-  | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoAccount` from `sign` |
+  | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoSigner` from `sign` |
 - A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
   and deletes what it replaces. Apps not yet converted keep running through their own entry
   point (A79).
@@ -1386,7 +1386,9 @@ A11.
   4. `replaceable-update`, with `fava_follows` bindings; `/scope` is deleted.
   5. `publication-progress`, with the publication bindings. Then the shared `/key`, `/account`
      and `/event` commands, clap, `Commands`, `Objects`, `ObjectRef` and `parse_object` are
-     deleted, and `e2e-repl`'s README is rewritten.
+     deleted, along with `Session::signers`, `add_signer`, `signer` and `accounts` in
+     `examples/crates/e2e-repl/src/run.rs`, which exist only for slash commands naming accounts by
+     public key, and `e2e-repl`'s README is rewritten.
   6. The NIP-19 proposal (A42 to A47) is rewritten as a `fava_nip19` module.
 - A78. **Open: the user's decisions (2026-10-28).**
   - Whether waiting stays the REPL's `/wait` (A71) or becomes a fava method, as the user's
@@ -1417,7 +1419,7 @@ A11.
     only one whose type has a binding, so `$event.pubkey` is the `PublicKey` (`$event.pubkey.to_hex()`
     calls `fava_primitives::PublicKey::to_hex`, bound for this) and the other fields (`id`,
     `created_at`, `kind`, `tags`, `content`, `sig`) read as they print. A type with no public
-    field (`EventBuilder`, `Account`, `Scope`, `LocalSigner`) reads the field of its rendering. A
+    field (`EventBuilder`, `Scope`, `LocalSigner`) reads the field of its rendering. A
     `PublicKey` prints as `{ npub, pubkey }` alone and as hex inside another value, and
     `/expect` compares and a string interpolates it as hex, so `/expect $event1.pubkey ==
     $alice.pubkey` holds.
