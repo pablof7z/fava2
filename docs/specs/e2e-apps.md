@@ -926,7 +926,7 @@ A11.
   `FAVA_E2E_*` variable.
 - A5. Keys, the app's and the fixtures', are made for each run and discarded; no app keeps key
   material.
-- A6. An automated run never reaches the network. A person may point `/relay sent` at any relay
+- A6. An automated run never reaches the network. A person may point `sent(..)` at any relay
   for a read; it is never a publication destination unless the person names it in a publishing
   command. The fixed explorer's `wss://`-only rule and cap of three relays are gone (A34).
 - A7. Each app's README says what a person can do with it (a short session), then the Rust that
@@ -1243,7 +1243,7 @@ A11.
     `Live` (`nothing in this line can change`), or at the 30 s deadline, showing the last value.
     It is the loop an app writes over `snapshot()` and `changed()` ([fava-live](live-values.md)
     A12), and calls no fava operation. Whether fava should own this wait is open (A78). `wait!`
-    arrives with the first `Live` binding (A77 step 2).
+    arrived with the first `Live` binding (A77 step 2, A79).
   - There is no `inspect!`: a line that is an expression prints its value (A67), and a field
     read is the Rust value (A68), so a copy would freeze nothing that `$x = <expr>` does not. The
     user's list "/expect, /inspect, etc" named it before the object-shaped language gave every
@@ -1350,13 +1350,13 @@ A11.
      added.
   4. Live filter inputs: authors that follow the current account or a follow list need
      `Live::map` with a closure (`live_author_filters`), which no REPL line can write. The
-     account app's `/follow` and the explorer's `/query` stay app-module functions until fava has
+     account app's `/follow` and the explorer's `query` stay app-module functions until fava has
      the reactive filter the user asked for ("authors: the current user's follows",
      `docs/notes/wanted-capabilities.md`).
   5. Which relays showed an event: `Scoped` returns no `EventWithRelays`; the explorer's
-     `/relay sent` reads the event cache it built itself (`listed_events`). The relay-information
-     API is undecided ([Boundaries](boundaries.md) A17), so `sent` stays an explorer-module
-     function.
+     `sent` and `occurrences` read the event cache the app built itself. The relay-information
+     API is undecided ([Boundaries](boundaries.md) A17), so they stay explorer-module
+     functions.
   6. A private key from text: `LocalSigner::from_private_key_bytes` takes bytes; an app decodes
      hex or `nsec` itself through `fava-nip19`. The REPL's conversion does it (A70).
   7. Signing a draft names the account twice, in the scope and in `finalize`. fava A22 rejected
@@ -1367,8 +1367,24 @@ A11.
   9. Mentions: `fava-event-builder`'s `content!` macro (`content!("hello {}", bob)`, the user's
      own DSL of 2026-08-19 in [Boundaries](boundaries.md)) is a macro, and a macro cannot be bound
      as a function. No current script uses mentions. Candidate: a function form of `content!` in
-     `fava-event-builder`, or a `name!(..)` call form in A11; the REPL has neither until one is
-     chosen.
+     `fava-event-builder`; a `!` call is the REPL's own (A71) and never a fava operation, so the
+     REPL has no way to write mentions until one is chosen.
+  10. `FavaRelayPools::relays()` returns `Live<Arc<RelayMap>>` while `RelayMap` is a private
+      alias in `fava-relay-pools`, so an app spells `BTreeMap<(RelayUrl, Option<PublicKey>),
+      Relay>` itself, as the REPL's `fava_relay_pools` binding does. Candidate: make the alias
+      public, or return a named type.
+  11. A replaceable event reaches a subscription's `on_change` as `Removed` then
+      `AddedOrUpdated`, so a collection of one replaceable event reads empty between them: a
+      script's `wait!($sub.events.0.id == $new.id)` ended with `0 is past the end` (observed in
+      `query.txt` while the follow list was replaced). The script checks the follow list through
+      the live query it drives instead. Candidate: deliver a replacement as one change.
+  12. A dropped `Subscription` releases its relay request after the drop: the REQ stays in
+      `Relay::subscriptions()` with fewer holders until its `CLOSE` is written ([relays](relays.md)
+      A39), so a script waits on the pool (`wait!($fava.relays().relays().0.subscriptions.count
+      == 0)`) instead of reading it at once.
+  13. A script asks which relays a routed read reached by waiting on `requests().count` and the
+      pool's REQs: `requests()` is ordered by URL, which the fixture's random ports make
+      unpredictable, and the REPL has no list-membership operation (fava has none to bind).
 - A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
   omitted; Design shows them. `R` is a relay URL, `K` a public key.
 
@@ -1414,7 +1430,7 @@ A11.
   | `/follow publish N --relay R` | sign and publish `$edit` as above |
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
   | `/relay document R` | `$doc = $fava.relays().relay(R, null).nip11()`, `wait!($doc != null)` |
-  | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5) |
+  | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5); `occurrences(X)` reads the relays the session's cache saw an event on |
   | `/router list`; `/router outbox add R` | `outbox().relays()`, `fallback().relays()`; `outbox().add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `wait!` on `$q.events` (explorer module, A75 item 4) |
   | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..)`; `wait!` on its events, then `$sub.requests()` for the relays asked |
@@ -1424,14 +1440,15 @@ A11.
   point (A79).
   1. The engine: grammar (A11), evaluation, values, ownership, conversion, `use` and modules
      (A67 to A70, A72), `$fava`, the macros `assert_eq!`, `assert_ne!`, `assert!` and `help!`
-     (A71; `wait!` comes with step 2), completion from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`),
+     (A71; `wait!` came with step 2), completion from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`),
      `fava_signer_local`, `fava_event_builder` and `Event`. `event-builder` converts whole, its
      README too, with `tampering.txt` building its events through the builder (A78). Field
      edits are deleted.
-  2. `relay-query-routing-explorer`: `subscribe`, `Subscription`, `Live`, `drop` and `wait!`
-     (A71, A74), `fava_relay_pools` and `fava_relay` bindings, and the explorer module (`seed`,
-     `sent`, `query`, `outbox`, `fallback`). `/subscribe`, `/wait`, `/close`, `/relay` and
-     `/router` are deleted.
+  2. `relay-query-routing-explorer` (landed): `subscribe`, `Subscription`, `Live`, `drop` and
+     `wait!` (A71, A74), `fava_relay_pools` and `fava_relay` bindings, and the explorer module
+     (`seed`, `sent`, `occurrences`, `query`, `outbox`, `fallback`). `/subscribe`, `/wait`,
+     `/close`, `/relay` and `/router` are deleted, with `Native::Once`, which existed to test
+     moves until `Subscription` did. See A79 for how it was built.
   3. `account`, with its module's `follow`.
   4. `replaceable-update`, with `fava_follows` bindings; `/scope` is deleted.
   5. `publication-progress`, with the publication bindings. Then the shared `/key`, `/account`
@@ -1483,6 +1500,36 @@ A11.
   - Bindings cannot read how a forward uses an argument (a forward is a closure), so each
     function lists its receiver and parameters beside its Rust signature; a test holds the two to
     each other.
+  - **Step 2 as built (2026-10-28).**
+  - A `Live<T>` is a `LiveView` value: it reads as its current `T`, `.name` reads a field of that
+    `T`, and its one method is `snapshot()`, which gives the `T` (`fava_live` module). `wait!`
+    (A71) takes, for every value an evaluation produces, the cursors of the `Live` it is or holds
+    (`Live::changes`, created before the value is read, so a change in between wakes the wait),
+    waits for any, and evaluates again. A `Subscription` holds its collection's `Live`, so any
+    read of `$sub` or of a field of it is watched; `FavaRelayPools::relays()` also watches each
+    relay's `connected()` and `subscriptions()`. An evaluation error in a `wait!` (a missing
+    index, an unbound variable) ends it like any other line: a `wait!` on `$sub.events.0.id`
+    needs a collection that is never empty.
+  - `Subscription` is the one non-`Clone` bound type: its binding is an `Arc` of the
+    subscription and the collection, `is_clone` is false, and `drop($sub)` or a move releases it.
+    `Native::Once` is deleted.
+  - `Event`, `PublicationId` (printed as its 32 hex digits), `PublicationState` (its `record` field
+    is the `PublicationRecord`, whose `is_terminal()` and `accepted_relays()` are bound) and
+    `Eose` (printed `"Waiting"`, `"Received"` or `{"Closed": {"relay", "message"}}`) are the
+    bound results; `requests()` prints each `RelayRequest` as `{ relay, filters, progress }` and
+    a relay's REQ as `{ id, filters, holders, progress }`, `progress` being
+    `{ state: "Pending" | "Active" | {"Closed": message}, eose }`. `nip11()` prints `null`,
+    `{"Ok": document}` or `{"Err": reason}`.
+  - An app's module is built with `Module::new`, `.function`, `.with_type`; a function converts
+    its arguments with the `Call` accessors, and a value of a type the app defines is an
+    `AppObject`, which is how the explorer's `query(..)` returns its `Query`. The explorer keeps
+    the session's `Fava`, its routers and its event cache in statics set by `App::configure` and
+    `App::event_cache`, since a module function receives only its call. That is the app's
+    plumbing, not the REPL's.
+  - `seed(signer, relay, draft)` takes the signing key and the draft as values and returns the
+    signed event; `sent(relay, filters)` and `occurrences(id)` are the cache reads of A75 item 5.
+  - A `wait!` that finds the comparison false and no `Live` read fails at once with `nothing in
+    this line can change`, and the 30 s deadline error ends with the last value it found.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after

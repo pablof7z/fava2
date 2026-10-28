@@ -56,6 +56,8 @@ pub(crate) enum Macro {
     Assert(Comparison),
     /// `assert!(expr)`: the value is `true`.
     AssertTrue(Expr),
+    /// `wait!(a == b)` and `wait!(a != b)`: evaluated again on each change of a `Live` it read.
+    Wait(Comparison),
     /// `help!()`, `help!(Path)` and `help!($x)`.
     Help(Option<HelpTarget>),
 }
@@ -290,7 +292,10 @@ fn use_statement(input: &mut Input<'_>) -> ModalResult<Kind> {
 /// how many arguments, and of what shape, it takes; the arguments are not evaluated here.
 fn macro_call(input: &mut Input<'_>) -> ModalResult<Kind> {
     let macro_name = terminated(name, '!').parse_next(input)?;
-    if !matches!(macro_name, "assert_eq" | "assert_ne" | "assert" | "help") {
+    if !matches!(
+        macro_name,
+        "assert_eq" | "assert_ne" | "assert" | "wait" | "help"
+    ) {
         return label("unknown macro; `help!()` lists them");
     }
     gap(input)?;
@@ -325,6 +330,11 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>) -> ModalResult<Macro> {
             _ => label("`assert!` takes an expression or a comparison"),
         },
         ("assert", _) => label("`assert!` takes one expression: `assert!($x == 1)`"),
+        ("wait", 1) => match args.pop() {
+            Some(MacroArg::Comparison(comparison)) => Ok(Macro::Wait(comparison)),
+            _ => label("`wait!` takes a comparison: `wait!($sub.eose() == \"Received\")`"),
+        },
+        ("wait", _) => label("`wait!` takes one comparison: `wait!(a == b)`"),
         ("help", 0) => Ok(Macro::Help(None)),
         ("help", 1) => match args.pop() {
             Some(MacroArg::Path(path)) => Ok(Macro::Help(Some(HelpTarget::Path(path)))),
@@ -785,6 +795,17 @@ mod tests {
             Kind::Macro(Macro::Help(Some(HelpTarget::Value(_))))
         ));
         assert!(matches!(kind("help!()"), Kind::Macro(Macro::Help(None))));
+        let Kind::Macro(Macro::Wait(wait)) = kind("wait!($sub.eose() == \"Received\")") else {
+            panic!()
+        };
+        assert!(wait.equal);
+        assert!(matches!(
+            kind("wait!($doc != null)"),
+            Kind::Macro(Macro::Wait(_))
+        ));
+        assert!(parse("wait!($a)").is_err());
+        assert!(parse("wait!($a == 1, $b == 2)").is_err());
+        assert!(parse("wait!()").is_err());
         assert!(matches!(kind("assert_eq! (1, 1)"), Kind::Macro(_)));
     }
 

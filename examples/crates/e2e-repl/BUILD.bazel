@@ -14,6 +14,7 @@ LOCAL_DEPS = [
     "//crates/fava-live:lib",
     "//crates/fava-publications:lib",
     "//crates/fava-relay:lib",
+    "//crates/fava-relay-pools:lib",
     "//crates/fava-router-fallback:lib",
     "//crates/fava-router-outbox:lib",
     "//crates/fava-routing:lib",

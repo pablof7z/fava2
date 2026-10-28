@@ -543,7 +543,9 @@ dependencies = [
  "fava-nip19",
  "fava-nip49",
  "fava-primitives",
+ "fava-publications",
  "fava-relay",
+ "fava-relay-pools",
  "fava-router-fallback",
  "fava-router-outbox",
  "fava-routing",
@@ -1020,7 +1022,6 @@ dependencies = [
 name = "fava2-relay-query-routing-explorer"
 version = "0.1.0"
 dependencies = [
- "clap",
  "e2e-repl",
  "e2e-support",
  "fava",
@@ -1033,6 +1034,9 @@ dependencies = [
  "fava-live",
  "fava-primitives",
  "fava-relay",
+ "fava-router-fallback",
+ "fava-router-outbox",
+ "fava-routing",
  "fava-signer-local",
  "fava-test-support",
  "fava-transport-websocket",

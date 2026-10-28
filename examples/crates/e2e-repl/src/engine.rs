@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use fava::Fava;
+use fava_live::Changes;
 use tokio::time::Instant;
 
 use crate::input::{Passwords, Reader};
@@ -75,6 +76,8 @@ struct Env<'a> {
     line: usize,
     /// Whether every method along the statement's chain took `self` by value.
     by_value_chain: bool,
+    /// Under `wait!`: a cursor for every `Live` the evaluation has read (A71).
+    watching: Option<Vec<Changes>>,
 }
 
 type Eval<'a> = Pin<Box<dyn Future<Output = Result<Evaluated, Failure>> + 'a>>;
@@ -86,6 +89,8 @@ pub(crate) struct Engine {
     /// Names `use` brought in, with the full path each stands for.
     imports: BTreeMap<String, Vec<String>>,
     passwords: Option<Passwords>,
+    /// What the running `wait!` last found, which the deadline error shows.
+    last_wait: Arc<Mutex<Option<String>>>,
 }
 
 impl Engine {
@@ -98,6 +103,7 @@ impl Engine {
             bindings,
             imports: BTreeMap::new(),
             passwords: None,
+            last_wait: Arc::default(),
         }
     }
 
@@ -154,7 +160,18 @@ impl Engine {
         }
     }
 
+    /// Evaluates `expr`; under `wait!` every value it gives that can change is watched (A71).
     fn eval<'a>(&'a self, expr: &'a Expr, env: &'a mut Env<'_>, spine: bool) -> Eval<'a> {
+        Box::pin(async move {
+            let evaluated = self.eval_node(expr, env, spine).await?;
+            if let (Some(watching), Value::Native(native)) = (&mut env.watching, &evaluated.value) {
+                watching.extend(native.watch());
+            }
+            Ok(evaluated)
+        })
+    }
+
+    fn eval_node<'a>(&'a self, expr: &'a Expr, env: &'a mut Env<'_>, spine: bool) -> Eval<'a> {
         Box::pin(async move {
             match expr {
                 Expr::Null => Ok(Evaluated::of(Value::Null)),
@@ -327,6 +344,7 @@ impl Engine {
             reader,
             line,
             by_value_chain: false,
+            watching: None,
         };
         self.eval(expr, &mut env, false)
             .await
@@ -389,23 +407,76 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         let left = self.value_of(&comparison.left, line, reader).await?;
         let right = self.value_of(&comparison.right, line, reader).await?;
-        if (left.compared() == right.compared()) == comparison.equal {
+        Self::judge(comparison.equal, &left, &right).map_err(CommandError::new)
+    }
+
+    /// Whether `left == right` (or `!=`) holds; the reply shows the left value, and a
+    /// failure says what was expected and found.
+    fn judge(equal: bool, left: &Value, right: &Value) -> Result<Reply, String> {
+        if (left.compared() == right.compared()) == equal {
             Ok(Reply::Json {
                 shown: left.to_json(true),
                 note: None,
             })
-        } else if comparison.equal {
-            Err(CommandError::new(format!(
+        } else if equal {
+            Err(format!(
                 "expected {}, got {}",
-                Self::comparison_text(&right),
-                Self::comparison_text(&left)
-            )))
+                Self::comparison_text(right),
+                Self::comparison_text(left)
+            ))
         } else {
-            Err(CommandError::new(format!(
+            Err(format!(
                 "expected a value other than {}, got {}",
-                Self::comparison_text(&right),
-                Self::comparison_text(&left)
-            )))
+                Self::comparison_text(right),
+                Self::comparison_text(left)
+            ))
+        }
+    }
+
+    /// `wait!(a == b)` (A71): evaluates the comparison, and while it fails waits for a change of
+    /// any `Live` the evaluation read and evaluates again.
+    async fn wait(
+        &self,
+        comparison: &Comparison,
+        line: usize,
+        reader: &mut Reader,
+    ) -> Result<Reply, CommandError> {
+        loop {
+            let mut env = Env {
+                reader: &mut *reader,
+                line,
+                by_value_chain: false,
+                watching: Some(Vec::new()),
+            };
+            let left = self
+                .eval(&comparison.left, &mut env, false)
+                .await
+                .map_err(|failure| CommandError::new(failure.message()))?
+                .value;
+            let right = self
+                .eval(&comparison.right, &mut env, false)
+                .await
+                .map_err(|failure| CommandError::new(failure.message()))?
+                .value;
+            let watching = env.watching.take().unwrap_or_default();
+            let found = match Self::judge(comparison.equal, &left, &right) {
+                Ok(reply) => return Ok(reply),
+                Err(found) => found,
+            };
+            *self
+                .last_wait
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(found.clone());
+            if watching.is_empty() {
+                return Err(CommandError::new(format!(
+                    "nothing in this line can change: {found}"
+                )));
+            }
+            if crate::wait::any_changed(watching).await.is_err() {
+                return Err(CommandError::new(format!(
+                    "every value this line waits on closed: {found}"
+                )));
+            }
         }
     }
 
@@ -438,6 +509,7 @@ impl Engine {
     ) -> Result<Reply, CommandError> {
         match call {
             Macro::Assert(comparison) => self.compare(&comparison, line, reader).await,
+            Macro::Wait(comparison) => self.wait(&comparison, line, reader).await,
             Macro::AssertTrue(expr) => self.assert_true(&expr, line, reader).await,
             Macro::Help(target) => self.help(target.as_ref(), line, reader).await,
         }
@@ -472,6 +544,8 @@ impl Engine {
   drop($x)                               ends a value
   assert_eq!(a, b), assert_ne!(a, b)     fail unless the two values are (not) equal as JSON
   assert!(expr)                          fails unless expr is `true`; `assert!(a == b)` also works
+  wait!(a == b)                          waits for the comparison, evaluating it again on each change
+                                         of a live value it read; fails at the 30 s deadline
   help!([path | $x])                     lists modules, an item's functions or a value's methods
   A macro takes its arguments unevaluated and is always available; it is a statement of its own.
   An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.
@@ -592,6 +666,7 @@ Modules:",
             reader,
             line,
             by_value_chain: true,
+            watching: None,
         };
         let outcome = self.eval(&expr, &mut env, true).await;
         let by_value_chain = env.by_value_chain;
@@ -681,6 +756,8 @@ impl Interpreter for Engine {
         let waited = || passwords.as_ref().map_or(Duration::ZERO, Passwords::waited);
         let baseline = waited();
         let start = Instant::now();
+        let last_wait = Arc::clone(&self.last_wait);
+        *last_wait.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let mut work = Box::pin(self.run(text, number, reader));
         let mut deadline = start + DEADLINE;
         loop {
@@ -689,8 +766,15 @@ impl Interpreter for Engine {
                 Err(_) => {
                     deadline = start + DEADLINE + waited().saturating_sub(baseline);
                     if deadline <= Instant::now() {
+                        // A `wait!` that ran out of time shows the last value it found.
+                        let last = last_wait
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take()
+                            .map(|found| format!(": {found}"))
+                            .unwrap_or_default();
                         return Err(CommandError::new(format!(
-                            "did not finish within the {} s command deadline",
+                            "did not finish within the {} s command deadline{last}",
                             DEADLINE.as_secs()
                         )));
                     }

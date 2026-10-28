@@ -127,10 +127,33 @@ this one.
 | --- | --- |
 | `assert_eq!(a, b)`, `assert_ne!(a, b)` | Fails unless the two values are (not) equal. Both compare as the JSON they print, so `assert_eq!(1, 1)` holds and `assert_eq!("1", 1)` does not. A missing variable, field or index is an error. |
 | `assert!(<expression>)`, `assert!(a == b)`, `assert!(a != b)` | Fails unless the expression evaluates to `true`; the comparison forms are `assert_eq!` and `assert_ne!`. |
+| `wait!(a == b)`, `wait!(a != b)` | Evaluates the comparison as `assert!` does. While it fails, waits for a change of any live value the evaluation read (a `Live`, or a subscription's `events`) and evaluates again. Fails when every live value it waits on has closed, when the evaluation read none (`nothing in this line can change`), or at the 30 s deadline, showing the last value it found. |
 | `help!()`, `help!(path)`, `help!($x)` | Lists the forms and mounted modules; an item's functions; a value's methods and fields, with their Rust signatures and doc lines. |
 
 A macro with the wrong number or shape of arguments is a parse error naming its form; a macro never
 asks for a missing argument.
+
+## Live values and subscriptions
+
+A `Live<T>` (`Subscription::eose()`, `requests()`, `Scoped::publication(id)`, `Relay::nip11()`,
+`FavaRelayPools::relays()`) is its current `T`: a statement that is one prints it, `.name` reads a
+field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to one keeps the
+`Live`, so reading it again shows the new value. `wait!` is how a script waits for one.
+
+`$scoped.subscribe(filters)` takes one argument where Rust takes two: the REPL has no closures, so
+the callback is its collector. The `Subscription` it returns holds the events collected:
+`$sub.events` (newest first) and `$sub.event_count`, plus fava's `eose()` and `requests()`. A
+`Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds `$sub`, and `drop($sub)`
+closes it. A `Live` taken from it (`$sub.eose()`) keeps it open while that variable is bound.
+
+## An app's own module
+
+An app adds functions of its own as a module named by its crate (`Module::new`, `.function(..)`,
+`.with_type(..)`), listed with the others in `App::modules`. A `Function` states its Rust signature,
+its one doc line and its parameters (`params![("relay", "RelayUrl")]`), and converts its arguments with
+the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`, `call.builder(2)?`,
+`call.filters(1)?`). A value of a type the app defines is an `AppObject`, whose methods are the
+app's `TypeBinding`. `relay-query-routing-explorer` is the example.
 
 ## Modules
 
@@ -145,10 +168,15 @@ whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`), `Scoped` (`account`, `query`, `sign`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters) |
+| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
+| `fava_live` | `Live` (`snapshot`) |
+| `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`) |
+| `fava_relay` | `Relay` (`connected`, `subscriptions`, `nip11`) |
+| `fava_publications` | `PublicationState` (the `record` field), `PublicationRecord` (`is_terminal`, `accepted_relays`) |
+| `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
 
 Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and, after `use ` and
 `Path::`, the mounted modules and their items. The prompt shows the current account (shortened
@@ -163,8 +191,8 @@ seconds.
 
 ## Commands not yet converted
 
-`Commands` apps (`account`, `replaceable-update`, `publication-progress`,
-`relay-query-routing-explorer`) still run the slash-command language through `run_commands`:
+`Commands` apps (`account`, `replaceable-update`, `publication-progress`) still run the
+slash-command language through `run_commands`:
 `/command words`, `$name = /command words`, `$name`, `$name.field.0`, `$name.list.count`, a
 `/inspect $name` copy, `/expect a == b` with bare words, a `{` or `[` argument as JSON, and the shared
 `/key`, `/account` and `/event` commands (`/event new|from|reply|sign|validate`). Drafts there are

@@ -1,18 +1,26 @@
 //! Values (`docs/specs/e2e-apps.md`, A68): plain data, or a value of a Rust type the bindings
 //! know, rendered as one JSON value.
 
+use std::any::Any;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use fava::{Fava, Scope, Scoped, Setting, Signer};
+use fava::{Eose, Fava, RelayRequest, Scope, Scoped, Setting, Signer, Subscription};
 use fava_event_builder::EventBuilder;
+use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
 use fava_primitives::{Event, PublicKey};
+use fava_publications::{PublicationId, PublicationRecord, PublicationState};
+use fava_relay::{Relay, RelaySubscription, ReqProgress, ReqState};
+use fava_relay_pools::FavaRelayPools;
+use fava_router_fallback::Fallback;
+use fava_router_outbox::Outbox;
 use fava_signer_local::LocalSigner;
 use serde_json::{Map, Number, json};
 
 /// A variable's value.
 #[derive(Clone)]
-pub(crate) enum Value {
+pub enum Value {
     Null,
     Bool(bool),
     Number(Number),
@@ -23,10 +31,109 @@ pub(crate) enum Value {
     Native(Native),
 }
 
+/// A subscription and the events the REPL's collector gathered for it: what
+/// `Scoped::subscribe` returns here (A74).
+pub struct Collected {
+    pub(crate) subscription: Subscription,
+    pub(crate) events: Live<Arc<[Arc<Event>]>>,
+}
+
+impl Collected {
+    /// Wraps a subscription with the collection its `on_change` callback fills.
+    pub fn new(subscription: Subscription, events: Live<Arc<[Arc<Event>]>>) -> Self {
+        Self {
+            subscription,
+            events,
+        }
+    }
+
+    pub fn subscription(&self) -> &Subscription {
+        &self.subscription
+    }
+
+    pub fn events(&self) -> &Live<Arc<[Arc<Event>]>> {
+        &self.events
+    }
+
+    fn events_view(&self) -> LiveView {
+        LiveView::new(self.events.clone(), events_value)
+    }
+}
+
+fn events_value(events: &Arc<[Arc<Event>]>) -> Value {
+    Value::List(
+        events
+            .iter()
+            .map(|event| Value::Native(Native::Event(event.as_ref().clone())))
+            .collect(),
+    )
+}
+
+/// A `Live<T>` as the value it currently holds (A68): reading it gives that `T`, and
+/// `wait!` waits for it to change (A71).
+#[derive(Clone)]
+pub struct LiveView {
+    watch: Arc<dyn Fn() -> Vec<Changes> + Send + Sync>,
+    read: Arc<dyn Fn() -> Value + Send + Sync>,
+}
+
+impl LiveView {
+    /// The view of `live`, which `read` turns into a value each time it is read.
+    pub fn new<T: Send + Sync + 'static>(
+        live: Live<T>,
+        read: impl Fn(&T) -> Value + Send + Sync + 'static,
+    ) -> Self {
+        let watched = live.clone();
+        Self {
+            watch: Arc::new(move || vec![watched.changes()]),
+            read: Arc::new(move || read(&live.snapshot())),
+        }
+    }
+
+    /// Also wakes `wait!` for the changes of values nested in this one, such as each relay's
+    /// own `Live` fields. `more` returns their cursors.
+    #[must_use]
+    pub fn also_watching(self, more: impl Fn() -> Vec<Changes> + Send + Sync + 'static) -> Self {
+        let first = self.watch;
+        Self {
+            watch: Arc::new(move || {
+                let mut all = first();
+                all.extend(more());
+                all
+            }),
+            read: self.read,
+        }
+    }
+
+    /// The current value.
+    pub fn read(&self) -> Value {
+        (self.read)()
+    }
+}
+
+/// A Rust value an app's module defines, with the views the REPL needs of it. Its methods are
+/// the app's `TypeBinding` of the same `type_name`.
+pub trait AppObject: Send + Sync + 'static {
+    /// The Rust type's name, as help and errors name it.
+    fn type_name(&self) -> &'static str;
+    /// The value as one JSON value.
+    fn render(&self) -> serde_json::Value;
+    /// `.name`: the Rust value of a public field, if the type has one by that name; else
+    /// the field of the rendering is read.
+    fn field(&self, _name: &str) -> Option<Value> {
+        None
+    }
+    /// Cursors that wake when the value changes, for `wait!`.
+    fn watch(&self) -> Vec<Changes> {
+        Vec::new()
+    }
+    fn as_any(&self) -> &dyn Any;
+}
+
 /// The Rust types the bindings carry. A type that is `Clone` is cloned where Rust clones it;
 /// one that is not is moved (A69).
 #[derive(Clone)]
-pub(crate) enum Native {
+pub enum Native {
     Fava(Fava),
     Scoped(Scoped),
     Scope(Scope),
@@ -34,14 +141,23 @@ pub(crate) enum Native {
     Signer(LocalSigner),
     Builder(EventBuilder),
     Event(Event),
-    /// A type that is not `Clone`, to exercise moves.
-    #[cfg(test)]
-    Once(u8),
+    /// `fava::Subscription` with the events the REPL collected for it. Not `Clone`: it is moved.
+    Subscription(Arc<Collected>),
+    Live(LiveView),
+    RelayPools(FavaRelayPools),
+    Relay(Relay),
+    PublicationId(PublicationId),
+    PublicationState(PublicationState),
+    PublicationRecord(PublicationRecord),
+    Outbox(Outbox),
+    Fallback(Fallback),
+    /// A type an app's module defines.
+    App(Arc<dyn AppObject>),
 }
 
 impl Native {
     /// The Rust type's name, as help and errors name it.
-    pub(crate) const fn type_name(&self) -> &'static str {
+    pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Self::Fava(_) => "Fava",
             Self::Scoped(_) => "Scoped",
@@ -50,17 +166,31 @@ impl Native {
             Self::Signer(_) => "LocalSigner",
             Self::Builder(_) => "EventBuilder",
             Self::Event(_) => "Event",
-            #[cfg(test)]
-            Self::Once(_) => "Once",
+            Self::Subscription(_) => "Subscription",
+            Self::Live(_) => "Live",
+            Self::RelayPools(_) => "FavaRelayPools",
+            Self::Relay(_) => "Relay",
+            Self::PublicationId(_) => "PublicationId",
+            Self::PublicationState(_) => "PublicationState",
+            Self::PublicationRecord(_) => "PublicationRecord",
+            Self::Outbox(_) => "Outbox",
+            Self::Fallback(_) => "Fallback",
+            Self::App(object) => object.type_name(),
         }
     }
 
     /// Whether Rust would copy this value where a call takes it by value.
     pub(crate) const fn is_clone(&self) -> bool {
+        !matches!(self, Self::Subscription(_))
+    }
+
+    /// Cursors that wake when something this value shows changes (A71).
+    pub(crate) fn watch(&self) -> Vec<Changes> {
         match self {
-            #[cfg(test)]
-            Self::Once(_) => false,
-            _ => true,
+            Self::Live(view) => (view.watch)(),
+            Self::Subscription(collected) => vec![collected.events.changes()],
+            Self::App(object) => object.watch(),
+            _ => Vec::new(),
         }
     }
 
@@ -68,10 +198,28 @@ impl Native {
     /// binds the field's type (`Event::pubkey` is a `PublicKey`, so `$e.pubkey.to_hex()` calls
     /// a method on it); else the field of the rendering. The other public fields of `Event`
     /// (`id`, `created_at`, `kind`, `tags`, `content`, `sig`) are of types with no binding, so
-    /// they read as they print.
+    /// they read as they print. A `Live` reads the field of its current value.
     fn field(&self, name: &str) -> Result<Value, String> {
-        if let (Self::Event(event), "pubkey") = (self, name) {
-            return Ok(Value::Native(Self::PublicKey(event.pubkey)));
+        match (self, name) {
+            (Self::Event(event), "pubkey") => {
+                return Ok(Value::Native(Self::PublicKey(event.pubkey)));
+            }
+            (Self::PublicationState(state), "record") => {
+                return Ok(Value::Native(Self::PublicationRecord(state.record.clone())));
+            }
+            (Self::Subscription(collected), "events") => {
+                return Ok(Value::Native(Self::Live(collected.events_view())));
+            }
+            (Self::Subscription(collected), "event_count") => {
+                return Ok(Value::Number(collected.events.snapshot().len().into()));
+            }
+            (Self::Live(view), _) => return view.read().field(name),
+            (Self::App(object), _) => {
+                if let Some(value) = object.field(name) {
+                    return Ok(value);
+                }
+            }
+            _ => {}
         }
         Value::from_json(self.render(true))
             .field(name)
@@ -81,6 +229,31 @@ impl Native {
     /// The value as one JSON value. A `PublicKey` is `{ npub, pubkey }` when it is a line's whole
     /// value (`whole`) and hex inside another value.
     fn render(&self, whole: bool) -> serde_json::Value {
+        match self {
+            Self::Subscription(collected) => json!({
+                "eose": eose_json(&collected.subscription.eose().snapshot()),
+                "event_count": collected.events.snapshot().len(),
+                "events": events_value(&collected.events.snapshot()).to_json(false),
+            }),
+            Self::Live(view) => view.read().to_json(whole),
+            Self::RelayPools(_) => json!("FavaRelayPools"),
+            Self::Relay(_) => json!("Relay"),
+            Self::PublicationId(id) => json!(id.to_string()),
+            Self::PublicationState(state) => json!({
+                "record": serde_json::to_value(&state.record).expect("a record serializes"),
+                "signing_error": state.signing_error.as_ref().map(|error| format!("{error:?}")),
+            }),
+            Self::PublicationRecord(record) => {
+                serde_json::to_value(record).expect("a record serializes")
+            }
+            Self::Outbox(_) => json!("Outbox"),
+            Self::Fallback(_) => json!("Fallback"),
+            Self::App(object) => object.render(),
+            _ => self.render_fava(whole),
+        }
+    }
+
+    fn render_fava(&self, whole: bool) -> serde_json::Value {
         match self {
             Self::Fava(_) => json!("Fava"),
             Self::Scoped(scoped) => json!({ "account": scoped.account().map(|key| key.to_hex()) }),
@@ -99,10 +272,50 @@ impl Native {
             }
             Self::Builder(builder) => serde_json::to_value(builder).expect("a draft serializes"),
             Self::Event(event) => serde_json::to_value(event).expect("an event serializes"),
-            #[cfg(test)]
-            Self::Once(number) => json!(number),
+            _ => unreachable!("rendered by `render`"),
         }
     }
+}
+
+/// `Eose` in serde's externally tagged form (A68): `"Waiting"`, `"Received"` or
+/// `{ "Closed": { "relay", "message" } }`.
+pub(crate) fn eose_json(eose: &Eose) -> serde_json::Value {
+    match eose {
+        Eose::Waiting => json!("Waiting"),
+        Eose::Received => json!("Received"),
+        Eose::Closed { relay, message } => {
+            json!({ "Closed": { "relay": relay.to_string(), "message": message } })
+        }
+    }
+}
+
+/// `ReqProgress` with its `ReqState` externally tagged.
+pub(crate) fn progress_json(progress: &ReqProgress) -> serde_json::Value {
+    let state = match &progress.state {
+        ReqState::Pending => json!("Pending"),
+        ReqState::Active => json!("Active"),
+        ReqState::Closed(message) => json!({ "Closed": message }),
+    };
+    json!({ "state": state, "eose": progress.eose })
+}
+
+/// One `RelayRequest`: the relay, the filters sent to it and its progress.
+pub(crate) fn request_json(request: &RelayRequest) -> serde_json::Value {
+    json!({
+        "relay": request.relay.to_string(),
+        "filters": serde_json::to_value(&*request.filters).expect("filters serialize"),
+        "progress": progress_json(&request.progress.snapshot()),
+    })
+}
+
+/// One `RelaySubscription`: a REQ on a relay's wire.
+pub(crate) fn relay_subscription_json(subscription: &RelaySubscription) -> serde_json::Value {
+    json!({
+        "id": subscription.id,
+        "filters": serde_json::to_value(&subscription.filters).expect("filters serialize"),
+        "holders": subscription.holders,
+        "progress": progress_json(&subscription.progress),
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -153,7 +366,7 @@ impl std::fmt::Debug for Value {
 }
 
 impl Value {
-    pub(crate) fn from_json(value: serde_json::Value) -> Self {
+    pub fn from_json(value: serde_json::Value) -> Self {
         match value {
             serde_json::Value::Null => Self::Null,
             serde_json::Value::Bool(value) => Self::Bool(value),
@@ -172,7 +385,7 @@ impl Value {
     }
 
     /// The value as it prints on a line (A14), or inside another value when `whole` is false.
-    pub(crate) fn to_json(&self, whole: bool) -> serde_json::Value {
+    pub fn to_json(&self, whole: bool) -> serde_json::Value {
         match self {
             Self::Null => serde_json::Value::Null,
             Self::Bool(value) => (*value).into(),
@@ -209,7 +422,7 @@ impl Value {
     }
 
     /// The Rust type's name, or the JSON kind of plain data.
-    pub(crate) const fn type_name(&self) -> &'static str {
+    pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Self::Null => "null",
             Self::Bool(_) => "a boolean",
