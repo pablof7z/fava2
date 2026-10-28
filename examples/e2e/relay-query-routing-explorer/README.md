@@ -108,7 +108,7 @@ routing case starts from data the session never saw.
 A live query's authors are one `Live` set built from three branches, and the filter takes it:
 
 ```rust
-let scope = fava.scoped(Scope::new().on_relays([]).exclusive_relays([relay]));
+let scope = fava.scoped(Scope::new().exclusive_relays([relay]));
 let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
 let author = Value::new(live_author);                    // /query author sets it
 let authors = Live::fixed(BTreeSet::from([direct]))

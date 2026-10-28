@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use clap::Subcommand;
-use fava::Scope;
+use fava::{Scope, Setting};
 use fava_primitives::{PublicKey, RelayUrl};
 
 use crate::{
@@ -25,12 +25,12 @@ pub enum ScopeCommand {
     /// Makes a scope and returns it. A field not given inherits the default scope. It reads as
     /// `{ account, relays, exclusive_relays }`, each `null` when inherited.
     New {
-        /// Relays asked in addition to the ones the routers choose (`Sources::on_relays`, as in
+        /// Relays asked in addition to the ones the routers choose (`Scope::on_relays`, as in
         /// `/scope apply`). Repeat.
-        #[arg(long = "relay")]
+        #[arg(long = "relay", conflicts_with = "exclusive_relays")]
         relays: Vec<RelayUrl>,
         /// The complete set of relays asked; routers are not used, and events are admitted only
-        /// from these relays and `--relay` ones (`Sources::exclusive_relays`). Repeat.
+        /// from these relays (`Scope::exclusive_relays`, which also clears `relays`). Repeat.
         #[arg(long = "exclusive-relay")]
         exclusive_relays: Vec<RelayUrl>,
         /// The account whose connections the scope's operations use (`Scope::account`).
@@ -52,53 +52,58 @@ impl ScopeCommand {
                 exclusive_relays,
                 account,
             } => {
-                let relays = given(relays);
-                let exclusive_relays = given(exclusive_relays);
-                // `fava::Scope` is write-only, so the object keeps what was given to show it.
-                let shown = Output::record([
-                    ("account", account.map_or(Output::Null, Output::from)),
-                    ("relays", relays.as_ref().map_or(Output::Null, relay_list)),
-                    (
-                        "exclusive_relays",
-                        exclusive_relays.as_ref().map_or(Output::Null, relay_list),
-                    ),
-                ]);
                 let mut scope = Scope::new();
                 if let Some(account) = account {
                     scope = scope.account(account);
                 }
-                if let Some(relays) = relays {
+                if !relays.is_empty() {
                     scope = scope.on_relays(relays);
                 }
-                if let Some(relays) = exclusive_relays {
-                    scope = scope.exclusive_relays(relays);
+                if !exclusive_relays.is_empty() {
+                    scope = scope.exclusive_relays(exclusive_relays);
                 }
                 let id = session.new_object::<ScopeObjects>();
-                session.state::<ScopeObjects>().0.insert(id, (scope, shown));
+                session.state::<ScopeObjects>().0.insert(id, scope);
                 Ok(ObjectRef::App(id).into())
             }
         }
     }
 }
 
-fn given(relays: Vec<RelayUrl>) -> Option<BTreeSet<RelayUrl>> {
-    (!relays.is_empty()).then(|| relays.into_iter().collect())
-}
-
 fn relay_list(relays: &BTreeSet<RelayUrl>) -> Output {
     Output::List(relays.iter().map(Into::into).collect())
 }
 
-/// The session's scope objects, each with the record `/inspect` shows for it.
+/// A clearable setting as `/inspect` shows it: `null` when inherited.
+fn setting<T>(setting: Setting<T>, shown: impl FnOnce(T) -> Output) -> Output {
+    match setting {
+        Setting::Inherit => Output::Null,
+        Setting::Set(value) => shown(value),
+        Setting::Clear => Output::Text("cleared".into()),
+    }
+}
+
+/// `/inspect`'s record for a scope, read from what the scope was given.
+fn shown(scope: &Scope) -> Output {
+    Output::record([
+        ("account", setting(scope.get_account(), Output::from)),
+        (
+            "relays",
+            scope.get_on_relays().map_or(Output::Null, relay_list),
+        ),
+        (
+            "exclusive_relays",
+            setting(scope.get_exclusive_relays(), relay_list),
+        ),
+    ])
+}
+
+/// The session's scope objects.
 #[derive(Default)]
-pub(crate) struct ScopeObjects(BTreeMap<ObjectId, (Scope, Output)>);
+pub(crate) struct ScopeObjects(BTreeMap<ObjectId, Scope>);
 
 impl ScopeObjects {
     pub(crate) fn get(&self, id: ObjectId) -> Result<&Scope, CommandError> {
-        self.entry(id).map(|(scope, _)| scope)
-    }
-
-    fn entry(&self, id: ObjectId) -> Result<&(Scope, Output), CommandError> {
         self.0
             .get(&id)
             .ok_or_else(|| CommandError::new("not a scope: expected a `/scope new` result"))
@@ -107,7 +112,7 @@ impl ScopeObjects {
 
 impl Objects for ScopeObjects {
     fn inspect(&self, id: ObjectId) -> Result<Output, CommandError> {
-        self.entry(id).map(|(_, shown)| shown.clone())
+        self.get(id).map(shown)
     }
 
     fn edit(&mut self, id: ObjectId, _: &str, _: Edit) -> Result<(), CommandError> {
@@ -127,11 +132,15 @@ mod tests {
     }
 
     #[test]
-    fn a_relay_flag_not_given_inherits_and_one_given_sets() {
-        assert_eq!(given(Vec::new()), None);
+    fn a_scope_shows_given_fields_and_null_for_inherited_ones() {
+        let shown = shown(&Scope::new().on_relays([relay("a")]));
         assert_eq!(
-            given(vec![relay("a"), relay("a"), relay("b")]),
-            Some(BTreeSet::from([relay("a"), relay("b")]))
+            shown,
+            Output::record([
+                ("account", Output::Null),
+                ("relays", relay_list(&BTreeSet::from([relay("a")]))),
+                ("exclusive_relays", Output::Null),
+            ])
         );
     }
 }

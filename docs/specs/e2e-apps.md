@@ -663,6 +663,15 @@ user's sketch of the REPL surface for scopes and subscriptions. The user then sa
 deviate from that pseudocommand list I gave you, make it cohesive with what makes sense". The
 spellings are therefore illustrative; A63 records the shape built.
 
+> yes, exclusive_relays should clear on_relays, the "only ask relays A, B, C but also accept events from relays A, B, C, D" is YAGNI, we can drop that support
+
+> add getters, clean the repl
+
+2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; *adjacent*
+([fava-scope](scope.md) A22, A23). The first answers that `/scope new`'s "only this relay" no longer
+needs `on_relays([])`; the second answers that `fava::Scope` had no getters, so the REPL kept its
+own copy of what `/scope new` was given. A63 reads the scope's getters and keeps no copy.
+
 ### The REPL as a model of fava's API
 
 > we are doing this exercise also to model what the fava crates dsl should look like; so whatever is unconfortable here is feedback to improve the fava crates
@@ -1185,10 +1194,13 @@ A11.
     (A53) beside the existing `/scope apply`. A flag is named for the `fava::Scope` method it calls
     and means one thing in every command: `--relay` is `Scope::on_relays` (additive, as in
     `/scope apply --relay`), `--exclusive-relay` is `Scope::exclusive_relays`, `--account` is
-    `Scope::account`. The object holds the partial `Scope` as given, not a resolved `Scoped`, so a
-    field left out inherits the default scope when a subscription uses it, the same moment an
-    omitted scope does. It reads `{ account, relays, exclusive_relays }`, `null` for inherited,
-    and is not edited (an edit fails; make another scope).
+    `Scope::account`. `--relay` and `--exclusive-relay` together are refused, because an exclusive
+    set clears on-relays ([fava-scope](scope.md) A22). The object holds the partial `Scope` as
+    given, not a resolved `Scoped`, so a field left out inherits the default scope when a
+    subscription uses it, the same moment an omitted scope does. It reads
+    `{ account, relays, exclusive_relays }` from the scope's own getters (A23 there; the REPL keeps
+    no copy), `null` for inherited and `relays: []` under `--exclusive-relay`, and is not edited
+    (an edit fails; make another scope).
   - `/subscribe [--scope $scope] <filters>`: the scope is a `--scope` flag and not the sketch's
     optional first positional, because clap does not allow an optional positional before a
     required one. Omitted, the subscription uses `fava.default()`. `<filters>` is one filter object

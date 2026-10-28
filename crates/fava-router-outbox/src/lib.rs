@@ -273,7 +273,6 @@ impl Lookup {
             Scope::new()
                 .clear_account()
                 .use_relays(true)
-                .on_relays([])
                 .exclusive_relays([relay.clone()]),
         );
         let subscription = on_indexer.subscribe(

@@ -1365,7 +1365,7 @@ flag." Replaces the 2026-10-12
   `include_history: false` skips the stored history at opening and at refiltering. A watch has no
   source restriction: the scope's
   exclusive relays restrict what an app observes one level up, once: `fava` passes the canonical
-  `ResolvedScope`, fava-scope derives the optional exclusive/on-relay admission union, and
+  `ResolvedScope`, whose optional exclusive set is the admission ([fava-scope](scope.md) A22), and
   fava-subscriptions applies it
   ([fava-subscriptions](subscriptions.md)). Deleted `WatchOptions.sources` by the user's 2026-09-15 07:36
   objection to source-restricted reads besides the scope and his 2026-09-11 rule that no API is

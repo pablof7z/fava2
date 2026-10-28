@@ -5,12 +5,12 @@ $author = /key generate
 /account add-signer $author.private_key
 
 # A scope exclusive to relay A, and one exclusive to relay B. A scope reads as what was given;
-# `null` is a field that inherits the default scope.
+# `null` is a field that inherits the default scope. An exclusive set clears `relays`.
 $on_a = /scope new --exclusive-relay $env.FAVA_E2E_RELAY_URL
 $on_b = /scope new --exclusive-relay $env.FAVA_E2E_FALLBACK_URL
 /expect $on_a.exclusive_relays.0 == $env.FAVA_E2E_RELAY_URL
 /expect $on_a.exclusive_relays.count == 1
-/expect $on_a.relays == null
+/expect $on_a.relays.count == 0
 /expect $on_a.account == null
 
 # An event published before the subscription, by a client that shares no cache with this session,

@@ -327,6 +327,8 @@ without imposing an unfinished-queue retention policy.
 2026-10-07, current Codex conversation; exact UTC time and session attribution unavailable.
 Adjacent ([fava-scope](scope.md)): explicit relay work is additive unless an exclusive set is supplied;
 exclusive work consults no routers. fava-scope owns selection and read admission projections.
+The read mixing rule quoted above was dropped on 2026-10-28: an exclusive set clears on-relays and
+is the whole read admission ([fava-scope](scope.md) A22).
 
 ### Event-flow decisions
 

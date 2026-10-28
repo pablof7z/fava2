@@ -16,7 +16,7 @@ use fava_publications::{
 use fava_relay::Transport;
 use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
-pub use fava_scope::{ResolvedScope, Scope};
+pub use fava_scope::{ResolvedScope, Scope, Setting};
 use fava_subscriptions::FavaSubscriptions;
 pub use fava_subscriptions::{Eose, RelayRequest};
 
@@ -143,7 +143,7 @@ impl Scoped {
     /// Requests no relay work.
     pub fn query(&self, filters: &[Filter]) -> Vec<Arc<Event>> {
         self.observations
-            .query(filters, self.scope.admitted_relays().as_ref())
+            .query(filters, self.scope.exclusive_relays())
     }
     /// Opens a live observation for `filter_input`, with relay demand on this scope's work
     /// relays (and routers' incremental destinations, unless an exclusive set was supplied).
@@ -154,9 +154,11 @@ impl Scoped {
         filter_input: impl Into<FilterInput>,
         on_change: ObservationChangeCallback,
     ) -> Subscription {
-        let observation =
-            self.observations
-                .observe(filter_input, self.scope.admitted_relays(), on_change);
+        let observation = self.observations.observe(
+            filter_input,
+            self.scope.exclusive_relays().cloned(),
+            on_change,
+        );
         let demand = self
             .subscriptions
             .subscribe(observation.filters(), self.scope.clone());

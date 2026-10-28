@@ -6,8 +6,10 @@ or event state. Every read uses the configured event cache; there is no cache by
 
 `Scope` is partial and built with methods from `Scope::new()`. A setting not given inherits its
 outer value. `clear_account()` and `clear_exclusive_relays()` remove an inherited account override
-or exclusive relay set. `ResolvedScope` applies a `Scope` and exposes the complete context used by
-other owners.
+or exclusive relay set. `get_account()`, `get_use_relays()`, `get_on_relays()` and
+`get_exclusive_relays()` read back what a `Scope` sets; the clearable two return a `Setting`
+(`Inherit`, `Set` or `Clear`). `ResolvedScope` applies a `Scope` and exposes the complete context
+used by other owners.
 
 ```rust
 use fava_primitives::RelayUrl;
@@ -19,9 +21,9 @@ assert_eq!(context.work_relays(), &[relay].into());
 assert!(!context.uses_routers());
 ```
 
-`on_relays` adds destinations to routers. An `exclusive_relays` set replaces network destinations
-and suppresses routers. Read admission is unrestricted without exclusivity; with exclusivity,
-an event qualifies once a relay in either the exclusive or additive set accepts it or returns it
+`on_relays` adds destinations to routers. An `exclusive_relays` set replaces network destinations,
+suppresses routers and clears `on_relays`. Read admission is unrestricted without exclusivity;
+with exclusivity, an event qualifies once a relay in the exclusive set accepts it or returns it
 on a REQ. A publication awaiting its first qualifying relay remains outside that selection.
 
 `use_relays(false)` prevents REQs and publishing delivery; it does not hide events already known

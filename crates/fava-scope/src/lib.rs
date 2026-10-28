@@ -7,24 +7,47 @@ use fava_primitives::{PublicKey, RelayUrl};
 use serde::{Deserialize, Serialize};
 
 /// Partial operation context. Each setting not given inherits the outer scope or the current
-/// defaults; `clear_account` and `clear_exclusive_relays` remove an inherited value.
+/// defaults; `clear_account` and `clear_exclusive_relays` remove an inherited value. The
+/// `get_*` methods read back what was set.
 ///
 /// ```rust
 /// use fava_primitives::RelayUrl;
-/// use fava_scope::Scope;
+/// use fava_scope::{Scope, Setting};
 /// # let bob = fava_test_support::TestAccount::new("bob").public_key();
 ///
 /// let relay1: RelayUrl = "wss://relay1.example".parse().unwrap();
 /// let bob_on_relay1 = Scope::new().account(bob).on_relays([relay1]);
+/// assert_eq!(bob_on_relay1.get_account(), Setting::Set(bob));
+/// assert_eq!(bob_on_relay1.get_exclusive_relays(), Setting::Inherit);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scope {
-    /// `None` inherits; `Some(None)` clears an inherited account override.
-    account: Option<Option<PublicKey>>,
+    account: Setting<PublicKey>,
     use_relays: Option<bool>,
     on_relays: Option<BTreeSet<RelayUrl>>,
-    /// `None` inherits; `Some(None)` clears an inherited exclusive set.
-    exclusive_relays: Option<Option<BTreeSet<RelayUrl>>>,
+    exclusive_relays: Setting<BTreeSet<RelayUrl>>,
+}
+
+/// What a [`Scope`] says about a setting that can also be cleared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting<T> {
+    /// Not given: the outer scope's value holds.
+    Inherit,
+    /// Given: replaces the outer scope's value.
+    Set(T),
+    /// Removes the outer scope's value, leaving none.
+    Clear,
+}
+
+impl<T> Setting<T> {
+    /// Borrows the set value.
+    pub const fn as_ref(&self) -> Setting<&T> {
+        match self {
+            Self::Inherit => Setting::Inherit,
+            Self::Set(value) => Setting::Set(value),
+            Self::Clear => Setting::Clear,
+        }
+    }
 }
 
 impl Scope {
@@ -33,24 +56,24 @@ impl Scope {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
-            account: None,
+            account: Setting::Inherit,
             use_relays: None,
             on_relays: None,
-            exclusive_relays: None,
+            exclusive_relays: Setting::Inherit,
         }
     }
 
     /// Who signs and publishes, and whose relay connections reads and publishes use.
     #[must_use]
     pub const fn account(mut self, account: PublicKey) -> Self {
-        self.account = Some(Some(account));
+        self.account = Setting::Set(account);
         self
     }
 
     /// Removes an inherited account override, leaving no account.
     #[must_use]
     pub const fn clear_account(mut self) -> Self {
-        self.account = Some(None);
+        self.account = Setting::Clear;
         self
     }
 
@@ -62,27 +85,49 @@ impl Scope {
     }
 
     /// Relays used in addition to the destinations routers discover. Replaces the inherited set;
-    /// an empty set clears it.
+    /// an empty set clears it. They take effect only while no exclusive set is in effect.
     #[must_use]
     pub fn on_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
         self.on_relays = Some(relays.into_iter().collect());
         self
     }
 
-    /// The complete relay work set; routers are not consulted, even when it is empty (an empty set
-    /// does no relay work; `clear_exclusive_relays` is what restores routing). Reads
-    /// admit events accepted or returned on a REQ by a relay in this set or in `on_relays`.
+    /// The complete relay set: the only relays asked and published to, and the only relays whose
+    /// events reads admit (once one accepted the event or returned it on a REQ). Routers are not
+    /// consulted, even when it is empty (an empty set does no relay work;
+    /// `clear_exclusive_relays` is what restores routing). Also clears `on_relays`.
     #[must_use]
     pub fn exclusive_relays(mut self, relays: impl IntoIterator<Item = RelayUrl>) -> Self {
-        self.exclusive_relays = Some(Some(relays.into_iter().collect()));
+        self.exclusive_relays = Setting::Set(relays.into_iter().collect());
+        self.on_relays = Some(BTreeSet::new());
         self
     }
 
     /// Removes an inherited exclusive set, so routers participate again.
     #[must_use]
     pub fn clear_exclusive_relays(mut self) -> Self {
-        self.exclusive_relays = Some(None);
+        self.exclusive_relays = Setting::Clear;
         self
+    }
+
+    /// The account this scope sets or clears, if either.
+    pub const fn get_account(&self) -> Setting<PublicKey> {
+        self.account
+    }
+
+    /// Whether this scope turns relay work on or off; `None` inherits.
+    pub const fn get_use_relays(&self) -> Option<bool> {
+        self.use_relays
+    }
+
+    /// The on-relays this scope sets; `None` inherits. `exclusive_relays` sets them empty.
+    pub const fn get_on_relays(&self) -> Option<&BTreeSet<RelayUrl>> {
+        self.on_relays.as_ref()
+    }
+
+    /// The exclusive set this scope sets or clears, if either.
+    pub const fn get_exclusive_relays(&self) -> Setting<&BTreeSet<RelayUrl>> {
+        self.exclusive_relays.as_ref()
     }
 }
 
@@ -117,29 +162,31 @@ impl From<Scope> for ResolvedScope {
 }
 
 impl ResolvedScope {
-    /// Applies supplied values without changing either relay set implicitly:
+    /// Applies the values `scope` sets over this context:
     ///
     /// ```rust
-    /// use std::collections::BTreeSet;
-    ///
     /// use fava_primitives::RelayUrl;
     /// use fava_scope::{ResolvedScope, Scope};
     ///
     /// let on: RelayUrl = "wss://on.example".parse().unwrap();
     /// let exclusive: RelayUrl = "wss://exclusive.example".parse().unwrap();
-    /// let mut resolved =
-    ///     ResolvedScope::from(Scope::new().on_relays([on.clone()]).exclusive_relays([exclusive]));
-    /// assert!(!resolved.uses_routers()); // the exclusive set suppresses routers
+    /// let mut resolved = ResolvedScope::from(Scope::new().on_relays([on]));
     ///
-    /// // A later `apply` clearing only `exclusive_relays` restores routing, and leaves
-    /// // `on_relays` exactly as an earlier `apply` left it.
+    /// // An exclusive set suppresses routers and clears the on-relays.
+    /// resolved.apply(&Scope::new().exclusive_relays([exclusive]));
+    /// assert!(!resolved.uses_routers());
+    /// assert!(resolved.on_relays().is_empty());
+    ///
+    /// // Clearing it restores routing, with no on-relays.
     /// resolved.apply(&Scope::new().clear_exclusive_relays());
     /// assert!(resolved.uses_routers());
-    /// assert_eq!(resolved.on_relays(), &BTreeSet::from([on]));
+    /// assert!(resolved.work_relays().is_empty());
     /// ```
     pub fn apply(&mut self, scope: &Scope) {
-        if let Some(account) = scope.account {
-            self.account = account;
+        match scope.account {
+            Setting::Inherit => {}
+            Setting::Set(account) => self.account = Some(account),
+            Setting::Clear => self.account = None,
         }
         if let Some(use_relays) = scope.use_relays {
             self.relays = use_relays;
@@ -147,8 +194,10 @@ impl ResolvedScope {
         if let Some(on_relays) = &scope.on_relays {
             self.on_relays = on_relays.clone();
         }
-        if let Some(exclusive_relays) = &scope.exclusive_relays {
-            self.exclusive_relays = exclusive_relays.clone();
+        match &scope.exclusive_relays {
+            Setting::Inherit => {}
+            Setting::Set(relays) => self.exclusive_relays = Some(relays.clone()),
+            Setting::Clear => self.exclusive_relays = None,
         }
     }
 
@@ -163,12 +212,14 @@ impl ResolvedScope {
         self.relays
     }
 
-    /// Relay URLs used in addition to whatever routers pick.
+    /// Relay URLs used in addition to whatever routers pick; unused under an exclusive set.
     pub const fn on_relays(&self) -> &BTreeSet<RelayUrl> {
         &self.on_relays
     }
 
-    /// The complete relay work set, when one was supplied; its presence suppresses routers.
+    /// The complete relay set, when one was supplied; its presence suppresses routers. It is
+    /// also read admission: `None` admits events from anywhere, a set admits only events a relay
+    /// in it accepted or returned on a REQ.
     pub const fn exclusive_relays(&self) -> Option<&BTreeSet<RelayUrl>> {
         self.exclusive_relays.as_ref()
     }
@@ -189,19 +240,11 @@ impl ResolvedScope {
     pub fn has_delivery_path(&self) -> bool {
         self.relays && (!self.work_relays().is_empty() || self.uses_routers())
     }
-
-    /// Read admission is unrestricted without exclusivity; otherwise both relay sets qualify.
-    /// This is distinct from the network work set.
-    pub fn admitted_relays(&self) -> Option<BTreeSet<RelayUrl>> {
-        self.exclusive_relays
-            .as_ref()
-            .map(|exclusive| exclusive.union(&self.on_relays).cloned().collect())
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolvedScope, Scope};
+    use super::{ResolvedScope, Scope, Setting};
     use fava_primitives::RelayUrl;
     use fava_test_support::TestAccount;
     use std::collections::BTreeSet;
@@ -216,64 +259,79 @@ mod tests {
         let resolved = ResolvedScope::from(Scope::new().on_relays(on.clone()));
         assert_eq!(resolved.work_relays(), &on);
         assert!(resolved.uses_routers());
-        assert_eq!(resolved.admitted_relays(), None);
+        assert_eq!(resolved.exclusive_relays(), None);
     }
 
     #[test]
-    fn exclusive_controls_work_while_both_sets_control_admission() {
-        let on = BTreeSet::from([relay("a"), relay("b")]);
+    fn exclusive_relays_clears_on_relays_and_is_the_only_work_and_admission() {
         let exclusive = BTreeSet::from([relay("b"), relay("c")]);
         let resolved = ResolvedScope::from(
             Scope::new()
-                .on_relays(on.clone())
+                .on_relays([relay("a")])
                 .exclusive_relays(exclusive.clone()),
         );
-        assert_eq!(resolved.on_relays(), &on);
+        assert!(resolved.on_relays().is_empty());
         assert_eq!(resolved.work_relays(), &exclusive);
         assert!(!resolved.uses_routers());
-        assert_eq!(
-            resolved.admitted_relays(),
-            Some(on.union(&exclusive).cloned().collect())
-        );
+        assert_eq!(resolved.exclusive_relays(), Some(&exclusive));
     }
 
     #[test]
-    fn empty_exclusive_retains_on_admission_without_demand_or_discovery() {
-        let on = BTreeSet::from([relay("a")]);
-        let resolved = ResolvedScope::from(
-            Scope::new()
-                .on_relays(on.clone())
-                .exclusive_relays(BTreeSet::new()),
-        );
+    fn exclusive_relays_clears_inherited_on_relays() {
+        let mut layered = ResolvedScope::from(Scope::new().on_relays([relay("a")]));
+        layered.apply(&Scope::new().exclusive_relays([relay("b")]));
+        assert!(layered.on_relays().is_empty());
+        layered.apply(&Scope::new().clear_exclusive_relays());
+        assert!(layered.work_relays().is_empty());
+        assert!(layered.uses_routers());
+    }
+
+    #[test]
+    fn empty_exclusive_has_no_demand_or_discovery_and_admits_nothing() {
+        let resolved = ResolvedScope::from(Scope::new().exclusive_relays(BTreeSet::new()));
         assert!(resolved.work_relays().is_empty());
         assert!(!resolved.uses_routers());
-        assert_eq!(resolved.admitted_relays(), Some(on));
+        assert_eq!(resolved.exclusive_relays(), Some(&BTreeSet::new()));
     }
 
     #[test]
-    fn clearing_exclusive_restores_discovery_without_rewriting_on() {
-        let on = BTreeSet::from([relay("a")]);
-        let mut resolved = ResolvedScope::from(
-            Scope::new()
-                .on_relays(on.clone())
-                .exclusive_relays([relay("b")]),
-        );
-        resolved.apply(&Scope::new().clear_exclusive_relays());
-        assert_eq!(resolved.work_relays(), &on);
-        assert!(resolved.uses_routers());
-        assert_eq!(resolved.admitted_relays(), None);
-    }
-
-    #[test]
-    fn applying_a_partial_scope_preserves_account_and_independent_relay_sets() {
+    fn applying_a_partial_scope_preserves_unset_settings() {
         let account = TestAccount::new("alice").public_key();
-        let outer = Scope::new().account(account).on_relays([relay("a")]);
+        let outer = Scope::new().account(account).use_relays(false);
         let inner = Scope::new().exclusive_relays([relay("b")]);
         let mut layered = ResolvedScope::from(outer);
         layered.apply(&inner);
         assert_eq!(layered.account(), Some(account));
-        assert_eq!(layered.on_relays(), &BTreeSet::from([relay("a")]));
+        assert!(!layered.uses_relays());
         assert_eq!(layered.work_relays(), &BTreeSet::from([relay("b")]));
+    }
+
+    #[test]
+    fn getters_read_back_inherit_set_and_clear() {
+        let account = TestAccount::new("alice").public_key();
+        let fresh = Scope::new();
+        assert_eq!(fresh.get_account(), Setting::Inherit);
+        assert_eq!(fresh.get_use_relays(), None);
+        assert_eq!(fresh.get_on_relays(), None);
+        assert_eq!(fresh.get_exclusive_relays(), Setting::Inherit);
+
+        let on = BTreeSet::from([relay("a")]);
+        let set = Scope::new()
+            .account(account)
+            .use_relays(true)
+            .on_relays(on.clone());
+        assert_eq!(set.get_account(), Setting::Set(account));
+        assert_eq!(set.get_use_relays(), Some(true));
+        assert_eq!(set.get_on_relays(), Some(&on));
+
+        let exclusive = BTreeSet::from([relay("b")]);
+        let excl = set.exclusive_relays(exclusive.clone());
+        assert_eq!(excl.get_exclusive_relays(), Setting::Set(&exclusive));
+        assert_eq!(excl.get_on_relays(), Some(&BTreeSet::new()));
+
+        let cleared = Scope::new().clear_account().clear_exclusive_relays();
+        assert_eq!(cleared.get_account(), Setting::Clear);
+        assert_eq!(cleared.get_exclusive_relays(), Setting::Clear);
     }
 
     #[test]
@@ -292,6 +350,6 @@ mod tests {
         let resolved = ResolvedScope::from(Scope::new().use_relays(false));
         assert!(!resolved.uses_relays());
         assert!(!resolved.uses_routers());
-        assert_eq!(resolved.admitted_relays(), None);
+        assert_eq!(resolved.exclusive_relays(), None);
     }
 }

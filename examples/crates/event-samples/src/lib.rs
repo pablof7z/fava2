@@ -538,7 +538,7 @@ async fn fetch_until_done(
     let subscriptions: Vec<_> = relays
         .iter()
         .map(|relay| {
-            let scoped = fava.scoped(Scope::new().on_relays([]).exclusive_relays([relay.clone()]));
+            let scoped = fava.scoped(Scope::new().exclusive_relays([relay.clone()]));
             let observed_on = relay.clone();
             let received = received.clone();
             (
