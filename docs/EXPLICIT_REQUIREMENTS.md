@@ -825,6 +825,13 @@ Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time unav
 
 > ok, I guess it sounds simple enough
 
+Keeping why a relay did not connect: the user asked "do we currently have any way to check what's
+the per-relay status of the subscription? ... or if we're still waiting to connect to a relay or
+whatever?". An agent offered to keep the last connect error on `Relay` next to `connected()`; the
+user answered (2026-10-28, current conversation; exact session and UTC message time unavailable):
+
+> yes, keep the reason it didnt connect I guess
+
 ## fava-event-store
 
 - On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an

@@ -153,7 +153,8 @@ fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, Trans
   session.
 
 When a session ends, `connected()` reports `false` right away; a `connect` call itself failing is
-retried after a short pause. Stopping a reader and writer promptly on each other's end is the
+retried after a short pause, and its error is kept in `relay.connect_error()` (a `Live<Option<TransportError>>`)
+until a connection opens. A session ending does not set it. Stopping a reader and writer promptly on each other's end is the
 implementation's own concern.
 
 `document` answers a NIP-11 fetch without opening a `connect` session: `Ok(Some(fields))` for a
@@ -168,6 +169,7 @@ impl Relay {
     fn send(&self, event: fava_primitives::Event) -> SendHandle
     fn request(&self, filters: Vec<Filter>) -> Req
     fn connected(&self) -> Live<bool>
+    fn connect_error(&self) -> Live<Option<TransportError>>
     fn subscriptions(&self) -> Live<Arc<[RelaySubscription]>>
     fn nip11(&self) -> Live<Option<Result<RelayDocument, String>>>
 }
