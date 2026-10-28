@@ -198,7 +198,7 @@ fava>
 ```
 
 When the value is over the widget leaves, and its summary (`$p: delivered to 1 of 1 relays`)
-goes into the output at that moment and scrolls with it. Option+Up selects the last row (iTerm2 with the Option key on Normal sends it as Alt+Up; Terminal.app with its defaults sends a plain Up, so turn on Settings > Profiles > Keyboard > "Use Option as Meta key" there), ↑ and ↓ move, Esc goes back to the prompt, and the keys the hint lists run an
+goes into the output at that moment and scrolls with it. Option+Up selects the last row (iTerm2 works with defaults; Terminal.app needs Settings > Profiles > Keyboard > "Use Option as Meta key"), ↑ and ↓ move, Esc goes back to the prompt, and the keys the hint lists run an
 ordinary line on the value's variable as if you typed it: `s` runs
 `$fava.default().stop_publication($p.record.id)`, and `r` on a relay that refused publishes the
 signed event again to that relay only. A line that binds nothing gets a name for its widget

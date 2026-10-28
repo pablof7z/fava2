@@ -1814,8 +1814,10 @@ A11.
     Esc goes back to the prompt. Ruled by the user on 2026-10-28 (see the ledger): Cmd is not
     reliably delivered, so the gesture is Option. iTerm2 3.7 with Option on Normal sends it as
     `ESC [ 1;3 A`, with or without the kitty keyboard protocol, so the app pushes no keyboard
-    flags. Terminal.app with defaults sends a plain `ESC [ A` for Option+Up, so there the user
-    turns on "Use Option as Meta key".
+    flags. With Esc+ in iTerm2, or "Use Option as Meta key" in Terminal.app, it arrives as
+    `ESC ESC [ A`, which crossterm reads as Esc, `[`, `A`; the key reader folds those three, when
+    they arrive together, into Alt+Up. Terminal.app with defaults sends a plain `ESC [ A`, the
+    same as Up, so there "Use Option as Meta key" must be on.
   - Slash lines: a line starting with `/` is an instruction to the terminal, read before the
     grammar and never part of the language. There are two: `/show $p` puts the widget of `$p`'s
     value back on screen, live, until hidden, even once its value is over, with `x hide` added to
