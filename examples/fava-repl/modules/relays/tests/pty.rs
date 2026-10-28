@@ -14,8 +14,9 @@ use e2e_terminal::Terminal;
 const ROWS: u16 = 50;
 const COLUMNS: u16 = 160;
 const UNREACHABLE: &str = "ws://127.0.0.1:9";
-const ESC: &str = "\x1b";
-const DOWN: &str = "\x1b[B";
+const UP: &str = "\x1b[A";
+/// Cmd+Up as the kitty keyboard protocol reports it: modifier 9 is Super.
+const CMD_UP: &str = "\x1b[1;9A";
 
 /// An ordinary relay the test owns, which serves a NIP-11 document named `fava2-e2e-isolated`.
 struct OrdinaryRelay {
@@ -130,8 +131,8 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
     assert!(bad.contains("✕ "), "{screen}");
     assert!(bad.contains("failed"), "{screen}");
 
-    // Esc selects the pool's title bar; down to the owned relay's row, which offers `o open`.
-    terminal.send(ESC);
+    // Cmd+Up selects the pool's last row; up to the owned relay's row, which offers `o open`.
+    terminal.send(CMD_UP);
     terminal.wait_for("x hide");
     for _ in 0..3 {
         let screen = terminal.screen();
@@ -141,7 +142,7 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
         {
             break;
         }
-        terminal.send(DOWN);
+        terminal.send(UP);
         terminal.settle(Duration::from_millis(200));
     }
     let screen = terminal.screen();
@@ -185,7 +186,7 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
     // Neither card ends; `/hide` and the `x hide` action take each off with its summary.
     enter(&mut terminal, "/hide $w1");
     terminal.wait_for(&format!("$w1: {}", relay.url));
-    terminal.send(ESC);
+    terminal.send(CMD_UP);
     terminal.wait_for("x hide");
     terminal.send("x");
     terminal.wait_for("fava> /hide $pool");

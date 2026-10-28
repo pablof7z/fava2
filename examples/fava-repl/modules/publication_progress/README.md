@@ -105,7 +105,7 @@ $s = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays(["wss://rel
 $p = $s.publication($s.publish(EventBuilder::new().kind(1).content("hello").finalize($k.public_key())))
 ```
 
-Esc selects a row: `s` cancels, and `r` on a refused relay retries it with the line above. When
+Cmd+Up selects a row: `s` cancels, and `r` on a refused relay retries it with the line above. When
 the post is over the card leaves a summary, such as `$p: stopped after 1 of 2 relays answered`.
 [`fava-repl`'s README](../../README.md#live-widgets) shows the card; `tests/pty.rs` drives it
 through a pseudo-terminal.
