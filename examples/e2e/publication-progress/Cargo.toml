@@ -16,17 +16,8 @@ name = "publication-progress"
 path = "src/main.rs"
 
 [dependencies]
-fava-event-builder.workspace = true
-clap.workspace = true
 e2e-repl.workspace = true
 fava.workspace = true
 fava-primitives.workspace = true
-fava-live.workspace = true
-fava-publications.workspace = true
-fava-routing.workspace = true
 fava-router-fallback.workspace = true
-
-[dev-dependencies]
-fava-signer.workspace = true
-fava-test-support.workspace = true
-tokio.workspace = true
+fava-routing.workspace = true

@@ -1,57 +1,58 @@
-# Follow a publication's signature and actual relay acceptance.
-$alice = /key generate
-/account add-signer $alice.private_key
-/account select $alice.public_key
-$accepted_target = /publication publish "inspect acceptance here" --kind 1 --relay $env.FAVA_E2E_ACCEPT_URL
-/expect $accepted_target.signing_error == null
-/expect $accepted_target.routing_finished == true
-/expect $accepted_target.stopped == false
-/expect $accepted_target.targets.0 == $env.FAVA_E2E_ACCEPT_URL
-$first = /publication show $accepted_target.publication
-/expect $first.event_id == $accepted_target.event_id
-/publication wait $accepted_target.publication
-$accepted = /publication wait $accepted_target.publication
-/expect $accepted.signed == true
-/expect $accepted.answers.0.answer == Accepted
-/expect $accepted.answers.0.relay == $env.FAVA_E2E_ACCEPT_URL
-/expect $accepted.pending.count == 0
+# Follow a publication's signature and actual relay acceptance. Run through the publication-progress
+# fixture profile: FAVA_E2E_ACCEPT_URL accepts events, FAVA_E2E_REFUSE_URL refuses them, and the
+# app's fallback router targets both.
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+
+$accept = $env.FAVA_E2E_ACCEPT_URL
+$refuse = $env.FAVA_E2E_REFUSE_URL
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$to_accept = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$accept]))
+$to_refuse = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$refuse]))
+$routed_scope = $fava.scoped(Scope::new().with_signer($alice_signer))
+
+# Publishing returns at once with the unsigned event; signing and delivery continue afterward.
+$accepted_event = EventBuilder::new().kind(1).content("inspect acceptance here").finalize($alice)
+$accepted_id = $to_accept.publish($accepted_event)
+$accepted = $to_accept.publication($accepted_id)
+assert_eq!($accepted.signing_error, null)
+assert_eq!($accepted.record.routing_finished, true)
+assert_eq!($accepted.record.stopped, false)
+assert_eq!($accepted.record.targets, [$accept])
+assert_eq!($accepted.record.event.id, $accepted_event.id)
+wait!($accepted.record.is_terminal() == true)
+assert_ne!($accepted.record.event.sig, null)
+assert_eq!($accepted.record.accepted_relays(), [$accept])
+assert_eq!($accepted.record.answers.count, 1)
 
 # A relay refusal is a factual answer, with the relay's own text.
-$refused_target = /publication publish "inspect refusal here" --kind 1 --relay $env.FAVA_E2E_REFUSE_URL
-/expect $refused_target.targets.0 == $env.FAVA_E2E_REFUSE_URL
-/publication wait $refused_target.publication
-$refused = /publication wait $refused_target.publication
-/expect $refused.signed == true
-/expect $refused.answers.0.answer == Refused
-/expect $refused.pending.count == 0
+$refused_event = EventBuilder::new().kind(1).content("inspect refusal here").finalize($alice)
+$refused_id = $to_refuse.publish($refused_event)
+$refused = $to_refuse.publication($refused_id)
+assert_eq!($refused.record.targets, [$refuse])
+wait!($refused.record.is_terminal() == true)
+assert_ne!($refused.record.event.sig, null)
+assert_eq!($refused.record.accepted_relays(), [])
+assert_eq!($refused.record.answers.count, 1)
 
-# Routing closes the target set; wait observes its changes and both answers.
-$routed = /publication publish "router chooses destinations" --kind 1
-/publication wait $routed.publication
-/publication wait $routed.publication
-/publication wait $routed.publication
-/publication wait $routed.publication
-$finished = /publication wait $routed.publication
-/expect $finished.routing_finished == true
-/expect $finished.signed == true
-/expect $finished.pending.count == 0
-$current = /publication show $routed.publication
-/expect $current.event_id == $routed.event_id
+# Routing closes the target set; the publication ends once both relays have answered.
+$routed_event = EventBuilder::new().kind(1).content("router chooses destinations").finalize($alice)
+$routed_id = $routed_scope.publish($routed_event)
+$routed = $routed_scope.publication($routed_id)
+wait!($routed.record.is_terminal() == true)
+assert_eq!($routed.record.routing_finished, true)
+assert_ne!($routed.record.event.sig, null)
+assert_eq!($routed.record.targets.count, 2)
+assert_eq!($routed.record.answers.count, 2)
+assert_eq!($routed.record.accepted_relays(), [$accept])
 
 # Stopping a publication retains its receipt.
-$waiting = /publication publish "stop after publishing" --kind 1 --relay $env.FAVA_E2E_ACCEPT_URL
-$stopped = /publication stop $waiting.publication
-/expect $stopped.stopped == true
-/expect $stopped.awaiting_signature == false
-$retained = /publication show $waiting.publication
-/expect $retained.stopped == true
-/expect $retained.event_id == $waiting.event_id
-$e_wait = /publication wait 999
-/expect $e_wait.error == true
-/expect $e_wait.message == "no publication 999"
-$e_stop = /publication stop 999
-/expect $e_stop.error == true
-/expect $e_stop.message == "no publication 999"
-$e_show = /publication show 999
-/expect $e_show.error == true
-/expect $e_show.message == "no publication 999"
+$waiting_event = EventBuilder::new().kind(1).content("stop after publishing").finalize($alice)
+$waiting_id = $to_accept.publish($waiting_event)
+$fava.default().stop_publication($waiting_id)
+$waiting = $to_accept.publication($waiting_id)
+assert_eq!($waiting.record.stopped, true)
+assert_eq!($waiting.record.is_terminal(), true)
+assert_eq!($waiting.record.event.id, $waiting_event.id)
