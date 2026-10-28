@@ -9,6 +9,7 @@ $accepted_target = /publication publish "inspect acceptance here" --kind 1 --rel
 /expect $accepted_target.targets.0 == $env.FAVA_E2E_ACCEPT_URL
 $first = /publication show $accepted_target.publication
 /expect $first.event_id == $accepted_target.event_id
+/publication wait $accepted_target.publication
 $accepted = /publication wait $accepted_target.publication
 /expect $accepted.signed == true
 /expect $accepted.answers.0.answer == Accepted
