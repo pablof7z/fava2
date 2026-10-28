@@ -125,12 +125,14 @@ processed. Callback delivery proceeds independently of physical persistence.
 
 ## Query events
 
-`query(filters)` is the cache's query and returns `Vec<EventWithRelays>`. The cache owns the
-result: it never returns a deleted event, and it picks the version. A filter without `ids` gets
+`query(filters, admitted_relays)` is the cache's query and returns `Vec<EventWithRelays>`. The
+cache owns the result: it never returns a deleted or expired event, and it picks the version. A filter without `ids` gets
 only a coordinate's current version; a filter naming an ID gets that exact stored version, even
 after a newer version replaced it or a coordinate deletion removed the newer version.
-Results are ordered by descending `created_at`, then ascending ID, with each filter's limit
-applied by the cache. `fava-events` adds only NIP-40: it leaves expired events out.
+Results are ordered by descending `created_at`, then ascending ID. The cache applies each
+filter's limit (500 when a filter has none; an explicit limit wins, even when larger) and
+`admitted_relays` (`Some` returns only events seen on one of those relays), so the answer can
+hold fewer events than a limit while more match. `fava-events` filters nothing itself.
 
 Callback delivery, queries and `event(id)` share live `Arc<Event>` values by ID. A signed arrival
 upgrades an unsigned event. `event(id)` returns `Option<Arc<Event>>` through a weak lookup:
@@ -138,7 +140,7 @@ the cache or a consumer must retain the event for a later lookup to find it.
 
 ```rust
 # fn example(events: &fava_events::FavaEvents, filters: &[fava_primitives::Filter]) {
-for record in events.query(filters) {
+for record in events.query(filters, None) {
     println!("{}: {}", record.event.id, record.event.content);
 }
 # }
@@ -157,4 +159,5 @@ or before its cutoff that arrives later.
 
 NIP-40 expiration is scheduled by `fava-events` for records received through `accept` or returned by
 `query`. When a deadline becomes due, `fava-events` removes the record and reports its ID through
-the callback.
+the callback. An event that expired while nothing was running is dropped by the cache when a
+query finds it, and the cache deletes it; no deadline is scheduled for it.

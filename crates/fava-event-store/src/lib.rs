@@ -3,9 +3,11 @@
 
 use fava_event_model::{
     CoordinateState, DeletionTarget, EventChange, EventRank, EventWithRelays, deletion_targets,
-    merge, pointer,
+    expired, merge, pointer,
 };
-use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey, Timestamp, matches_filter};
+use fava_primitives::{
+    Coordinate, Event, EventId, Filter, PublicKey, RelayUrl, Timestamp, matches_filter,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::sync::{Arc, Mutex, mpsc};
@@ -20,19 +22,36 @@ pub trait StoreBackend {
     /// Hard-deletes `stopped`, removes the markers of `deletion_targets(stopped)`, and moves its
     /// coordinate's pointer to `restored` (or clears it) only if the pointer names `stopped`.
     fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) -> Result<(), Self::Error>;
-    /// Every stored event matching any filter, ignoring `limit`: `EventStore` drops
-    /// non-current versions before it applies limits, so a limited read here would come back short.
+    /// The newest stored events matching each filter: at most `limit` per filter when a filter
+    /// has one, every match otherwise, in `created_at` descending then ID ascending order so an
+    /// index on `created_at` can serve the limit. The union over all filters, in no promised
+    /// order. `EventStore` drops non-current, expired and wrong-relay events afterward and does
+    /// not read again to fill the vacated places, so a caller can get fewer than `limit`.
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error>;
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error>;
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;
 }
 
+/// The limit a filter without one gets in `EventCache::query`.
+pub const DEFAULT_QUERY_LIMIT: usize = 500;
+
 /// Accepted changes are readable independently of physical writes.
 pub trait EventCache: Send + Sync {
-    /// Matching events, newest first (`created_at` descending, then ID ascending), each filter's
-    /// limit applied. A filter naming an ID gets that exact stored version; any other filter gets
-    /// only a coordinate's current version. Removed events are never returned.
-    fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays>;
+    /// Matching events, newest first (`created_at` descending, then ID ascending). Each filter's
+    /// limit applies, `DEFAULT_QUERY_LIMIT` when it has none; an explicit limit wins even when
+    /// larger. A filter naming an ID gets that exact stored version; any other filter gets only
+    /// a coordinate's current version. Removed and expired events are never returned, and an
+    /// expired one found is deleted. `admitted_relays` of `Some` restricts results to events seen
+    /// on at least one of them; `None` admits every event.
+    ///
+    /// The answer is not a completeness guarantee: the limited read happens before version
+    /// selection, expiry and relay admission drop events, so fewer than the limit can come back
+    /// while more matching events exist.
+    fn query(
+        &self,
+        filters: &[Filter],
+        admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    ) -> Vec<EventWithRelays>;
     /// `None` is failure; a default state is a successful unknown coordinate.
     fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState>;
     /// Every stored version of a coordinate, replaced ones included, newest first. `None` is
@@ -268,7 +287,8 @@ impl<B: Clone> Clone for EventStore<B> {
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
-    /// Every stored version matching any filter, unflushed writes included, limits ignored.
+    /// The backend's limited read of every filter, unflushed writes included. A filter without
+    /// a limit reads every match.
     fn stored(&self, filters: &[Filter]) -> Option<BTreeMap<EventId, EventWithRelays>> {
         let pending = self
             .pending
@@ -301,10 +321,38 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
-    fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
-        let Some(records) = self.stored(filters) else {
+    fn query(
+        &self,
+        filters: &[Filter],
+        admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    ) -> Vec<EventWithRelays> {
+        let filters: Vec<Filter> = filters
+            .iter()
+            .cloned()
+            .map(|mut filter| {
+                filter.limit.get_or_insert(DEFAULT_QUERY_LIMIT);
+                filter
+            })
+            .collect();
+        let Some(mut records) = self.stored(&filters) else {
             return Vec::new();
         };
+        // An expired event is never returned, and is deleted so it cannot linger.
+        let now = Timestamp::now();
+        let lapsed: Vec<EventId> = records
+            .values()
+            .filter(|record| expired(&record.event, now))
+            .map(EventWithRelays::id)
+            .collect();
+        if !lapsed.is_empty() {
+            for id in &lapsed {
+                records.remove(id);
+            }
+            self.write(&EventChange {
+                deletes: lapsed,
+                ..Default::default()
+            });
+        }
         // Version selection: a filter naming an ID gets that exact version; any other filter
         // gets only the coordinate's current version, and never one at or before the
         // coordinate's deletion cutoff.
@@ -330,12 +378,14 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
                 .then_with(|| left.id().cmp(&right.id()))
         });
         let mut included = BTreeSet::new();
-        for filter in filters {
+        for filter in &filters {
             included.extend(
                 records
                     .iter()
                     .filter(|record| {
                         matches_filter(&record.event, filter)
+                            && admitted_relays
+                                .is_none_or(|relays| !record.relays.is_disjoint(relays))
                             && (filter
                                 .ids
                                 .as_ref()

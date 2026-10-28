@@ -83,7 +83,7 @@ fn event_readable(w: &mut W) {
             .as_ref()
             .unwrap()
             .cache
-            .query(&[Filter::new().id(event.id())]),
+            .query(&[Filter::new().id(event.id())], None),
         vec![event.clone()]
     );
 }

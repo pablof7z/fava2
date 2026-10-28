@@ -23,7 +23,7 @@ let cache = EventStore::new(SqliteStoreBackend::open(":memory:")?);
 let record = EventWithRelays { event: Arc::new(event), relays: Default::default() };
 cache.write(&EventChange { event: Some(record.clone()), ..Default::default() });
 
-let found = cache.query(&[Filter::new().id(record.id())]);
+let found = cache.query(&[Filter::new().id(record.id())], None);
 assert_eq!(found, vec![record]);
 println!("{}: {}", found[0].id(), found[0].event.content);
 # Ok::<(), Box<dyn std::error::Error>>(())
@@ -43,9 +43,16 @@ still applies.
 
 ## Query events
 
-`query(filters)` returns `Vec<EventWithRelays>`, including unflushed updates, newest first
-(`created_at` descending, then ID ascending). It applies each filter's `limit` and unions the
-selected IDs.
+`query(filters, admitted_relays)` returns `Vec<EventWithRelays>`, including unflushed updates,
+newest first (`created_at` descending, then ID ascending). It applies each filter's `limit` and
+unions the selected IDs. A filter without a limit gets `DEFAULT_QUERY_LIMIT` (500); an explicit
+limit wins, even when larger. This holds for every query, one-shot reads included.
+
+The backend reads the newest events per filter, then the cache drops what it must not return:
+non-current versions, expired events, and, when `admitted_relays` is `Some`, events seen on none
+of those relays. The cache does not read again to fill the vacated places, so fewer than `limit`
+events can come back while more match. The answer is not a completeness guarantee. An expired
+event it finds is also deleted, so it cannot linger in storage.
 
 A filter naming an ID gets that exact stored version. Other filters select a coordinate's current
 version, using `latest(coordinate)`, and exclude versions at or before its deletion cutoff.
@@ -74,5 +81,7 @@ The caller decides whether an event qualifies for stopping and supplies the vers
 
 `StoreBackend` provides `write`, `stop`, `read`, `latest` and `is_deleted`. Physical
 methods return the backend's error type. `write` and `stop` each receive one complete change;
-their transaction and encoding are the backend's responsibility. `read` returns every stored
-match without limits; the logical cache selects versions and applies limits afterward.
+their transaction and encoding are the backend's responsibility. `read` returns, per
+filter, the newest `limit` matches (every match when a filter has no limit), ordered by
+`created_at` descending so an index can serve the limit; the logical cache selects versions,
+expiry and relays afterward.

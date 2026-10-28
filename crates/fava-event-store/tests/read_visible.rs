@@ -4,8 +4,9 @@ use fava_event_builder::EventBuilder;
 use fava_event_model::{EventChange, EventRank, EventWithRelays};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_primitives::{Event, Filter, Kind, Tag, Timestamp};
+use fava_primitives::{Event, Filter, Kind, RelayUrl, Tag, Timestamp};
 use fava_test_support::TestAccount;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use support::gated;
 
@@ -57,7 +58,7 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
             .is_empty()
     );
     assert_eq!(
-        store.query(&[Filter::new().id(record.id())]),
+        store.query(&[Filter::new().id(record.id())], None),
         vec![record.clone()]
     );
     assert_eq!(
@@ -86,7 +87,11 @@ async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied
 
     let ephemeral = signed(&TestAccount::new("author"), Kind::from(20001), 1, vec![]).await;
     store.write(&change(&ephemeral));
-    assert!(store.query(&[Filter::new().id(ephemeral.id())]).is_empty());
+    assert!(
+        store
+            .query(&[Filter::new().id(ephemeral.id())], None)
+            .is_empty()
+    );
 
     let ordinary = signed(&TestAccount::new("other"), Kind::TEXT_NOTE, 1, vec![]).await;
     store.write(&change(&ordinary));
@@ -131,7 +136,7 @@ async fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
     };
     store.write(&change(&unsigned));
     store.write(&change(&shown));
-    let held = store.query(&[Filter::new().id(full.id())]);
+    let held = store.query(&[Filter::new().id(full.id())], None);
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].event.sig, full.event.sig);
     assert_eq!(held[0].relays.len(), 2);
@@ -176,7 +181,7 @@ async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
         second.id()
     );
     assert_eq!(
-        store.query(&[Filter::new().kind(Kind::METADATA)]),
+        store.query(&[Filter::new().kind(Kind::METADATA)], None),
         vec![second]
     );
     assert_eq!(
@@ -207,16 +212,22 @@ async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_i
     }
     let profiles = Filter::new().kind(Kind::METADATA);
     assert_eq!(
-        store.query(std::slice::from_ref(&profiles)),
+        store.query(std::slice::from_ref(&profiles), None),
         vec![v2.clone()]
     );
-    assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1.clone()]);
+    assert_eq!(
+        store.query(&[Filter::new().id(v1.id())], None),
+        vec![v1.clone()]
+    );
     // Newest first, each filter's limit applied, filters unioned.
     assert_eq!(
-        store.query(&[
-            Filter::new().kind(Kind::TEXT_NOTE).limit(1),
-            profiles.clone()
-        ]),
+        store.query(
+            &[
+                Filter::new().kind(Kind::TEXT_NOTE).limit(1),
+                profiles.clone()
+            ],
+            None
+        ),
         vec![note2, v2.clone()]
     );
     // The current version is removed: nothing is current, the older version stays readable by ID.
@@ -224,9 +235,9 @@ async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_i
         deletes: vec![v2.id()],
         ..Default::default()
     });
-    assert!(store.query(&[profiles]).is_empty());
-    assert!(store.query(&[Filter::new().id(v2.id())]).is_empty());
-    assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1]);
+    assert!(store.query(&[profiles], None).is_empty());
+    assert!(store.query(&[Filter::new().id(v2.id())], None).is_empty());
+    assert_eq!(store.query(&[Filter::new().id(v1.id())], None), vec![v1]);
 }
 
 #[tokio::test]
@@ -247,10 +258,10 @@ async fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
         Some(EventRank::of(&new.event))
     );
     assert_eq!(
-        store.query(&[Filter::new().kind(Kind::METADATA)]),
+        store.query(&[Filter::new().kind(Kind::METADATA)], None),
         vec![new]
     );
-    assert_eq!(store.query(&[Filter::new().id(old.id())]), vec![old]);
+    assert_eq!(store.query(&[Filter::new().id(old.id())], None), vec![old]);
 }
 
 #[tokio::test]
@@ -280,8 +291,8 @@ async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_witho
     store.write(&change(&v3));
     store.stop(&v3.event, None);
     let profiles = Filter::new().kind(Kind::METADATA);
-    assert!(store.query(&[profiles]).is_empty());
-    assert_eq!(store.query(&[Filter::new().id(v1.id())]), vec![v1]);
+    assert!(store.query(&[profiles], None).is_empty());
+    assert_eq!(store.query(&[Filter::new().id(v1.id())], None), vec![v1]);
 }
 
 #[tokio::test]
@@ -351,5 +362,104 @@ async fn stopping_a_version_the_pointer_does_not_name_leaves_the_pointer() {
         store.latest(&coordinate).unwrap().latest,
         Some(EventRank::of(&v2.event))
     );
-    assert!(store.query(&[Filter::new().id(v1.id())]).is_empty());
+    assert!(store.query(&[Filter::new().id(v1.id())], None).is_empty());
+}
+
+fn at_relay(mut record: EventWithRelays, relay: &str) -> EventWithRelays {
+    record.relays = [RelayUrl::parse(relay).unwrap()].into();
+    record
+}
+
+#[tokio::test]
+async fn filters_without_a_limit_get_the_default_and_an_explicit_limit_wins() {
+    let author = TestAccount::new("author");
+    let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
+    let total = DEFAULT_QUERY_LIMIT as u64 + 5;
+    for at in 1..=total {
+        store.write(&change(&signed(&author, Kind::TEXT_NOTE, at, vec![]).await));
+    }
+    let newest = store.query(&[Filter::new()], None);
+    assert_eq!(newest.len(), DEFAULT_QUERY_LIMIT);
+    assert_eq!(newest[0].event.created_at, Timestamp::from_secs(total));
+    assert_eq!(
+        store
+            .query(&[Filter::new().limit(DEFAULT_QUERY_LIMIT + 5)], None)
+            .len(),
+        DEFAULT_QUERY_LIMIT + 5
+    );
+    assert_eq!(store.query(&[Filter::new().limit(3)], None).len(), 3);
+}
+
+#[tokio::test]
+async fn a_limited_read_that_loses_versions_afterward_returns_fewer_without_reading_again() {
+    let author = TestAccount::new("author");
+    let backend = SqliteStoreBackend::open(":memory:").unwrap();
+    let store = EventStore::new(backend.clone());
+    let (old, current) = (
+        signed(&author, Kind::METADATA, 1, vec![]).await,
+        signed(&author, Kind::METADATA, 2, vec![]).await,
+    );
+    let note = signed(&author, Kind::TEXT_NOTE, 0, vec![]).await;
+    // Written to the backend directly, so nothing is unflushed and the limited read decides.
+    for event in [&old, &current, &note] {
+        backend.write(&change(event)).unwrap();
+    }
+    // The 2 newest stored events are both versions of one profile; the older is dropped and
+    // the note is not read in its place.
+    assert_eq!(store.query(&[Filter::new().limit(2)], None), vec![current]);
+}
+
+#[tokio::test]
+async fn only_events_seen_on_an_admitted_relay_are_returned() {
+    let author = TestAccount::new("author");
+    let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
+    let first = at_relay(
+        signed(&author, Kind::TEXT_NOTE, 1, vec![]).await,
+        "wss://one.example",
+    );
+    let second = at_relay(
+        signed(&author, Kind::TEXT_NOTE, 2, vec![]).await,
+        "wss://two.example",
+    );
+    let bare = signed(&author, Kind::TEXT_NOTE, 3, vec![]).await;
+    for event in [&first, &second, &bare] {
+        store.write(&change(event));
+    }
+    let admitted: BTreeSet<_> = [RelayUrl::parse("wss://one.example").unwrap()].into();
+    assert_eq!(store.query(&[Filter::new()], Some(&admitted)), vec![first]);
+    assert!(
+        store
+            .query(&[Filter::new()], Some(&BTreeSet::new()))
+            .is_empty()
+    );
+    assert_eq!(store.query(&[Filter::new()], None).len(), 3);
+}
+
+#[tokio::test]
+async fn expired_events_are_never_returned_and_are_deleted() {
+    let author = TestAccount::new("author");
+    let backend = SqliteStoreBackend::open(":memory:").unwrap();
+    let store = EventStore::new(backend.clone());
+    let lapsed = signed(
+        &author,
+        Kind::TEXT_NOTE,
+        1,
+        vec![Tag::expiration(Timestamp::from_secs(2))],
+    )
+    .await;
+    let live = signed(&author, Kind::TEXT_NOTE, 2, vec![]).await;
+    backend.write(&change(&lapsed)).unwrap();
+    backend.write(&change(&live)).unwrap();
+    assert_eq!(store.query(&[Filter::new()], None), vec![live.clone()]);
+    for _ in 0..100 {
+        if backend
+            .read(&[Filter::new().id(lapsed.id())])
+            .unwrap()
+            .is_empty()
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("the expired event stayed in storage");
 }

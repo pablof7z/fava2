@@ -6,7 +6,7 @@ use fava_event_model::{
     EventWithRelays, deletion_targets, expired,
 };
 use fava_event_store::EventCache;
-use fava_primitives::{Event, EventId, Filter, Timestamp};
+use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::Duration;
@@ -134,17 +134,15 @@ impl FavaEvents {
     }
 
     /// The cache's query: matching current events, newest first. The cache owns version
-    /// selection and never returns a deleted event. Expired events are left out, and the
-    /// returned events' expiry deadlines are scheduled.
-    pub fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
-        let now = Timestamp::now();
-        let records: Vec<_> = self
-            .inner
-            .cache
-            .query(filters)
-            .into_iter()
-            .filter(|record| !expired(&record.event, now))
-            .collect();
+    /// selection, limits (500 for a filter without one), relay admission and expiry, so the
+    /// answer can be shorter than a filter's limit. The returned events' expiry deadlines are
+    /// scheduled.
+    pub fn query(
+        &self,
+        filters: &[Filter],
+        admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    ) -> Vec<EventWithRelays> {
+        let records = self.inner.cache.query(filters, admitted_relays);
         let expirations = expirations(&records);
         if !expirations.is_empty() {
             self.inner.send(Input::Expirations(expirations));
@@ -195,7 +193,7 @@ impl Worker {
             self.interner.get(&record.event.id).is_some()
                 || !self
                     .cache
-                    .query(&[Filter::new().id(record.event.id)])
+                    .query(&[Filter::new().id(record.event.id)], None)
                     .is_empty()
         };
         if verify::verify_event(&record.event, &record.relays, known).is_err() {
@@ -240,7 +238,7 @@ impl Worker {
                         // The target is looked up in memory, then in the cache; one found in
                         // neither is recorded as a marker only.
                         let target = self.interner.get(id).or_else(|| {
-                            let found = self.cache.query(&[Filter::new().id(*id)]);
+                            let found = self.cache.query(&[Filter::new().id(*id)], None);
                             found.into_iter().next().map(|r| r.event)
                         });
                         if target.is_some_and(|target| target.pubkey == *author) {
@@ -276,7 +274,12 @@ impl Worker {
     /// real event now. Otherwise its row leaves the cache, a deletion's markers go with it, and
     /// a current version gives its coordinate back to the previous one.
     fn stop(&mut self, id: EventId) {
-        let Some(held) = self.cache.query(&[Filter::new().id(id)]).into_iter().next() else {
+        let Some(held) = self
+            .cache
+            .query(&[Filter::new().id(id)], None)
+            .into_iter()
+            .next()
+        else {
             return;
         };
         if !held.relays.is_empty() {
@@ -431,8 +434,12 @@ mod tests {
     }
 
     impl EventCache for GatedCache {
-        fn query(&self, filters: &[Filter]) -> Vec<EventWithRelays> {
-            self.cache.query(filters)
+        fn query(
+            &self,
+            filters: &[Filter],
+            admitted: Option<&BTreeSet<RelayUrl>>,
+        ) -> Vec<EventWithRelays> {
+            self.cache.query(filters, admitted)
         }
 
         fn latest(&self, coordinate: &Coordinate) -> Option<CoordinateState> {
@@ -525,7 +532,7 @@ mod tests {
             let second = second.clone();
             move || {
                 events.accept(second);
-                returned.send(events.query(&[Filter::new()])).unwrap();
+                returned.send(events.query(&[Filter::new()], None)).unwrap();
             }
         });
         let result = finished.recv_timeout(Duration::from_secs(3));
@@ -624,7 +631,7 @@ mod tests {
             changes.recv().unwrap().event,
             Some(wrap((*signed.event).clone()))
         );
-        assert_eq!(events.query(&[Filter::new()]), vec![shown]);
+        assert_eq!(events.query(&[Filter::new()], None), vec![shown]);
     }
 
     fn shown_by(record: &EventWithRelays, url: &str) -> EventWithRelays {
@@ -662,7 +669,7 @@ mod tests {
         );
         events.accept(later.clone());
         assert_eq!(changes.recv().unwrap().event, Some(later));
-        assert_eq!(events.query(&[Filter::new().id(good.id())]), vec![]);
+        assert_eq!(events.query(&[Filter::new().id(good.id())], None), vec![]);
     }
 
     #[tokio::test]
@@ -703,7 +710,11 @@ mod tests {
         assert_eq!(changes.recv().unwrap().event, Some(record.clone()));
         let expired = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(expired.deletes, vec![record.id()]);
-        assert!(events.query(&[Filter::new().id(record.id())]).is_empty());
+        assert!(
+            events
+                .query(&[Filter::new().id(record.id())], None)
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -761,7 +772,7 @@ mod tests {
         backend.write(&change_of(&old)).unwrap();
         let (events, changes) = owner(backend.clone());
         assert_eq!(
-            events.query(&[Filter::new().id(old.id())]),
+            events.query(&[Filter::new().id(old.id())], None),
             vec![old.clone()]
         );
         events.accept(record(&author, 2, vec![]).await);
@@ -791,7 +802,7 @@ mod tests {
     async fn ordinary_arrivals_only_check_the_exact_marker_and_submit_the_contribution() {
         struct NoHistory;
         impl EventCache for NoHistory {
-            fn query(&self, _: &[Filter]) -> Vec<EventWithRelays> {
+            fn query(&self, _: &[Filter], _: Option<&BTreeSet<RelayUrl>>) -> Vec<EventWithRelays> {
                 panic!("ordinary input read events");
             }
             fn latest(&self, _: &Coordinate) -> Option<CoordinateState> {
@@ -943,7 +954,7 @@ mod tests {
         events.accept(expired);
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::METADATA)]),
+            events.query(&[Filter::new().kind(Kind::METADATA)], None),
             vec![old]
         );
         let plain = record(
@@ -964,16 +975,32 @@ mod tests {
             vec![Tag::expiration(Timestamp::from_secs(1))],
         )
         .await;
-        let cache = Arc::new(EventStore::new(
-            SqliteStoreBackend::open(":memory:").unwrap(),
-        ));
-        cache.write(&change_of(&expired));
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        backend.write(&change_of(&expired)).unwrap();
+        let cache = Arc::new(EventStore::new(backend.clone()));
         let (output, changes) = mpsc::channel();
         let events = FavaEvents::new(cache);
         events.on_change(Arc::new(move |change| output.send(change).unwrap()));
         for _ in 0..10 {
-            assert!(events.query(&[Filter::new()]).is_empty());
+            assert!(events.query(&[Filter::new()], None).is_empty());
         }
+        // The cache deleted what it dropped, so the event does not linger in storage.
+        for _ in 0..100 {
+            if backend
+                .read(&[Filter::new().id(expired.id())])
+                .unwrap()
+                .is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            backend
+                .read(&[Filter::new().id(expired.id())])
+                .unwrap()
+                .is_empty()
+        );
         drop(events);
         assert!(matches!(
             changes.recv_timeout(Duration::from_secs(3)),
@@ -999,13 +1026,13 @@ mod tests {
         let removal = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(removal.event.is_none());
         assert_eq!(removal.deletes, vec![unconfirmed.id()]);
-        assert!(events.query(&[Filter::new()]).is_empty());
+        assert!(events.query(&[Filter::new()], None).is_empty());
         let kept = confirmed(&record(&TestAccount::new("other"), 1, vec![]).await);
         events.accept(kept.clone());
         changes.recv().unwrap();
         stop(kept.id());
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
-        assert_eq!(events.query(&[Filter::new()]), vec![kept]);
+        assert_eq!(events.query(&[Filter::new()], None), vec![kept]);
     }
 
     #[tokio::test]
@@ -1018,14 +1045,14 @@ mod tests {
         events.accept(replacement.clone());
         changes.recv().unwrap();
         changes.recv().unwrap();
-        assert!(events.query(&[Filter::new().id(previous.id())]).len() == 1);
+        assert!(events.query(&[Filter::new().id(previous.id())], None).len() == 1);
         events.stop_callback()(replacement.id());
         let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(change.event, Some(previous.clone()));
         assert!(!change.superseded);
         assert_eq!(change.deletes, vec![replacement.id()]);
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::METADATA)]),
+            events.query(&[Filter::new().kind(Kind::METADATA)], None),
             vec![previous]
         );
     }
@@ -1046,7 +1073,7 @@ mod tests {
         assert_eq!(change.event, Some(older.clone()));
         assert!(!change.superseded);
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::METADATA)]),
+            events.query(&[Filter::new().kind(Kind::METADATA)], None),
             vec![older]
         );
     }
@@ -1089,7 +1116,7 @@ mod tests {
         let record = record(&TestAccount::new("author"), 1, vec![]).await;
         events.accept(record.clone());
         let delivered = changes.recv().unwrap().event.unwrap().event;
-        let queried = events.query(&[Filter::new().id(record.id())]);
+        let queried = events.query(&[Filter::new().id(record.id())], None);
         assert!(Arc::ptr_eq(&delivered, &queried[0].event));
         // A repeat from another relay carries a different copy; the live one is delivered.
         let repeat = EventWithRelays {

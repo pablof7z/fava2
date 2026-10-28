@@ -15,7 +15,7 @@ writes and final query selection.
 # use fava_primitives::Filter;
 let backend = MemoryStoreBackend::new(NonZeroUsize::new(1_000).unwrap());
 let cache = EventStore::new(backend);
-assert!(cache.query(&[Filter::new()]).is_empty());
+assert!(cache.query(&[Filter::new()], None).is_empty());
 ```
 
 ## Retention and reads
