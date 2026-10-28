@@ -1,0 +1,100 @@
+# subscriptions
+
+An app reads events by keeping a subscription: it names the relays in a scope, subscribes with
+filters, and reads `events` and `eose()` as they change. This showcase has no code of its own:
+`Scope`, `Scoped::subscribe` and `Subscription` are the `fava` module every showcase uses. The
+language is [`fava-repl`](../../README.md)'s.
+
+```sh
+export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
+FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
+  tools/cargow run -p fava-repl < examples/fava-repl/modules/subscriptions/scripts/subscribe.txt
+```
+
+Without `<` a person types instead. The launcher (profile `ordinary`) starts local relays and
+gives their addresses to the REPL: `$env.FAVA_E2E_RELAY_URL` (relay A here) and
+`_FALLBACK_URL` (relay B). The same line replays `query.txt`. The tests run both with
+`--event-cache <file>`, a SQLite cache.
+
+## Keep a subscription
+
+A scope names relays and an account; a subscription is a live `Scoped::subscribe` read whose
+`events`, `event_count` and `eose()` are current each time you read them:
+
+```text
+use fava::Scope
+use fixture::seed
+
+$on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
+$on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
+$sub = $fava.scoped($on_a).subscribe({"authors": [$author], "kinds": [1]})
+wait!($sub.eose() == "Received")      # every relay request has received EOSE
+wait!($sub.event_count == 1)          # backfill: one event held
+$sub_b = $fava.scoped($on_b).subscribe({"authors": [$author], "kinds": [1]})
+wait!($sub_b.eose() == "Received")    # the event was seen only on relay A
+assert_eq!($sub_b.event_count, 0)
+```
+
+`eose()` is `Waiting` until the subscription has relay requests and every one has received EOSE
+(and while it has none), `Received` then, and `{"Closed": {"relay": .., "message": ..}}` once a
+relay closes its request. `wait!` evaluates its comparison again each time a live value it read
+changes, and fails at the 30 second deadline showing the last value it found. Events read newest
+first. `$fava.default().subscribe(..)` uses the default scope, which `$fava.apply(..)` changes.
+
+## End it
+
+`$sub.close()` releases its relay REQs at once (held `requests()` and `eose()` values read empty
+and `Waiting`) while events that reach the session another way still arrive; `$sub.stop()` also
+stops delivery; `drop($sub)` ends it once nothing taken from it is still held:
+
+```text
+$held = $sub.requests()
+$sub.close()                          # the REQ leaves relay A
+assert_eq!($held, [])
+$sub.stop()                           # later matching events no longer reach $sub
+drop($sub)
+```
+
+`scripts/subscribe.txt` covers the backfill of an event another client published earlier, a live
+arrival pushed by the relay, EOSE, a scope exclusive to relay B not admitting an event seen only
+on relay A (the check follows `wait!`, so the relay had finished answering), a NIP-09 deletion
+removing a held event, `close()`, `stop()`, `limit` as backfill only, and `drop`. Not covered:
+NIP-40 expiry, and `ids` keeping a replaced event.
+
+## A read whose authors change
+
+`scripts/query.txt` signs a note, reads it back from what the relay itself sends, then keeps one
+query whose authors are a fixed key, a key the script changes, and the keys a viewer's kind-3
+follow list names. A replacing follow list retracts one author's note and admits another's:
+
+```text
+use fixture::{sent, query, occurrences}
+
+$echo = sent($relay, {"ids": [$hello.id]})
+assert_eq!($echo.0.occurrences, [$relay])
+$q = query($relay, $direct, $direct, $viewer)
+wait!($q.event_count == 2)            # $viewer follows $old: $direct's note and $old's
+$as_viewer.publish($new_list)         # replaces the follow list
+wait!($q.events.0.id == $new_note.id)
+$q.set_author($old)                   # the settable key
+wait!($q.event_count == 3)
+```
+
+`query` is a `fixture` function, not fava's: an app writes it today as one `Live` set built from
+three branches, which no REPL line can write:
+
+```rust
+let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
+let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
+let author = Value::new(live_author);                    // query(..).set_author sets it
+let authors = Live::fixed(BTreeSet::from([direct]))
+    .zip(&author.live())
+    .zip(&followed)
+    .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
+let (subscription, events) = collect_events(&scope, live_author_filters(Kind::TextNote, authors));
+```
+
+`sent` reads what the relay sends once it has sent EOSE, with the relays the session's cache saw
+each event on (`occurrences`); an empty list does not exclude an event. `seed` puts an event on a
+relay through a second `Fava` that shares no cache with the session, so a read starts from data
+the session never saw.

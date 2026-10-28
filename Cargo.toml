@@ -1,16 +1,10 @@
 [workspace]
 resolver = "3"
 members = [
-    "examples/crates/e2e-repl",
+    "examples/fava-repl",
     "examples/crates/e2e-support",
     "examples/crates/e2e-terminal",
     "examples/crates/event-samples",
-    "examples/e2e/relay-query-routing-explorer",
-    "examples/e2e/account",
-    "examples/e2e/event-builder",
-    "examples/e2e/nip19",
-    "examples/e2e/replaceable-update",
-    "examples/e2e/publication-progress",
     "crates/fava",
     "crates/fava-signer",
     "crates/fava-event-model",
@@ -98,6 +92,5 @@ fava-routing = { path = "crates/fava-routing" }
 fava-scope = { path = "crates/fava-scope" }
 fava-signer-local = { path = "crates/fava-signer-local" }
 fava-subscriptions = { path = "crates/fava-subscriptions" }
-e2e-repl = { path = "examples/crates/e2e-repl" }
 e2e-support = { path = "examples/crates/e2e-support" }
 e2e-terminal = { path = "examples/crates/e2e-terminal" }

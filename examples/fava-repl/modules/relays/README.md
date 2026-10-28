@@ -1,0 +1,59 @@
+# relays
+
+An app that shows its connections reads the relay pool: which relays fava holds, whether each is
+connected, the REQs on each relay's wire with their holders and EOSE, and a relay's NIP-11
+document. `modules/relays` binds `fava_relay_pools` (`FavaRelayPools`, `RelayMap`) and
+`fava_relay` (`Relay`), and draws both as live cards at a terminal.
+
+```sh
+export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
+FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
+  tools/cargow run -p fava-repl < examples/fava-repl/modules/relays/scripts/relays.txt
+```
+
+## Read the pool
+
+Nothing has used a relay at the start, and reading the pool creates and connects nothing:
+
+```text
+assert_eq!($fava.relays().relays(), [])
+$id = $as_writer.publish($note)        # the writer's relay: idle, no REQ
+$first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
+wait!($first.eose() == "Received")
+$one = $fava.relays().relays().snapshot()
+assert_eq!($one.0.connected, true)
+assert_eq!($one.0.subscriptions.0.progress.eose, true)
+```
+
+The same URL with and without an account are two relays. A second read with equal filters
+shares the REQ, so it has two holders; dropping one leaves one, and dropping the other removes
+the REQ once its CLOSE is written:
+
+```text
+$second = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
+assert_eq!($fava.relays().relays().0.subscriptions.0.holders, 2)
+drop($second)
+wait!($fava.relays().relays().0.subscriptions.0.holders == 1)
+drop($first)
+wait!($fava.relays().relays().0.subscriptions.count == 0)
+```
+
+`$fava.relays().relay($relay, null).nip11()` is the relay's NIP-11 document: `null` until
+fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/query.txt` reads it).
+
+## Watch it
+
+At a terminal the pool is a live card, and `o` on a relay's row opens that relay's own card with
+its NIP-11 document and REQs ([`fava-repl`'s README](../../README.md) shows both). With no
+environment:
+
+```text
+tools/cargow run -p fava-repl
+use fava::Scope
+$pool = $fava.relays().relays()
+$sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5})
+$damus = $fava.relays().relay("wss://relay.damus.io", null)
+```
+
+`tests/pty.rs` drives both cards through a pseudo-terminal against an ordinary relay of its own
+and a port nothing listens on.

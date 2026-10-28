@@ -112,7 +112,7 @@ statements first:
 
 > I said like six billion fucking times that chirp ONLY USES the marmot shit, but its fucking supposed to be part of fucking NMP!!!!
 
-2026-05-19 12:36, Claude Code session `fe79b2c4-3f04-4fc9-8dde-08f19a3190b4`. Reacting after the agent kept placing Marmot in Chirp; stated as said many times before. NMP: Chirp was the showcase app and the Marmot (MLS) code the agents kept putting in it was the library's. fava2 has no app in the library; the rule carries as: an example app (`examples/e2e/`) holds no logic the library should provide.
+2026-05-19 12:36, Claude Code session `fe79b2c4-3f04-4fc9-8dde-08f19a3190b4`. Reacting after the agent kept placing Marmot in Chirp; stated as said many times before. NMP: Chirp was the showcase app and the Marmot (MLS) code the agents kept putting in it was the library's. fava2 has no app in the library; the rule carries as: an example app (`examples/fava-repl/`, e2e-apps A87) holds no logic the library should provide.
 
 > you seem to be writing very low-level code to make chirp work... the whole point of chirp is to prove things can be done simple because NMP takes care of all the complex logic... -- you need to identify where that very complex logic belongs or come up with a very sound explanation why it belongs to app-level.
 >

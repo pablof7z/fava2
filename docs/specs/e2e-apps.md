@@ -883,6 +883,28 @@ Answered by A86.
 sketch comes first, the question after it. The sketch is not binding; the question is the decided
 design. Answered by [routing](routing.md) A29 and, in the REPL, `outbox().add(..)` (A74).
 
+### One REPL, with showcases
+
+> does the idea of having different e2e apps still make sense given how the repl works now?
+
+> couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
+>
+> 1. prove that the thing (i.e. event builder, subscriptions, etc etc) works
+> 2. showcase the syntax/DSL/ergonomics of the thing in a small module that contains the specific of that one feature being demonstrated with an accompanying README.md that showcased the beauty of each part in a real-world-ish way
+>
+> but now maybe we could have the fava-repl's event builder module, which gives the event builder taxonomy to the repl, in a readme for that module doing the same kind of real-world-ish illustration? like I'd imagine the stuff thart makes event builder work in the repl to not be a whole lot of code, to be fairly well organized, in its own directory, with a readme that explains the real world use of event builder?
+>
+> does this make sense or it's stupid?
+
+> yes, but we don't need to a one-to-one mapping of crates; i.e. replacable-updates is fine as-is
+
+2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`, in this order; exact
+UTC message times unavailable. Between the second and the third, an agent proposed
+`examples/fava-repl/`: one binary mounting every module, with `modules/<name>/{mod.rs,
+README.md, scripts/}`. The third accepts it, with showcases that are things an app does rather
+than one per crate. This changes the 2026-09-03 direction of a separate app per vertical under
+`examples/e2e` (A1, A2). Answered by A87.
+
 ### Checks and expected failures
 
 > would it make sense to remove /expect-failure and make `/expect` accept some kind of `not` argument? like `/expect not $alice = $bob`
@@ -927,7 +949,7 @@ A11.
 ## Assumptions
 
 - A42. **Proposed NIP-19 REPL (2026-10-27), design only.** The consumer proposal is
-  [`examples/e2e/nip19/README.md`](../../examples/e2e/nip19/README.md). The app mounts shared
+  [`examples/fava-repl/modules/nip19/README.md`](../../examples/fava-repl/modules/nip19/README.md) (A87). The app mounts shared
   account and event commands and owns only NIP-19 input projections and result records.
   A42 to A47 were the 2026-10-27 design in the slash-command language, which A67 deleted; A85
   records what replaced each. No second object registry or variable language was introduced.
@@ -965,7 +987,7 @@ A11.
   conversion, while `fava-signer-local` checks the private-key scalar and derives its public key.
 
 - A37. **Event-builder REPL (2026-10-27), implemented.** Package `fava2-event-builder`
-  ([README](../../examples/e2e/event-builder/README.md)) builds, edits, signs, validates and
+  ([README](../../examples/fava-repl/modules/event_builder/README.md), A87) builds, edits, signs, validates and
   inspects events by name. It defines no command: on master it mounts the shared `/key`,
   `/account`, `/event` and `/inspect`; under A72 it mounts `fava_signer_local`,
   `fava_event_builder` and `fava`, and is the first app converted (A77). It replaces the earlier proposed `/builder` and `/set` interface. Its
@@ -984,18 +1006,21 @@ A11.
   group/auth implementations are absent. Their requested capabilities remain specified and
   unimplemented, not withdrawn. Add no compatibility APIs, polling or new domain feature merely to
   run an example.
-- A1. Apps live in `examples/e2e/<app>`, one Cargo package `fava2-<app>` each, every one a root
-  workspace member with its Bazel tests under `//examples/...`. Example-only shared crates live in
-  `examples/crates/`: `e2e-support` (relay fixtures), `e2e-terminal` (a pseudo-terminal with a
-  screen, for tests of the interactive REPL) and `event-samples` (benchmark samples, see
+- A1. **Changed by A87.** One package, `fava-repl` in `examples/fava-repl`, a root workspace
+  member with its Bazel tests under `//examples/fava-repl/...`, is the REPL; its showcases are in
+  `examples/fava-repl/modules/<showcase>`. There is no `examples/e2e`. Example-only shared crates
+  live in `examples/crates/`: `e2e-support` (relay fixtures), `e2e-terminal` (a pseudo-terminal
+  with a screen, for tests of the interactive REPL) and `event-samples` (benchmark samples, see
   [Verification](verification.md)).
-- A2. Every current app is a REPL: `account`, `replaceable-update`,
-  `publication-progress`, `relay-query-routing-explorer` and `event-builder`. Each
-  reads commands from its user and runs the same lines as a script, as the user demanded on
-  2026-08-27 20:24.
-- A3. Every app has an automated run in Cargo (`tests/e2e.rs`) and Bazel (`:e2e`) that runs its
-  binary through the shared launcher against local relays; `event-builder` uses no relay and its
-  run starts the binary directly.
+- A2. **Changed by A87.** `fava-repl` reads statements from its user and runs the same lines as a
+  script, as the user demanded on 2026-08-27 20:24. Its showcases are `account`,
+  `event_builder`, `nip19`, `publication_progress`, `replaceable_update`, `subscriptions`,
+  `relays` and `routing`.
+- A3. **Changed by A87.** Every showcase script has an automated run in Cargo
+  (`cargo test -p fava-repl --test <showcase>`) and Bazel (`//examples/fava-repl:<showcase>`)
+  that runs the `fava-repl` binary through the shared launcher against local relays; a showcase
+  whose scripts need no relay (`event_builder`, `nip19`, `account`'s `accounts.txt`) starts the
+  binary directly.
 - A4. Relays in automated runs are local processes started by one launcher,
   `examples/crates/e2e-support/live/run-supervised.py`, for one named profile
   (`FAVA_E2E_PROFILE`), each bound to a loopback port the system picks and passed to the app as a
@@ -1005,16 +1030,18 @@ A11.
 - A6. An automated run never reaches the network. A person may point `sent(..)` at any relay
   for a read; it is never a publication destination unless the person names it in a publishing
   command. The fixed explorer's `wss://`-only rule and cap of three relays are gone (A34).
-- A7. Each app's README says what a person can do with it (a short session), then the Rust that
-  does it, taken from the app, and how to run it. The user asked for a README that shows an app developer how the app uses fava2
-  (2026-08-27 20:50).
+- A7. **Changed by A87.** Each showcase's README tells, in runnable lines, what an app does with
+  the feature (a short session), the Rust behind anything the language cannot write, and how to
+  run its scripts; the crate's own README stays the method reference. The user asked for a README
+  that shows an app developer how the app uses fava2 (2026-08-27 20:50), and on 2026-10-28 for one
+  per showcase "that showcased the beauty of each part in a real-world-ish way".
 - A8. Apps reach fava2 only through its public API: no mock, no direct store or transport access,
   no relay socket of their own, no polling; each wait is bounded and ends on a change signal.
   Fixture controls stay at fixture boundaries, outside fava2.
 - A9. The e2e rules the user gave the fava e2e-builder agent (2026-09-01) are kept in this spec,
   not in a rules directory; fava2 has no `examples/docs/rules`.
-- A10. One example-only engine crate, `examples/crates/e2e-repl`, holds the REPL and the
-  plumbing every app shares; each app holds only its own commands; `e2e-support` stays the fixture
+- A10. The REPL's engine is `src/` of `fava-repl` (a library crate, `e2e-repl`, until A87); the
+  bindings and the REPL's own modules are its `modules/`; `e2e-support` stays the fixture
   owner. It uses `ratatui` with `crossterm` for the interactive terminal (an inline viewport under
   the shell's own scrollback), `ratatui-textarea` for line editing, and `winnow` for the input
   grammar (A11). Session history and completion are the engine's; `reedline` is gone. Help and
@@ -1137,8 +1164,9 @@ A11.
   object (`/publish $event --relay URL...`). The user's `/login new alice`, `/login switch` were
   illustrations, not fixed command spellings. Under the object-shaped REPL the app mounts fava's
   modules and its own `account` module with `follow` only (A81).
-- A20. A read with no `--relay` asks no relay; a publishing command requires at least one
-  `--relay`, because the REPL's `Fava` installs no routers unless the app does (A29).
+- A20. **Changed by A87.** A read or a publication whose scope names no relays goes where the
+  session's routers send it: fava-router-outbox, then fava-router-fallback, both installed empty
+  when the session starts, so with neither given a relay it goes nowhere.
 - A21. The account app follows the user's 2026-08-30 scope (account and what is immediately
   related: publishing with the account it names, a query that follows the current account across a
   switch). `/follow --kind <n>` subscribes with the authors as a live set of the current
@@ -1155,10 +1183,11 @@ A11.
 - A24. An app keeps state that outlives a line (a live composition, say) with
   `Session::state::<T>()`: one `Default` value per type, dropped with the session. The
   engine keeps no app-specific field.
-- A25. An app has no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
-  it with `tools/cargow run -p fava2-<app>`; a converted app's script drives the same binary,
-  piped into the launcher's fixture profile, and `tests/e2e.rs` and `tests/bazel_e2e.rs` assert the script exits
-  0 and that every command line was echoed, so a script that stops early fails.
+- A25. There is no `run.sh` (2026-10-28: "I don't want a run.sh -- delete it"). A person starts
+  the REPL with `tools/cargow run -p fava-repl`; a showcase's script drives the same binary, piped
+  into the launcher's fixture profile, and its test (`modules/<showcase>/tests/scripts.rs`, one
+  file for Cargo and Bazel, A87) asserts the script exits 0, that every statement was echoed, so a
+  script that stops early fails, and that nothing was printed on standard error.
 - A26. A replacement scenario fixes event timestamps so the intended winner does not depend on
   same-second ID ordering. `/scope apply
   --relay <url>...` is `Fava::apply` with `on_relays`, so an app whose subscriptions have no
@@ -1188,8 +1217,8 @@ A11.
   Connection-owned challenge handling and app-selected policy remain the intended behavior in
   [Authentication](authentication.md).
 - A32. The shared REPL owns line parsing, evaluation, values and their rendering (A68), argument
-  conversion (A70), the macros (A71) and the bindings of fava's crates (A72). Apps own their
-  session setup and their own module, if any (A72). The Rust helpers apps call (`collect_events`,
+  conversion (A70), the macros (A71) and the bindings of fava's crates (A72). Session setup is
+  the engine's: the event cache from `--event-cache`, and the routers (A87). The Rust helpers apps call (`collect_events`,
   `live_author_filters`, `wait_for_events`) stay while an app module uses them.
 - A33. The desired AUTH example scenarios are delayed decision, decline, rejection and stale
   attempt; they remain authentication work.
@@ -1802,7 +1831,7 @@ A11.
   - `publication-progress` starts with no environment (A83): `cargo run -p
     fava2-publication-progress`, then `publication_progress::fallback().add(..)` or exclusive
     relays in a scope.
-  - The pty tests (`examples/e2e/publication-progress/tests/pty.rs`) run the app with no
+  - The pty tests (`examples/fava-repl/modules/publication_progress/tests/pty.rs` since A87) run the REPL with no
     environment against a port nothing listens on and a refusing relay of their own: the card
     and its live redraw, the summary's place and scroll, selection and stop by key, the retry
     line, `/show` and `/hide`, the last rows and a resize. The engine's tests check the card's
@@ -1843,11 +1872,64 @@ A11.
   - Actions: fava offers no operation on a relay's REQ by id (a REQ closes when its last `Req`
     holder drops), so the relay card offers only `x hide`. `drop($sub)` on the subscription that
     holds a REQ closes it, and both cards follow.
-  - The pty test (`examples/e2e/relay-query-routing-explorer/tests/pty.rs`) runs the app with no
+  - The pty test (`examples/fava-repl/modules/relays/tests/pty.rs` since A87) runs the REPL with no
     environment, against an ordinary relay of its own and a port nothing listens on: the empty
     pool, a row connecting and one failing, `o open` and the relay card with the fixture's NIP-11
     name and an active REQ with EOSE, the REQ leaving both cards on `drop`, and `/hide` and
     `x hide` with their summaries.
+- A87. **One REPL, with showcases (2026-10-28; the user's words are under "One REPL, with
+  showcases", Requested).** The six e2e apps had become lists of mounted modules plus a little
+  app code, so they are one binary, `fava-repl` (`examples/fava-repl`), and the units the apps
+  were are showcases.
+  - **Layout.** `src/` is the engine (A10). `modules/` holds what a session mounts: `fava.rs`,
+    `primitives.rs`, `live.rs` and `card.rs`, which every showcase uses; one directory per
+    showcase; and `fixture/`. A showcase directory holds the binding that gives the REPL its
+    feature (`mod.rs`, when it has one), a `README.md` that tells what an app does with it in
+    runnable lines (A7), `scripts/`, and `tests/`, its Cargo and Bazel tests.
+  - **The showcases** are the things the apps' scripts did, not one per crate: `account`
+    (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
+    `publication_progress` (`fava_publications` and its card), `replaceable_update`
+    (`fava_follows`), `subscriptions` (no code; the old explorer's `subscribe.txt` and `query.txt`),
+    `relays` (`fava_relay_pools`, `fava_relay` and their cards; `relays.txt`) and `routing`
+    (`fava_router_outbox`, `fava_router_fallback` and the `routing` module; `routing.txt`). The
+    relay-query-routing-explorer was three things an app does, so it is three showcases.
+    `fava_follows` lives with `replaceable_update`, its only user, though the user named that
+    showcase as one that needs no one-to-one crate.
+  - **Every module is mounted.** `App::modules` is every module (A72's per-app list is gone), and
+    `use` of a name no module has still fails (`fava_groups is not mounted in this app`).
+  - **Startup.** The session installs fava-router-outbox then fava-router-fallback, both empty, as
+    routing A29 has the REPL do; `routing::outbox()` and `routing::fallback()` hand them out (they
+    were `relay_query_routing_explorer::{outbox, fallback}` and `publication_progress::fallback`).
+    Per-app `configure` code is gone. The event cache is the one thing that must exist before the
+    first line, so it is a flag: `fava-repl --event-cache <path>` keeps it in a SQLite file
+    (the explorer's), and without it the cache is in memory. `App::event_cache` is gone.
+  - **`fixture`.** What the scripts need that is not fava's: `seed`, `sent`, `occurrences`,
+    `query` (the explorer's) and `follow` (the account app's, A81). It has no README. `query` and
+    `follow` stay until fava has a reactive follows filter (A75 item 4).
+  - **Script changes.** Only `use` lines (`fixture::..`, `routing::..`), and one line in
+    `publication_progress/scripts/progress.txt`: `outbox().add($env.FAVA_E2E_INDEXER_URL)` before
+    the routed publication. With fava-router-outbox installed and no indexer, an author it knows
+    no list for stays unresolved and the publication's routing never finishes (`Outbox::new`'s
+    documented behaviour); with the profile's indexer it finds no list and fava-router-fallback's
+    two relays are the targets, as before.
+  - **Tests.** `tests/support.rs` finds the binary, a showcase's scripts and the fixture under
+    Cargo or Bazel, so each showcase has one test file where each app had a Cargo and a Bazel
+    twin. The engine's own terminal tests (the account app's `tests/pty.rs`) are
+    `examples/fava-repl/tests/terminal.rs`; the publication and relay card pty tests stay with
+    their showcases.
+  - **The engine** is part of the binary, not a library: nothing but the apps depended on it, and
+    the bindings reach into the engine's values (`Native` names every bound type), so a library
+    split would have made that surface public for one consumer. `App` stays as the seam between
+    the engine and what a session mounts: `fava-repl` has one (`bindings::Repl`), the engine's
+    tests have their own.
+  - Deleted: `examples/e2e` (six packages `fava2-<app>`, their `main.rs`, their BUILD and Cargo
+    manifests, their Bazel test twins and per-app runners), the `e2e-repl` package name and its
+    workspace dependency, the app index README, `Collected::subscription` and
+    `Collected::events`, which only apps called.
+  - What this changes in the as-built records: A37's package `fava2-event-builder`, A79's
+    `e2e_repl::run::<App>()`, A80's "app's `configure`", A81's `account::follow`, A83 and A85's
+    `publication_progress::fallback()` and `cargo run -p fava2-publication-progress` read as
+    `fava-repl`, `routing::fallback()` and `fixture::follow` now.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
@@ -1915,29 +1997,29 @@ that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it a
 
 ## Design
 
-An e2e app is a small runnable program that uses fava2's public API exactly as an app would
-(A8), against real relays, to do something a person can see. It is three things at once: a way
-to try a fava2 feature as a user, an end-to-end test that the feature works, and a program an
-agent runs to debug fava2 without mocks. Its main measure is developer experience: ceremony,
-boilerplate, awkward conversions, or anything the app must own that fava2 should, is a fava2
-defect fixed in fava2, never worked around in the app. The same holds for an app that has to
-narrow what a feature allows, or carry state (such as the current account) fava2 already has.
+`fava-repl` is a runnable program that uses fava2's public API exactly as an app would (A8),
+against real relays, to do something a person can see. It is three things at once: a way to try a
+fava2 feature as a user, an end-to-end test that the feature works, and a program an agent runs to
+debug fava2 without mocks. Its main measure is developer experience: ceremony, boilerplate,
+awkward conversions, or anything a session must own that fava2 should, is a fava2 defect fixed in
+fava2, never worked around in the REPL. The same holds for a script that has to narrow what a
+feature allows, or carry state (such as the current account) fava2 already has.
 
-### The apps
+### The showcases
 
-The `nip19` REPL is built (A85); its README and checked scripts are the consumer description.
+Each is a directory of `examples/fava-repl/modules/` with its binding, README, scripts and tests
+(A87). Its README is the consumer description.
 
-| App (`examples/e2e/`) | What it proves |
+| Showcase | What it proves |
 | --- | --- |
+| `account` | Key generation, signers in scopes, named-account signing, publication of the signed event, explicit-relay readback, and one retained subscription that follows current-account switches (A81). |
+| `event_builder` | Building, tagging, replying, signing, validating and inspecting several events with several accounts, and events that fail verification, with no relay (A37, A73). |
 | `nip19` | `fava-nip19` as an app calls it: `encode`, `decode`, `Nip19::encode_event` for events, `Nip19::encode_pubkey` for keys, all seven formats decoded, errors by message (A85). |
-| `account` | Key generation, signer attachment, named-account signing through the shared `/event sign`, publication of the signed event object, explicit-relay readback, and one retained subscription that follows current-account switches. |
-| `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
-| `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
-| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, incremental fava-router-outbox/fava-router-fallback routing configured from the REPL, and scopes and subscriptions (A74). |
-| `event-builder` | Building, editing, signing, validating and inspecting several events with several accounts, with no relay (A37, A73). |
-
-Each is package `fava2-<app>`, belongs to the Cargo workspace and has Bazel targets (A1).
-Its README describes the actual commands and checked scenario.
+| `publication_progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers and cancellation, drawn as a card at a terminal (A29, A83, A85). |
+| `replaceable_update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing (A82). |
+| `subscriptions` | Scopes and subscriptions: backfill, live arrival, EOSE, exclusive-relay admission, NIP-09 deletion, `close`, `stop`, `limit`, signed relay readback and live author/follow inputs (A74). |
+| `relays` | The relay pool, each relay's REQs, holders and EOSE, and NIP-11, drawn as cards at a terminal (A86). |
+| `routing` | Incremental fava-router-outbox/fava-router-fallback routing configured from the REPL (A74). |
 
 The desired NIP-29, interactive AUTH and group-dependent composed-feed examples require absent
 product implementations (A27, A30, A33). Their requirements remain in [Protocols](protocols.md), [Authentication](authentication.md)
@@ -1945,9 +2027,9 @@ and this spec's Requested section.
 
 ### The shared REPL
 
-`examples/crates/e2e-repl` is the engine (A10). Interactive input and scripts use the same
+`examples/fava-repl/src` is the engine (A10). Interactive input and scripts use the same
 grammar, variables and assertions. As designed on 2026-10-28 (A67 to A83), a session reads like the fava code an app
-writes: `name!(..)` macros are the REPL's own, everything else is a fava call. A session in `relay-query-routing-explorer`, with
+writes: `name!(..)` macros are the REPL's own, everything else is a fava call. A session, with
 what it prints:
 
 ```text
@@ -1984,23 +2066,24 @@ $sub.eose()
 The grammar (A11) adds Rust's calls, paths and `use` to JSON literals and `${name.field}`
 interpolation; an unclosed string, bracket or parenthesis, or a trailing `\`, continues the
 statement. The engine owns parsing, evaluation, prompting, JSON output and the macros; the
-bindings of fava's crates forward each call to fava (A72). Each app lists the modules it mounts,
-its own included, and calls `e2e_repl::run`. Session construction creates fava within Tokio,
-using a required event cache and the normal assembled owners, and binds it as `$fava`.
+bindings of fava's crates forward each call to fava (A72). Every module is mounted (A87).
+Session construction creates fava within Tokio, using the event cache `--event-cache` names (in
+memory without it) and the normal assembled owners, installs the routers empty, and binds it as
+`$fava`.
 
-### Running an app
+### Running the REPL
 
 `examples/crates/e2e-support/live/run-supervised.py` starts a fixture profile, supplies its
-bound relay URLs through `FAVA_E2E_*`, runs the app and tears down the fixture processes.
-The ordinary profile serves account, replacement and query/routing readback; the publication
-profile supplies accepting/refusing destinations for live publication progress.
-The support package retains its own fixture checks separately.
+bound relay URLs through `FAVA_E2E_*`, runs the REPL and tears down the fixture processes.
+The ordinary profile serves account, replacement, subscription, relay and routing readback; the
+publication profile supplies accepting/refusing destinations and an indexer for live publication
+progress. The support package retains its own fixture checks separately.
 
-Each checked script runs the same binary a person uses. An app opens its REPL on a terminal with
-`tools/cargow run -p fava2-<app>` (without relay fixtures: the `$env.FAVA_E2E_*` URLs are unset).
-To use the fixture relays, a person runs the binary under the launcher, for example
-`FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- tools/cargow run -p fava2-<app>`
-(profile `publication-progress` for that app), with the script on standard input to replay it.
+Each checked script runs the same binary a person uses. A person opens the REPL on a terminal
+with `tools/cargow run -p fava-repl` (without relay fixtures: the `$env.FAVA_E2E_*` URLs are
+unset). To use the fixture relays, a person runs the binary under the launcher, for example
+`FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- tools/cargow run -p fava-repl`
+(profile `publication-progress` for that showcase), with the script on standard input to replay it.
 Automated Cargo/Bazel runners fail if a command fails or
 script execution stops early. Prepared fixture executables and the canonical gate commands
 are described in [Testing](../testing.md).
@@ -2010,6 +2093,6 @@ readback.
 
 ### Public API coverage
 
-The four app READMEs state which current public APIs their scenarios exercise. Full meaningful
+Full meaningful
 coverage of each owner's public surface remains the product goal. Coverage follows the current scoped/default surface,
 with public owner handles for their own operations.

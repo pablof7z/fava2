@@ -1,0 +1,92 @@
+[package]
+name = "fava-repl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+autotests = false
+
+[[bin]]
+name = "fava-repl"
+path = "src/main.rs"
+
+# The REPL's terminal, and each showcase's scripts (`modules/<showcase>/tests`).
+[[test]]
+name = "terminal"
+path = "tests/terminal.rs"
+
+[[test]]
+name = "account"
+path = "modules/account/tests/scripts.rs"
+
+[[test]]
+name = "event_builder"
+path = "modules/event_builder/tests/scripts.rs"
+
+[[test]]
+name = "nip19"
+path = "modules/nip19/tests/scripts.rs"
+
+[[test]]
+name = "publication_progress"
+path = "modules/publication_progress/tests/scripts.rs"
+
+[[test]]
+name = "publication_progress_terminal"
+path = "modules/publication_progress/tests/terminal.rs"
+
+[[test]]
+name = "relays"
+path = "modules/relays/tests/scripts.rs"
+
+[[test]]
+name = "relays_terminal"
+path = "modules/relays/tests/terminal.rs"
+
+[[test]]
+name = "replaceable_update"
+path = "modules/replaceable_update/tests/scripts.rs"
+
+[[test]]
+name = "routing"
+path = "modules/routing/tests/scripts.rs"
+
+[[test]]
+name = "subscriptions"
+path = "modules/subscriptions/tests/scripts.rs"
+
+[dependencies]
+e2e-support.workspace = true
+fava-event-store-sqlite.workspace = true
+fava-signer.workspace = true
+fava.workspace = true
+fava-primitives.workspace = true
+fava-nip19.workspace = true
+fava-nip49.workspace = true
+crossterm.workspace = true
+fava-event-builder.workspace = true
+fava-event-model.workspace = true
+fava-follows.workspace = true
+fava-event-store.workspace = true
+fava-event-store-memory.workspace = true
+fava-live.workspace = true
+fava-publications.workspace = true
+fava-relay.workspace = true
+fava-relay-pools.workspace = true
+fava-router-fallback.workspace = true
+fava-router-outbox.workspace = true
+fava-routing.workspace = true
+fava-signer-local.workspace = true
+fava-transport-websocket.workspace = true
+ratatui.workspace = true
+ratatui-textarea.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+unicode-width.workspace = true
+winnow.workspace = true
+
+[dev-dependencies]
+e2e-terminal.workspace = true
+fava-test-support.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

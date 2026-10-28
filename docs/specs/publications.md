@@ -225,7 +225,7 @@ state is kept (A9); a finished publication may be gone when looked up (A19;
 > via a subagent: add this to the canary: when it publishes it should be able to show: event id, relays where the routing has decided to send and the relays where it has published to with their status / ok message verbatim
 
 2026-08-17 16:44, Claude Code session `7a5b9745-b2a1-4347-9890-ab3f9812f1c2`. *Predecessor.*
-*Adjacent* ([E2E apps](e2e-apps.md)): the `publication-progress` app shows these.
+*Adjacent* ([E2E apps](e2e-apps.md)): `fava-repl`'s `publication_progress` showcase shows these.
 
 > 1. yeah, I don't need so much visibility into backing off, I don't care, whatever is easiest …
 

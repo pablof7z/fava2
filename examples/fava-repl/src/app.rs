@@ -1,0 +1,1283 @@
+//! What a session mounts and how its `Fava` is completed (`docs/specs/e2e-apps.md`, A72, A86):
+//! `fava-repl` mounts every module; the engine's tests mount their own.
+
+use std::error::Error;
+use std::io::{self, IsTerminal};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use e2e_support::MemoryPublicationStore;
+use fava::Fava;
+use fava_event_store::{EventCache, EventStore};
+use fava_event_store_sqlite::SqliteStoreBackend;
+use fava_transport_websocket::WebSocketTransport;
+
+use crate::complete::LanguageCompleter;
+use crate::console::{Console, Script, serve_input};
+use crate::engine::{Bindings, Engine};
+use crate::module::{Module, Registry, Session, State};
+use crate::run::{drive_with, execute, memory_cache};
+use crate::{screen, syntax};
+
+/// What a session mounts and how its `Fava` is completed.
+pub trait App: 'static {
+    /// The modules whose items `use` and `Path::` reach. Every module's types keep their methods
+    /// callable whether it is mounted or not.
+    fn modules() -> Vec<Module>;
+
+    /// Completes the session's `Fava` while it is built, and keeps in `state` what the app's
+    /// module functions read through `Call::state`. The default keeps the `Fava` unchanged and
+    /// the state empty. A module function reaches the `Fava` and the event cache through
+    /// `Call::fava` and `Call::event_cache`, so neither needs keeping.
+    fn configure(fava: Fava, _state: &mut State) -> Result<Fava, Box<dyn Error>> {
+        Ok(fava)
+    }
+}
+
+/// Assembles the session's `Fava` through its normal construction path. Call it within Tokio:
+/// fava2 starts its tasks when it is built.
+pub(crate) fn engine<A: App>(
+    bindings: Bindings,
+    event_cache: Arc<dyn EventCache>,
+) -> Result<Engine, Box<dyn Error>> {
+    let fava = Fava::new(
+        MemoryPublicationStore::new(),
+        Arc::clone(&event_cache),
+        Arc::new(WebSocketTransport::new()),
+        [],
+    )?;
+    let mut state = State::default();
+    let fava = A::configure(fava, &mut state)?;
+    Ok(Engine::new(
+        Arc::new(Session {
+            fava,
+            event_cache,
+            state,
+        }),
+        Arc::new(Registry::new(A::modules())),
+        bindings,
+    ))
+}
+
+const USAGE: &str = "usage: fava-repl [--event-cache <path>]
+
+Reads fava calls from a terminal, or runs standard input as a script.
+
+  --event-cache <path>  keep the event cache in this SQLite file (default: in memory)";
+
+/// The event cache the command line names: a SQLite file with `--event-cache <path>`, else one
+/// in memory.
+fn event_cache(mut args: impl Iterator<Item = String>) -> Result<Arc<dyn EventCache>, String> {
+    let mut path: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--event-cache" if path.is_none() => {
+                path = Some(args.next().ok_or("--event-cache needs a path")?.into());
+            }
+            "-h" | "--help" => return Err(String::new()),
+            _ => return Err(format!("unexpected argument `{arg}`")),
+        }
+    }
+    match path {
+        None => Ok(memory_cache()),
+        Some(path) => SqliteStoreBackend::open(&path)
+            .map(|backend| Arc::new(EventStore::new(backend)) as Arc<dyn EventCache>)
+            .map_err(|error| format!("{}: {error}", path.display())),
+    }
+}
+
+/// Runs the REPL on standard input and returns the exit status.
+///
+/// A terminal runs interactively. Any other input runs as a script: each statement is echoed, and
+/// the run stops at the first failure.
+pub fn run<A: App>() -> ExitCode {
+    let event_cache = match event_cache(std::env::args().skip(1)) {
+        Ok(cache) => cache,
+        Err(message) if message.is_empty() => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(message) => {
+            eprintln!("error: {message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let bindings = Bindings::default();
+    let interactive = io::stdin().is_terminal();
+    execute(async {
+        let (console, asks) = Console::new(interactive);
+        let screen = if interactive {
+            let registry = Arc::new(Registry::new(A::modules()));
+            let completer = LanguageCompleter::new(registry, bindings.clone());
+            Some(tokio::spawn(screen::serve(asks, completer)))
+        } else {
+            let script = Script::new(io::BufReader::new(io::stdin()), syntax::unfinished);
+            std::thread::spawn(move || serve_input(script, io::stdout(), io::stderr(), asks));
+            None
+        };
+        // fava2 starts its tasks when it is built, so it is built on the runtime.
+        let mut passed = match engine::<A>(bindings, event_cache) {
+            Ok(engine) => drive_with(engine, console).await,
+            Err(error) => {
+                console.finish().await;
+                eprintln!("error: {error}");
+                false
+            }
+        };
+        if let Some(screen) = screen {
+            match screen.await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    eprintln!("error: {error}");
+                    passed = false;
+                }
+                Err(error) => {
+                    eprintln!("error: the terminal screen failed: {error}");
+                    passed = false;
+                }
+            }
+        }
+        passed
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::console::Input;
+
+    pub(crate) struct Mounts;
+
+    impl App for Mounts {
+        fn modules() -> Vec<Module> {
+            vec![
+                crate::bindings::fava(),
+                crate::bindings::fava_signer_local(),
+                crate::bindings::fava_event_builder(),
+                crate::bindings::fava_primitives(),
+                hang(),
+            ]
+        }
+    }
+
+    /// A module whose one function never finishes, like a call on a signer that is offline.
+    fn hang() -> Module {
+        use crate::bindings::params;
+        use crate::module::Function;
+        Module {
+            name: "hang",
+            types: Vec::new(),
+            functions: vec![Function::asynchronous(
+                "forever",
+                None,
+                params![],
+                "fn forever()",
+                "Never finishes.",
+                |_| std::future::pending(),
+            )],
+        }
+    }
+
+    pub(crate) struct Lines {
+        lines: VecDeque<String>,
+        answers: VecDeque<String>,
+        passwords: VecDeque<String>,
+        interactive: bool,
+        pub(crate) asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Input for Lines {
+        fn interactive(&self) -> bool {
+            self.interactive
+        }
+
+        fn line(&mut self) -> Option<String> {
+            self.lines.pop_front()
+        }
+
+        fn answer(&mut self, name: &str) -> Option<String> {
+            self.asked.lock().unwrap().push(name.to_owned());
+            self.answers.pop_front()
+        }
+
+        fn password(&mut self) -> Option<String> {
+            self.asked.lock().unwrap().push("Password".to_owned());
+            self.passwords.pop_front()
+        }
+    }
+
+    pub(crate) struct Outcome {
+        pub(crate) passed: bool,
+        pub(crate) out: String,
+        pub(crate) err: String,
+        pub(crate) asked: Vec<String>,
+    }
+
+    pub(crate) async fn play(
+        interactive: bool,
+        lines: &[&str],
+        answers: &[&str],
+        passwords: &[&str],
+    ) -> Outcome {
+        play_in::<Mounts>(Bindings::default(), interactive, lines, answers, passwords).await
+    }
+
+    /// Plays a session of app `A` whose variables start as `bindings`.
+    pub(crate) async fn play_in<A: App>(
+        bindings: Bindings,
+        interactive: bool,
+        lines: &[&str],
+        answers: &[&str],
+        passwords: &[&str],
+    ) -> Outcome {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (console, asks) = Console::new(interactive);
+        let input = Lines {
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            answers: answers.iter().map(|line| (*line).to_owned()).collect(),
+            passwords: passwords.iter().map(|line| (*line).to_owned()).collect(),
+            interactive,
+            asked: Arc::clone(&asked),
+        };
+        let server = std::thread::spawn(move || serve_input(input, Vec::new(), Vec::new(), asks));
+        let engine = engine::<A>(bindings, memory_cache()).unwrap();
+        let passed = drive_with(engine, console).await;
+        let (out, err) = server.join().unwrap();
+        Outcome {
+            passed,
+            out: String::from_utf8(out).unwrap(),
+            err: String::from_utf8(err).unwrap(),
+            asked: asked.lock().unwrap().clone(),
+        }
+    }
+
+    pub(crate) async fn script(lines: &[&str]) -> Outcome {
+        play(false, lines, &[], &[]).await
+    }
+
+    #[tokio::test]
+    async fn a_passing_script_echoes_each_statement_and_prints_each_result() {
+        let outcome = script(&[
+            "# a comment",
+            "",
+            "use fava_event_builder::EventBuilder",
+            "$d = EventBuilder::new().kind(1).content(\"hi\")",
+            "assert_eq!($d.kind, 1)",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(
+            outcome.out,
+            "> use fava_event_builder::EventBuilder\n\
+             > $d = EventBuilder::new().kind(1).content(\"hi\")\n\
+             {\"content\":\"hi\",\"created_at\":null,\"id\":null,\"kind\":1,\"pubkey\":null,\"sig\":null,\"tags\":[]}\n\
+             > assert_eq!($d.kind, 1)\n1\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_by_value_method_prints_the_new_value_and_leaves_the_variable() {
+        let outcome = script(&[
+            "use fava_event_builder::EventBuilder",
+            "$d = EventBuilder::new()",
+            "$d.kind(1)",
+            "assert_eq!($d.kind, null)",
+            "$d = $d.kind(1).content(\"x\")",
+            "assert_eq!($d.content, \"x\")",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome
+                .out
+                .contains("not bound: $d is unchanged; $d = $d.kind(1) keeps it\n"),
+            "{}",
+            outcome.out
+        );
+        assert_eq!(outcome.out.matches("not bound").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_module_that_is_not_mounted_fails_the_use() {
+        let outcome = script(&["use fava_router_outbox::Outbox"]).await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome
+                .err
+                .contains("fava_router_outbox is not mounted in this app"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["$x = Nope::new()"]).await;
+        assert!(
+            outcome.err.contains("Nope is not mounted in this app"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn only_fava_env_and_drop_are_in_scope_at_the_start() {
+        let outcome = script(&["EventBuilder::new()"]).await;
+        assert!(
+            outcome
+                .err
+                .contains("`use fava_event_builder::EventBuilder` first"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["help!(Scope)"]).await;
+        assert!(
+            outcome.err.contains("`use fava::Scope` first"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["$fava", "$env.PATH"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["$env.NOT_SET_E2E_X"]).await;
+        assert!(outcome.err.contains("NOT_SET_E2E_X"), "{}", outcome.err);
+        let outcome = script(&["$env"]).await;
+        assert!(outcome.err.contains("$env.NAME"), "{}", outcome.err);
+        let outcome = script(&["$nobody"]).await;
+        assert!(
+            outcome.err.contains("`$nobody` is not bound"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn a_returned_err_is_captured_by_a_binding_and_the_repl_s_own_errors_are_not() {
+        let outcome = script(&[
+            "use fava_event_builder::EventBuilder",
+            "$e = EventBuilder::new().finalize(\"00\")",
+        ])
+        .await;
+        assert!(
+            !outcome.passed,
+            "a conversion failure is the REPL's own error"
+        );
+        let outcome = script(&[
+            "use fava_event_builder::EventBuilder",
+            "use fava_signer_local::LocalSigner",
+            "$k = LocalSigner::generate().public_key()",
+            "$e = EventBuilder::new().finalize($k)",
+            "assert_eq!($e.error, true)",
+            "assert_eq!($e.message, \"MissingKind\")",
+            "$ok = EventBuilder::new().kind(1).finalize($k)",
+            "assert_eq!($ok.sig, null)",
+            "$bad = EventBuilder::nope()",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.starts_with("line 9:"), "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_subscription_is_not_clone_so_it_is_moved() {
+        let outcome = script(&[
+            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "$copy = $sub",
+            "$sub",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.starts_with("line 3: $sub was moved on line 2"),
+            "{}",
+            outcome.err
+        );
+        // A dropped subscription is gone, and a second drop fails: the variable is unbound.
+        let outcome = script(&[
+            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "drop($sub)",
+            "drop($sub)",
+        ])
+        .await;
+        assert!(
+            outcome.err.starts_with("line 3: $sub was moved on line 2"),
+            "{}",
+            outcome.err
+        );
+        // A `Live` a subscription returned is a handle: it is copied, not moved.
+        let outcome = script(&[
+            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "$eose = $sub.eose()",
+            "$again = $eose",
+            "assert_eq!($eose, \"Waiting\")",
+            "assert_eq!($again, \"Waiting\")",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_cloned_value_survives_being_passed() {
+        let outcome = script(&[
+            "use fava_event_builder::EventBuilder",
+            "$d = EventBuilder::new()",
+            "$a = $d",
+            "$b = $d.kind(2)",
+            "assert_eq!($a.kind, null)",
+            "assert_eq!($b.kind, 2)",
+            "drop($d)",
+            "$d",
+        ])
+        .await;
+        assert!(
+            outcome.err.contains("$d was moved on line 7"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn asserts_compare_json_values() {
+        let outcome = script(&[
+            "assert_eq!(1, 1)",
+            "assert_ne!(\"1\", 1)",
+            "assert_eq!([1, 2], [1, 2])",
+            "assert!(1 == 1)",
+            "assert!(\"1\" != 1)",
+            "assert!(true)",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["assert_eq!(1, 2)"]).await;
+        assert!(
+            outcome.err.starts_with("line 1: expected 2, got 1"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["assert!(1 == 2)"]).await;
+        assert!(
+            outcome.err.starts_with("line 1: expected 2, got 1"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["assert_eq!(\"1\", 1)"]).await;
+        assert!(!outcome.passed);
+        let outcome = script(&["assert_ne!(1, 1)"]).await;
+        assert!(outcome.err.contains("other than 1"), "{}", outcome.err);
+        let outcome = script(&["assert!(1)"]).await;
+        assert!(
+            outcome
+                .err
+                .starts_with("line 1: assertion failed: expected true, got 1"),
+            "{}",
+            outcome.err
+        );
+        let outcome = script(&["assert!(\"true\")"]).await;
+        assert!(!outcome.passed);
+    }
+
+    #[tokio::test]
+    async fn a_macro_is_a_statement_that_is_not_bound_chained_or_a_method() {
+        for line in [
+            "$e = assert_eq!(1, 2)",
+            "assert_eq!(1, 1).x()",
+            "$fava.assert_eq!(1, 1)",
+            "assert_eq!(1)",
+            "assert_eq!()",
+            "unknown!(1)",
+            "/expect 1 == 1",
+        ] {
+            let outcome = script(&[line]).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(
+                outcome.err.starts_with("line 1:"),
+                "{line}: {}",
+                outcome.err
+            );
+        }
+        // A macro asks for nothing: a missing argument is an error at a terminal too.
+        let outcome = play(true, &["assert_eq!(1)", "assert_eq!(1, 1)"], &["2"], &[]).await;
+        assert!(
+            outcome.err.contains("`assert_eq!` takes two"),
+            "{}",
+            outcome.err
+        );
+        assert!(outcome.asked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_macro_argument_is_not_evaluated_until_the_macro_says_so() {
+        // `help!` reads a path that is no value, and a variable that is not bound is only read
+        // by the macro that evaluates it.
+        let outcome = script(&["help!(fava::Scope)"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["assert_eq!($nobody, 1)"]).await;
+        assert!(
+            outcome.err.starts_with("line 1: `$nobody` is not bound"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn asserting_on_a_missing_variable_field_or_index_is_an_error() {
+        for line in [
+            "assert_eq!($nobody.x, 1)",
+            "assert_ne!($a.nope, 1)",
+            "assert_ne!($l.5, 1)",
+            "assert_ne!($a.text.nope, 1)",
+        ] {
+            let outcome = script(&["$a = {\"text\": \"hi\"}", "$l = [1]", line]).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(
+                outcome.err.starts_with("line 3:"),
+                "{line}: {}",
+                outcome.err
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn strings_interpolate_and_literals_hold_expressions() {
+        let outcome = script(&[
+            "$a = {\"n\": 1, \"t\": \"x\"}",
+            "assert_eq!(\"v ${a.n} ${a.t} ${a} \\${a.t}\", \"v 1 x {\\\"n\\\":1,\\\"t\\\":\\\"x\\\"} \\${a.t}\")",
+            "$l = [$a, $a.n, \"s\"]",
+            "assert_eq!($l.count, 3)",
+            "assert_eq!($l.0.t, \"x\")",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_multi_line_statement_is_one_statement_and_errors_point_at_its_first_line() {
+        let outcome = script(&[
+            "# c",
+            "$d = {\n  \"a\": 1,\n  \"b\": [\n    2\n  ]\n}",
+            "assert_eq!($d.b.0, 2)",
+            "$x = {\n \"k\": $nobody\n}",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        assert!(outcome.err.starts_with("line 9:"), "{}", outcome.err);
+        assert!(outcome.out.contains("> $d = {\n> "));
+    }
+
+    #[tokio::test]
+    async fn a_person_is_asked_for_a_missing_argument_and_a_script_fails() {
+        let outcome = play(
+            true,
+            &[
+                "use fava_event_builder::EventBuilder",
+                "$d = EventBuilder::new().kind()",
+            ],
+            &["1"],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.asked, ["kind: impl Into<Kind>"]);
+        assert!(outcome.out.contains("\"kind\":1"), "{}", outcome.out);
+        let outcome = script(&[
+            "use fava_event_builder::EventBuilder",
+            "EventBuilder::new().kind()",
+        ])
+        .await;
+        assert!(
+            outcome
+                .err
+                .contains("missing argument `kind: impl Into<Kind>`"),
+            "{}",
+            outcome.err
+        );
+        assert!(outcome.asked.is_empty());
+    }
+
+    #[tokio::test]
+    async fn help_lists_forms_modules_and_items() {
+        let outcome = script(&[
+            "help!()",
+            "help!(fava::Scope)",
+            "help!($fava)",
+            "use fava::Scope",
+            "help!(Scope)",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        for text in [
+            "Forms:",
+            "assert_eq!(a, b)",
+            "help!([path | $x])",
+            "fava_event_builder",
+            "pub fn with_signer(self, signer: Arc<dyn Signer>) -> Self",
+            "pub fn scoped(&self, scope: Scope) -> Scoped",
+        ] {
+            assert!(outcome.out.contains(text), "{text}: {}", outcome.out);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interactive_error_shows_and_reading_continues() {
+        let outcome = play(true, &["$nobody", "$fava"], &[], &[]).await;
+        assert!(outcome.passed);
+        assert!(outcome.err.starts_with("error: `$nobody` is not bound"));
+        assert!(outcome.out.contains("Fava"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_statement_that_never_finishes_fails_naming_the_deadline() {
+        let outcome = script(&["hang::forever()", "$fava"]).await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome
+                .err
+                .starts_with("line 1: did not finish within the 30 s command deadline"),
+            "{}",
+            outcome.err
+        );
+        assert!(!outcome.out.contains("\"Fava\"\n"));
+    }
+
+    /// An app with one function that takes a `Subscription` by value and one by reference, both
+    /// of which return `Err`.
+    struct Takes;
+
+    impl App for Takes {
+        fn modules() -> Vec<Module> {
+            use crate::bindings::params;
+            use crate::module::{Failure, Function};
+            vec![Module {
+                name: "takes",
+                types: Vec::new(),
+                functions: vec![
+                    Function::sync(
+                        "by_value",
+                        None,
+                        params![("subscription", "Subscription")],
+                        "pub fn by_value(subscription: Subscription) -> Result<(), E>",
+                        "Takes it and fails.",
+                        |_| Err(Failure::Call("E".to_owned())),
+                    ),
+                    Function::sync(
+                        "by_ref",
+                        None,
+                        params![("subscription", "&Subscription")],
+                        "pub fn by_ref(subscription: &Subscription) -> Result<(), E>",
+                        "Borrows it and fails.",
+                        |_| Err(Failure::Call("E".to_owned())),
+                    ),
+                ],
+            }]
+        }
+    }
+
+    #[tokio::test]
+    async fn a_by_value_argument_is_moved_even_when_the_call_returns_err() {
+        let outcome = play_in::<Takes>(
+            Bindings::default(),
+            false,
+            &[
+                "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+                "$e = takes::by_ref($sub)",
+                "assert_eq!($e.error, true)",
+                "$e = takes::by_value($sub)",
+                "assert_eq!($e.message, \"E\")",
+                "$sub",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.starts_with("line 6: $sub was moved on line 4"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    /// An app type whose methods are its module's `TypeBinding`.
+    struct Counter(fava_live::Value<u64>);
+
+    impl crate::value::AppObject for Counter {
+        fn type_name(&self) -> &'static str {
+            "Counter"
+        }
+
+        fn render(&self) -> serde_json::Value {
+            serde_json::json!({ "count": *self.0.snapshot() })
+        }
+
+        fn field(&self, name: &str) -> Option<crate::value::Value> {
+            (name == "live").then(|| {
+                crate::value::Value::Native(crate::value::Native::Live(
+                    crate::value::LiveView::new(self.0.live(), |count| {
+                        crate::value::Value::Number((*count).into())
+                    }),
+                ))
+            })
+        }
+
+        fn watch(&self) -> Vec<fava_live::Changes> {
+            vec![self.0.live().changes()]
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    struct Counting;
+
+    impl App for Counting {
+        fn modules() -> Vec<Module> {
+            use crate::bindings::params;
+            use crate::module::{Failure, Function, Receiver, TypeBinding};
+            use crate::value::{Native, Value};
+            vec![
+                Module::new("counting")
+                    .function(Function::sync(
+                        "counter",
+                        None,
+                        params![],
+                        "pub fn counter() -> Counter",
+                        "A counter at zero.",
+                        |_| {
+                            Ok(Value::Native(Native::App(std::sync::Arc::new(Counter(
+                                fava_live::Value::new(0),
+                            )))))
+                        },
+                    ))
+                    .with_type(TypeBinding::new(
+                        "Counter",
+                        vec![Function::sync(
+                            "bump",
+                            Some(Receiver::Ref),
+                            params![("by", "u64")],
+                            "pub fn bump(&self, by: u64)",
+                            "Adds to the count.",
+                            |call| {
+                                let counter = call.app::<Counter>()?;
+                                let Value::Number(by) = call.arg(0).clone() else {
+                                    return Err(Failure::repl("by is a number"));
+                                };
+                                let next = *counter.0.snapshot() + by.as_u64().unwrap_or(0);
+                                counter.0.set(next).map_err(|error| Failure::call(&error))?;
+                                Ok(Value::Null)
+                            },
+                        )],
+                    )),
+            ]
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_module_defines_functions_and_a_type_with_methods_fields_and_wake_ups() {
+        let outcome = play_in::<Counting>(
+            Bindings::default(),
+            false,
+            &[
+                "use counting::counter",
+                "$c = counter()",
+                "assert_eq!($c.count, 0)",
+                "$c.bump(2)",
+                "assert_eq!($c.live, 2)",
+                "assert_eq!($c.live.snapshot(), 2)",
+                "wait!($c.live == 2)",
+                "help!(counting)",
+                "help!($c)",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains("pub fn bump(&self, by: u64)"),
+            "{}",
+            outcome.out
+        );
+        let outcome = play_in::<Counting>(
+            Bindings::default(),
+            false,
+            &["use counting::counter", "$c = counter()", "$c.nope()"],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(
+            outcome.err.contains("`Counter` has no method `nope`"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    struct Greeting(&'static str);
+
+    struct Configured;
+
+    impl App for Configured {
+        fn modules() -> Vec<Module> {
+            use crate::bindings::params;
+            use crate::module::Function;
+            use crate::value::Value;
+            vec![
+                Module::new("configured")
+                    .function(Function::sync(
+                        "greeting",
+                        None,
+                        params![],
+                        "pub fn greeting() -> String",
+                        "What configure kept.",
+                        |call| Ok(Value::Text(call.state::<Greeting>()?.0.to_owned())),
+                    ))
+                    .function(Function::sync(
+                        "relays",
+                        None,
+                        params![],
+                        "pub fn relays() -> usize",
+                        "How many relays the session's Fava holds.",
+                        |call| {
+                            Ok(Value::Number(
+                                call.fava().relays().relays().snapshot().len().into(),
+                            ))
+                        },
+                    ))
+                    .function(Function::sync(
+                        "missing",
+                        None,
+                        params![],
+                        "pub fn missing() -> String",
+                        "Reads state configure never kept.",
+                        |call| Ok(Value::Text(call.state::<u8>()?.to_string())),
+                    ))
+                    .function(Function::sync(
+                        "cached",
+                        None,
+                        params![],
+                        "pub fn cached() -> usize",
+                        "How many events the session's cache holds.",
+                        |call| {
+                            Ok(Value::Number(
+                                call.event_cache()
+                                    .query(
+                                        &[fava_primitives::Filter::new().limit(usize::MAX)],
+                                        None,
+                                    )
+                                    .len()
+                                    .into(),
+                            ))
+                        },
+                    )),
+            ]
+        }
+
+        fn configure(fava: Fava, state: &mut State) -> Result<Fava, Box<dyn Error>> {
+            state.set(Greeting("hello"));
+            Ok(fava)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_app_module_function_reaches_the_session_fava_cache_and_state() {
+        let outcome = play_in::<Configured>(
+            Bindings::default(),
+            false,
+            &[
+                "assert_eq!(configured::greeting(), \"hello\")",
+                "assert_eq!(configured::relays(), 0)",
+                "assert_eq!(configured::cached(), 0)",
+                "configured::missing()",
+            ],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.contains("the app's configure kept no `u8`"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn the_relay_pool_lists_nothing_before_a_relay_is_used() {
+        let outcome = script(&[
+            "assert_eq!($fava.relays().relays(), [])",
+            "assert_eq!($fava.relays().relays().snapshot(), [])",
+            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "assert_eq!($sub.requests(), [])",
+            "assert_eq!($sub.eose(), \"Waiting\")",
+            "assert_eq!($sub.event_count, 0)",
+            "assert_eq!($sub.events, [])",
+            "assert_eq!($sub, {\"eose\": \"Waiting\", \"event_count\": 0, \"events\": []})",
+            "assert_eq!($fava.default().publication($fava.relays()), null)",
+        ])
+        .await;
+        // A relay pool is not a publication id: the REPL's own conversion error.
+        assert!(!outcome.passed);
+        assert!(
+            outcome
+                .err
+                .starts_with("line 9: argument `id: PublicationId`: expected PublicationId"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_evaluates_again_on_each_change_of_a_live_value_it_read() {
+        use crate::value::{LiveView, Native, Value};
+        let counter = fava_live::Value::new(0_u64);
+        let bindings = Bindings::default();
+        bindings.bind(
+            "count",
+            Value::Native(Native::Live(LiveView::new(counter.live(), |count| {
+                Value::Number((*count).into())
+            }))),
+        );
+        let bump = tokio::spawn({
+            let counter = counter.clone();
+            async move {
+                for next in 1..=3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    counter.set(next).unwrap();
+                }
+            }
+        });
+        let outcome = play_in::<Mounts>(
+            bindings,
+            false,
+            &["wait!($count == 3)", "assert_eq!($count, 3)"],
+            &[],
+            &[],
+        )
+        .await;
+        bump.await.unwrap();
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains("> wait!($count == 3)\n3\n"),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_fails_when_nothing_can_change_or_a_live_value_closes() {
+        let outcome = script(&["wait!(1 == 2)"]).await;
+        assert!(
+            outcome
+                .err
+                .starts_with("line 1: nothing in this line can change: expected 2, got 1"),
+            "{}",
+            outcome.err
+        );
+        use crate::value::{LiveView, Native, Value};
+        let counter = fava_live::Value::new(0_u64);
+        let bindings = Bindings::default();
+        bindings.bind(
+            "count",
+            Value::Native(Native::Live(LiveView::new(counter.live(), |count| {
+                Value::Number((*count).into())
+            }))),
+        );
+        let close = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            drop(counter);
+        });
+        let outcome = play_in::<Mounts>(bindings, false, &["wait!($count == 1)"], &[], &[]).await;
+        close.await.unwrap();
+        assert!(
+            outcome
+                .err
+                .contains("every value this line waits on closed: expected 1, got 0"),
+            "{}",
+            outcome.err
+        );
+        // A wait is a comparison.
+        let outcome = script(&["wait!($fava)", "wait!(1, 2)"]).await;
+        assert!(
+            outcome.err.contains("`wait!` takes a comparison"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_that_runs_out_of_time_shows_the_last_value_it_found() {
+        use crate::value::{LiveView, Native, Value};
+        let counter = fava_live::Value::new(0_u64);
+        let bindings = Bindings::default();
+        bindings.bind(
+            "count",
+            Value::Native(Native::Live(LiveView::new(counter.live(), |count| {
+                Value::Number((*count).into())
+            }))),
+        );
+        let outcome = play_in::<Mounts>(bindings, false, &["wait!($count == 1)"], &[], &[]).await;
+        drop(counter);
+        assert!(
+            outcome.err.starts_with(
+                "line 1: did not finish within the 30 s command deadline: expected 1, got 0"
+            ),
+            "{}",
+            outcome.err
+        );
+    }
+
+    const SECRET: [u8; 32] = [7; 32];
+
+    fn secret_hex() -> String {
+        use fava::Signer;
+        fava_signer_local::LocalSigner::try_from(SECRET)
+            .unwrap()
+            .public_key()
+            .to_hex()
+    }
+
+    fn import_ncryptsec(password: &str) -> String {
+        let ncryptsec =
+            fava_nip49::encrypt(SECRET, password, 4, fava_nip49::KeySecurity::Untracked).unwrap();
+        format!("$s = LocalSigner::try_from(\"{ncryptsec}\")")
+    }
+
+    #[tokio::test]
+    async fn an_ncryptsec_argument_asks_for_its_password_and_imports_the_key() {
+        let outcome = play(
+            true,
+            &[
+                "use fava_signer_local::LocalSigner",
+                &import_ncryptsec("pw"),
+                &format!("assert_eq!($s.public_key, \"{}\")", secret_hex()),
+            ],
+            &[],
+            &["pw"],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert_eq!(outcome.asked, ["Password"]);
+    }
+
+    #[tokio::test]
+    async fn an_ncryptsec_with_the_wrong_password_returns_err_and_a_binding_captures_it() {
+        let line = import_ncryptsec("pw").replacen("$s =", "$e =", 1);
+        let outcome = play(
+            true,
+            &[
+                "use fava_signer_local::LocalSigner",
+                &line,
+                "assert_eq!($e.error, true)",
+            ],
+            &[],
+            &["not pw"],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome
+                .out
+                .contains("password is wrong or ncryptsec was modified"),
+            "{}",
+            outcome.out
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ncryptsec_without_a_person_or_a_password_fails_as_the_call() {
+        let line = import_ncryptsec("pw").replacen("$s =", "$e =", 1);
+        // A script cannot ask.
+        let outcome = script(&[
+            "use fava_signer_local::LocalSigner",
+            &line,
+            "assert_eq!($e.message, \"a password is needed but this input cannot ask for one\")",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(outcome.asked.is_empty());
+        // A person who cancels the entry.
+        let outcome = play(
+            true,
+            &["use fava_signer_local::LocalSigner", &line],
+            &[],
+            &[],
+        )
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+        assert!(
+            outcome.out.contains("password entry cancelled"),
+            "{}",
+            outcome.out
+        );
+        // An argument that is not any private key is the REPL's own error.
+        let outcome = script(&[
+            "use fava_signer_local::LocalSigner",
+            "$e = LocalSigner::try_from(\"abc\")",
+        ])
+        .await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome.err.contains("argument `bytes: [u8; 32]`"),
+            "{}",
+            outcome.err
+        );
+    }
+
+    #[tokio::test]
+    async fn signers_and_scopes_work_through_every_binding() {
+        let outcome = script(&[
+            "use fava::Scope",
+            "use fava_signer_local::LocalSigner",
+            // LocalSigner
+            "$signer = LocalSigner::generate()",
+            "$pk = $signer.public_key()",
+            "assert_eq!($signer.public_key, $pk)",
+            "$bytes = $signer.private_key_bytes()",
+            "assert_eq!($bytes, $signer.private_key)",
+            "$again = LocalSigner::try_from($bytes)",
+            "assert_eq!($again.public_key, $pk)",
+            "$nsec = LocalSigner::try_from($signer.nsec)",
+            "assert_eq!($nsec.public_key, $pk)",
+            // Fava's default scope has no signer until one is told
+            "assert_eq!($fava.default().account(), null)",
+            // Scope, Scoped and Fava
+            "assert_eq!(Scope::new().signer(), \"Inherit\")",
+            "assert_eq!(Scope::new().use_relays(), null)",
+            "assert_eq!(Scope::new().on_relays(), null)",
+            "assert_eq!(Scope::new().exclusive_relays(), \"Inherit\")",
+            "assert_eq!(Scope::new().with_on_relays([\"wss://a.example\"]).on_relays(), [\"wss://a.example\"])",
+            "$scope = Scope::new().with_signer($signer).with_use_relays(false).with_exclusive_relays([\"wss://b.example\"])",
+            "assert_eq!($scope.signer(), {\"Set\": \"${pk}\"})",
+            "assert_eq!($scope.use_relays(), false)",
+            "assert_eq!($scope.exclusive_relays(), {\"Set\": [\"wss://b.example\"]})",
+            "$cleared = $scope.clear_signer().clear_exclusive_relays()",
+            "assert_eq!($cleared.signer(), \"Clear\")",
+            "assert_eq!($cleared.exclusive_relays(), \"Clear\")",
+            "assert_ne!(Scope::root().use_relays(), null)",
+            "$scoped = $fava.scoped($scope)",
+            "assert_eq!($scoped.account(), $pk)",
+            "assert_eq!($scoped.query({\"kinds\": [1]}), [])",
+            "$fava.apply(Scope::new().with_signer($signer))",
+            "assert_eq!($fava.default().account(), $pk)",
+        ])
+        .await;
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_field_read_of_an_event_gives_the_public_key_it_holds() {
+        let outcome = script(&[
+            "use fava_event_builder::EventBuilder",
+            "use fava_signer_local::LocalSigner",
+            "$pk = LocalSigner::generate().public_key()",
+            "$e = EventBuilder::new().kind(1).finalize($pk)",
+            "assert_eq!($e.pubkey, $pk)",
+            "assert_eq!($e.pubkey.to_hex(), \"${pk}\")",
+            "assert_eq!($e.pubkey.npub, $pk.npub)",
+            "assert_eq!($e.kind, 1)",
+            "assert_eq!($e.tags.count, 0)",
+            "$d = EventBuilder::from($e)",
+            "assert_eq!($d.pubkey, null)",
+        ])
+        .await;
+        // `pubkey` is the `PublicKey` the event holds, so it has methods; the rendering of a
+        // key has none.
+        assert!(outcome.passed, "{}", outcome.err);
+    }
+
+    /// Lines that make a live publication on a relay nothing listens on, bound to `$p`.
+    const PUBLICATION: [&str; 5] = [
+        "use fava_event_builder::EventBuilder",
+        "$k = fava_signer_local::LocalSigner::generate()",
+        "$s = $fava.scoped(fava::Scope::new().with_signer($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
+        "$id = $s.publish(EventBuilder::new().kind(1).content(\"hi\").finalize($k.public_key()))",
+        "$p = $s.publication($id)",
+    ];
+
+    #[tokio::test]
+    async fn the_publication_card_s_stop_and_retry_lines_are_ordinary_lines() {
+        let relay: fava_primitives::RelayUrl = "ws://127.0.0.1:10".parse().unwrap();
+        let retry = format!(
+            "$r = {}",
+            crate::bindings::publication_card::retry_line("$p", &relay)
+        );
+        let stop = crate::bindings::publication_card::stop_line("$p");
+        let mut lines = PUBLICATION.to_vec();
+        lines.extend([
+            "wait!($p.record.event.sig != null)",
+            // A retry is a new publication of the same signed event, to that relay only.
+            &retry,
+            "assert_eq!($r.record.targets, [\"ws://127.0.0.1:10\"])",
+            "assert_eq!($r.record.event.id, $p.record.event.id)",
+            "assert_ne!($r.record.id, $p.record.id)",
+            &stop,
+            "assert_eq!($p.record.stopped, true)",
+            "assert_eq!($r.record.stopped, false)",
+        ]);
+        let outcome = script(&lines).await;
+        assert!(outcome.passed, "{}\n{}", outcome.out, outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_script_rejects_the_terminal_s_slash_instructions() {
+        for line in ["/show $p", "/hide $p", "/other"] {
+            let mut lines = PUBLICATION.to_vec();
+            lines.push(line);
+            let outcome = script(&lines).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(
+                outcome.err.starts_with("line 6: "),
+                "{line}: {}",
+                outcome.err
+            );
+            let expected = if line == "/other" {
+                "`/other` is not a terminal instruction"
+            } else {
+                "is a terminal instruction, not part of the language: a script cannot use it"
+            };
+            assert!(outcome.err.contains(expected), "{line}: {}", outcome.err);
+        }
+    }
+
+    #[tokio::test]
+    async fn at_a_terminal_an_unbound_widget_value_is_named_for_its_widget() {
+        let mut lines = PUBLICATION[..4].to_vec();
+        lines.extend([
+            "$s.publication($id)",
+            "assert_eq!($w1.record.stopped, false)",
+            "/show $k",
+            "/show $nobody",
+            "/show $w1 extra",
+            // A line that only reads a variable prints it and shows no widget.
+            "$q = $w1",
+            "/hide $q",
+            // Binding the name to something else forgets its widget.
+            "$w1 = 1",
+            "/hide $w1",
+        ]);
+        let outcome = play(true, &lines, &[], &[]).await;
+        // The line's value is drawn, not printed: the note follows the publication's id, and the
+        // assertion's value follows the note.
+        assert!(
+            outcome
+                .out
+                .contains("\"\nnot bound: its widget names it $w1\nfalse\n"),
+            "{}",
+            outcome.out
+        );
+        for expected in [
+            "error: /show: $k never had a widget",
+            "error: `$nobody` is not bound",
+            "error: `/show` takes one variable, such as `/show $p`",
+            "error: /hide: $q never had a widget",
+            "error: /hide: $w1 never had a widget",
+        ] {
+            assert!(
+                outcome.err.contains(expected),
+                "{expected}: {}",
+                outcome.err
+            );
+        }
+        assert!(!outcome.err.contains("assert"), "{}", outcome.err);
+    }
+}

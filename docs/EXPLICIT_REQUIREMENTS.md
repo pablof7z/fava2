@@ -2686,7 +2686,9 @@ fava-scope).
   FUCKING TESTING THINGS!" (2026-08-26). Those run instructions belong in the app (2026-08-26).
 - The simple-groups app should live in `examples/simple-groups`, with a README for someone building
   an app on NIP-29 (2026-08-27). Changed on 2026-09-03: example apps go under `examples/e2e`, one
-  per thing an application does, e.g. publishing, each README showing how it is done.
+  per thing an application does, e.g. publishing, each README showing how it is done. Changed on
+  2026-10-28: one REPL whose showcases, each with its own README, are the things an application
+  does (the last entry of this section).
 - When the library changes, the user repeatedly asked for the e2e apps to be updated and extended
   with new functionality (2026-08-27, 2026-08-29), each time for one change.
 - E2E apps "do real things": usable by real users, barebones but usable, probing all or almost all
@@ -2916,6 +2918,28 @@ fava-scope).
     connection error, and its open subscriptions", and said it would invent no action beyond what
     fava already offers. The user answered: "let's do a relay pool as well as a relay-specific
     view with some more details of the relay?" (e2e-apps A86).
+- One REPL with showcases in place of separate e2e apps (2026-10-28, Claude Code session
+  `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message times unavailable), in order:
+
+  > does the idea of having different e2e apps still make sense given how the repl works now?
+
+  > couldn't we have the stuff that implements in the repl support for the different things, having its own readme? because the e2e app's point was to:
+  >
+  > 1. prove that the thing (i.e. event builder, subscriptions, etc etc) works
+  > 2. showcase the syntax/DSL/ergonomics of the thing in a small module that contains the specific of that one feature being demonstrated with an accompanying README.md that showcased the beauty of each part in a real-world-ish way
+  >
+  > but now maybe we could have the fava-repl's event builder module, which gives the event builder taxonomy to the repl, in a readme for that module doing the same kind of real-world-ish illustration? like I'd imagine the stuff thart makes event builder work in the repl to not be a whole lot of code, to be fairly well organized, in its own directory, with a readme that explains the real world use of event builder?
+  >
+  > does this make sense or it's stupid?
+
+  An agent then proposed `examples/fava-repl/`, one binary mounting every module, with
+  `modules/<name>/{mod.rs, README.md, scripts/}`. The user answered:
+
+  > yes, but we don't need to a one-to-one mapping of crates; i.e. replacable-updates is fine as-is
+
+  This changes "example apps go under `examples/e2e`, one per thing an application does"
+  (2026-09-03) and the separate e2e app per vertical: what is one per thing an application does
+  is now a showcase of one REPL, not a separate app (e2e-apps A87).
 
 ## Verification
 
