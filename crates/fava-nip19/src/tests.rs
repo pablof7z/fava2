@@ -358,3 +358,27 @@ fn every_other_kind_encodes_as_nevent_with_author_and_kind() {
 fn encode_event_fails_on_a_relay_hint_over_255_bytes() {
     assert!(Nip19::encode_event(&event_of(1, &[]), ["a".repeat(256)]).is_err());
 }
+
+#[test]
+fn a_public_key_without_hints_encodes_as_npub() {
+    let text = Nip19::encode_pubkey(&public_key(), Vec::<String>::new()).unwrap();
+    assert_eq!(decode(&text).unwrap(), Nip19::Npub(public_key()));
+    assert!(text.starts_with("npub1"));
+}
+
+#[test]
+fn a_public_key_with_hints_encodes_as_nprofile_in_order() {
+    let text = Nip19::encode_pubkey(&public_key(), ["wss://b.example", "wss://a.example"]).unwrap();
+    assert_eq!(
+        decode(&text).unwrap(),
+        Nip19::Nprofile {
+            public_key: public_key(),
+            relays: vec!["wss://b.example".into(), "wss://a.example".into()],
+        }
+    );
+}
+
+#[test]
+fn encode_pubkey_fails_on_a_relay_hint_over_255_bytes() {
+    assert!(Nip19::encode_pubkey(&public_key(), ["a".repeat(256)]).is_err());
+}

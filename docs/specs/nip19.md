@@ -31,6 +31,13 @@ the placement and incomplete `npub`/`nsec` support after asking about `nevent`, 
 The answer to an agent who showed that encoding an event meant copying its fields into
 `Nip19::Nevent { id, relays, author, kind }` by hand.
 
+> yes, add encode_pubkey
+
+2026-10-28, same session; exact time unavailable. Answers an agent's proposal of
+`Nip19::encode_pubkey(&bob, relays)`, `npub1…` when `relays` is empty and `nprofile1…` otherwise,
+mirroring `Nip19::encode_event`. The user had first floated "maybe encode_event and encode_pubkey ?
+or $event.encode() and $bob.encode() ?" and declined the method form.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-nip19` owns every NIP-19 codec. It depends only on `fava-primitives` for
@@ -68,6 +75,12 @@ The answer to an agent who showed that encoding an event meant copying its field
   read it, so the function cannot fail for that; it fails only on a relay hint or identifier over
   255 bytes (A4). Relay hints are not normalized (A3). A reader who needs the structured form
   decodes the text.
+- A8. **Encoding a public key.** `Nip19::encode_pubkey<R: Into<String>>(&PublicKey, impl
+  IntoIterator<Item = R>) -> Result<String, Error>`, the user's name (Requested), shaped like
+  `encode_event`. An empty relay list gives `npub`; any hint gives `nprofile` with the hints in the
+  order given (A3). The choice is the function's, as `encode_event` chooses by kind, so a caller
+  never writes an `Nprofile` with no hints. It fails only on a relay hint over 255 bytes (A4). The
+  result is text, as in A7.
 
 ## Design
 

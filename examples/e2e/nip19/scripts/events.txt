@@ -12,6 +12,7 @@ $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 # A public key and a private key.
 $npub = encode(Nip19::Npub($bob))
 assert_eq!($npub, $bob.npub)
+assert_eq!(Nip19::encode_pubkey($bob, []), $npub)
 $key = decode($npub)
 assert_eq!($key.Npub, $bob.pubkey)
 $nsec = encode(Nip19::Nsec($bob_signer.private_key_bytes()))
@@ -47,11 +48,16 @@ assert_eq!(decode(Nip19::encode_event($bare, [])).Naddr.relays, [])
 $profile = $as_bob.sign(EventBuilder::new().kind(0).content("{}").finalize($bob))
 assert_eq!(decode(Nip19::encode_event($profile, [])).Nevent.kind, 0)
 
-# An nprofile with relay hints, and an nevent and an naddr from loose fields: struct literals,
-# as Rust writes them. A field converts by its Rust type, and `Option` fields take `null`.
-$nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://a.example", "wss://b.example"] })
+# A public key with no hints is an npub1; with hints it is an nprofile1.
+assert_eq!(Nip19::encode_pubkey($bob, []), $bob.npub)
+$nprofile = Nip19::encode_pubkey($bob, ["wss://a.example", "wss://b.example"])
 assert_eq!(decode($nprofile).Nprofile.public_key, $bob.pubkey)
 assert_eq!(decode($nprofile).Nprofile.relays, ["wss://a.example", "wss://b.example"])
+
+# An nprofile, an nevent and an naddr from loose fields: struct literals, as Rust writes them.
+# A field converts by its Rust type, and `Option` fields take `null`.
+$literal_nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: ["wss://a.example", "wss://b.example"] })
+assert_eq!($literal_nprofile, $nprofile)
 $loose_nevent = encode(Nip19::Nevent {
   id: $event1.id,
   relays: ["wss://a.example"],

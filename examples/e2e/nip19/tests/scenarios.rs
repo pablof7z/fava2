@@ -126,7 +126,7 @@ pub fn events_encode_to_the_references_they_should(binary: &Path, script: &str) 
 
     let nprofile = text(&result_after(
         &run.stdout,
-        "$nprofile = encode(Nip19::Nprofile { public_key: $bob, relays: [\"wss://a.example\", \"wss://b.example\"] })",
+        "$nprofile = Nip19::encode_pubkey($bob, [\"wss://a.example\", \"wss://b.example\"])",
     ));
     assert_eq!(
         decode(&nprofile).unwrap(),

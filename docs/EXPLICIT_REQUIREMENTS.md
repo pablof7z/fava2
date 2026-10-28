@@ -356,6 +356,14 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > yes: Nip19::encode_event(&event, relays) -- Nip19::encode_event determines whether to use nevent1 or naddr1 (3xxxx kind), hence the name instead of Nip19::nevent()
 
   Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact time unavailable.
+- On 2026-10-28 an agent proposed `Nip19::encode_pubkey(&bob, relays)`, returning `npub1…` when
+  `relays` is empty and `nprofile1…` otherwise, mirroring how `encode_event` picks its format. The
+  user had first floated "maybe encode_event and encode_pubkey ? or $event.encode() and
+  $bob.encode() ?" and declined the method form. The user answered:
+
+  > yes, add encode_pubkey
+
+  Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact time unavailable.
 
 ## fava-nip49
 
