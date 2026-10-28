@@ -8,6 +8,7 @@ members = [
     "examples/e2e/relay-query-routing-explorer",
     "examples/e2e/account",
     "examples/e2e/event-builder",
+    "examples/e2e/nip19",
     "examples/e2e/replaceable-update",
     "examples/e2e/publication-progress",
     "crates/fava",

@@ -1,102 +1,84 @@
 # nip19
 
-An interactive REPL for turning accounts, events and explicit values into NIP-19 strings, and
-decoding those strings into readable fields. It uses `fava-nip19` for all seven encodings.
+A REPL for turning keys, event ids and events into NIP-19 text, and decoding that text back into
+fields. You write the calls an app writes against `fava-nip19`: `encode`, `decode`, the `Nip19`
+values and `Nip19::encode_event`. The app needs no relay and publishes nothing, and it defines no
+function of its own: it mounts the modules of `fava`, `fava-signer-local`, `fava-event-builder`,
+`fava-primitives` and `fava-nip19`.
 
-**Design only:** the app is not implemented. The shared commands it mounts exist in `e2e-repl`
-(`/account new`, `/event new`, `$event1.kind = …`, `/event sign`, `/inspect`; see the
-[event-builder](../event-builder/README.md)); `/encode` and `/decode` do not. All sessions below
-describe the proposed interface.
+Run it with `cargo run -p fava2-nip19`, or replay a script:
 
-Commands read the named object's fields or parse the supplied text, then call `fava-nip19`.
-Encoding returns a string; decoding displays a record whose fields you can bind and check.
-
-## Encode an account or event
-
-Use `/encode <value> <format> [--relay <hint>...]`. Format names are bare prefixes such as
-`nevent`; the `1` belongs to the encoded string. Bind a result with `$name =` to use it later.
-
-```text
-$bob = /account new
-$npub = /encode $bob npub
-$profile = /encode $bob nprofile --relay wss://relay.example
-
-$event1 = /event new
-$event1.kind = 30023
-$event1.content = "A short article"
-$event1.tags = [["d", "intro"]]
-/event sign $event1 $bob
-
-$note = /encode $event1 note
-$event = /encode $event1 nevent --relay wss://relay.example
-$address = /encode $event1 naddr --relay wss://relay.example
+```sh
+cargo run -p fava2-nip19 < examples/e2e/nip19/scripts/events.txt
 ```
 
-An account supplies its public key for `npub` or `nprofile`. An event must be completed before
-encoding: `note` uses its stored id, `nevent` adds its author and kind, and `naddr` requires its
-coordinate. Encoding leaves the event unchanged, including its stored id after deliberate field
-edits.
+## Encode keys, ids and events
 
-## Decode and use the fields
-
-Use `/decode <text>` with an encoded string or a variable holding one. Continue the session:
+`encode` takes a `Nip19` value. `Nip19::Npub`, `Nip19::Nsec`, `Nip19::Note` and `Nip19::Nrelay`
+make the values with one field; they take a key or id as hex or as its NIP-19 text. An event needs
+no value of its own: `Nip19::encode_event` picks `naddr` for an addressable kind (30000 to 39999)
+and `nevent` for every other kind, and returns the text.
 
 ```text
-$decoded = /decode $event
-/expect $decoded.prefix == nevent
-/expect $decoded.id == $event1.id
-/expect $decoded.author == $event1.pubkey
-/expect $decoded.kind == 30023
-/expect $decoded.relays.0 == wss://relay.example
-/decode $address
+use fava::Scope
+use fava_signer_local::LocalSigner
+use fava_event_builder::EventBuilder
+use fava_nip19::{Nip19, encode, decode}
+
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
+
+$npub = encode(Nip19::Npub($bob))
+$nsec = encode(Nip19::Nsec($bob_signer.private_key_bytes()))
+
+$event1 = $as_bob.sign(EventBuilder::new().kind(1).content("hello").finalize($bob))
+$note = encode(Nip19::Note($event1.id))
+$nevent = Nip19::encode_event($event1, ["wss://a.example", "wss://b.example"])
+
+$event2 = $as_bob.sign(EventBuilder::new().kind(30023).content("An article").tag(["d", "intro"]).finalize($bob))
+$naddr = Nip19::encode_event($event2, ["wss://a.example"])
 ```
 
-Every decoded record contains `prefix` and these fields:
+The relay list is the hints, kept in the order given. An addressable event with no `d` tag has the
+empty identifier. Encoding leaves the event as it was.
 
-| Prefix | Decoded fields |
+## Decode and check the fields
+
+`decode` returns a `Nip19`, which prints in serde's externally tagged form: the variant name holds
+its fields. Keys and ids are hex, kinds are numbers, and an absent `nevent` author or kind is
+`null`.
+
+```text
+$decoded = decode($nevent)
+assert_eq!($decoded.Nevent.id, $event1.id)
+assert_eq!($decoded.Nevent.author, $bob.pubkey)
+assert_eq!($decoded.Nevent.kind, 1)
+assert_eq!($decoded.Nevent.relays, ["wss://a.example", "wss://b.example"])
+decode($naddr)
+```
+
+| Variant | Fields it prints |
 | --- | --- |
-| `npub` | `public_key` |
-| `nsec` | `private_key` |
-| `note` | `id` |
-| `nprofile` | `public_key`, `relays` |
-| `nevent` | `id`, `relays`, `author`, `kind` |
-| `naddr` | `identifier`, `public_key`, `kind`, `relays` |
-| `nrelay` | `relay` |
+| `Npub` | the public key |
+| `Nsec` | the private key |
+| `Note` | the event id |
+| `Nprofile` | `public_key`, `relays` |
+| `Nevent` | `id`, `relays`, `author`, `kind` |
+| `Naddr` | `identifier`, `public_key`, `kind`, `relays` |
+| `Nrelay` | the relay address |
 
-Keys and ids are lowercase hex. Kinds are numbers covering the full `u32` range; absent `nevent`
-author and kind are `null`. Bound results are snapshots.
+Text that is not NIP-19 fails the call; `$e = decode("npub1notvalid")` captures it, and
+`assert_eq!($e.message, "NIP-19 text has invalid Bech32 encoding or checksum")` checks it.
+`scripts/decode.txt` decodes the published `nprofile` and `npub` examples and the error cases.
 
-## Convert existing strings and supply relay hints
+## What the language cannot write yet
 
-`/encode` also accepts these text inputs:
+`Nprofile`, `Nevent` and `Naddr` have named fields in Rust (`Nip19::Nprofile { public_key, relays }`),
+and the input grammar has no syntax for a struct-like value. The REPL adds no helper in its place, so
+a line cannot build an `nprofile` with relay hints, or an `nevent` or `naddr` from loose fields:
+`decode` reads all of them, and `Nip19::encode_event` writes the last two from an event. The gap is
+item 15 of the fava gaps in [E2E apps](../../../docs/specs/e2e-apps.md) (A75).
 
-| Output format | Explicit input |
-| --- | --- |
-| `npub`, `nprofile` | Public-key hex, `npub` or `nprofile` text |
-| `note`, `nevent` | Event-id hex, `note` or `nevent` text |
-| `naddr` | `naddr` text or a `kind:pubkey:identifier` coordinate |
-| `nsec` | Private-key hex or `nsec` text |
-| `nrelay` | Relay text or `nrelay` text |
-
-Re-encode the stored string to keep its metadata. Private keys can come from `/key generate`:
-
-```text
-$again = /encode $event nevent
-/expect $again == $event
-$keys = /key generate
-$nsec = /encode $keys.private_key nsec
-$private = /decode $nsec
-/expect $private.private_key == $keys.private_key
-$relay = /encode wss://relay.example nrelay
-$decoded_relay = /decode $relay
-/expect $decoded_relay.relay == wss://relay.example
-```
-
-Metadata is carried into formats that represent it. For `nprofile`, `nevent` and `naddr`, add
-`--relay <hint>` repeatedly to replace the carried relay hints. Omitting the flag keeps them,
-or starts with an empty list when the input has none. Hints retain their text, order and
-duplicates. `nrelay` is supported as a deprecated NIP-19 format.
-
-The same commands will work interactively and in scripts, with shared `/help`, completion,
-bindings and assertions. A malformed encoding or incompatible input fails the command; scripts
-stop at the first unexpected failure.
+The checked scripts are `scripts/events.txt` and `scripts/decode.txt`; the tests replay both and
+read the printed text back with `fava-nip19`.

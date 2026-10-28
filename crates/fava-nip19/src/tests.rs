@@ -291,3 +291,70 @@ fn tlv_fields_allow_255_bytes_and_reject_256_bytes_without_truncation() {
         }
     }
 }
+
+fn event_of(kind: u16, tags: &[&[&str]]) -> Event {
+    Event {
+        id: id(),
+        pubkey: public_key(),
+        created_at: fava_primitives::Timestamp::from_secs(1),
+        kind: fava_primitives::Kind::from(kind),
+        tags: tags
+            .iter()
+            .map(|row| fava_primitives::Tag::parse(row.iter().copied()).unwrap())
+            .collect(),
+        content: String::new(),
+        sig: None,
+    }
+}
+
+#[test]
+fn an_addressable_event_encodes_as_naddr_from_its_coordinate() {
+    let event = event_of(30_023, &[&["t", "x"], &["d", "intro"], &["d", "later"]]);
+    let text = Nip19::encode_event(&event, ["wss://a.example", "wss://b.example"]).unwrap();
+    assert_eq!(
+        decode(&text).unwrap(),
+        Nip19::Naddr {
+            identifier: "intro".into(),
+            public_key: public_key(),
+            kind: 30_023,
+            relays: vec!["wss://a.example".into(), "wss://b.example".into()],
+        }
+    );
+}
+
+#[test]
+fn an_addressable_event_without_a_d_tag_has_the_empty_identifier() {
+    let text = Nip19::encode_event(&event_of(30_000, &[]), Vec::<String>::new()).unwrap();
+    assert_eq!(
+        decode(&text).unwrap(),
+        Nip19::Naddr {
+            identifier: String::new(),
+            public_key: public_key(),
+            kind: 30_000,
+            relays: vec![],
+        }
+    );
+}
+
+#[test]
+fn every_other_kind_encodes_as_nevent_with_author_and_kind() {
+    for kind in [0, 1, 3, 10_002, 20_001, 29_999, 40_000, 65_535] {
+        let event = event_of(kind, &[&["d", "ignored"]]);
+        let text = Nip19::encode_event(&event, ["wss://a.example"]).unwrap();
+        assert_eq!(
+            decode(&text).unwrap(),
+            Nip19::Nevent {
+                id: id(),
+                relays: vec!["wss://a.example".into()],
+                author: Some(public_key()),
+                kind: Some(u32::from(kind)),
+            },
+            "kind {kind}"
+        );
+    }
+}
+
+#[test]
+fn encode_event_fails_on_a_relay_hint_over_255_bytes() {
+    assert!(Nip19::encode_event(&event_of(1, &[]), ["a".repeat(256)]).is_err());
+}

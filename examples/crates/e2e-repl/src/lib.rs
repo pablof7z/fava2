@@ -23,8 +23,9 @@ mod wait;
 
 pub use app::{App, run};
 pub use bindings::{
-    fava, fava_event_builder, fava_follows, fava_live, fava_primitives, fava_publications,
-    fava_relay, fava_relay_pools, fava_router_fallback, fava_router_outbox, fava_signer_local,
+    fava, fava_event_builder, fava_follows, fava_live, fava_nip19, fava_primitives,
+    fava_publications, fava_relay, fava_relay_pools, fava_router_fallback, fava_router_outbox,
+    fava_signer_local,
 };
 pub use collect::{collect_events, live_author_filters, subscribe_on, wait_for_events};
 pub use error::CommandError;
