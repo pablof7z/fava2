@@ -11,6 +11,10 @@ autotests = false
 name = "e2e"
 path = "tests/e2e.rs"
 
+[[test]]
+name = "terminal"
+path = "tests/terminal.rs"
+
 [[bin]]
 name = "publication-progress"
 path = "src/main.rs"
@@ -18,6 +22,8 @@ path = "src/main.rs"
 [dependencies]
 e2e-repl.workspace = true
 fava.workspace = true
-fava-primitives.workspace = true
 fava-router-fallback.workspace = true
 fava-routing.workspace = true
+
+[dev-dependencies]
+e2e-terminal.workspace = true

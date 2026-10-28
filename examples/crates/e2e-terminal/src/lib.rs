@@ -210,12 +210,11 @@ impl Terminal {
         }
     }
 
-    /// Reads whatever output arrives within `quiet` of silence, so that a test can check that
-    /// something did not appear.
-    pub fn settle(&mut self, quiet: Duration) {
-        while let Ok(chunk) = self.output.recv_timeout(quiet) {
-            self.absorb(&chunk);
-        }
+    /// Reads output for `duration`, so that the screen catches up with what the program drew
+    /// and a test can check that something did not appear. A program that keeps drawing, such as
+    /// an animation, does not extend it.
+    pub fn settle(&mut self, duration: Duration) {
+        self.pump(duration, &|_| false);
     }
 
     /// Waits for the program to end and returns whether it succeeded.

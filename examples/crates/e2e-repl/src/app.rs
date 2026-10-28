@@ -1144,4 +1144,100 @@ pub(crate) mod tests {
         // key has none.
         assert!(outcome.passed, "{}", outcome.err);
     }
+
+    /// Lines that make a live publication on a relay nothing listens on, bound to `$p`.
+    const PUBLICATION: [&str; 5] = [
+        "use fava_event_builder::EventBuilder",
+        "$k = fava_signer_local::LocalSigner::generate()",
+        "$s = $fava.scoped(fava::Scope::new().with_signer($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
+        "$id = $s.publish(EventBuilder::new().kind(1).content(\"hi\").finalize($k.public_key()))",
+        "$p = $s.publication($id)",
+    ];
+
+    #[tokio::test]
+    async fn the_publication_card_s_stop_and_retry_lines_are_ordinary_lines() {
+        let relay: fava_primitives::RelayUrl = "ws://127.0.0.1:10".parse().unwrap();
+        let retry = format!(
+            "$r = {}",
+            crate::bindings::publication_card::retry_line("$p", &relay)
+        );
+        let stop = crate::bindings::publication_card::stop_line("$p");
+        let mut lines = PUBLICATION.to_vec();
+        lines.extend([
+            "wait!($p.record.event.sig != null)",
+            // A retry is a new publication of the same signed event, to that relay only.
+            &retry,
+            "assert_eq!($r.record.targets, [\"ws://127.0.0.1:10\"])",
+            "assert_eq!($r.record.event.id, $p.record.event.id)",
+            "assert_ne!($r.record.id, $p.record.id)",
+            &stop,
+            "assert_eq!($p.record.stopped, true)",
+            "assert_eq!($r.record.stopped, false)",
+        ]);
+        let outcome = script(&lines).await;
+        assert!(outcome.passed, "{}\n{}", outcome.out, outcome.err);
+    }
+
+    #[tokio::test]
+    async fn a_script_rejects_the_terminal_s_slash_instructions() {
+        for line in ["/show $p", "/hide $p", "/other"] {
+            let mut lines = PUBLICATION.to_vec();
+            lines.push(line);
+            let outcome = script(&lines).await;
+            assert!(!outcome.passed, "{line}");
+            assert!(
+                outcome.err.starts_with("line 6: "),
+                "{line}: {}",
+                outcome.err
+            );
+            let expected = if line == "/other" {
+                "`/other` is not a terminal instruction"
+            } else {
+                "is a terminal instruction, not part of the language: a script cannot use it"
+            };
+            assert!(outcome.err.contains(expected), "{line}: {}", outcome.err);
+        }
+    }
+
+    #[tokio::test]
+    async fn at_a_terminal_an_unbound_widget_value_is_named_for_its_widget() {
+        let mut lines = PUBLICATION[..4].to_vec();
+        lines.extend([
+            "$s.publication($id)",
+            "assert_eq!($w1.record.stopped, false)",
+            "/show $k",
+            "/show $nobody",
+            "/show $w1 extra",
+            // A line that only reads a variable prints it and shows no widget.
+            "$q = $w1",
+            "/hide $q",
+            // Binding the name to something else forgets its widget.
+            "$w1 = 1",
+            "/hide $w1",
+        ]);
+        let outcome = play(true, &lines, &[], &[]).await;
+        // The line's value is drawn, not printed: the note follows the publication's id, and the
+        // assertion's value follows the note.
+        assert!(
+            outcome
+                .out
+                .contains("\"\nnot bound: its widget names it $w1\nfalse\n"),
+            "{}",
+            outcome.out
+        );
+        for expected in [
+            "error: /show: $k never had a widget",
+            "error: `$nobody` is not bound",
+            "error: `/show` takes one variable, such as `/show $p`",
+            "error: /hide: $q never had a widget",
+            "error: /hide: $w1 never had a widget",
+        ] {
+            assert!(
+                outcome.err.contains(expected),
+                "{expected}: {}",
+                outcome.err
+            );
+        }
+        assert!(!outcome.err.contains("assert"), "{}", outcome.err);
+    }
 }

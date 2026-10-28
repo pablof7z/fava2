@@ -15,6 +15,7 @@ pub fn fava_nip19() -> Module {
         name: "fava_nip19",
         types: vec![TypeBinding {
             name: "Nip19",
+            widget: None,
             functions: vec![
                 Function::sync(
                     "encode_event",

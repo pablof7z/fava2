@@ -2849,6 +2849,25 @@ fava-scope).
     refactoring the current e2e app harness is allowed".
   - The user answered a further question of the agent's with "inline and option A" (e2e-apps
     A84).
+  - Live widgets, same session, in order. The user wants each widget's drawing written by what
+    shows it: "I do want each command writing its own drawing code." Widgets are interactive by
+    keyboard, to retry a relay or stop delivery: "keyboard is enough". Live widgets sit between
+    the REPL's output and its input; when one completes it prints a one-line summary into the
+    output at that moment, which then scrolls with the rest: "that way it doesn't look like the
+    live widget's are jumping around".
+  - An agent showed proposals for the publication widget; the user chose "I like proposal A the
+    most": a card with a status badge, the event, a row per relay and a progress bar. Of a card still
+    showing a relay as sending after a stop: "if I send a /publication stop $p shouldn't the widget
+    be in finalized state and sending to a relay it hasn't published to be stopped?"
+  - Bringing a finished widget back and taking one away: "can I do something like /toggle $p so
+    that I can toggle back on rendering a finished widget?"; offered `/show` and `/hide` instead,
+    the user said "go with /show and /hide". Told that the REPL's own operations had become macros,
+    so these would be `show!`, the user answered "no, I like /show and /hide better than show!",
+    then chose "2" of two options, the second being slash lines as instructions to the terminal's
+    screen, never part of the language, which a script rejects and which nothing else uses. The
+    details are e2e-apps A85. This narrows "the slash
+    built-ins are removed from the new language entirely" above: the language has none, and the
+    terminal has these two (e2e-apps A85).
 
 ## Verification
 

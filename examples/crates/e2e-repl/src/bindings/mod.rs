@@ -8,6 +8,7 @@ mod follows;
 mod live;
 mod nip19;
 mod primitives;
+pub(crate) mod publication_card;
 mod publications;
 mod relays;
 mod routers;

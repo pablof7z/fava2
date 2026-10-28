@@ -27,6 +27,7 @@ pub fn fava() -> Module {
 fn subscription_type() -> TypeBinding {
     TypeBinding {
         name: "Subscription",
+        widget: None,
         functions: vec![
             Function::sync(
                 "eose",
@@ -108,6 +109,7 @@ fn subscription_type() -> TypeBinding {
 fn fava_type() -> TypeBinding {
     TypeBinding {
         name: "Fava",
+        widget: None,
         functions: vec![
             Function::sync(
                 "apply",
@@ -154,6 +156,7 @@ fn fava_type() -> TypeBinding {
 fn scoped_type() -> TypeBinding {
     TypeBinding {
         name: "Scoped",
+        widget: None,
         functions: vec![
             Function::sync(
                 "account",
@@ -288,6 +291,7 @@ fn relay_list<'a>(
 fn scope_type() -> TypeBinding {
     TypeBinding {
         name: "Scope",
+        widget: None,
         functions: vec![
             Function::sync(
                 "new",

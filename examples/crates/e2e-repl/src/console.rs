@@ -13,6 +13,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::widget::Shown;
+
 /// What the engine has to show.
 pub(crate) enum Printed {
     /// Help text, printed as it is.
@@ -73,6 +75,14 @@ pub(crate) enum Ask {
     },
     /// Output.
     Print(Printed),
+    /// A live value to draw with its widget, at a terminal (A85).
+    Show(Shown),
+    /// `/show` (`visible`) or `/hide` for widget `id`. The reply is why it cannot, if it cannot.
+    Visibility {
+        id: u64,
+        visible: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     /// Everything before this is served; the server ends.
     Finish { reply: oneshot::Sender<()> },
 }
@@ -162,6 +172,20 @@ impl Console {
 
     pub(crate) fn print(&self, printed: Printed) {
         let _ = self.asks.send(Ask::Print(printed));
+    }
+
+    pub(crate) fn show(&self, shown: Shown) {
+        let _ = self.asks.send(Ask::Show(shown));
+    }
+
+    /// Puts widget `id` back on the screen or takes it off; the server says why it cannot.
+    pub(crate) async fn set_visible(&self, id: u64, visible: bool) -> Result<(), String> {
+        let (reply, answer) = oneshot::channel();
+        let gone = || "the terminal is gone".to_owned();
+        self.asks
+            .send(Ask::Visibility { id, visible, reply })
+            .map_err(|_| gone())?;
+        answer.await.unwrap_or_else(|_| Err(gone()))
     }
 
     /// Returns once the server has served everything sent before.
@@ -279,6 +303,11 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
                 };
                 let _ = out.flush();
                 let _ = err.flush();
+            }
+            // Without a screen nothing is drawn; the engine asks neither here (A85).
+            Ask::Show(_) => {}
+            Ask::Visibility { reply, .. } => {
+                let _ = reply.send(Err("there is no terminal screen".to_owned()));
             }
             Ask::Finish { reply } => {
                 let _ = reply.send(());
