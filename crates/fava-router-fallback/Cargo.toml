@@ -7,13 +7,13 @@ license.workspace = true
 description = "Last-router relay policy for fava2"
 
 [dependencies]
+fava-live.workspace = true
 fava-primitives.workspace = true
 fava-routing.workspace = true
 
 [dev-dependencies]
 fava-event-builder.workspace = true
 fava.workspace = true
-fava-live.workspace = true
 fava-publications-store-json.workspace = true
 fava-relay.workspace = true
 serde_json.workspace = true

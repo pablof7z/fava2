@@ -3,6 +3,18 @@
 # FAVA_E2E_RELAY_URL is the ordinary relay, _INDEXER_URL holds relay lists, _FALLBACK_URL is the
 # fallback.
 
+# The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.
+$routers = /router list
+/expect $routers.0.router == outbox
+/expect $routers.0.relays.count == 0
+/expect $routers.1.router == fallback
+/expect $routers.1.relays.count == 0
+/router outbox add $env.FAVA_E2E_INDEXER_URL
+/router fallback add $env.FAVA_E2E_FALLBACK_URL
+$routers = /router list
+/expect $routers.0.relays.0 == $env.FAVA_E2E_INDEXER_URL
+/expect $routers.1.relays.0 == $env.FAVA_E2E_FALLBACK_URL
+
 $ordinary = /key generate
 $empty = /key generate
 

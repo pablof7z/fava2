@@ -20,8 +20,11 @@ A composed example makes both rules concrete — `Stub` below stands in for what
 produced the `earlier` destinations `Fallback` reacts to:
 
 ```rust
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
 use std::collections::BTreeSet;
 
+use fava_router_fallback::Fallback;
 use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
@@ -45,6 +48,8 @@ let alice = TestAccount::new("alice").public_key();
 let bob = TestAccount::new("bob").public_key();
 let already: RelayUrl = "wss://already.example".parse().unwrap();
 let fallback_relay: RelayUrl = "wss://fallback.example".parse().unwrap();
+let fallback = Fallback::new();
+fallback.add(fallback_relay.clone());
 
 // Covers subtraction: an earlier destination already covers alice. Fallback narrows the filter
 // it sends to bob alone -- not the whole {alice, bob} author set the request named.
@@ -60,7 +65,7 @@ routing.install(
             }],
             finished: true,
         }))
-        .with(fava_router_fallback::Fallback::new([fallback_relay.clone()])),
+        .with(fallback.clone()),
 );
 let route = routing.route(RouteRequest::read([filter]));
 let state = route.snapshot();
@@ -77,7 +82,7 @@ routing.install(
             destinations: vec![Destination { relay: already.clone(), filters: vec![authorless.clone()], covers: BTreeSet::new() }],
             finished: true,
         }))
-        .with(fava_router_fallback::Fallback::new([fallback_relay.clone()])),
+        .with(fallback.clone()),
 );
 let route = routing.route(RouteRequest::read([authorless.clone()]));
 assert!(route.snapshot().destinations().iter().all(|d| d.relay() != &fallback_relay));
@@ -92,17 +97,29 @@ routing.install(
             destinations: vec![Destination { relay: already.clone(), filters: vec![narrowed], covers: BTreeSet::new() }],
             finished: true,
         }))
-        .with(fava_router_fallback::Fallback::new([fallback_relay.clone()])),
+        .with(fallback.clone()),
 );
 let route = routing.route(RouteRequest::read([authorless.clone()]));
 let state = route.snapshot();
 let picked = state.destinations().iter().find(|d| d.relay() == &fallback_relay).unwrap();
 assert_eq!(picked.filters(), &[authorless]);
+# }
 ```
 
-`Fallback` always reports `finished: true` — it answers once from the `earlier` it is handed and
-the fixed relay set it was built with; it has nothing further to learn, so it starts no lookups,
-makes no connections, and never wakes the route on its own.
+`Fallback` starts with no relays and picks nothing until the app gives it some:
+
+```text
+let fallback = Fallback::new();
+routing.install(Routers::new().with(outbox.clone()).with(fallback.clone()));
+fallback.add(relay);        // open routes gain it on their next pass
+fallback.relays()           // Live<BTreeSet<RelayUrl>>
+```
+
+`Fallback` is cloneable and clones share one relay set, so the app keeps a clone after installing
+it. `add` wakes every open route (`RouterWork::changes`), which then includes the relay for what
+is still uncovered. There is no way to remove a relay. `Fallback` always reports `finished: true`:
+it answers from the `earlier` it is handed and the relays it holds, starts no lookups and makes no
+connections.
 
 ## Scope
 
@@ -114,8 +131,11 @@ before it, if the app wants destinations found before `Fallback` has to cover th
 
 ```text
 impl Fallback {
-    fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self
+    fn new() -> Self                          // no relays
+    fn add(&self, relay: RelayUrl)            // open routes gain it
+    fn relays(&self) -> Live<BTreeSet<RelayUrl>>
 }
+impl Clone for Fallback { .. }                // clones share the relay set
 impl Router for Fallback { .. } // see fava-routing's README for the trait itself
 ```
 

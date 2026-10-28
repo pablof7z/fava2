@@ -59,23 +59,33 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 #     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
 #     Arc::new(OfflineTransport),
 # )?;
-let routing = fava.routing();
-routing.install(
-    fava_routing::Routers::new().with(
-        fava_router_outbox::Outbox::new(
-            &fava,
-            [indexer],
-            fava_router_outbox::OutboxConfig {
-                author_max_write_relays: Some(3),
-            },
-        ),
-    ),
+let outbox = fava_router_outbox::Outbox::new(
+    &fava,
+    fava_router_outbox::OutboxConfig {
+        author_max_write_relays: Some(3),
+    },
 );
+fava.routing()
+    .install(fava_routing::Routers::new().with(outbox.clone()));
+outbox.add(indexer); // indexers can be added at any time after install
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Outbox` retains, all reachable through one shared handle: two `fava.scoped` handles (one relay-free/cache-
-only, one against the fixed indexers — see below), its LRU cache, and the tasks backing each
+## Indexers
+
+`Outbox::new` takes no relays: the indexers, the relays asked for authors' relay lists, are
+added with `outbox.add(relay)` and listed with `outbox.relays()` (`Live<BTreeSet<RelayUrl>>`).
+`Outbox` is cloneable and clones share one state, so the app keeps a clone after installing it.
+
+- `add` wakes every open route: kind-0/3/1xxxx publications gain the new indexer, and every author
+  whose lookup is still unresolved is also asked of the new indexer.
+- Authors already concluded as "looked up, none found" stay so.
+- With no indexers, an unknown author stays unresolved (`finished` false) rather than concluding
+  "none found"; the conclusion needs every current indexer to have answered.
+- There is no way to remove an indexer.
+
+`Outbox` retains, all reachable through one shared handle: the `Fava` handle it was built from, a relay-free/cache-
+only `fava.scoped` handle (indexer scopes are made per indexer, see below), its LRU cache, and the tasks backing each
 pubkey's held subscription. That shared handle has more than one holder: the installed `Router`
 itself keeps it alive for as long as `Outbox` stays installed, independent of any particular route;
 each currently open route's own work for it holds it too; and so does any outstanding lookup those
@@ -103,13 +113,15 @@ subscriptions (`fava.scoped`):
 
 - A **cache-only, relay-free** subscription, held for as long as the pubkey's entry stays in the
   cache, keeps it current from whatever the cache already knows.
-- A **fixed-relay, exclusive** subscription against the configured indexers, shared across every
-  pubkey unresolved at the moment the lookup started, asks the indexers for the missing kind-10002
-  events. This shared lookup is retained only by the routes that triggered it: once every route
-  holding it is dropped, its EOSE-waiting task is aborted and its shared indexer subscription is
-  released; any of its pubkeys still `State::Pending` at that moment are dropped from the cache
-  outright (not marked `NoList`), along with their held cache-only subscription. Short of that, once the shared subscription's demands all reach EOSE, any pubkey still unresolved
-  is marked `State::NoList` — not retried — so routing stops waiting on it.
+- A **fixed-relay, exclusive** subscription per indexer, shared across every pubkey unresolved at
+  the moment the lookup started, asks the indexers for the missing kind-10002 events. An indexer
+  added later gets the same question for the lookup's pubkeys still pending. The lookup is
+  retained only by the routes that triggered it: once every route holding it is dropped, its
+  EOSE-waiting tasks are aborted and its indexer subscriptions are released; any of its pubkeys
+  still `State::Pending` at that moment are dropped from the cache outright (not marked `NoList`),
+  along with their held cache-only subscription. Short of that, once every current indexer's
+  demands have reached EOSE, any pubkey still unresolved is marked `State::NoList` — not retried —
+  so routing stops waiting on it.
 
 Once an entry is `State::List` or `State::NoList`, further routing for that pubkey reads the cache
 directly: no new indexer request, no event-store read. A `RouterObservation::finished` for a
@@ -161,11 +173,9 @@ let fava = Fava::new(
 .unwrap();
 let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();
 let routing = fava.routing();
-routing.install(Routers::new().with(fava_router_outbox::Outbox::new(
-    &fava,
-    [indexer.clone()],
-    fava_router_outbox::OutboxConfig::default(),
-)));
+let outbox = fava_router_outbox::Outbox::new(&fava, fava_router_outbox::OutboxConfig::default());
+outbox.add(indexer.clone());
+routing.install(Routers::new().with(outbox));
 
 let author = TestAccount::new("author");
 let route = routing.route(RouteRequest::read([Filter::new().author(author.public_key())]));

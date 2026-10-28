@@ -2600,6 +2600,12 @@ writes:
 - Inspecting the relay pool from the REPL (2026-10-28, current conversation; exact session and UTC
   message time unavailable): "we also need a way to see the state of the relay pool and inspect
   that kind of stuff" (e2e-apps A64, relays A39).
+- Configuring the routers from the REPL (2026-10-28, via the coordinating session; exact session and
+  UTC message time unavailable). The user sketched "/config relays -- list current relays
+  configured in any router", "/config relays indexer add purplepag.es" and "/config relays
+  fallback add sometjhing.else", then asked "why not simply make it outbox.add(<relay>) so the
+  repl could create the fava instance with the routers installed and empty, so I could add them
+  like that?" (e2e-apps A65, routing A29).
 - What an assignment shows (2026-10-27, current Codex conversation; exact session and UTC message
   time unavailable): the user corrected the output of `$e.kind = 1`, which had printed the whole
   edited event:

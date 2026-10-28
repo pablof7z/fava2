@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
 use fava::{Fava, ObservationChange, Scope, Sources, Subscription, Update};
-use fava_live::{Changes, Value};
+use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use futures_util::future::join_all;
@@ -27,6 +27,10 @@ pub struct OutboxConfig {
 }
 
 /// Routes through authors' selected NIP-65 relay lists.
+///
+/// Starts with no indexers; [`Outbox::add`] gives it some. Clones share one state, so the app
+/// keeps a clone after installing the router.
+#[derive(Clone)]
 pub struct Outbox {
     shared: Arc<Shared>,
 }
@@ -35,12 +39,9 @@ impl Outbox {
     /// Uses the ordinary scoped subscription consumer twice: first without
     /// relay work to hold selected relay lists, then with fixed indexers for
     /// unresolved authors. Neither subscription can invoke routing.
-    pub fn new(
-        fava: &Fava,
-        indexers: impl IntoIterator<Item = RelayUrl>,
-        config: OutboxConfig,
-    ) -> Self {
-        let indexers: BTreeSet<_> = indexers.into_iter().collect();
+    ///
+    /// Without indexers an unknown author stays unresolved until [`Outbox::add`] gives one.
+    pub fn new(fava: &Fava, config: OutboxConfig) -> Self {
         let local = fava.scoped(Scope {
             account: Update::set(None),
             sources: Sources {
@@ -49,19 +50,11 @@ impl Outbox {
                 exclusive_relays: Update::set(None),
             },
         });
-        let on_indexers = fava.scoped(Scope {
-            account: Update::set(None),
-            sources: Sources {
-                use_relays: Some(true),
-                on_relays: Some(BTreeSet::new()),
-                exclusive_relays: Update::set(Some(indexers.clone())),
-            },
-        });
         Self {
             shared: Arc::new(Shared {
+                fava: fava.clone(),
                 local,
-                on_indexers,
-                indexers,
+                indexers: Value::new(BTreeSet::new()),
                 author_max_write_relays: config.author_max_write_relays,
                 entries: Mutex::new(LruCache::new(
                     NonZeroUsize::new(CAPACITY).expect("outbox capacity is nonzero"),
@@ -69,6 +62,46 @@ impl Outbox {
                 changes: Value::new(0),
             }),
         }
+    }
+
+    /// Adds an indexer, a relay asked for authors' relay lists. Open routes gain what it
+    /// finds, and authors still unresolved are asked of it too.
+    pub fn add(&self, relay: RelayUrl) {
+        let mut asks = Vec::<(Arc<Lookup>, BTreeSet<PublicKey>)>::new();
+        {
+            let entries = self.shared.entries.lock().expect("outbox entries poisoned");
+            let mut indexers = self.shared.indexers.snapshot().as_ref().clone();
+            if !indexers.insert(relay.clone()) {
+                return;
+            }
+            self.shared
+                .indexers
+                .set(indexers)
+                .expect("outbox indexers are never closed");
+            for (key, entry) in entries.iter() {
+                if !matches!(entry.state, State::Pending) {
+                    continue;
+                }
+                let Some(lookup) = entry.lookup.upgrade() else {
+                    continue;
+                };
+                match asks.iter_mut().find(|(l, _)| Arc::ptr_eq(l, &lookup)) {
+                    Some((_, keys)) => {
+                        keys.insert(*key);
+                    }
+                    None => asks.push((lookup, BTreeSet::from([*key]))),
+                }
+            }
+        }
+        for (lookup, keys) in asks {
+            lookup.search(relay.clone(), keys);
+        }
+        self.shared.changed();
+    }
+
+    /// The indexers, live.
+    pub fn relays(&self) -> Live<BTreeSet<RelayUrl>> {
+        self.shared.indexers.live()
     }
 
     fn open_for(&self, wanted: &BTreeSet<PublicKey>) -> Vec<Arc<Lookup>> {
@@ -88,18 +121,14 @@ impl Outbox {
             return retained;
         }
 
-        let indexer = self.shared.on_indexers.subscribe(
-            Filter::new()
-                .kind(Kind::RELAY_LIST)
-                .authors(unknown.clone()),
-            Arc::new(|_| {}),
-        );
         let lookup = Arc::new(Lookup {
             keys: unknown.clone(),
             shared: Arc::clone(&self.shared),
-            _indexer: indexer,
-            eose: Mutex::new(None),
+            searches: Mutex::new(Searches::default()),
         });
+        for indexer in self.shared.indexers.snapshot().iter() {
+            lookup.search(indexer.clone(), unknown.clone());
+        }
         for key in &unknown {
             let (send, mut changes) = mpsc::unbounded_channel();
             let held = self.shared.local.subscribe(
@@ -135,17 +164,6 @@ impl Outbox {
         }
         drop(entries);
 
-        let demands = lookup._indexer.requests().snapshot().as_ref().to_vec();
-        let shared = Arc::clone(&self.shared);
-        let keys = unknown;
-        let eose = tokio::spawn(async move {
-            wait_for_eose(shared, keys, demands).await;
-        })
-        .abort_handle();
-        *lookup
-            .eose
-            .lock()
-            .expect("outbox lookup eose task poisoned") = Some(eose);
         retained.push(lookup);
         self.shared.changed();
         retained
@@ -168,9 +186,9 @@ impl Router for Outbox {
 }
 
 struct Shared {
+    fava: Fava,
     local: fava::Scoped,
-    on_indexers: fava::Scoped,
-    indexers: BTreeSet<RelayUrl>,
+    indexers: Value<BTreeSet<RelayUrl>>,
     author_max_write_relays: Option<usize>,
     entries: Mutex<LruCache<PublicKey, Entry>>,
     changes: Value<u64>,
@@ -238,19 +256,55 @@ impl Shared {
 struct Lookup {
     keys: BTreeSet<PublicKey>,
     shared: Arc<Shared>,
-    _indexer: Subscription,
-    eose: Mutex<Option<AbortHandle>>,
+    searches: Mutex<Searches>,
+}
+
+/// One lookup's questions to the indexers: a fixed-relay subscription per indexer, the task
+/// watching its end of stored events, and the indexers that have finished.
+#[derive(Default)]
+struct Searches {
+    subscriptions: Vec<Subscription>,
+    tasks: Vec<AbortHandle>,
+    done: BTreeSet<RelayUrl>,
+}
+
+impl Lookup {
+    /// Asks `relay` alone, through an unrouted subscription, for the relay lists of `keys`.
+    fn search(self: &Arc<Self>, relay: RelayUrl, keys: BTreeSet<PublicKey>) {
+        let on_indexer = self.shared.fava.scoped(Scope {
+            account: Update::set(None),
+            sources: Sources {
+                use_relays: Some(true),
+                on_relays: Some(BTreeSet::new()),
+                exclusive_relays: Update::set(Some(BTreeSet::from([relay.clone()]))),
+            },
+        });
+        let subscription = on_indexer.subscribe(
+            Filter::new().kind(Kind::RELAY_LIST).authors(keys),
+            Arc::new(|_| {}),
+        );
+        let demands = subscription.requests().snapshot().as_ref().to_vec();
+        let lookup = Arc::downgrade(self);
+        let task = tokio::spawn(async move {
+            wait_for_eose(lookup, relay, demands).await;
+        })
+        .abort_handle();
+        let mut searches = self.searches.lock().expect("outbox searches poisoned");
+        searches.subscriptions.push(subscription);
+        searches.tasks.push(task);
+    }
 }
 
 impl Drop for Lookup {
     fn drop(&mut self) {
-        if let Some(eose) = self
-            .eose
+        for task in self
+            .searches
             .lock()
-            .expect("outbox lookup eose task poisoned")
-            .take()
+            .expect("outbox searches poisoned")
+            .tasks
+            .drain(..)
         {
-            eose.abort();
+            task.abort();
         }
         let mut removed = Vec::new();
         {
@@ -330,11 +384,9 @@ async fn run_held(
     }
 }
 
-async fn wait_for_eose(
-    shared: Arc<Shared>,
-    keys: BTreeSet<PublicKey>,
-    demands: Vec<fava::RelayRequest>,
-) {
+/// Once every indexer has finished sending stored events, the lookup's authors still pending
+/// have no relay list.
+async fn wait_for_eose(lookup: Weak<Lookup>, relay: RelayUrl, demands: Vec<fava::RelayRequest>) {
     join_all(demands.into_iter().map(|demand| async move {
         let mut progress = demand.progress;
         while !progress.snapshot().eose {
@@ -345,8 +397,22 @@ async fn wait_for_eose(
         true
     }))
     .await;
-    for key in keys {
-        shared.no_list(key);
+    let Some(lookup) = lookup.upgrade() else {
+        return;
+    };
+    {
+        let mut searches = lookup.searches.lock().expect("outbox searches poisoned");
+        searches.done.insert(relay);
+        let indexers = lookup.shared.indexers.snapshot();
+        if !indexers
+            .iter()
+            .all(|indexer| searches.done.contains(indexer))
+        {
+            return;
+        }
+    }
+    for key in &lookup.keys {
+        lookup.shared.no_list(*key);
     }
 }
 
@@ -414,7 +480,7 @@ impl RouterWork for OutboxWork {
                     covers.entry(relay.clone()).or_default().extend(served);
                 }
                 if goes_to_indexers(event.kind) {
-                    for indexer in &self.shared.indexers {
+                    for indexer in self.shared.indexers.snapshot().iter() {
                         covers.entry(indexer.clone()).or_default();
                     }
                 }
@@ -729,7 +795,9 @@ mod tests {
         )
         .unwrap();
         let routing = fava.routing();
-        routing.install(Routers::new().with(Outbox::new(&fava, [relay("indexer")], config)));
+        let outbox = Outbox::new(&fava, config);
+        outbox.add(relay("indexer"));
+        routing.install(Routers::new().with(outbox));
 
         let author = TestAccount::new("author");
         let route = routing.route(match kind {
@@ -801,6 +869,43 @@ mod tests {
         })
         .await
         .expect("outbox route updates from ordinary subscription")
+    }
+
+    #[tokio::test]
+    async fn an_added_indexer_is_asked_for_authors_still_unresolved() {
+        let (connections, mut pending) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryPublications,
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
+            Arc::new(TestTransport(connections)),
+        )
+        .unwrap();
+        let outbox = Outbox::new(&fava, OutboxConfig::default());
+        let routing = fava.routing();
+        routing.install(Routers::new().with(outbox.clone()));
+        let author = TestAccount::new("author");
+        let route = routing.route(RouteRequest::read([Filter::new()
+            .kind(Kind::TEXT_NOTE)
+            .author(author.public_key())]));
+        assert!(outbox.relays().snapshot().is_empty());
+        assert!(pending.try_recv().is_err());
+        assert!(!route.snapshot().finished());
+
+        outbox.add(relay("indexer"));
+        assert_eq!(
+            outbox.relays().snapshot().as_ref(),
+            &BTreeSet::from([relay("indexer")])
+        );
+        let (connected, _session) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), pending.recv())
+                .await
+                .expect("added indexer is asked")
+                .expect("indexer connection");
+        assert_eq!(connected, relay("indexer"));
     }
 
     #[tokio::test]

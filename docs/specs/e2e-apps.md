@@ -663,6 +663,21 @@ user's sketch of the REPL surface for scopes and subscriptions. The user then sa
 deviate from that pseudocommand list I gave you, make it cohesive with what makes sense". The
 spellings are therefore illustrative; A63 records the shape built.
 
+### Configuring the routers from the REPL
+
+> ```
+> /config relays -- list current relays configured in any router
+> /config relays indexer add purplepag.es
+> /config relays fallback add sometjhing.else
+> ```
+>
+> why not simply make it outbox.add(<relay>) so the repl could create the fava instance with the
+> routers installed and empty, so I could add them like that?
+
+2026-10-28, via the coordinating session; exact session and UTC message time unavailable. The
+sketch comes first, the question after it. The sketch is not binding; the question is the decided
+design. Answered by A65 and [routing](routing.md) A29.
+
 ### Checks and expected failures
 
 > would it make sense to remove /expect-failure and make `/expect` accept some kind of `not` argument? like `/expect not $alice = $bob`
@@ -1136,6 +1151,23 @@ A11.
   are two entries. `relay-query-routing-explorer/scripts/relays.txt` shows a `/subscribe`
   appearing as one REQ with EOSE, a second equal one raising `holders` to 2, and `/close` lowering
   it and then removing the REQ.
+- A65. **`/router`, shared (2026-10-28).** The user's sketch (`/config relays ...`) and question
+  are under Requested ("Configuring the routers from the REPL"); the spellings are the agent's.
+  Shared `e2e-repl` owns `/router` (A52) and `install_routers(&fava, state)`, which an app calls
+  from `Commands::configure(fava, state)`. It installs `Outbox` then `Fallback`, both empty
+  ([routing](routing.md) A29), and keeps their handles in the session's state. A session starts
+  with the routers installed and no relays, so an app needs no environment variables to start.
+  - `/router list` returns `[{ router, relays }]`, `outbox` then `fallback`, in the order they run.
+  - `/router outbox add <relay>` calls `Outbox::add` (the indexers); `/router fallback add
+    <relay>` calls `Fallback::add`. Each returns `{ router, relays }` as it is after the add. The
+    command is named for the router and the verb is the library's: `/router outbox add` is
+    `outbox.add(..)`. There is no remove, as in the library.
+  - `configure` gained a `&mut States` parameter so an app can put values in the session state
+    when it builds `Fava`; the default ignores it. `publication-progress` installs its own
+    `Fallback` and ignores it.
+  - `relay-query-routing-explorer/scripts/routing.txt` lists the empty routers, adds the fixture
+    relays from `$env.FAVA_E2E_INDEXER_URL` and `$env.FAVA_E2E_FALLBACK_URL`, and lists them
+    again. The other explorer scripts name their relays and run without the routers having any.
 - A63. **Scope and subscription objects (2026-10-28).** The user's sketch is under Requested
   ("Scope and subscription REPL"); he allowed deviation, so the choices below are the agent's.
   Shared `e2e-repl` mounts them (A52); `relay-query-routing-explorer` mounts all four commands
@@ -1207,7 +1239,7 @@ implemented apps listed below.
 | `account` | Key generation, signer attachment, named-account signing through the shared `/event sign`, publication of the signed event object, explicit-relay readback, and one retained subscription that follows current-account switches. |
 | `publication-progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, runtime signing errors and cancellation (A29). |
 | `replaceable-update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing. |
-| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, incremental fava-router-outbox/fava-router-fallback routing, and scope and subscription objects (A63). |
+| `relay-query-routing-explorer` | NIP-11, signed relay readback, live author/follow inputs, incremental fava-router-outbox/fava-router-fallback routing configured with `/router` (A65), and scope and subscription objects (A63). |
 | `event-builder` | Building, editing, signing, validating and inspecting several events with several accounts, with no relay (A37, A53 to A57). |
 
 Each is package `fava2-<app>`, belongs to the Cargo workspace and has Bazel targets (A1).

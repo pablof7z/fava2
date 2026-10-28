@@ -13,6 +13,12 @@ fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
 
+fn fallback(name: &str) -> Fallback {
+    let fallback = Fallback::new();
+    fallback.add(relay(name));
+    fallback
+}
+
 fn filter(authors: impl IntoIterator<Item = PublicKey>) -> Filter {
     Filter::new().kind(Kind::TEXT_NOTE).authors(authors)
 }
@@ -87,7 +93,7 @@ async fn later_coverage_narrows_the_fallback_to_what_is_still_uncovered() {
     routing.install(
         Routers::new()
             .with(Earlier(Arc::clone(&earlier)))
-            .with(Fallback::new([relay("fallback")])),
+            .with(fallback("fallback")),
     );
 
     let route = routing.route(RouteRequest::read([filter([alice, bob])]));
@@ -103,11 +109,11 @@ async fn later_coverage_narrows_the_fallback_to_what_is_still_uncovered() {
     assert!(filters_on(&route, &relay("fallback")).contains(&filter([bob])));
 }
 
-#[test]
-fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them() {
+#[tokio::test]
+async fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them() {
     let filter = Filter::new().kind(Kind::TEXT_NOTE);
     let routing = FavaRouting::new();
-    routing.install(Routers::new().with(Fallback::new([relay("fallback")])));
+    routing.install(Routers::new().with(fallback("fallback")));
     let route = routing.route(RouteRequest::read([filter.clone()]));
     assert_eq!(filters_on(&route, &relay("fallback")), vec![filter.clone()]);
 
@@ -119,7 +125,7 @@ fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them
                 filters: vec![filter.clone()],
                 covers: Default::default(),
             }]))
-            .with(Fallback::new([relay("fallback")])),
+            .with(fallback("fallback")),
     );
     let route = carried.route(RouteRequest::read([filter]));
     assert!(
@@ -131,8 +137,8 @@ fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them
     );
 }
 
-#[test]
-fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
+#[tokio::test]
+async fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
     let alice = TestAccount::new("alice").public_key();
     let bob = TestAccount::new("bob").public_key();
     let limited = filter([alice, bob]).limit(5);
@@ -140,15 +146,15 @@ fn limited_reads_stay_whole_when_only_some_authors_are_covered() {
     routing.install(
         Routers::new()
             .with(FixedEarlier(vec![destination("alice", [alice])]))
-            .with(Fallback::new([relay("fallback")])),
+            .with(fallback("fallback")),
     );
 
     let route = routing.route(RouteRequest::read([limited.clone()]));
     assert_eq!(filters_on(&route, &relay("fallback")), vec![limited]);
 }
 
-#[test]
-fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
+#[tokio::test]
+async fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
     let author = TestAccount::new("author").public_key();
     let recipient = TestAccount::new("recipient").public_key();
     let event = EventBuilder::new()
@@ -164,7 +170,7 @@ fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
     partially_covered.install(
         Routers::new()
             .with(FixedEarlier(vec![destination("recipient", [recipient])]))
-            .with(Fallback::new([relay("fallback")])),
+            .with(fallback("fallback")),
     );
     let partial = partially_covered.route(RouteRequest::publication(event.clone()));
     assert!(
@@ -182,7 +188,7 @@ fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
                 "known",
                 [author, recipient],
             )]))
-            .with(Fallback::new([relay("fallback")])),
+            .with(fallback("fallback")),
     );
     let full = fully_covered.route(RouteRequest::publication(event));
     assert!(
@@ -190,5 +196,27 @@ fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered() {
             .destinations()
             .iter()
             .all(|destination| destination.relay() != &relay("fallback"))
+    );
+}
+
+#[tokio::test]
+async fn an_added_relay_joins_an_open_route() {
+    let alice = TestAccount::new("alice").public_key();
+    let installed = Fallback::new();
+    let routing = FavaRouting::new();
+    routing.install(Routers::new().with(installed.clone()));
+
+    let route = routing.route(RouteRequest::read([filter([alice])]));
+    assert!(route.snapshot().destinations().is_empty());
+    assert!(installed.relays().snapshot().is_empty());
+
+    let mut changes = route.live().changes();
+    installed.add(relay("late"));
+    changes.changed().await.unwrap();
+
+    assert_eq!(filters_on(&route, &relay("late")), vec![filter([alice])]);
+    assert_eq!(
+        installed.relays().snapshot().as_ref(),
+        &std::collections::BTreeSet::from([relay("late")])
     );
 }

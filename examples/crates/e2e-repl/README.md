@@ -184,8 +184,9 @@ transport option). Neither is configurable. Two further `Commands` methods custo
 around those two fixed choices, both optional and distinct from each other:
 `Commands::event_cache() -> Result<Arc<dyn EventCache>, _>` is called *before*
 construction and supplies the required cache `Fava::new` is built with (default: a memory LRU
-holding up to 1,000 event and metadata entries); `Commands::configure(fava: Fava) -> Result<Fava, _>` runs *after*, on the already-fully-
-built `Fava` — installing routers with `fava.routing().install(..)` is the common case — and so
+holding up to 1,000 event and metadata entries); `Commands::configure(fava: Fava, state: &mut States) -> Result<Fava, _>` runs *after*, on the already-fully-
+built `Fava` — installing routers (`install_routers(&fava, state)`, or `fava.routing().install(..)`) is the common case; `state` is the session state the
+app's commands later reach through `Session::state` — and so
 can't replace the publication store, the transport, or the cache `event_cache` already chose; it
 defaults to returning the `Fava` unchanged. See
 `examples/e2e/relay-query-routing-explorer/src/main.rs` for a real app using both, routing through
@@ -257,6 +258,20 @@ defaults to returning the `Fava` unchanged. See
   `Relay::subscriptions()`: they create no relay, open no connection and read no NIP-11, and `show`
   fails when the pool holds no relay for that URL and account. `listed_events` is the
   `{ id, created_at, occurrences }` rendering `/relay sent` uses.
+
+- `RouterCommand` — the routers an app installed with `install_routers(&fava, state)` from
+  `Commands::configure`, which installs `Outbox` then `Fallback`, both without relays, and keeps
+  their handles in the session state. `/router list` returns `[{ router, relays }]`, `outbox`
+  (its relays are the indexers) then `fallback`; `/router outbox add <relay>` and `/router
+  fallback add <relay>` call `Outbox::add` and `Fallback::add` and return `{ router, relays }`
+  after the add. Open routes gain an added relay. A script gives a routed read its relays first:
+
+  ```text
+  /router outbox add $env.FAVA_E2E_INDEXER_URL
+  /router fallback add $env.FAVA_E2E_FALLBACK_URL
+  ```
+
+  Without a call to `install_routers` the command fails.
 
 ## Objects
 
@@ -432,7 +447,7 @@ fn run<C: Commands>() -> ExitCode
 
 trait Commands: Subcommand + Send + 'static {
     fn run(self, session: &mut Session) -> impl Future<Output = Result<Binding, CommandError>> + Send;
-    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> { .. }               // default: unchanged
+    fn configure(fava: Fava, state: &mut States) -> Result<Fava, Box<dyn Error>> { .. }   // default: unchanged
     fn event_cache() -> Result<Arc<dyn EventCache>, Box<dyn Error>> { .. } // default: memory LRU
 }
 
@@ -493,6 +508,11 @@ enum RelayCommand {
     Show { relay: RelayUrl, account: Option<PublicKey> },
 }
 impl RelayCommand { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
+
+enum RouterCommand { List, Outbox(OutboxCommand), Fallback(FallbackCommand) }   // OutboxCommand/FallbackCommand::Add { relay }
+impl RouterCommand { async fn run(self, session: &mut Session) -> Result<Binding, CommandError> }
+fn install_routers(fava: &Fava, state: &mut States)   // for Commands::configure
+
 fn listed_events<'a>(events: impl IntoIterator<Item = &'a Arc<Event>>, cache: &dyn EventCache) -> Output
 
 fn subscribe_on(fava: &Fava, relay: RelayUrl, filter_input: impl Into<FilterInput>) -> (Subscription, Live<Arc<[Arc<Event>]>>)

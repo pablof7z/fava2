@@ -50,6 +50,18 @@ its authors change:
 > /query wait $q.query --event $a_note.event_id --event $b_note.event_id --event $c_note.event_id
 ```
 
+The routers start installed and empty, so the app starts with no environment. `/router list`
+shows each router and its relays; `/router outbox add <relay>` gives fava-router-outbox an indexer
+and `/router fallback add <relay>` gives fava-router-fallback a relay. Open routes gain what is
+added. `scripts/routing.txt` adds the fixture relays first:
+
+```text
+> /router outbox add $env.FAVA_E2E_INDEXER_URL
+> /router fallback add $env.FAVA_E2E_FALLBACK_URL
+> /router list
+[{"router":"outbox","relays":["<indexer>"]},{"router":"fallback","relays":["<fallback>"]}]
+```
+
 A routed read names no relay. fava-router-outbox looks the author's NIP-65 list up on the indexer and fava-router-fallback
 covers the author meanwhile, so the route opens on the fallback alone and then grows to the
 author's write relay; routes only grow:
@@ -124,13 +136,18 @@ EOSE is relay progress, not an event completion boundary. fava-routing is instal
 (`Commands::configure`):
 
 ```rust
-let outbox = Outbox::new(&fava, [indexer], OutboxConfig::default());
-fava.routing().install(Routers::new().with(outbox).with(Fallback::new([fallback])));
+let outbox = Outbox::new(&fava, OutboxConfig::default());
+let fallback = Fallback::new();
+fava.routing().install(Routers::new().with(outbox.clone()).with(fallback.clone()));
+outbox.add(indexer);      // from `/router outbox add`
+fallback.add(relay);      // from `/router fallback add`
 ```
+
+(shared `e2e-repl` does this in `install_routers` and `/router`.)
 
 Public surface exercised includes `Fava::{new, relays, routing, scoped, default, apply}`, `FavaRelayPools::relay`, `Scoped::{sign,
 publish, subscribe}`, `Scope`, `Sources`, `Update`, `Filter` builders, `EventCache`, `EventStore`, `SqliteStoreBackend`,
-`Routers::{new, with}`, `Outbox::new`, `Fallback::new`, `Relay::nip11`, `Relay::subscriptions`,
+`Routers::{new, with}`, `Outbox::{new, add, relays}`, `Fallback::{new, add, relays}`, `Relay::nip11`, `Relay::subscriptions`,
 `FavaRelayPools::relays`, `fava_follows::follows`,
 `Live::{fixed, zip, map}`, `Value::{new, live, set}`, `Subscription::requests`, `ObservationChange`,
 `RelayRequest::progress`, and `EventWithRelays::{event, relays}`.

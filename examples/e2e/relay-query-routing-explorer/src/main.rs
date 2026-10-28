@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::error::Error;
-use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,8 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use e2e_repl::{
     AccountCommand, Binding, CloseCommand, CommandError, Commands, KeyCommand, Output,
-    RelayCommand, ScopeCommand, Session, SubscribeCommand, WaitCommand, collect_events,
-    listed_events, live_author_filters, parse_private_key, parse_public_key, wait_for_events,
+    RelayCommand, RouterCommand, ScopeCommand, Session, States, SubscribeCommand, WaitCommand,
+    collect_events, install_routers, listed_events, live_author_filters, parse_private_key,
+    parse_public_key, wait_for_events,
 };
 use e2e_support::MemoryPublicationStore;
 use fava::{Fava, RelayRequest, Scope, Sources, Subscription, Update};
@@ -23,9 +23,6 @@ use fava_follows::follows;
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 use fava_relay::ReqState;
-use fava_router_fallback::Fallback;
-use fava_router_outbox::{Outbox, OutboxConfig};
-use fava_routing::Routers;
 use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
 
@@ -52,6 +49,9 @@ enum ExplorerApp {
     /// A relay's NIP-11 document, what it sends, and the relay pool's state.
     #[command(subcommand)]
     Relay(RelayCommand),
+    /// The routers and the relays each uses.
+    #[command(subcommand)]
+    Router(RouterCommand),
     /// Puts an event on a relay without the session's `Fava` learning it.
     Seed(Seed),
     /// A live query whose authors are a fixed key, a settable key and a follow list.
@@ -151,23 +151,17 @@ impl Commands for ExplorerApp {
             Self::Wait(command) => command.run(session).await,
             Self::Close(command) => command.run(session).await,
             Self::Relay(command) => command.run(session).await,
+            Self::Router(command) => command.run(session).await,
             Self::Seed(seed) => seed.run().await.map(Binding::from),
             Self::Query(command) => command.run(session).await.map(Binding::from),
             Self::Route(command) => command.run(session).await.map(Binding::from),
         }
     }
 
-    /// Routes reads through fava-router-outbox, whose lists come from the indexer,
-    /// then fava-router-fallback.
-    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
-        let outbox = Outbox::new(
-            &fava,
-            [fixture_url("FAVA_E2E_INDEXER_URL")?],
-            OutboxConfig::default(),
-        );
-        let fallback = Fallback::new([fixture_url("FAVA_E2E_FALLBACK_URL")?]);
-        fava.routing()
-            .install(Routers::new().with(outbox).with(fallback));
+    /// Routes reads through fava-router-outbox, then fava-router-fallback, both installed
+    /// empty; `/router` gives them relays.
+    fn configure(fava: Fava, state: &mut States) -> Result<Fava, Box<dyn Error>> {
+        install_routers(&fava, state);
         Ok(fava)
     }
 
@@ -179,12 +173,6 @@ impl Commands for ExplorerApp {
         ));
         Ok(Arc::new(EventStore::new(SqliteStoreBackend::open(path)?)))
     }
-}
-
-fn fixture_url(name: &str) -> Result<RelayUrl, Box<dyn Error>> {
-    Ok(std::env::var(name)
-        .map_err(|_| io::Error::other(format!("{name} must name a fixture relay")))?
-        .parse()?)
 }
 
 fn fail(error: &impl std::fmt::Debug) -> CommandError {

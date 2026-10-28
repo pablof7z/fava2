@@ -2,42 +2,78 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
+use fava_live::{Changes, Live, Value};
 use fava_primitives::{Filter, PublicKey, RelayUrl};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 
 /// Covers request pubkeys no earlier router covers. List it last.
-pub struct Fallback(BTreeSet<RelayUrl>);
+///
+/// Starts with no relays; [`Fallback::add`] gives it some. Clones share one relay set, so the
+/// app keeps a clone after installing the router.
+#[derive(Clone)]
+pub struct Fallback {
+    relays: Arc<Value<BTreeSet<RelayUrl>>>,
+    adding: Arc<Mutex<()>>,
+}
+
+impl Default for Fallback {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Fallback {
-    pub fn new(relays: impl IntoIterator<Item = RelayUrl>) -> Self {
-        Self(relays.into_iter().collect())
+    /// A fallback with no relays.
+    pub fn new() -> Self {
+        Self {
+            relays: Arc::new(Value::new(BTreeSet::new())),
+            adding: Arc::new(Mutex::new(())),
+        }
+    }
+
+    /// Adds a relay. Routes already open gain it on their next pass.
+    pub fn add(&self, relay: RelayUrl) {
+        let _adding = self.adding.lock().expect("fallback adding poisoned");
+        let mut relays = self.relays.snapshot().as_ref().clone();
+        if relays.insert(relay) {
+            self.relays
+                .set(relays)
+                .expect("fallback relays are never closed");
+        }
+    }
+
+    /// The relays it covers with, live.
+    pub fn relays(&self) -> Live<BTreeSet<RelayUrl>> {
+        self.relays.live()
     }
 }
 
 impl Router for Fallback {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork> {
         Box::new(FallbackWork {
-            relays: self.0.clone(),
+            relays: Arc::clone(&self.relays),
             request: request.clone(),
         })
     }
 }
 
 struct FallbackWork {
-    relays: BTreeSet<RelayUrl>,
+    relays: Arc<Value<BTreeSet<RelayUrl>>>,
     request: RouteRequest,
 }
 
 impl RouterWork for FallbackWork {
     fn routes(&self, earlier: &[Destination]) -> RouterObservation {
+        let relays = self.relays.snapshot();
         let covered = earlier
             .iter()
             .flat_map(|destination| destination.covers.iter().copied())
             .collect::<BTreeSet<_>>();
         let mut destinations = Vec::new();
         let mut include = |filters: Vec<Filter>, covers: BTreeSet<PublicKey>| {
-            for relay in &self.relays {
+            for relay in relays.iter() {
                 destinations.push(Destination {
                     relay: relay.clone(),
                     filters: filters.clone(),
@@ -87,5 +123,9 @@ impl RouterWork for FallbackWork {
             destinations,
             finished: true,
         }
+    }
+
+    fn changes(&self) -> Option<Changes> {
+        Some(self.relays.live().changes())
     }
 }

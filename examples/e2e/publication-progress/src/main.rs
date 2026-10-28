@@ -1,7 +1,8 @@
 //! Live publication signing, routing and exact relay answers.
 use clap::Subcommand;
 use e2e_repl::{
-    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, parse_public_key,
+    AccountCommand, Binding, CommandError, Commands, KeyCommand, Output, Session, States,
+    parse_public_key,
 };
 use fava::{Fava, Scope, Sources, Update};
 use fava_event_builder::EventBuilder;
@@ -52,13 +53,12 @@ struct Kept {
 }
 
 impl Commands for App {
-    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
-        let relays = ["FAVA_E2E_ACCEPT_URL", "FAVA_E2E_REFUSE_URL"]
-            .into_iter()
-            .map(|name| Ok(std::env::var(name)?.parse::<RelayUrl>()?))
-            .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-        fava.routing()
-            .install(Routers::new().with(Fallback::new(relays)));
+    fn configure(fava: Fava, _: &mut States) -> Result<Fava, Box<dyn Error>> {
+        let fallback = Fallback::new();
+        for name in ["FAVA_E2E_ACCEPT_URL", "FAVA_E2E_REFUSE_URL"] {
+            fallback.add(std::env::var(name)?.parse::<RelayUrl>()?);
+        }
+        fava.routing().install(Routers::new().with(fallback));
         Ok(fava)
     }
     async fn run(self, session: &mut Session) -> Result<Binding, CommandError> {

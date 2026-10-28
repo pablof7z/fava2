@@ -37,9 +37,10 @@ pub trait Commands: Subcommand + Send + 'static {
         session: &mut Session,
     ) -> impl Future<Output = Result<Binding, CommandError>> + Send;
 
-    /// Completes the session's `Fava` while it is built. Apps needing their own
-    /// setup do it here; the default keeps the assembled `Fava` unchanged.
-    fn configure(fava: Fava) -> Result<Fava, Box<dyn Error>> {
+    /// Completes the session's `Fava` while it is built, and may put values in the session's
+    /// state (see [`install_routers`](crate::install_routers)). Apps needing their own setup do
+    /// it here; the default keeps the assembled `Fava` unchanged.
+    fn configure(fava: Fava, _state: &mut States) -> Result<Fava, Box<dyn Error>> {
         Ok(fava)
     }
 
@@ -97,11 +98,12 @@ impl Session {
             event_cache.clone(),
             std::sync::Arc::new(WebSocketTransport::new()),
         )?;
-        let fava = C::configure(fava)?;
+        let mut state = States::default();
+        let fava = C::configure(fava, &mut state)?;
         Ok(Self {
             fava,
             event_cache,
-            state: States::default(),
+            state,
             objects: ObjectTable::default(),
             passwords: None,
         })
