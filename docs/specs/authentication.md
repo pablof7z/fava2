@@ -1,8 +1,8 @@
 # Authentication
 
 NIP-42: how fava answers a relay that asks a connection to authenticate, who decides, and as
-whom. Connections, REQs and sends are in [fava-relay and fava-relay-pools](relays.md); accounts and signing in
-[fava-accounts](accounts.md); the scope that names an account in [fava-scope](scope.md); what a publication
+whom. Connections, REQs and sends are in [fava-relay and fava-relay-pools](relays.md); signers and signing in
+[fava-signer](signer.md); the scope that names an account in [fava-scope](scope.md); what a publication
 records per relay in [fava-publications](publications.md); rules that hold everywhere, such as signals
 instead of polling, in [Product](product.md).
 
@@ -529,7 +529,8 @@ asked, and receives the scope's account.
 > … Scope::account shouldn't be `Current`, I don't know what that `Current` class is but it's wrong, it should be a signer or a session
 
 2026-09-17 08:07, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent* (scope). Changed at 08:36 (the next entry): not to change anything for a wrong name; the scope names
-an account by its public key ([fava-accounts](accounts.md)).
+an account by its public key; in the current design the scope carries the signer and its account is
+the signer's public key ([fava-signer](signer.md)).
 
 - An agent asked whether a scoped session should govern NIP-42 authentication as well as
   signing, recommending yes, with connections kept apart per session. The user answered "let's
@@ -572,8 +573,10 @@ an account by its public key ([fava-accounts](accounts.md)).
   currently asking and answer any of them.
   Open: whether the app must be able to list the relays currently asking and answer any of them
   outside the policy call, as agreed on 2026-08-31 12:36; on master it cannot.
-- A4. `AuthenticationDecision` is `Decline` or `Authenticate { account }`. The policy names the
-  account.
+- A4. `AuthenticationDecision` is `Decline` or `Authenticate { signer: Arc<dyn Signer> }`: the
+  policy returns the signer the user just signed in with (2026-10-28 agent decision following
+  [fava-signer](signer.md): signers are told, never looked up). The account is the signer's public
+  key. This is specified and not built; no `AuthenticationDecision` exists in the code yet.
 - A5. `AuthenticationChallenge` carries `relay` (the URL), `text` (the challenge), `attempt` (which
   connection to that relay this is, counting from 1) and `required_account` (the account the
   connection must authenticate as, if any).
@@ -631,8 +634,8 @@ an account by its public key ([fava-accounts](accounts.md)).
   id, not only the refused ones, and waiting sends are written again.
 - A16. A send waiting for authentication has no reply deadline; it waits as long as the
   decision and the AUTH take.
-- A17. The AUTH event uses fava-accounts' single asynchronous `sign` operation, which waits for its author's
-  signer without a timer. It is written only as an `AUTH` frame on the connection: it is not
+- A17. The AUTH event is signed by the signer the policy returned (A4) through `Signer::sign`; a
+  remote signer that cannot answer yet leaves it pending in the signer, with no timer. It is written only as an `AUTH` frame on the connection: it is not
   published, not a publication, and not given to fava-events.
 - A18. A connection's authentication state is private to `fava-relay`. No public API says that a
   relay asked for authentication or whom a connection is authenticated as; the app learns of a
@@ -647,7 +650,7 @@ an account by its public key ([fava-accounts](accounts.md)).
 - A19. AUTH lives inside each relay's connection in `fava-relay`; no other crate or owner handles
   it. `AuthenticationSigner` is the relay's seam to signing: `fava-relay` builds the kind 22242
   event (`relay` and `challenge` tags) and hands the builder to `sign(account, builder)`, and
-  `fava` supplies the signer that signs that builder through fava-accounts.
+  `fava` supplies the signer that signs that builder, the one the policy returned (A4).
 - A20. Which account read an event on an authenticated connection is not recorded.
 
 ## Design
@@ -658,7 +661,7 @@ An app decides AUTH through one `AuthenticationPolicy` for the whole `Fava` (A1)
 declines every challenge (A2); an app that authenticates passes its policy to `auth_policy` on
 the builder. The
 policy is a trait, not a required closure: `decide(AuthenticationChallenge)` returns a future of
-`AuthenticationDecision::{Decline, Authenticate { account }}` (A3, A4). The challenge says which
+`AuthenticationDecision::{Decline, Authenticate { signer }}` (A3, A4). The challenge says which
 relay, the challenge text, which connection to it this is, and the account the connection
 requires, if any (A5). A policy that asks the user completes its future when the user answers;
 the connection keeps reading and writing meanwhile. A policy that never
@@ -672,7 +675,7 @@ challenge on its connection. The policy is asked at once (A6), without waiting f
 `auth-required:` message makes the refused REQ or send wait for authentication when the
 connection can still authenticate; otherwise it ends with the relay's message (A14).
 
-When the policy agrees, the relay builds the kind 22242 event and its signer signs it as that account through fava-accounts (A17); the relay
+When the policy agrees, the relay builds the kind 22242 event and its signer signs it with the policy's signer (A17); the relay
 writes it as an `AUTH` frame (A10). The relay's `OK` for that event settles it:
 
 - `OK` true: the connection is authenticated as that account. Every open REQ on it is written

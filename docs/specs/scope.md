@@ -762,7 +762,19 @@ agent's plan, which the user directed be implemented, makes the scope's account 
 the signing account: no account in scope fails signing with `NoAccount`, and the event's author and
 the current account never substitute. This changes, for signing, the 2026-08-17 21:24 and 2026-09-03 06:11
 "without a choice the current account is used" and the former A12 rule that signing takes the
-event's own `pubkey` ([fava-accounts](accounts.md) A24).
+event's own `pubkey`. The 2026-10-28 ruling below changes it again: the scope carries the signer
+itself.
+
+### Scopes carry the signer
+
+> scopes are told "use this signer", so there's no "lookup" and "waits if that signer is missing or unavailable" only makes sense for when a signer is a remote signer that can't sign, but the remote signer CAN receive a .sign() order, but it can't fulfill it until the remote signer comes online, but that's something the remote signer should own anyway
+
+> fava can be told "use this signer by default"
+
+2026-10-28, current conversation; exact session and UTC time unavailable. The full set of words is in
+[fava-signer](signer.md#signers-belong-to-scopes). This replaces the scope's account key with the
+signer (A1, A12, A26): `Scope::with_signer`, no lookup, and `Fava::apply` with a signer is the
+default signer ([fava](fava.md) A6).
 
 ### Exclusive set clears on-relays; scope getters
 
@@ -798,10 +810,10 @@ Rust naming:
   that demand. This replaces A1/A3's cache field/default and A7/A8's bypass mechanics.
 
 - A21. **Scope is built with methods (2026-10-28).** The user approved building a scope as
-  `Scope::new().with_account(bob).with_on_relays([relay1])` while reshaping the e2e REPL to expose fava's
+  `Scope::new().with_account(bob).with_on_relays([relay1])` (now `with_signer`, A26) while reshaping the e2e REPL to expose fava's
   public methods one to one: "we are doing this exercise also to model what the fava crates dsl
   should look like; so whatever is unconfortable here is feedback to improve the fava crates".
-  `Scope::new()` sets nothing; `with_account(PublicKey)`, `with_use_relays(bool)`,
+  `Scope::new()` sets nothing; `with_account(PublicKey)` (now `with_signer`, A26), `with_use_relays(bool)`,
   `with_on_relays(relays)` and `with_exclusive_relays(relays)` (named so in A25) set one setting each, and
   `clear_account()` and `clear_exclusive_relays()` remove an inherited value. The methods are
   the only way to build a scope (agent decision, one way to do a thing): its fields are private,
@@ -848,11 +860,19 @@ Rust naming:
   `account()`, `use_relays()`, `on_relays()`, `exclusive_relays()`. The consuming builder setters
   take `with_`: `with_account(..)`, `with_use_relays(..)`, `with_on_relays(..)`,
   `with_exclusive_relays(..)`. `clear_account()` and `clear_exclusive_relays()` keep their names
-  (agent decision: `clear_` already reads as an action). This replaces the names in A21 and A23.
-- A1. `Scope` holds an account key (`PublicKey`), whether relay work is on, and `on_relays` and
+  (agent decision: `clear_` already reads as an action). This replaces the names in A21 and A23; A26 renames the account methods to `with_signer`, `clear_signer` and `signer`.
+- A1. `Scope` holds a signer (`Arc<dyn Signer>`, A26), whether relay work is on, and `on_relays` and
   `exclusive_relays` (sets of `RelayUrl`), set through its methods (A21).
-  There is no routing parameter, relay type, policy type, session, signer or recent-check field
-  in it.
+  There is no routing parameter, relay type, policy type, session or recent-check field in it.
+- A26. **The scope carries the signer (2026-10-28).** `Scope::with_signer(Arc<dyn Signer>)`
+  replaces `with_account(PublicKey)`, `clear_signer()` replaces `clear_account()` and `signer()`
+  replaces the `account()` getter on `Scope`. The account is derived and never stored twice:
+  `ResolvedScope::signer()` is the signer and `ResolvedScope::account()` is its public key, which
+  is what names the `(relay, account)` connection a read or publish uses. A scope with no signer
+  is read-only. `ResolvedScope` compares signers by identity (the same object) and is neither
+  serializable nor hashable: no hash-keyed scope exists, and a publication record keeps only the
+  account ([fava-publications](publications.md) A41). `fava-scope` depends on `fava-signer` for the
+  trait. The other fields and A21's rules are unchanged.
 - A2. Every setting is partial: one the scope does not set inherits. `account` and
   `exclusive_relays` also need "clear", which `clear_account()` and `clear_exclusive_relays()`
   give (A21).
@@ -900,10 +920,10 @@ Rust naming:
   never changes afterwards; later `apply` calls change neither existing handles nor admitted work.
   Each ordinary `Fava` operation copies the defaults when called. Keeping `Fava` cloneable is the
   agent's recommendation, which the user accepted ("ok", 2026-09-24 17:44).
-- A12. The scoped account publishes without changing the current account, and is the
-  required AUTH account of the relay connections a scoped read uses. It is also the only account
-  signing uses, whatever the event's `pubkey` or the current account; a scope without one fails
-  signing with `SignError::NoAccount` ([fava-accounts](accounts.md) A24). It never filters results:
+- A12. The scoped signer's account is the required AUTH account of the relay connections a scoped
+  read uses and the connection a publish goes through. The scope's signer is also the only signer
+  `Scoped::sign` uses, whatever the event's `pubkey`; a scope without one fails signing with
+  `SignError::NoSigner` ([fava-signer](signer.md)). It never filters results:
   events read over one account's connection are visible to every scope. An already signed event
   keeps its author. Visibility across accounts is the user's (2026-09-11 15:42, item 9); the user's
   earlier-repository agreement that "NIP-42 visibility is connection-scoped" (2026-08-17) does not
@@ -949,14 +969,14 @@ Rust naming:
 impl Scope {
     pub const fn new() -> Self;
     pub const fn root() -> Self;
-    pub const fn with_account(self, account: PublicKey) -> Self;
-    pub const fn clear_account(self) -> Self;
+    pub fn with_signer(self, signer: Arc<dyn Signer>) -> Self;
+    pub fn clear_signer(self) -> Self;
     pub const fn with_use_relays(self, use_relays: bool) -> Self;
     pub fn with_on_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
     pub fn with_exclusive_relays(self, relays: impl IntoIterator<Item = RelayUrl>) -> Self;
     pub fn clear_exclusive_relays(self) -> Self;
 
-    pub const fn account(&self) -> Setting<PublicKey>;
+    pub const fn signer(&self) -> Setting<&Arc<dyn Signer>>;
     pub const fn use_relays(&self) -> Option<bool>;
     pub const fn on_relays(&self) -> Option<&BTreeSet<RelayUrl>>;
     pub const fn exclusive_relays(&self) -> Setting<&BTreeSet<RelayUrl>>;
@@ -967,12 +987,13 @@ pub enum Setting<T> { Inherit, Set(T), Clear }
 
 - `new`: sets nothing, inherits everything. `root`: sets everything to the root defaults (A3),
   inheriting nothing from the app's defaults (A24).
-- `with_account`: who publishes and answers relay AUTH for this operation (A12).
+- `with_signer`: who signs, publishes and answers relay AUTH for this operation; its public key is
+  the account (A12, A26).
 - `with_use_relays`: whether the operation does relay work at all (A9).
 - `with_on_relays`: explicit relay work plus incremental router destinations when there is no exclusive set.
 - `with_exclusive_relays`: the complete relay set: network work, publication destinations and read
   admission, with no router discovery. Setting it clears `on_relays` (A6, A22).
-- `account()`, `use_relays()`, `on_relays()`, `exclusive_relays()`: what the scope sets, `Inherit` /
+- `signer()`, `use_relays()`, `on_relays()`, `exclusive_relays()`: what the scope sets, `Inherit` /
   `None` for a setting it leaves to the outer scope (A23, A25).
 
 ```rust
@@ -981,31 +1002,30 @@ let only_relay1 = fava.scoped(Scope::new().with_exclusive_relays([relay1]));
 ```
 
 A `ResolvedScope` starts at the root defaults (A3)
-and is read through `account()`, `uses_relays()`,
+and is read through `signer()`, `account()` (the signer's public key), `uses_relays()`,
 `on_relays()` and `exclusive_relays()`, and changed only by
 `ResolvedScope::apply(&Scope)`.
 `work_relays()` derives exclusive-or-on targets; `uses_routers()` derives discovery participation;
 `has_delivery_path()` derives whether a publish has anywhere to go (A10);
 `exclusive_relays()` is also read admission (A22). fava-scope applies supplied values directly,
 without normalization or rejection (A4, A19). `fava-scope` depends only on
-`fava-primitives` and owns no runtime.
+`fava-primitives` and `fava-signer` and owns no runtime.
 
 ### Defaults and handles
 
 `Fava` holds configurable defaults and exposes no direct operation doors. `Scoped` is the
 cloneable handle returned by `fava.scoped(scope)` or `fava.default()`. It provides `sign`,
 `publish`, `query`, `subscribe` and publication inspection, with no `apply` or field shorthand.
-`scoped` is the only way to vary one operation's context: there is no `with_account`,
-`only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input
+`scoped` is the only way to vary one operation's context: there is no `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input
 is an ordinary `Arc<Event>`.
 
 ```rust
 // Illustrative.
 use fava_event_builder::EventBuilder;
 
-let bob_on_relay1 = fava.scoped(Scope::new().with_account(bob).with_on_relays([relay1]));
-let note = EventBuilder::new().kind(Kind::TEXT_NOTE).content("gm").finalize(bob)?;
-let signed = bob_on_relay1.sign(note).await?; // the scope's account, bob, signs
+let bob_on_relay1 = fava.scoped(Scope::new().with_signer(bob.clone()).with_on_relays([relay1]));
+let note = EventBuilder::new().kind(Kind::TEXT_NOTE).content("gm").finalize(bob.public_key())?;
+let signed = bob_on_relay1.sign(note).await?; // the scope's signer, bob's, signs
 bob_on_relay1.publish(Arc::new(signed))?;
 ```
 

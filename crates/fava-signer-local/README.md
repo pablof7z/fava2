@@ -27,25 +27,25 @@ let bytes: [u8; 32] = generated.private_key_bytes();
 
 ## Signing
 
-`LocalSigner` implements `Signer`, which provides `public_key()`, `availability()` and `sign()`;
-import the trait to call them.
+`LocalSigner` implements `Signer`, which provides `public_key()` and `sign()`; import the trait to
+call them.
 
 ```rust
-# use fava_accounts::{Signer, SignerError};
+# use fava_signer::{Signer, SignerError};
 # use fava_primitives::Event;
 # use fava_signer_local::LocalSigner;
-# fn example(signer: LocalSigner, event: Event) -> Result<(), SignerError> {
+# async fn example(signer: LocalSigner, event: Event) -> Result<(), SignerError> {
 assert_eq!(event.pubkey, signer.public_key());
 
-let signature = signer.sign(&event)?;
+let signature = signer.sign(&event).await?;
 println!("{}", signature.to_hex());
 # Ok(())
 # }
 ```
 
 - `public_key()` returns the x-only public key derived from the private key.
-- `availability()` is always `SignerAvailability::Available`.
-- `sign(&event)` returns the BIP-340 signature over `event.id`.
+- `sign(&event)` returns a future that is already complete (a local key is always ready) with the
+  BIP-340 signature over `event.id`.
 - The event's `pubkey` must equal `public_key()`. An event by another author returns a
   `SignerError` whose message reports a pubkey mismatch.
 - The signature is made over the `id` the event carries; `sign` does not recompute or validate it,

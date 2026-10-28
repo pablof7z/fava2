@@ -58,6 +58,7 @@ relays; it stays empty for `#p`-tagged reads (above) and for the indexer destina
 #     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest")),
 #     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
 #     Arc::new(OfflineTransport),
+#     [],
 # )?;
 let outbox = fava_router_outbox::Outbox::new(
     &fava,
@@ -169,6 +170,7 @@ let fava = Fava::new(
     JsonPublicationStore::new(std::env::temp_dir().join("fava-router-outbox-doctest-learn")),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
     Arc::new(TestTransport(connections)),
+    [],
 )
 .unwrap();
 let indexer: RelayUrl = "wss://indexer.example".parse().unwrap();

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, ObservationChange, Scope, Scoped, Subscription};
+use fava::{Fava, ObservationChange, Scope, Scoped, SignError, Signer, SignerError, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
@@ -161,16 +161,16 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         store.clone(),
         Arc::new(cache.clone()),
         Arc::new(TestTransport { connects }),
+        [],
     )
     .unwrap();
     let signer = TestAccount::new("alice");
     let account = signer.public_key();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
-    fava.accounts().add_signer(signer.signer());
     fava.apply(
         Scope::new()
-            .with_account(account)
+            .with_signer(signer.signer())
             .with_exclusive_relays([relay.clone()]),
     );
 
@@ -308,6 +308,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         Arc::new(TestTransport {
             connects: mpsc::unbounded_channel().0,
         }),
+        [],
     )
     .unwrap();
     let reopened_publication = reopened
@@ -353,9 +354,11 @@ async fn wait_for<T>(mut read: impl FnMut() -> Option<T>) -> T {
 
 type AwaitingSession = mpsc::UnboundedReceiver<oneshot::Sender<TransportSession>>;
 
+/// One process life over `root`: `signer` is the default signer and the one restored
+/// publications sign with.
 fn persisted_app(
     root: &std::path::Path,
-    account: &TestAccount,
+    signer: Arc<dyn Signer>,
     relay: &RelayUrl,
 ) -> (
     Fava,
@@ -369,15 +372,12 @@ fn persisted_app(
         fava_publications_store_json::JsonPublicationStore::new(root.join("publications")),
         Arc::new(EventStore::new(backend.clone())),
         Arc::new(TestTransport { connects }),
+        [Arc::clone(&signer)],
     )
     .unwrap();
-    fava.accounts().add_signer(account.signer());
-    fava.accounts()
-        .select_account(account.public_key())
-        .unwrap();
     fava.apply(
         Scope::new()
-            .with_account(account.public_key())
+            .with_signer(signer)
             .with_exclusive_relays([relay.clone()]),
     );
     (fava, backend, sessions)
@@ -451,7 +451,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
 
     // Separate runtimes model process shutdown: transient sends/tasks do not survive each restart.
     runtime().block_on(async {
-        let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
+        let (fava, disk, mut sessions) = persisted_app(&root, alice.signer(), &relay);
         let publication = fava.default().publish(Arc::new(a.clone())).unwrap();
         let (incoming, mut outbound) = connect(&mut sessions).await;
         loop {
@@ -487,13 +487,17 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
     });
 
     let c_publication = runtime().block_on(async {
-        let (fava, disk, _offline_sessions) = persisted_app(&root, &alice, &relay);
+        let (gate_open, gate) = tokio::sync::watch::channel(false);
+        let gated = Arc::new(GatedSigner {
+            inner: alice.signer(),
+            gate,
+        });
+        let (fava, disk, _offline_sessions) = persisted_app(&root, gated, &relay);
         assert_eq!(
             fava.default().query(std::slice::from_ref(&filter))[0].id,
             a.id
         );
-        // Keep signing unavailable until the worker has reported the unsigned arrival.
-        fava.accounts().remove_account(alice.public_key()).unwrap();
+        // The signer stays offline until the worker has reported the unsigned arrival.
         let mut unsigned = c.clone();
         unsigned.sig = None;
         let publication = fava.default().publish(Arc::new(unsigned)).unwrap();
@@ -504,8 +508,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
                 .next()
         })
         .await;
-        fava.accounts().add_signer(alice.signer());
-        fava.accounts().select_account(alice.public_key()).unwrap();
+        gate_open.send(true).unwrap();
         // Signing succeeds offline; wait for its actual durable updates before the second restart.
         wait_for(|| {
             JsonPublicationStore::new(root.join("publications"))
@@ -535,7 +538,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
     });
 
     runtime().block_on(async {
-        let (fava, disk, mut sessions) = persisted_app(&root, &alice, &relay);
+        let (fava, disk, mut sessions) = persisted_app(&root, alice.signer(), &relay);
         // The publication survives the restart and its delivery resumes over the transport.
         assert!(
             fava.default()
@@ -592,8 +595,31 @@ fn app() -> Fava {
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
         Arc::new(TestTransport { connects }),
+        [],
     )
     .unwrap()
+}
+
+/// A remote signer: signs only once its gate opens, like one that is offline until then.
+struct GatedSigner {
+    inner: Arc<fava_signer_local::LocalSigner>,
+    gate: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Signer for GatedSigner {
+    fn public_key(&self) -> PublicKey {
+        self.inner.public_key()
+    }
+    fn sign(&self, event: &Event) -> fava_signer::SignFuture {
+        let (inner, mut gate) = (Arc::clone(&self.inner), self.gate.clone());
+        let signing = inner.sign(event);
+        Box::pin(async move {
+            gate.wait_for(|open| *open)
+                .await
+                .map_err(|_| SignerError::new("gate dropped"))?;
+            signing.await
+        })
+    }
 }
 
 fn unsigned_note(author: PublicKey) -> Event {
@@ -610,40 +636,36 @@ struct CountingSigner {
     calls: std::sync::atomic::AtomicUsize,
 }
 
-impl fava_accounts::Signer for CountingSigner {
+impl Signer for CountingSigner {
     fn public_key(&self) -> PublicKey {
         self.key
     }
-    fn availability(&self) -> fava_accounts::SignerAvailability {
-        fava_accounts::SignerAvailability::Available
-    }
-    fn sign(&self, _: &Event) -> Result<fava_primitives::Signature, fava_accounts::SignerError> {
+    fn sign(&self, _: &Event) -> fava_signer::SignFuture {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(fava_primitives::Signature::from_byte_array([1; 64]))
+        Box::pin(std::future::ready(Ok(
+            fava_primitives::Signature::from_byte_array([1; 64]),
+        )))
     }
 }
 
 #[tokio::test]
-async fn scoped_signing_uses_the_scope_account_and_no_other() {
+async fn scoped_signing_uses_the_scope_signer_and_no_other() {
     use std::sync::atomic::Ordering;
     let fava = app();
     let key = |seed: u8| PublicKey::from_byte_array([seed; 32]);
-    let (scope_account, current, author) = (key(1), key(2), key(3));
+    let (scope_account, default, author) = (key(1), key(2), key(3));
     let signer = |key| {
         Arc::new(CountingSigner {
             key,
             calls: Default::default(),
         })
     };
-    let (scope_signer, current_signer, author_signer) =
-        (signer(scope_account), signer(current), signer(author));
-    fava.accounts().add_signer(scope_signer.clone());
-    fava.accounts().add_signer(current_signer.clone());
-    fava.accounts().add_signer(author_signer.clone());
-    fava.accounts().select_account(current).unwrap();
+    let (scope_signer, default_signer, author_signer) =
+        (signer(scope_account), signer(default), signer(author));
+    fava.apply(Scope::new().with_signer(default_signer.clone()));
 
     let signed = fava
-        .scoped(Scope::new().with_account(scope_account))
+        .scoped(Scope::new().with_signer(scope_signer.clone()))
         .sign(unsigned_note(author))
         .await
         .unwrap();
@@ -651,18 +673,70 @@ async fn scoped_signing_uses_the_scope_account_and_no_other() {
     assert_eq!(signed.pubkey, author);
     assert!(signed.sig.is_some());
     assert_eq!(scope_signer.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(current_signer.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(default_signer.calls.load(Ordering::SeqCst), 0);
     assert_eq!(author_signer.calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
-async fn a_scope_without_an_account_cannot_sign_even_with_a_current_account() {
+async fn a_scope_without_a_signer_cannot_sign_even_with_a_default_signer() {
     let fava = app();
     let alice = TestAccount::new("alice");
-    fava.accounts().add_signer(alice.signer());
-    fava.accounts().select_account(alice.public_key()).unwrap();
+    fava.apply(Scope::new().with_signer(alice.signer()));
 
-    let result = fava.default().sign(unsigned_note(alice.public_key())).await;
+    let result = fava
+        .scoped(Scope::new().clear_signer())
+        .sign(unsigned_note(alice.public_key()))
+        .await;
 
-    assert_eq!(result, Err(fava_accounts::SignError::NoAccount));
+    assert_eq!(result, Err(SignError::NoSigner));
+}
+
+#[tokio::test]
+async fn a_restart_binds_unsigned_publications_to_the_signers_given_to_fava_new() {
+    use fava_publications::FavaPublications;
+    let alice = TestAccount::new("alice");
+    let store = MemoryStore::default();
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    let saved = FavaPublications::open(store.clone()).unwrap();
+    let id = saved
+        .publish(
+            Arc::new(unsigned_note(alice.public_key())),
+            fava::ResolvedScope::from(
+                Scope::new()
+                    .with_signer(alice.signer())
+                    .with_exclusive_relays([relay]),
+            ),
+        )
+        .unwrap();
+    drop(saved);
+    let start = |signers: Vec<Arc<dyn Signer>>| {
+        let (connects, _) = mpsc::unbounded_channel();
+        Fava::new(
+            store.clone(),
+            Arc::new(EventStore::new(MemoryCache::default())),
+            Arc::new(TestTransport { connects }),
+            signers,
+        )
+        .unwrap()
+    };
+
+    let without = start(Vec::new());
+    let state = wait_for(|| {
+        let state = without.default().publication(id)?.snapshot();
+        state.signing_error.is_some().then_some(state)
+    })
+    .await;
+    assert_eq!(
+        state.signing_error,
+        Some(SignError::SignerUnavailable(alice.public_key()))
+    );
+    assert!(state.record.event.sig.is_none());
+    drop(without);
+
+    let with = start(vec![alice.signer()]);
+    wait_for(|| {
+        let state = with.default().publication(id)?.snapshot();
+        state.record.event.sig.is_some().then_some(())
+    })
+    .await;
 }

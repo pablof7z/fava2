@@ -3,7 +3,7 @@ repository_id = "sg-f236022c9fb0740fd67e262ba0451186"
 normalization_version = 1
 roots = [
     "crates/fava",
-    "crates/fava-accounts",
+    "crates/fava-signer",
     "crates/fava-event-model",
     "crates/fava-event-store",
     "crates/fava-event-store-sqlite",

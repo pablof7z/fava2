@@ -20,7 +20,7 @@ enum AccountApp {
     Account(AccountCommand),
     #[command(subcommand)]
     Event(EventCommand),
-    /// Current account and known signer availability.
+    /// The default account and the accounts the session holds signers for.
     Status,
     /// Publishes a signed event object to these relays.
     Publish {
@@ -65,21 +65,15 @@ impl Commands for AccountApp {
             Self::Account(command) => command.run(session).await,
             Self::Event(command) => command.run(session).await,
             Self::Status => {
-                let accounts = session.fava().accounts().snapshot();
+                let current = session.fava().defaults().snapshot().account();
                 Ok(Output::record([
-                    ("current", accounts.current().into()),
+                    ("current", current.into()),
                     (
                         "accounts",
                         Output::List(
-                            accounts
+                            session
                                 .accounts()
-                                .iter()
-                                .map(|account| {
-                                    Output::record([
-                                        ("public_key", account.public_key().into()),
-                                        ("can_sign", account.can_sign().into()),
-                                    ])
-                                })
+                                .map(|account| Output::record([("public_key", account.into())]))
                                 .collect(),
                         ),
                     ),
@@ -117,9 +111,8 @@ impl Commands for AccountApp {
             Self::Follow { kind, relay } => {
                 let authors = session
                     .fava()
-                    .accounts()
-                    .live()
-                    .map(|accounts| accounts.current().into_iter().collect::<BTreeSet<_>>());
+                    .defaults()
+                    .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
                 let request: FilterInput = live_author_filters(Kind::from(kind), authors);
                 let collection = subscribe_on(session.fava(), relay, request);
                 let state = session.state::<State>();

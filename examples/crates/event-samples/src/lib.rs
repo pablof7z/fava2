@@ -10,13 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::{Eose, Fava, ObservationChange, Scope};
-use fava_accounts::FavaAccounts;
 use fava_event_builder::EventBuilder;
 use fava_primitives::{
     Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::Transport;
+use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 
 pub const DEFAULT_RELAYS: [&str; 2] = ["wss://relay.damus.io", "wss://relay.primal.net"];
@@ -313,10 +313,13 @@ pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
     }
     create_parent(&options.out)?;
     let schedule = AuthorSchedule::new(options.count);
-    let accounts = FavaAccounts::new();
-    let authors = (0..schedule.authors)
-        .map(|index| Ok(accounts.add_signer(Arc::new(signer(index)?))))
+    let signers = (0..schedule.authors)
+        .map(|index| Ok(Arc::new(signer(index)?)))
         .collect::<Result<Vec<_>, DynError>>()?;
+    let authors = signers
+        .iter()
+        .map(|signer| signer.public_key())
+        .collect::<Vec<_>>();
     let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     let mut real = options
         .from
@@ -342,15 +345,16 @@ pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
             1 => THIRTY_DAYS,
             _ => splitmix64(index as u64 ^ 0xe703_7ed1_a0b4_28db) % (THIRTY_DAYS + 1),
         };
-        let author = authors[schedule.author(index)];
-        let event = EventBuilder::new()
+        let signer = &signers[schedule.author(index)];
+        let author = signer.public_key();
+        let mut event = EventBuilder::new()
             .kind(kind)
             .content(content)
             .tags(tags)
             .created_at(Timestamp::from(start + offset))
             .finalize(author)
             .unwrap();
-        let event = runtime.block_on(accounts.sign(Some(author), event))?;
+        event.sig = Some(runtime.block_on(signer.sign(&event))?);
         serde_json::to_writer(&mut writer, &event)?;
         writer.write_all(b"\n")?;
         event_ids.push(event.id);
@@ -500,7 +504,7 @@ pub async fn fetch_events(
             std::num::NonZeroUsize::new(1000).unwrap(),
         ),
     ));
-    let fava = Fava::new(NoPublications, cache, transport)?;
+    let fava = Fava::new(NoPublications, cache, transport, [])?;
     let (timed_out, outcomes) =
         fetch_until_done(&fava, &relays, filter, &appender, limit, timeout).await;
     let (total, counts) = appender.finish()?;

@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Deterministic accounts and events shared by fava2 scenarios and tests; signs through fava-accounts with fava-signer-local"
+description = "Deterministic accounts and events shared by fava2 scenarios and tests; signs with fava-signer-local"
 publish = false
 
 [dependencies]
 fava-event-builder.workspace = true
-fava-accounts.workspace = true
+fava-signer.workspace = true
 fava-primitives.workspace = true
 fava-signer-local.workspace = true

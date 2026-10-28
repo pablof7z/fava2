@@ -495,7 +495,7 @@ closes when all its inputs have (A8).
 
 - [fava-subscriptions](subscriptions.md): relay demand progress is readable live state.
   [fava-observations](observations.md) accepts live filters; event changes use its callback.
-- [fava-accounts](accounts.md): `FavaAccounts::live()` exposes account state; signing returns a future.
+- [fava](fava.md): `Fava::defaults()` exposes the default scope, including the default signer, as a `Live<ResolvedScope>`; signing returns a future.
 - [fava-relay and fava-relay-pools](relays.md): `Relay::connected()`, `Relay::nip11()` and `Req::progress()`.
 - [fava-routing](routing.md): `Route::live()`.
 - [Protocols](protocols.md): `fava_follows::follows` and `fava_simple_groups::saved_by` take a live

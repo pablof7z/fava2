@@ -1,7 +1,7 @@
 //! The engine: modes, prompting, the deadline, the session and the built-in commands.
 
 use std::any::{Any as AnyValue, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::future::Future;
 use std::io::{self, IsTerminal, Write};
@@ -17,8 +17,9 @@ use crate::output::{CommandError, Output};
 use clap::error::ErrorKind;
 use clap::{Command, FromArgMatches, Subcommand};
 use e2e_support::MemoryPublicationStore;
-use fava::Fava;
+use fava::{Fava, Signer};
 use fava_event_store::EventCache;
+use fava_primitives::PublicKey;
 use fava_transport_websocket::WebSocketTransport;
 use tokio::time::Instant;
 
@@ -85,6 +86,9 @@ pub struct Session {
     objects: ObjectTable,
     /// How a command asks for a password, once `drive` has an input to ask through.
     passwords: Option<Passwords>,
+    /// The signers of the accounts this session made or was given. An app holds its own
+    /// signers; fava keeps no registry of them.
+    signers: BTreeMap<PublicKey, std::sync::Arc<dyn Signer>>,
 }
 
 impl Session {
@@ -95,6 +99,7 @@ impl Session {
             MemoryPublicationStore::new(),
             event_cache.clone(),
             std::sync::Arc::new(WebSocketTransport::new()),
+            [],
         )?;
         let mut state = States::default();
         let fava = C::configure(fava, &mut state)?;
@@ -104,7 +109,28 @@ impl Session {
             state,
             objects: ObjectTable::default(),
             passwords: None,
+            signers: BTreeMap::new(),
         })
+    }
+
+    /// Keeps `signer` as the session's account of that public key and returns the key.
+    pub fn add_signer(&mut self, signer: std::sync::Arc<dyn Signer>) -> PublicKey {
+        let public_key = signer.public_key();
+        self.signers.insert(public_key, signer);
+        public_key
+    }
+
+    /// The accounts the session holds signers for, in public-key order.
+    pub fn accounts(&self) -> impl Iterator<Item = PublicKey> + '_ {
+        self.signers.keys().copied()
+    }
+
+    /// The signer the session holds for `account`.
+    pub fn signer(&self, account: PublicKey) -> Result<std::sync::Arc<dyn Signer>, CommandError> {
+        self.signers
+            .get(&account)
+            .cloned()
+            .ok_or_else(|| CommandError::new(format!("no signer for account {account}")))
     }
 
     /// Asks the person for one password, typed without echo. It fails without asking when the
@@ -155,9 +181,9 @@ impl Session {
     /// The terminal prompt: the current account, shortened, or `fava`.
     fn prompt(&self) -> String {
         self.fava
-            .accounts()
+            .defaults()
             .snapshot()
-            .current()
+            .account()
             .map(|account| account.to_hex())
             .map_or_else(
                 || "fava".to_owned(),
@@ -1324,15 +1350,8 @@ mod tests {
             panic!("an account is returned by reference");
         };
         assert_ne!(first, second);
-        assert_eq!(session.fava().accounts().current_account(), None);
-        assert!(
-            session
-                .fava()
-                .accounts()
-                .snapshot()
-                .account(first)
-                .is_some()
-        );
+        assert_eq!(session.fava().defaults().snapshot().account(), None);
+        assert!(session.signer(first).is_ok());
         session.finish().await;
     }
 
@@ -1425,7 +1444,6 @@ mod tests {
     }
 
     fn public_hex() -> String {
-        use fava_accounts::Signer;
         LocalSigner::from_private_key_bytes(KEY)
             .unwrap()
             .public_key()

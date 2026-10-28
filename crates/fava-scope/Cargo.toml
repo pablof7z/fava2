@@ -8,7 +8,7 @@ description = "Immutable operation policy composition for fava2"
 
 [dependencies]
 fava-primitives.workspace = true
-serde.workspace = true
+fava-signer.workspace = true
 
 [dev-dependencies]
 fava-test-support.workspace = true

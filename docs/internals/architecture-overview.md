@@ -34,14 +34,14 @@ parts of this design that master does not build yet.
 |---|---|---|
 | `fava-live` | one current value per producer; views and derived values over it | — |
 | `fava-event-model` | the `Event` and `EventWithRelays` shapes, and the shared Nostr rules as pure functions: matching, replacement, deletion, expiry | — |
-| `fava-scope` | the partial `Scope`, and the resolved context derived from it | — |
+| `fava-scope` | the partial `Scope`, and the resolved context derived from it, carrying the signer | fava-signer |
 | `fava-events` | event replacement/deletion/expiry decisions and coherent queries over ordinary source records. Submits each arrival contribution to the cache and emits event changes | fava-event-model, the cache boundary |
 | `fava-observations` | held event membership, relay admission, limited backfill and incremental live changes | fava-events, fava-event-model, fava-live |
 | `fava-event-store` (with an adapter such as `fava-event-store-sqlite` or the bounded in-memory `fava-event-store-memory`) | the required logical event cache — matching reads over received records regardless of physical write timing — and the physical backend contract its adapters implement | fava-event-model |
-| `fava-accounts` | known accounts, the current account, attached signers, and signing — the one signing door, for publications and relay AUTH events alike | fava-live |
+| `fava-signer` | the `Signer` trait and its errors; a signer is told to the scope that uses it, never looked up | fava-primitives |
 | `fava-routing` | which relays answer a read or a publish | fava-event-model, fava-live |
 | `fava-subscriptions` | routing and relay demand for an observation's live filters: the REQs it acquires, their progress, and the read's lifetime. Event matching and result membership belong to fava-observations | fava-live, fava-relay, fava-routing, fava-scope |
-| `fava-publications` | durable publish intent, its destinations, and each destination's answer | fava-accounts, fava-event-model, fava-relay, fava-routing, fava-scope |
+| `fava-publications` | durable publish intent, its destinations, and each destination's answer | fava-signer, fava-event-model, fava-relay, fava-routing, fava-scope |
 | `fava-relay` | one connection: its wire traffic, its REQs and their progress, its sends, its AUTH, its NIP-11 document, its connected state | fava-event-model, fava-live |
 | `fava-relay-pools` | creation and reuse of relay handles by URL and required account | fava-relay |
 | `fava` | assembly: it builds each owner once, supplies the shared event callback and defaults, and forwards scoped calls | all of the above |
@@ -67,7 +67,7 @@ fava-router-fallback              ──►  fava-routing
                             fava
                               │
                               ▼
-   fava-accounts · fava-events · fava-observations · fava-routing
+   fava-events · fava-observations · fava-routing
    fava-subscriptions · fava-publications · fava-relay-pools · fava-relay
                               │
                               ▼
@@ -91,7 +91,7 @@ fava-subscriptions provide the parallel network work.
    creates a `Relay` on first use and hands it that same callback.
 6. Build `FavaSubscriptions` with fava-routing and that relay-creating closure. fava-subscriptions never touches
    fava-events or a record; it only ever sees filters and routes.
-7. Call `FavaPublications::start_delivery` with fava-accounts, fava-routing and the relay factory.
+7. Call `FavaPublications::start_delivery` with the app's signers, fava-routing and the relay factory.
    It resumes missing work without replaying loaded records.
 
 The app then installs its routers on `fava.routing()` and starts operating.
@@ -241,7 +241,7 @@ still leaves such a view once it is deleted or expires.
 
 NIP-40 expiry does not wait for new input. fava-events runs its own background worker that evicts an
 expired record and notifies holders on its own deadline, so an open view can lose a record with no
-new incoming event. Signing futures separately wait for account/signature changes through fava-accounts.
+new incoming event. A signing future waits inside its signer, which owns whether it can answer yet.
 
 ### Where a record came from
 
@@ -380,7 +380,7 @@ accept                   durable record; the scope's relays stamped as intention
   │
   ├─ calls the shared callback  ──►  queued by fava-events  ──►  worker interprets and delivers changes
   │
-  ├─ ask fava-accounts for a signature, and wait if no signer is available
+  ├─ ask the author's signer for a signature, and wait if it cannot answer yet
   │        │
   │        ▼
   │   signature arrives  ──►  event replaced in place, same id  ──►  re-emitted, re-visible
@@ -400,15 +400,16 @@ ordinary state, not a failure.
 ### Signing
 
 A signer is asked for a signature over an already-fixed payload and returns a signature string,
-which fava-accounts attaches to the event as it stands.
+which is attached to the event as it stands.
 
-`FavaAccounts::sign` returns one owned future yielding a signed event or an error.
-`Scoped::sign(builder)` supplies the scoped account or current-account fallback before finalizing
-the builder. An already-finalized unsigned event instead keeps its author, fields and ID.
-Missing signer attachment or availability leaves the operation waiting; later account selection
-cannot retarget it. Dropping the future releases its wait.
+`Signer::sign` returns one owned future yielding a signature or an error; `Scoped::sign(event)`
+asks the scope's signer and returns the event signed. An event keeps its author, fields and ID. A
+signer that cannot answer yet leaves the future pending, and the signer owns that waiting; later
+default changes cannot retarget it. Dropping the future abandons the request.
 
-fava-publications awaits that same operation with its finalized unsigned event. A signing error
+fava-publications asks the author's signer to sign its finalized unsigned event: the signer of the
+scope that published it, or after a restart the one matched by the event's author among the signers
+given to `Fava::new`. With none, the attempt ends with `SignerUnavailable(pubkey)`. A signing error
 ends the attempt and appears in `PublicationState::signing_error`, separately from the durable
 intent and relay answers. The stored record remains resumable; its existing terminal-retention
 policy is unchanged.
@@ -569,8 +570,8 @@ policy 1 asked (async) ─ no decision ─► policy 2 asked ─ decides ─► 
    meanwhile: reads and writes on this connection are unaffected
         │
         ▼
-on a decision to authenticate: the connection builds its AUTH event, fava-accounts signs it for the
-account the policy named — on a connection that requires an account, only that account — and the
+on a decision to authenticate: the connection builds its AUTH event, the signer the policy returned signs it
+— on a connection that requires an account, only that account's signer — and the
 connection writes it
         │
         ▼
@@ -643,8 +644,9 @@ and signers, its required event-cache backend (SQLite for durable history, or th
 LRU for none beyond the running process), a publication store, and its routers. Building `Fava`
 again assembles fresh owners exactly as in §1 — restart is the start path.
 
-**Accounts come from the app.** fava-accounts remembers nothing between runs; an app that wants the same
-accounts back adds each key and attaches each signer again, with the calls it used the first time.
+**Signers come from the app.** No crate remembers a signer between runs; an app that wants the same
+accounts back recreates each signer (an offline remote one included), passes them to `Fava::new` so
+restored unsigned publications find theirs, and tells the default scope which one is the default.
 
 **Publication state comes from its store.** fava-publications loads retained records silently
 during `Fava::new`. Nothing replays them as arrivals: a persistent cache already holds their
@@ -670,7 +672,7 @@ a persistent cache serves restored unfinished publications to queries and observ
 only the work still outstanding resumes: signing / routing / sending
 ```
 
-fava-accounts and signers, subscriptions, routes and relay connections do not exist once a process ends,
+signers, subscriptions, routes and relay connections do not exist once a process ends,
 and are asked for again on the next one. Durable
 publication intent is the one thing restart is built around.
 

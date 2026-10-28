@@ -612,8 +612,8 @@ approve them: the ruling challenges the shared model, including the `VerifiedEve
 unapproved draft's own additions, not requirements. "Imported" names nothing the user asked for or
 recognizes; master already handles a locally supplied event using `Source::Local` (A21), without
 an import/export feature. That history does not require keeping the enum in the replacement.
-Checking our own signer's own produced signature is explicitly excluded ([fava-accounts](accounts.md)
-A8, [fava-publications](publications.md) A8). The
+Checking our own signer's own produced signature is explicitly excluded ([fava-signer](signer.md)
+A6, [fava-publications](publications.md) A8). The
 cache deciding on its own, without a type enforcing it, what it will and will not store already
 holds for ephemeral events ([fava-event-store](event-store.md)); the same should hold for any future
 unsigned-event exclusion, i.e. plainly, not through a type that bakes the business logic in.

@@ -21,14 +21,6 @@ fn fava_type() -> TypeBinding {
         name: "Fava",
         functions: vec![
             Function::sync(
-                "accounts",
-                Some(Receiver::Ref),
-                params![],
-                "pub fn accounts(&self) -> FavaAccounts",
-                "The shared accounts owner: add signers, select the active account, or inspect either.",
-                |call| Ok(native!(Accounts, this!(call, Fava).accounts())),
-            ),
-            Function::sync(
                 "apply",
                 Some(Receiver::Ref),
                 params![("scope", "Scope")],
@@ -70,8 +62,8 @@ fn scoped_type() -> TypeBinding {
                 "account",
                 Some(Receiver::Ref),
                 params![],
-                "pub const fn account(&self) -> Option<PublicKey>",
-                "This handle's account: who signs and publishes for its operations.",
+                "pub fn account(&self) -> Option<PublicKey>",
+                "This handle's account: its signer's public key, whose connections its operations use.",
                 |call| {
                     Ok(this!(call, Scoped)
                         .account()
@@ -100,7 +92,7 @@ fn scoped_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("event", "Event")],
                 "pub fn sign(&self, event: Event) -> impl Future<Output = Result<Event, SignError>>",
-                "Awaits the signer of this scope's account and returns the event with its signature.",
+                "Asks this scope's signer to sign the event and returns it with the signature; NoSigner when the scope has none.",
                 |call| async move {
                     let event = call.event(0)?.clone();
                     let signing = this!(call, Scoped).sign(event);
@@ -153,26 +145,26 @@ fn scope_type() -> TypeBinding {
                 |_| Ok(native!(Scope, Scope::root())),
             ),
             Function::sync(
-                "with_account",
+                "with_signer",
                 Some(Receiver::Value),
-                params![("account", "PublicKey")],
-                "pub const fn with_account(self, account: PublicKey) -> Self",
-                "Sets the account.",
+                params![("signer", "Arc<dyn Signer>")],
+                "pub fn with_signer(self, signer: Arc<dyn Signer>) -> Self",
+                "Sets the signer operations use; its public key is the account.",
                 |call| {
-                    let account = call.public_key(0)?;
+                    let signer = call.convert(0, convert::signer)?;
                     Ok(native!(
                         Scope,
-                        this!(call, Scope).clone().with_account(account)
+                        this!(call, Scope).clone().with_signer(signer)
                     ))
                 },
             ),
             Function::sync(
-                "clear_account",
+                "clear_signer",
                 Some(Receiver::Value),
                 params![],
-                "pub const fn clear_account(self) -> Self",
-                "Removes the outer scope's account, leaving none.",
-                |call| Ok(native!(Scope, this!(call, Scope).clone().clear_account())),
+                "pub fn clear_signer(self) -> Self",
+                "Removes the outer scope's signer, leaving none.",
+                |call| Ok(native!(Scope, this!(call, Scope).clone().clear_signer())),
             ),
             Function::sync(
                 "with_use_relays",
@@ -232,14 +224,14 @@ fn scope_type() -> TypeBinding {
                 },
             ),
             Function::sync(
-                "account",
+                "signer",
                 Some(Receiver::Ref),
                 params![],
-                "pub const fn account(&self) -> Setting<PublicKey>",
-                "The account this scope sets, inherits or clears.",
+                "pub const fn signer(&self) -> Setting<&Arc<dyn Signer>>",
+                "The signer this scope sets, inherits or clears, shown as its public key.",
                 |call| {
-                    Ok(setting(this!(call, Scope).account(), |key| {
-                        json!(key.to_hex())
+                    Ok(setting(this!(call, Scope).signer(), |signer| {
+                        json!(signer.public_key().to_hex())
                     }))
                 },
             ),

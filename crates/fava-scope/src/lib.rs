@@ -2,27 +2,29 @@
 #![doc = include_str!("../README.md")]
 
 use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
 
 use fava_primitives::{PublicKey, RelayUrl};
-use serde::{Deserialize, Serialize};
+use fava_signer::Signer;
 
 /// Partial operation context. Each setting not given inherits the outer scope or the current
-/// defaults; `clear_account` and `clear_exclusive_relays` remove an inherited value. The
+/// defaults; `clear_signer` and `clear_exclusive_relays` remove an inherited value. The
 /// getters read back what was set.
 ///
 /// ```rust
 /// use fava_primitives::RelayUrl;
 /// use fava_scope::{Scope, Setting};
-/// # let bob = fava_test_support::TestAccount::new("bob").public_key();
+/// # let bob = fava_test_support::TestAccount::new("bob").signer();
 ///
 /// let relay1: RelayUrl = "wss://relay1.example".parse().unwrap();
-/// let bob_on_relay1 = Scope::new().with_account(bob).with_on_relays([relay1]);
-/// assert_eq!(bob_on_relay1.account(), Setting::Set(bob));
+/// let bob_on_relay1 = Scope::new().with_signer(bob).with_on_relays([relay1]);
+/// assert!(matches!(bob_on_relay1.signer(), Setting::Set(_)));
 /// assert_eq!(bob_on_relay1.exclusive_relays(), Setting::Inherit);
 /// ```
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Scope {
-    account: Setting<PublicKey>,
+    signer: Setting<Arc<dyn Signer>>,
     use_relays: Option<bool>,
     on_relays: Option<BTreeSet<RelayUrl>>,
     exclusive_relays: Setting<BTreeSet<RelayUrl>>,
@@ -56,14 +58,14 @@ impl Scope {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
-            account: Setting::Inherit,
+            signer: Setting::Inherit,
             use_relays: None,
             on_relays: None,
             exclusive_relays: Setting::Inherit,
         }
     }
 
-    /// A scope that sets every setting to the root default: no account, relay work on, no
+    /// A scope that sets every setting to the root default: no signer, relay work on, no
     /// on-relays, no exclusive set. It inherits nothing from the app's defaults; later calls
     /// change only what they name.
     ///
@@ -78,24 +80,25 @@ impl Scope {
     /// ```
     pub const fn root() -> Self {
         Self {
-            account: Setting::Clear,
+            signer: Setting::Clear,
             use_relays: Some(true),
             on_relays: Some(BTreeSet::new()),
             exclusive_relays: Setting::Clear,
         }
     }
 
-    /// Who signs and publishes, and whose relay connections reads and publishes use.
+    /// The signer operations use: it signs, and its public key is the account whose relay
+    /// connections reads and publishes use.
     #[must_use]
-    pub const fn with_account(mut self, account: PublicKey) -> Self {
-        self.account = Setting::Set(account);
+    pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self {
+        self.signer = Setting::Set(signer);
         self
     }
 
-    /// Removes an inherited account override, leaving no account.
+    /// Removes an inherited signer, leaving none (a read-only scope).
     #[must_use]
-    pub const fn clear_account(mut self) -> Self {
-        self.account = Setting::Clear;
+    pub fn clear_signer(mut self) -> Self {
+        self.signer = Setting::Clear;
         self
     }
 
@@ -132,9 +135,9 @@ impl Scope {
         self
     }
 
-    /// The account this scope sets or clears, if either.
-    pub const fn account(&self) -> Setting<PublicKey> {
-        self.account
+    /// The signer this scope sets or clears, if either.
+    pub const fn signer(&self) -> Setting<&Arc<dyn Signer>> {
+        self.signer.as_ref()
     }
 
     /// Whether this scope turns relay work on or off; `None` inherits.
@@ -153,20 +156,20 @@ impl Scope {
     }
 }
 
-/// One fully resolved operation context.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// One fully resolved operation context. Signers compare by identity (the same signer object).
+#[derive(Clone)]
 pub struct ResolvedScope {
-    account: Option<PublicKey>,
+    signer: Option<Arc<dyn Signer>>,
     relays: bool,
     on_relays: BTreeSet<RelayUrl>,
     exclusive_relays: Option<BTreeSet<RelayUrl>>,
 }
 
 impl Default for ResolvedScope {
-    /// The root defaults: no account override, relay work on, no additive or exclusive relays.
+    /// The root defaults: no signer, relay work on, no additive or exclusive relays.
     fn default() -> Self {
         Self {
-            account: None,
+            signer: None,
             relays: true,
             on_relays: BTreeSet::new(),
             exclusive_relays: None,
@@ -205,10 +208,10 @@ impl ResolvedScope {
     /// assert!(resolved.work_relays().is_empty());
     /// ```
     pub fn apply(&mut self, scope: &Scope) {
-        match scope.account {
+        match &scope.signer {
             Setting::Inherit => {}
-            Setting::Set(account) => self.account = Some(account),
-            Setting::Clear => self.account = None,
+            Setting::Set(signer) => self.signer = Some(Arc::clone(signer)),
+            Setting::Clear => self.signer = None,
         }
         if let Some(use_relays) = scope.use_relays {
             self.relays = use_relays;
@@ -223,10 +226,15 @@ impl ResolvedScope {
         }
     }
 
-    /// Who signs and publishes for this operation, and which `(relay URL, account)` connection
-    /// its reads and publishes use.
-    pub const fn account(&self) -> Option<PublicKey> {
-        self.account
+    /// The signer this operation signs with, if the scope has one.
+    pub const fn signer(&self) -> Option<&Arc<dyn Signer>> {
+        self.signer.as_ref()
+    }
+
+    /// The signer's public key: whose `(relay URL, account)` connection this operation's reads
+    /// and publishes use. Derived from the signer, never stored separately.
+    pub fn account(&self) -> Option<PublicKey> {
+        self.signer.as_ref().map(|signer| signer.public_key())
     }
 
     /// Whether the operation does relay work at all.
@@ -264,12 +272,62 @@ impl ResolvedScope {
     }
 }
 
+fn same_signer(left: &Option<Arc<dyn Signer>>, right: &Option<Arc<dyn Signer>>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl PartialEq for ResolvedScope {
+    fn eq(&self, other: &Self) -> bool {
+        same_signer(&self.signer, &other.signer)
+            && self.relays == other.relays
+            && self.on_relays == other.on_relays
+            && self.exclusive_relays == other.exclusive_relays
+    }
+}
+
+impl Eq for ResolvedScope {}
+
+impl fmt::Debug for ResolvedScope {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResolvedScope")
+            .field("account", &self.account())
+            .field("relays", &self.relays)
+            .field("on_relays", &self.on_relays)
+            .field("exclusive_relays", &self.exclusive_relays)
+            .finish()
+    }
+}
+
+impl fmt::Debug for Scope {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let signer = match &self.signer {
+            Setting::Inherit => Setting::Inherit,
+            Setting::Set(signer) => Setting::Set(signer.public_key()),
+            Setting::Clear => Setting::Clear,
+        };
+        formatter
+            .debug_struct("Scope")
+            .field("signer", &signer)
+            .field("use_relays", &self.use_relays)
+            .field("on_relays", &self.on_relays)
+            .field("exclusive_relays", &self.exclusive_relays)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ResolvedScope, Scope, Setting};
     use fava_primitives::RelayUrl;
+    use fava_signer::Signer;
     use fava_test_support::TestAccount;
     use std::collections::BTreeSet;
+    use std::sync::Arc;
 
     fn relay(name: &str) -> RelayUrl {
         RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
@@ -318,31 +376,34 @@ mod tests {
 
     #[test]
     fn applying_a_partial_scope_preserves_unset_settings() {
-        let account = TestAccount::new("alice").public_key();
-        let outer = Scope::new().with_account(account).with_use_relays(false);
+        let alice = TestAccount::new("alice");
+        let outer = Scope::new()
+            .with_signer(alice.signer())
+            .with_use_relays(false);
         let inner = Scope::new().with_exclusive_relays([relay("b")]);
         let mut layered = ResolvedScope::from(outer);
         layered.apply(&inner);
-        assert_eq!(layered.account(), Some(account));
+        assert_eq!(layered.account(), Some(alice.public_key()));
         assert!(!layered.uses_relays());
         assert_eq!(layered.work_relays(), &BTreeSet::from([relay("b")]));
     }
 
     #[test]
     fn getters_read_back_inherit_set_and_clear() {
-        let account = TestAccount::new("alice").public_key();
+        let alice = TestAccount::new("alice");
+        let signer: Arc<dyn Signer> = alice.signer();
         let fresh = Scope::new();
-        assert_eq!(fresh.account(), Setting::Inherit);
+        assert!(matches!(fresh.signer(), Setting::Inherit));
         assert_eq!(fresh.use_relays(), None);
         assert_eq!(fresh.on_relays(), None);
         assert_eq!(fresh.exclusive_relays(), Setting::Inherit);
 
         let on = BTreeSet::from([relay("a")]);
         let set = Scope::new()
-            .with_account(account)
+            .with_signer(Arc::clone(&signer))
             .with_use_relays(true)
             .with_on_relays(on.clone());
-        assert_eq!(set.account(), Setting::Set(account));
+        assert!(matches!(set.signer(), Setting::Set(set) if Arc::ptr_eq(set, &signer)));
         assert_eq!(set.use_relays(), Some(true));
         assert_eq!(set.on_relays(), Some(&on));
 
@@ -351,31 +412,32 @@ mod tests {
         assert_eq!(excl.exclusive_relays(), Setting::Set(&exclusive));
         assert_eq!(excl.on_relays(), Some(&BTreeSet::new()));
 
-        let cleared = Scope::new().clear_account().clear_exclusive_relays();
-        assert_eq!(cleared.account(), Setting::Clear);
+        let cleared = Scope::new().clear_signer().clear_exclusive_relays();
+        assert!(matches!(cleared.signer(), Setting::Clear));
         assert_eq!(cleared.exclusive_relays(), Setting::Clear);
     }
 
     #[test]
     fn root_overrides_every_inherited_setting_and_later_calls_change_only_theirs() {
-        let account = TestAccount::new("alice").public_key();
+        let alice = TestAccount::new("alice");
         let mut app = ResolvedScope::from(
             Scope::new()
-                .with_account(account)
+                .with_signer(alice.signer())
                 .with_use_relays(false)
                 .with_exclusive_relays([relay("a")]),
         );
         app.apply(&Scope::root());
         assert_eq!(app, ResolvedScope::default());
 
-        app.apply(&Scope::new().with_account(account));
+        app.apply(&Scope::new().with_signer(alice.signer()));
         app.apply(&Scope::root().with_exclusive_relays([relay("b")]));
+        assert!(app.signer().is_none());
         assert_eq!(app.account(), None);
         assert!(app.uses_relays());
         assert_eq!(app.work_relays(), &BTreeSet::from([relay("b")]));
 
         let root = Scope::root();
-        assert_eq!(root.account(), Setting::Clear);
+        assert!(matches!(root.signer(), Setting::Clear));
         assert_eq!(root.use_relays(), Some(true));
         assert_eq!(root.on_relays(), Some(&BTreeSet::new()));
         assert_eq!(root.exclusive_relays(), Setting::Clear);

@@ -28,9 +28,10 @@ use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice = $fava.accounts().add_signer(LocalSigner::generate())
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
 # {"npub":"npub1…","pubkey":"3bf0…"}
-$as_alice = $fava.scoped(Scope::new().with_account($alice))
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 $draft = EventBuilder::new().kind(1).content("hello").tag_pubkey($alice)
 $note = $as_alice.sign($draft.finalize($alice))
 $note.verify()
@@ -87,8 +88,7 @@ Arguments and receivers follow the Rust signature:
 
 ## Arguments convert to the parameter's type
 
-Text converts to a `RelayUrl`; to a `PublicKey` from hex, `npub` or `nprofile` (an account passes
-as it is); to an `EventId` from hex, `note` or `nevent`; to private-key bytes from hex, `nsec` or
+Text converts to a `RelayUrl`; to a `PublicKey` from hex, `npub` or `nprofile`; to an `EventId` from hex, `note` or `nevent`; to private-key bytes from hex, `nsec` or
 `ncryptsec1…`, which asks for one `Password:`. A number converts to a `Kind`, `Timestamp` or
 integer. A NIP-01 filter object converts key by key (`ids`, `authors`, `kinds`, `since`, `until`,
 `limit`, `#<letter>`). An array of strings is a `Tag`; an array converts item by item to a `Vec<T>`.
@@ -132,12 +132,11 @@ knows the REPL. An app mounts the modules it uses; `use module::Item` or `use mo
 brings items into scope and `module::Item::f()` works without `use`. Either fails when the module
 is not mounted: `fava_router_outbox is not mounted in this app`. `Scope::new()` without a `use`
 fails naming the path that brings it in: `` `use fava::Scope` first ``. A value's methods are callable
-whatever crate its type is from, so `$fava.accounts()` works in every app.
+whatever crate its type is from, so `$fava.scoped(..)` works in every app.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`accounts`, `apply`, `scoped`, `default`), `Scoped` (`account`, `query`, `sign`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters) |
-| `fava_accounts` | `FavaAccounts`, `AccountsSnapshot`, `Account` |
+| `fava` | `Fava` (`apply`, `scoped`, `default`), `Scoped` (`account`, `query`, `sign`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |

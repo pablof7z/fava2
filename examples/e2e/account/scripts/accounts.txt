@@ -1,4 +1,4 @@
-# Signing uses the named account; selecting one does not choose the signer. Nothing is published.
+# Signing uses the named account; selecting one makes it the default signer. Nothing is published.
 $alice = /key generate
 $bob = /key generate
 $attached = /account add-signer $alice.private_key
@@ -8,15 +8,14 @@ $attached_nsec = /account add-signer $alice.nsec
 /expect $attached_nsec.pubkey == $attached.pubkey
 /expect $attached_nsec.npub == $attached.npub
 /account add-signer $bob.private_key
-/account select $alice.public_key
-$status = /status
-/expect $status.current == $alice.public_key
-/expect $status.accounts.0.can_sign == true
-/expect $status.accounts.1.can_sign == true
 $note = /event from {"kind": 1, "content": "hello world"}
 $u = /event sign $note
 /expect $u.error == true
 /expect $u.message == "no account to finalize the draft: /event sign <event> <account>"
+/account select $alice.public_key
+$status = /status
+/expect $status.current == $alice.public_key
+/expect $status.accounts.count == 2
 /event sign $note $bob.public_key
 /expect $note.pubkey == $bob.public_key
 /expect $note.content == "hello world"

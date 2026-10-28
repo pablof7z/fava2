@@ -3,10 +3,12 @@ use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice = $fava.accounts().add_signer(LocalSigner::generate())
-$bob = $fava.accounts().add_signer(LocalSigner::generate())
-$as_alice = $fava.scoped(Scope::new().with_account($alice))
-$as_bob = $fava.scoped(Scope::new().with_account($bob))
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
+$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
 $draft1 = EventBuilder::new().kind(1).content("hello world").tags([["t", "nostr"], ["client", "repl"]])
 $draft2 = EventBuilder::new().kind(1)
@@ -21,7 +23,7 @@ $event2.verify()
 # The default scope has no account in this app, so it signs nothing.
 $none = $fava.default().sign($event1)
 /expect $none.error == true
-/expect $none.message == "NoAccount"
+/expect $none.message == "NoSigner"
 
 /expect $event1.pubkey == $alice.pubkey
 /expect $event2.pubkey == $bob.pubkey

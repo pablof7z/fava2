@@ -35,14 +35,13 @@ impl PublicationOptions {
         }
         let author = session
             .fava()
-            .accounts()
-            .current_account()
+            .defaults()
+            .snapshot()
+            .account()
             .ok_or_else(|| CommandError::new("no account selected"))?;
-        let scoped = session.fava().scoped(
-            Scope::new()
-                .with_account(author)
-                .with_exclusive_relays(self.relays),
-        );
+        let scoped = session
+            .fava()
+            .scoped(Scope::new().with_exclusive_relays(self.relays));
         let signed = scoped
             .sign(
                 builder

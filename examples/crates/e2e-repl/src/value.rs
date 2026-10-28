@@ -2,10 +2,8 @@
 //! know, rendered as one JSON value.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
-use fava::{Fava, Scope, Scoped, Setting};
-use fava_accounts::{Account, AccountsSnapshot, FavaAccounts, SignerAvailability};
+use fava::{Fava, Scope, Scoped, Setting, Signer};
 use fava_event_builder::EventBuilder;
 use fava_nip19::{Nip19, encode};
 use fava_primitives::{Event, PublicKey};
@@ -32,9 +30,6 @@ pub(crate) enum Native {
     Fava(Fava),
     Scoped(Scoped),
     Scope(Scope),
-    Accounts(FavaAccounts),
-    Snapshot(Arc<AccountsSnapshot>),
-    Account(Account),
     PublicKey(PublicKey),
     Signer(LocalSigner),
     Builder(EventBuilder),
@@ -51,9 +46,6 @@ impl Native {
             Self::Fava(_) => "Fava",
             Self::Scoped(_) => "Scoped",
             Self::Scope(_) => "Scope",
-            Self::Accounts(_) => "FavaAccounts",
-            Self::Snapshot(_) => "AccountsSnapshot",
-            Self::Account(_) => "Account",
             Self::PublicKey(_) => "PublicKey",
             Self::Signer(_) => "LocalSigner",
             Self::Builder(_) => "EventBuilder",
@@ -91,18 +83,11 @@ impl Native {
     fn render(&self, whole: bool) -> serde_json::Value {
         match self {
             Self::Fava(_) => json!("Fava"),
-            Self::Accounts(_) => json!("FavaAccounts"),
             Self::Scoped(scoped) => json!({ "account": scoped.account().map(|key| key.to_hex()) }),
             Self::Scope(scope) => render_scope(scope),
-            Self::Snapshot(snapshot) => json!({
-                "current": snapshot.current().map(|key| key.to_hex()),
-                "accounts": snapshot.accounts().iter().map(render_account).collect::<Vec<_>>(),
-            }),
-            Self::Account(account) => render_account(account),
             Self::PublicKey(key) if whole => account_record(*key),
             Self::PublicKey(key) => json!(key.to_hex()),
             Self::Signer(signer) => {
-                use fava_accounts::Signer;
                 let public_key = signer.public_key();
                 let private_key = signer.private_key_bytes();
                 json!({
@@ -133,17 +118,6 @@ fn account_record(key: PublicKey) -> serde_json::Value {
     json!({ "npub": npub(key), "pubkey": key.to_hex() })
 }
 
-fn render_account(account: &Account) -> serde_json::Value {
-    json!({
-        "public_key": account.public_key().to_hex(),
-        "can_sign": account.can_sign(),
-        "signer_availability": account.signer_availability().map(|availability| match availability {
-            SignerAvailability::Available => "Available",
-            SignerAvailability::Unavailable => "Unavailable",
-        }),
-    })
-}
-
 /// A scope prints from its getters (A74): `Setting`s as `"Inherit"`, `{ "Set": .. }` or
 /// `"Clear"`, `Option`s as `null` where inherited.
 fn render_scope(scope: &Scope) -> serde_json::Value {
@@ -165,7 +139,7 @@ fn render_scope(scope: &Scope) -> serde_json::Value {
             .into()
     };
     json!({
-        "account": setting(scope.account(), |key| json!(key.to_hex())),
+        "signer": setting(scope.signer(), |signer| json!(signer.public_key().to_hex())),
         "use_relays": scope.use_relays(),
         "on_relays": scope.on_relays().map(relays),
         "exclusive_relays": setting(scope.exclusive_relays(), relays),
@@ -278,10 +252,7 @@ mod tests {
 
     #[test]
     fn a_public_key_is_a_record_alone_and_hex_inside() {
-        let key = {
-            use fava_accounts::Signer;
-            LocalSigner::generate().public_key()
-        };
+        let key = LocalSigner::generate().public_key();
         let alone = Value::Native(Native::PublicKey(key));
         assert_eq!(alone.to_json(true)["pubkey"], key.to_hex());
         assert!(

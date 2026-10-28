@@ -1,6 +1,6 @@
 //! `fava_signer_local`: `LocalSigner`.
 
-use fava_accounts::Signer;
+use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
 
 use super::{native, params, this};

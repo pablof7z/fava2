@@ -5,10 +5,12 @@ use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice = $fava.accounts().add_signer(LocalSigner::generate())
-$bob = $fava.accounts().add_signer(LocalSigner::generate())
-$as_alice = $fava.scoped(Scope::new().with_account($alice))
-$as_bob = $fava.scoped(Scope::new().with_account($bob))
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
+$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
 $note = $as_alice.sign(EventBuilder::new().kind(1).content("original").tags([["t", "nostr"]]).created_at(10000).finalize($alice))
 $note.verify()

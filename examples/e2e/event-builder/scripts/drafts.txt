@@ -3,8 +3,9 @@ use fava::Scope
 use fava_signer_local::LocalSigner
 use fava_event_builder::EventBuilder
 
-$alice = $fava.accounts().add_signer(LocalSigner::generate())
-$as_alice = $fava.scoped(Scope::new().with_account($alice))
+$alice_signer = LocalSigner::generate()
+$alice = $alice_signer.public_key()
+$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 
 # A draft from JSON, over several lines; a missing kind is reported by finalize and the draft
 # stays as it was.
@@ -70,4 +71,4 @@ $again = $as_alice.sign($unsigned)
 /expect $again.id == $signed.id
 $none = $fava.default().sign($signed)
 /expect $none.error == true
-/expect $none.message == "NoAccount"
+/expect $none.message == "NoSigner"

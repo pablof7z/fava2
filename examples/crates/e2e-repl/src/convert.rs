@@ -32,7 +32,6 @@ fn prefixed(text: &str, prefix: &str) -> bool {
 pub(crate) fn public_key(value: &Value) -> Converted<PublicKey> {
     match value {
         Value::Native(Native::PublicKey(key)) => Ok(*key),
-        Value::Native(Native::Account(account)) => Ok(account.public_key()),
         Value::Text(text) if prefixed(text, "npub1") || prefixed(text, "nprofile1") => {
             match decode(text).map_err(|error| error.to_string())? {
                 Nip19::Npub(key) => Ok(key),
@@ -41,7 +40,7 @@ pub(crate) fn public_key(value: &Value) -> Converted<PublicKey> {
             }
         }
         Value::Text(text) => PublicKey::from_hex(text).map_err(|error| error.to_string()),
-        other => expected("a public key (hex, npub, nprofile or an account)", other),
+        other => expected("a public key (hex, npub or nprofile)", other),
     }
 }
 
@@ -130,6 +129,14 @@ pub(crate) fn event(value: &Value) -> Converted<&Event> {
     match value {
         Value::Native(Native::Event(event)) => Ok(event),
         other => expected("Event", other),
+    }
+}
+
+/// A signer where an `Arc<dyn Signer>` is expected: a `LocalSigner`.
+pub(crate) fn signer(value: &Value) -> Converted<std::sync::Arc<dyn fava::Signer>> {
+    match value {
+        Value::Native(Native::Signer(signer)) => Ok(std::sync::Arc::new(signer.clone())),
+        other => expected("a signer (LocalSigner)", other),
     }
 }
 

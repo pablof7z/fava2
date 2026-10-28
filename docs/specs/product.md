@@ -2,7 +2,7 @@
 
 What fava2 is for, and the rules that hold across every area. How an app assembles it is in
 [fava](fava.md); each owner's behavior is in its own spec: [fava-live](live-values.md),
-[fava-accounts](accounts.md), [Authentication](authentication.md), [fava-relay and fava-relay-pools](relays.md),
+[fava-signer](signer.md), [Authentication](authentication.md), [fava-relay and fava-relay-pools](relays.md),
 [fava-event-store](event-store.md), [fava-events](events.md), [fava-subscriptions](subscriptions.md),
 [fava-publications](publications.md), [fava-routing](routing.md), [fava-scope](scope.md) and
 [Protocols](protocols.md). How it is proved is in [E2E apps](e2e-apps.md) and
@@ -993,7 +993,7 @@ The comparison must cover other relay-building libraries and frameworks too.
 cache policy encoded in a shared type, repeated checks across boundaries, and publication recovery
 phases. The correction applies to the whole design, not only those names. The concrete rulings are in
 [Boundaries](boundaries.md), [fava-events](events.md), [fava-event-store](event-store.md),
-[fava-accounts](accounts.md) and [fava-publications](publications.md); no replacement interface is approved.
+[fava-signer](signer.md) and [fava-publications](publications.md); no replacement interface is approved.
 
 ### Requested, not met by master
 
@@ -1199,7 +1199,7 @@ connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 
 | Rust type or storage role | Crate | Owns |
 |---|---|---|
-| `FavaAccounts` | `fava-accounts` | Known accounts, the current account, their signers ([fava-accounts](accounts.md)) |
+| `Signer` | `fava-signer` | The signing trait and its errors ([fava-signer](signer.md)); apps hold their signers |
 | `FavaEvents` | `fava-events` over the required event cache | Shared knowledge, merging, replacement, deletion and expiry ([fava-events](events.md)) |
 | `FavaObservations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([fava-observations](observations.md)) |
 | `FavaPublications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
@@ -1207,7 +1207,7 @@ connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 | `FavaRelayPools`, `Relay` | `fava-relay-pools`, `fava-relay` | Relay identity/reuse; each relay's connection, REQs, sends, AUTH and NIP-11 ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) |
 | `FavaRouting` | `fava-routing` | The installed routers and each request's route ([fava-routing](routing.md)) |
 | `FavaSubscriptions` | `fava-subscriptions` | Relay routing and per-relay demand and progress ([fava-subscriptions](subscriptions.md)) |
-| `Scope` | `fava-scope` | The defaults an operation runs under ([fava-scope](scope.md)) |
+| `Scope` | `fava-scope` | The defaults an operation runs under, including its signer ([fava-scope](scope.md)) |
 
 The `fava` crate creates these owners, connects them and gives the app one entry point; it holds
 no domain state of its own ([fava](fava.md)).
@@ -1220,7 +1220,7 @@ no domain state of its own ([fava](fava.md)).
 | `fava-primitives` | Nostr's values: events, ids, keys, signatures, kinds, tags, filters, relay URLs |
 | `fava-event-builder` | The event-construction DSL, JSON drafts and finalization |
 | `fava-live` | Shared live values, change signals and derived values |
-| `fava-accounts` | Known accounts, the current account and signers |
+| `fava-signer` | The `Signer` trait and signing errors |
 | `fava-signer-local` | A signer for a local key |
 | `fava-event-model` | Event-level values shared by several owners |
 | `fava-event-store` | The event store contract and its conformance suite |

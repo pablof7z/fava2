@@ -1,16 +1,16 @@
-//! Local-key signer implementation, isolated from fava-accounts ownership.
+//! Local-key signer implementation.
 #![doc = include_str!("../README.md")]
 
 use std::sync::Arc;
 
-use fava_accounts::{Signer, SignerAvailability, SignerError};
 use fava_primitives::{Event, PublicKey, Signature};
+use fava_signer::{SignFuture, Signer, SignerError};
 use secp256k1::{Keypair, SecretKey};
 
 /// Signer backed by an in-process Nostr private key.
 ///
 /// Use this only where the application intentionally owns key material. Remote
-/// and hardware-backed signers should implement [`fava_accounts::Signer`]
+/// and hardware-backed signers should implement [`fava_signer::Signer`]
 /// directly instead.
 #[derive(Clone)]
 pub struct LocalSigner {
@@ -60,26 +60,24 @@ impl Signer for LocalSigner {
         self.public_key
     }
 
-    /// Reports that in-process keys are immediately available.
-    fn availability(&self) -> SignerAvailability {
-        SignerAvailability::Available
-    }
-
-    /// Returns the BIP-340 signature over `event.id`, with fresh auxiliary randomness.
+    /// Returns a future that is already complete with the BIP-340 signature over `event.id`, with
+    /// fresh auxiliary randomness.
     ///
     /// # Arguments
     ///
     /// * `event` - finalized event whose author matches the wrapped public key; a different
     ///   author is refused
-    fn sign(&self, event: &Event) -> Result<Signature, SignerError> {
-        if event.pubkey != self.public_key {
-            return Err(SignerError::new(format!(
+    fn sign(&self, event: &Event) -> SignFuture {
+        let result = if event.pubkey != self.public_key {
+            Err(SignerError::new(format!(
                 "pubkey mismatch: signer is {}, event is authored by {}",
                 self.public_key, event.pubkey
-            )));
-        }
-        let signature = secp256k1::schnorr::sign(event.id.as_bytes(), &self.keypair);
-        Ok(Signature::from_byte_array(signature.to_byte_array()))
+            )))
+        } else {
+            let signature = secp256k1::schnorr::sign(event.id.as_bytes(), &self.keypair);
+            Ok(Signature::from_byte_array(signature.to_byte_array()))
+        };
+        Box::pin(std::future::ready(result))
     }
 }
 

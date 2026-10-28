@@ -4,8 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use clap::Subcommand;
-use fava::{Eose, Fava, FilterInput, Scope, Subscription};
-use fava_accounts::Signer;
+use fava::{Eose, Fava, FilterInput, Scope, Signer, Subscription};
 use fava_live::{Capture, Live};
 use fava_nip19::{Nip19, encode};
 use fava_primitives::{Event, Filter, Kind, PublicKey, RelayUrl};
@@ -58,18 +57,18 @@ impl KeyCommand {
     }
 }
 
-/// `/account`, backed by the fava-accounts owner assembled by fava.
+/// `/account`: the accounts the session holds signers for.
 #[derive(Subcommand)]
 pub enum AccountCommand {
-    /// Generates a private key, attaches it as a local signer and returns the account, which
+    /// Generates a private key, keeps it as a local signer and returns the account, which
     /// reads as `{ npub, pubkey }`. It selects nothing.
     New,
-    /// Attaches a local private key (hex, nsec or a password-protected ncryptsec1, which asks
+    /// Keeps a local private key (hex, nsec or a password-protected ncryptsec1, which asks
     /// for its `Password:`) as a signer and returns the account, which reads as
     /// `{ npub, pubkey }`.
     #[command(name = "add-signer")]
     AddSigner { private_key: String },
-    /// Selects a known account as the current account: `{ public_key }`. Signing does not use it.
+    /// Makes a known account the default signer: `{ public_key }`.
     Select {
         #[arg(value_parser = parse_public_key)]
         public_key: PublicKey,
@@ -100,19 +99,16 @@ impl AccountCommand {
                 Ok(attach(session, signer))
             }
             Self::Select { public_key } => {
-                session
-                    .fava()
-                    .accounts()
-                    .select_account(public_key)
-                    .map_err(|error| CommandError::from_error(&error))?;
+                let signer = session.signer(public_key)?;
+                session.fava().apply(Scope::new().with_signer(signer));
                 Ok(Output::record([("public_key", public_key.into())]).into())
             }
         }
     }
 }
 
-fn attach(session: &Session, signer: LocalSigner) -> Binding {
-    let public_key = session.fava().accounts().add_signer(Arc::new(signer));
+fn attach(session: &mut Session, signer: LocalSigner) -> Binding {
+    let public_key = session.add_signer(Arc::new(signer));
     ObjectRef::Account(public_key).into()
 }
 
@@ -263,6 +259,7 @@ mod tests {
             MemoryPublicationStore::new(),
             crate::run::memory_cache(),
             Arc::new(TestTransport { connects }),
+            [],
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -380,6 +377,7 @@ mod tests {
             MemoryPublicationStore::new(),
             crate::run::memory_cache(),
             Arc::new(TestTransport { connects }),
+            [],
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -458,6 +456,7 @@ mod tests {
             MemoryPublicationStore::new(),
             crate::run::memory_cache(),
             Arc::new(TestTransport { connects }),
+            [],
         )
         .unwrap();
         let first = RelayUrl::parse("wss://first.example").unwrap();

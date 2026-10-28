@@ -3,7 +3,7 @@ load("@rules_rust//rust:defs.bzl", "rust_doc_test", "rust_library", "rust_test")
 
 LOCAL_DEPS = [
     "//examples/crates/e2e-support:lib",
-    "//crates/fava-accounts:lib",
+    "//crates/fava-signer:lib",
     "//crates/fava-event-builder:lib",
     "//crates/fava-event-model:lib",
     "//crates/fava-primitives:lib",

@@ -719,7 +719,7 @@ the existing cache-visibility expectation.
   macOS answers `killpg(group, 0)` with `EPERM` for a group holding only zombies, so the launcher
   reads that as dead unless the process table shows a non-zombie member. These Python fixture scripts are part of
   the test suite, unlike the agent-side Python wrappers the user rejected on 2026-09-09.
-- A7. Tests sign through `FavaAccounts::sign` with `fava-signer-local`, using `TestAccount` from `fava-test-support`; example apps generate their own keys with `LocalSigner::generate`. No test holds a key pair of its own ([fava-primitives](primitives.md) A14).
+- A7. Tests sign through `Signer::sign` with `fava-signer-local`, using `TestAccount` from `fava-test-support`; example apps generate their own keys with `LocalSigner::generate`. No test holds a key pair of its own ([fava-primitives](primitives.md) A14).
 - A8. Benchmarks are release-only `#[ignore]` tests, run by hand from an idle checkout, not gates.
   `crates/fava/tests/multiplexing.rs` also holds two non-ignored checks of its own harness that run
   in the gates. The benchmark data is `tmp/bench/signed-1m.jsonl`: 1,000,000 events signed by
@@ -774,7 +774,7 @@ the existing cache-visibility expectation.
   pilot pair (Documentation checks, below).
 - A25. Scope for this pass is twelve core crates: `fava-subscriptions`, `fava-observations`,
   `fava`, `fava-events`, `fava-publications`, `fava-event-store`, `fava-relay`, `fava-live`,
-  `fava-accounts`, `fava-routing`, `fava-scope` and `fava-event-model`. Rollout order:
+  `fava-signer`, `fava-routing`, `fava-scope` and `fava-event-model`. Rollout order:
   `fava-subscriptions` and `fava-observations` first (the representative pilot pair, chosen for
   their real assembly/runtime needs), then `fava` (the facade), then the remaining nine in
   whatever order an agent chooses. Progressing past the pilot pair is this rollout's own agent
@@ -791,7 +791,7 @@ the existing cache-visibility expectation.
   `# async fn example(transport: ...) -> Result<...> { ... # Ok(()) # }` with no explicit `fn
   main`, so rustdoc wrapped that in an implicit `fn main() { <block> }`: `example` became an unused
   inner function the implicit `main` never called. The doctest compiled and "ran" — there was
-  nothing in the implicit `main` to run — but none of its `fava.accounts()...`, `fava.apply(...)`,
+  nothing in the implicit `main` to run — but none of its `fava.apply(...)`,
   `fava.default().subscribe(...)` lines or its asserts ever executed, so A15's "compiled by one
   gate" did not establish that this sample's own usage was correct, only that it type-checked. This
   predated the `fava-subscriptions`/`fava-observations` pilot pair, and neither pilot commit
@@ -822,8 +822,8 @@ the existing cache-visibility expectation.
   scenarios has `tests/features/*.feature`, `tests/bdd.rs` (a `harness = false` test that runs the
   features directory) and a Bazel `bdd` target (`use_libtest_harness = False`, the `.feature` files as
   `data`). Shared deterministic accounts and events live in `crates/fava-test-support`, which depends on
-  `fava-accounts`, `fava-signer-local`, and `fava-primitives`; the crates it builds on
-  (`fava-accounts`, `fava-primitives`, `fava-signer-local`, `fava-live`) test with fakes instead. `fava-event-store/tests/features/read_visibility.feature`
+  `fava-signer`, `fava-signer-local`, and `fava-primitives`; the crates it builds on
+  (`fava-signer`, `fava-primitives`, `fava-signer-local`, `fava-live`) test with fakes instead. `fava-event-store/tests/features/read_visibility.feature`
   binds accepted-event visibility while the physical writer is blocked.
   `fava-events/tests/features/deletion_authorship.feature` binds the two selected product scenarios:
   deletion before its targets and deletion after their emission, including logical storage of the

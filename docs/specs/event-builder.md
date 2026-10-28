@@ -347,7 +347,7 @@ of A3 and A19 follow it.
   Rejected: the argument wins (a preset pubkey would then be a field nothing reads, against "set
   any field"), and an error on a mismatch (a check on a path whose purpose is building unchecked
   events). The cost: `finalize(bob)` on a draft with `pubkey` alice makes alice's event, and a
-  signer for bob then refuses it ([fava-accounts](accounts.md) A24).
+  signer for bob then refuses it ([fava-signer](signer.md) A3).
 - A19. **A draft from an event (2026-10-28).** The user: "::from() here would get the event1's
   data, null id, sig, pubkey, and created_at, the rest stays the same". `impl From<&Event> for
   EventBuilder`, called as `EventBuilder::from(&event)`, copies `kind`, `tags` (verbatim, A9) and
@@ -363,9 +363,9 @@ of A3 and A19 follow it.
   64-hex id that is not the hash of the fields, such as all zeros or another event's id. Widening
   `Event::id` to hold arbitrary text would change `fava-primitives`' event type for every
   consumer to serve one test script, and is not done.
-- A21. **Signing replaces a preset signature (2026-10-28).** `FavaAccounts::sign` sets
+- A21. **Signing replaces a preset signature (2026-10-28).** signing sets
   `event.sig` to the signer's signature whatever it was, and `LocalSigner` signs `event.id` as it
-  stands and refuses an event of another author ([fava-accounts](accounts.md)). So a preset
+  stands and refuses an event of another author ([fava-signer](signer.md)). So a preset
   signature survives only on an event that is not signed afterwards, and a preset wrong id still
   fails with `Id` after signing, because `verify` checks the id first. Nothing in signing changes.
 

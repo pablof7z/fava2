@@ -90,8 +90,8 @@ fn text(value: &Value) -> String {
 pub fn signed_events_verify(binary: &Path, script: &str) {
     let run = checked_in(binary, "objects.txt", script);
     let account = |line: &str| result_after(&run.stdout, line)["pubkey"].clone();
-    let alice = account("$alice = $fava.accounts().add_signer(LocalSigner::generate())");
-    let bob = account("$bob = $fava.accounts().add_signer(LocalSigner::generate())");
+    let alice = account("$alice = $alice_signer.public_key()");
+    let bob = account("$bob = $bob_signer.public_key()");
     assert_ne!(alice, bob);
     assert!(text(&alice).len() == 64);
     let first = result_after(
@@ -116,7 +116,7 @@ pub fn signed_events_verify(binary: &Path, script: &str) {
     // No account is set anywhere, so signing without one fails.
     assert_eq!(
         result_after(&run.stdout, "$none = $fava.default().sign($event1)"),
-        serde_json::json!({ "error": true, "message": "NoAccount" })
+        serde_json::json!({ "error": true, "message": "NoSigner" })
     );
     assert_eq!(event(first).verify(), Ok(()));
     assert_eq!(event(second).verify(), Ok(()));
@@ -146,8 +146,8 @@ pub fn drafts_script_passes(binary: &Path, script: &str) {
 pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
     let run = checked_in(binary, "tagging.txt", script);
     let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
-    let alice = key("$alice = $fava.accounts().add_signer(LocalSigner::generate())");
-    let bob = key("$bob = $fava.accounts().add_signer(LocalSigner::generate())");
+    let alice = key("$alice = $alice_signer.public_key()");
+    let bob = key("$bob = $bob_signer.public_key()");
     let id = |line: &str| text(&result_after(&run.stdout, line)["id"]);
     let note = id(
         "$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\"}).finalize($alice))",
@@ -191,7 +191,7 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
     assert_eq!(
         event(result_after(
             &run.stdout,
-            "$final = $fava.scoped(Scope::new().with_account($bob)).sign($draft.finalize($bob))"
+            "$final = $fava.scoped(Scope::new().with_signer($bob_signer)).sign($draft.finalize($bob))"
         ))
         .verify(),
         Ok(())
@@ -203,9 +203,9 @@ pub fn tagging_a_draft_adds_the_builders_rows(binary: &Path, script: &str) {
 pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
     let run = checked_in(binary, "reply.txt", script);
     let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
-    let alice = key("$alice = $fava.accounts().add_signer(LocalSigner::generate())");
-    let bob = key("$bob = $fava.accounts().add_signer(LocalSigner::generate())");
-    let carol = key("$carol = $fava.accounts().add_signer(LocalSigner::generate())");
+    let alice = key("$alice = $alice_signer.public_key()");
+    let bob = key("$bob = $bob_signer.public_key()");
+    let carol = key("$carol = $carol_signer.public_key()");
     let signed = |line: &str| event(result_after(&run.stdout, line));
     let note = signed(
         "$note = $as_alice.sign(EventBuilder::try_from({\"kind\": 1, \"content\": \"hello\", \"tags\": [[\"p\", \"${carol.pubkey}\"]]}).finalize($alice))",
@@ -243,8 +243,8 @@ pub fn replying_to_events_yields_nip10_tags(binary: &Path, script: &str) {
 pub fn replying_to_other_kinds_yields_nip22_comments(binary: &Path, script: &str) {
     let run = checked_in(binary, "comment.txt", script);
     let key = |line: &str| text(&result_after(&run.stdout, line)["pubkey"]);
-    let alice = key("$alice = $fava.accounts().add_signer(LocalSigner::generate())");
-    let bob = key("$bob = $fava.accounts().add_signer(LocalSigner::generate())");
+    let alice = key("$alice = $alice_signer.public_key()");
+    let bob = key("$bob = $bob_signer.public_key()");
     let signed = |line: &str| event(result_after(&run.stdout, line));
     let article = signed(
         "$article = $as_alice.sign(EventBuilder::try_from({\"kind\": 30023, \"content\": \"long form\", \"tags\": [[\"d\", \"post\"]]}).finalize($alice))",
@@ -355,7 +355,7 @@ pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
 /// A failing line ends a script, names its number and exits nonzero; no later line runs.
 pub fn a_failing_script_reports_its_line(binary: &Path) {
     let prelude = "use fava::Scope\nuse fava_signer_local::LocalSigner\nuse fava_event_builder::EventBuilder\n\
-                   $a = $fava.accounts().add_signer(LocalSigner::generate())\n";
+                   $a = LocalSigner::generate().public_key()\n";
     for (script, line, message) in [
         // fava's own errors end a script unless a binding captures them.
         (
@@ -366,7 +366,7 @@ pub fn a_failing_script_reports_its_line(binary: &Path) {
         (
             "$d = EventBuilder::new().kind(1)\n$fava.default().sign($d.finalize($a))\n$fava\n",
             "line 6:",
-            "NoAccount",
+            "NoSigner",
         ),
         (
             "$e = EventBuilder::new().kind(1).finalize($a)\n$e.verify()\n$fava\n",

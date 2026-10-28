@@ -3,10 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use fava_accounts::FavaAccounts;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
-use fava_live::Live;
+use fava_live::{Live, Value};
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{FilterInput, ObservationChange, ObservationChangeCallback};
 use fava_primitives::{Event, Filter, PublicKey, RelayUrl};
@@ -17,15 +16,17 @@ use fava_relay::Transport;
 use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
 pub use fava_scope::{ResolvedScope, Scope, Setting};
+pub use fava_signer::{SignError, Signer, SignerError};
 use fava_subscriptions::FavaSubscriptions;
 pub use fava_subscriptions::{Eose, RelayRequest};
 
 struct Inner {
-    accounts: FavaAccounts,
     observations: FavaObservations,
     routing: FavaRouting,
     relays: FavaRelayPools,
-    defaults: Mutex<ResolvedScope>,
+    /// The default scope, including the default signer. Changes go through `apply_lock`.
+    defaults: Value<ResolvedScope>,
+    apply_lock: Mutex<()>,
 }
 
 /// Assembles existing owners and only forwards full relay records to fava-events.
@@ -38,10 +39,15 @@ pub struct Fava {
 
 impl Fava {
     /// Assembles the owners behind scoped reads, signing and publication.
+    ///
+    /// `signers` bind only the unsigned publications restored from `publication_store`, each by
+    /// its event's author; one without a signer here waits with `SignerUnavailable`. They do not
+    /// become the default signer (see [`apply`](Self::apply)).
     pub fn new(
         publication_store: impl PublicationStore,
         event_cache: Arc<dyn EventCache>,
         transport: Arc<dyn Transport>,
+        signers: impl IntoIterator<Item = Arc<dyn Signer>>,
     ) -> Result<Self, StoreFailure> {
         let publications = FavaPublications::open(publication_store)?;
         let events = FavaEvents::new(event_cache);
@@ -51,11 +57,11 @@ impl Fava {
         publications.on_stop(events.stop_callback());
         let relays = FavaRelayPools::new(transport, records);
         let inner = Arc::new(Inner {
-            accounts: FavaAccounts::new(),
             observations,
             routing: FavaRouting::new(),
             relays: relays.clone(),
-            defaults: Mutex::new(ResolvedScope::default()),
+            defaults: Value::new(ResolvedScope::default()),
+            apply_lock: Mutex::new(()),
         });
         let relay_for = {
             let relays = relays.clone();
@@ -63,7 +69,7 @@ impl Fava {
         };
         let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for);
         let relay_for = move |url, account| relays.relay(url, account);
-        publications.start_delivery(inner.accounts.clone(), inner.routing.clone(), relay_for);
+        publications.start_delivery(signers, inner.routing.clone(), relay_for);
         Ok(Self {
             inner,
             subscriptions,
@@ -71,10 +77,6 @@ impl Fava {
         })
     }
 
-    /// The shared accounts owner: add signers, select the active account, or inspect either.
-    pub fn accounts(&self) -> FavaAccounts {
-        self.inner.accounts.clone()
-    }
     /// The shared routing owner. Install the app's routers on it once, after construction.
     pub fn routing(&self) -> FavaRouting {
         self.inner.routing.clone()
@@ -84,44 +86,43 @@ impl Fava {
         self.inner.relays.clone()
     }
     /// Changes the operation defaults every later `default()` and `scoped()` resolve against.
-    /// Omitted fields in `scope` keep their current default.
+    /// Omitted fields in `scope` keep their current default. `Scope::new().with_signer(..)` is the
+    /// one way to tell fava which signer to use by default.
     pub fn apply(&self, scope: Scope) {
+        let _applying = self
+            .inner
+            .apply_lock
+            .lock()
+            .expect("Fava defaults lock poisoned");
+        let mut resolved = (*self.inner.defaults.snapshot()).clone();
+        resolved.apply(&scope);
         self.inner
             .defaults
-            .lock()
-            .expect("Fava defaults lock poisoned")
-            .apply(&scope);
+            .set(resolved)
+            .expect("Fava defaults stay open while Fava exists");
+    }
+    /// The current operation defaults, live: a switch of the default signer (or any other default)
+    /// reaches whoever follows it, for example a query that follows the current account.
+    pub fn defaults(&self) -> Live<ResolvedScope> {
+        self.inner.defaults.live()
     }
     /// A handle whose operations use `scope` applied over the current defaults.
     pub fn scoped(&self, scope: Scope) -> Scoped {
-        let mut resolved = self
-            .inner
-            .defaults
-            .lock()
-            .expect("Fava defaults lock poisoned")
-            .clone();
+        let mut resolved = (*self.inner.defaults.snapshot()).clone();
         resolved.apply(&scope);
-        Scoped {
-            subscriptions: self.subscriptions.clone(),
-            observations: self.inner.observations.clone(),
-            accounts: self.accounts(),
-            publications: self.publications.clone(),
-            scope: resolved,
-        }
+        self.with_resolved(resolved)
     }
     /// A handle whose operations use the current defaults, with no override.
     pub fn default(&self) -> Scoped {
+        self.with_resolved((*self.inner.defaults.snapshot()).clone())
+    }
+
+    fn with_resolved(&self, scope: ResolvedScope) -> Scoped {
         Scoped {
             subscriptions: self.subscriptions.clone(),
             observations: self.inner.observations.clone(),
-            accounts: self.accounts(),
             publications: self.publications.clone(),
-            scope: self
-                .inner
-                .defaults
-                .lock()
-                .expect("Fava defaults lock poisoned")
-                .clone(),
+            scope,
         }
     }
 }
@@ -134,7 +135,6 @@ impl Fava {
 pub struct Scoped {
     subscriptions: FavaSubscriptions,
     observations: FavaObservations,
-    accounts: FavaAccounts,
     publications: FavaPublications,
     scope: ResolvedScope,
 }
@@ -169,22 +169,30 @@ impl Scoped {
             }),
         }
     }
-    /// Awaits the signer of this scope's account and returns the event with its signature. A
-    /// scope without an account fails with `SignError::NoAccount`.
+    /// Asks this scope's signer to sign `event` and returns it with the signature. A scope
+    /// without a signer fails with `SignError::NoSigner`. An offline remote signer keeps the
+    /// future pending; dropping it abandons the request.
     pub fn sign(
         &self,
-        event: Event,
-    ) -> impl std::future::Future<Output = Result<Event, fava_accounts::SignError>> + Send + 'static
-    {
-        self.accounts.sign(self.scope.account(), event)
+        mut event: Event,
+    ) -> impl std::future::Future<Output = Result<Event, SignError>> + Send + 'static {
+        let signer = self.scope.signer().cloned();
+        async move {
+            let signer = signer.ok_or(SignError::NoSigner)?;
+            event.sig = Some(signer.sign(&event).await.map_err(SignError::Signer)?);
+            Ok(event)
+        }
     }
     /// This handle's account: who signs and publishes for its operations, `None` when the scope
     /// has none.
-    pub const fn account(&self) -> Option<PublicKey> {
+    pub fn account(&self) -> Option<PublicKey> {
         self.scope.account()
     }
     /// Starts publishing `event` to this scope's destinations: the exclusive set when supplied,
-    /// otherwise `on_relays` plus routers' incremental picks.
+    /// otherwise `on_relays` plus routers' incremental picks. An unsigned event is signed by this
+    /// scope's signer, which must be its author's: otherwise `PublishError::NoSigner` or
+    /// `PublishError::SignerMismatch`. A signed event goes through this scope's account connection
+    /// whoever authored it.
     pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError> {
         self.publications.publish(event, self.scope.clone())
     }
@@ -282,19 +290,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scoped_signing_uses_the_assembled_accounts_owner() {
+    async fn scoped_signing_uses_the_scopes_signer() {
         let fava = Fava::new(
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
+            [],
         )
         .unwrap();
         let account = TestAccount::new("alice");
         let public_key = account.public_key();
-        fava.accounts().add_signer(account.signer());
 
         let event = fava
-            .scoped(Scope::new().with_account(public_key))
+            .scoped(Scope::new().with_signer(account.signer()))
             .sign(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
@@ -308,27 +316,73 @@ mod tests {
         assert_eq!(event.pubkey, public_key);
     }
 
-    #[test]
-    fn scoped_account_reads_the_resolved_account() {
+    #[tokio::test]
+    async fn a_scope_without_a_signer_cannot_sign() {
         let fava = Fava::new(
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
+            [],
         )
         .unwrap();
         let alice = TestAccount::new("alice").public_key();
-        let bob = TestAccount::new("bob").public_key();
+        let event = EventBuilder::new()
+            .kind(Kind::TEXT_NOTE)
+            .content("hello")
+            .finalize(alice)
+            .unwrap();
+
+        assert_eq!(fava.default().sign(event).await, Err(SignError::NoSigner));
+    }
+
+    #[test]
+    fn scoped_account_reads_the_resolved_signer() {
+        let fava = Fava::new(
+            MemoryStore::default(),
+            cache(),
+            Arc::new(UnavailableTransport),
+            [],
+        )
+        .unwrap();
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
         assert_eq!(fava.default().account(), None);
 
-        fava.apply(Scope::new().with_account(alice));
-        assert_eq!(fava.default().account(), Some(alice));
-        assert_eq!(fava.scoped(Scope::new()).account(), Some(alice));
+        fava.apply(Scope::new().with_signer(alice.signer()));
+        assert_eq!(fava.default().account(), Some(alice.public_key()));
+        assert_eq!(
+            fava.scoped(Scope::new()).account(),
+            Some(alice.public_key())
+        );
 
-        let overridden = fava.scoped(Scope::new().with_account(bob));
-        assert_eq!(overridden.account(), Some(bob));
-        let cleared = fava.scoped(Scope::new().clear_account());
+        let overridden = fava.scoped(Scope::new().with_signer(bob.signer()));
+        assert_eq!(overridden.account(), Some(bob.public_key()));
+        let cleared = fava.scoped(Scope::new().clear_signer());
         assert_eq!(cleared.account(), None);
-        assert_eq!(fava.default().account(), Some(alice));
+        assert_eq!(fava.default().account(), Some(alice.public_key()));
+    }
+
+    #[tokio::test]
+    async fn defaults_are_live_and_follow_a_switch_of_the_default_signer() {
+        let fava = Fava::new(
+            MemoryStore::default(),
+            cache(),
+            Arc::new(UnavailableTransport),
+            [],
+        )
+        .unwrap();
+        let alice = TestAccount::new("alice");
+        let bob = TestAccount::new("bob");
+        let mut defaults = fava.defaults();
+        assert_eq!(defaults.snapshot().account(), None);
+
+        fava.apply(Scope::new().with_signer(alice.signer()));
+        defaults.changed().await.unwrap();
+        assert_eq!(defaults.snapshot().account(), Some(alice.public_key()));
+
+        fava.apply(Scope::new().with_signer(bob.signer()));
+        defaults.changed().await.unwrap();
+        assert_eq!(defaults.snapshot().account(), Some(bob.public_key()));
     }
 
     #[tokio::test]
@@ -337,6 +391,7 @@ mod tests {
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
+            [],
         )
         .unwrap();
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -363,7 +418,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_publish_uses_the_assembled_publications_owner() {
         let store = MemoryStore::default();
-        let fava = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
+        let fava = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport), []).unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
@@ -383,6 +438,7 @@ mod tests {
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
+            [],
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();

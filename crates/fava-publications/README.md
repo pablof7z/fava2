@@ -28,14 +28,15 @@ publications.on_stop(Arc::new(|id| println!("stopped event: {id}")));
 ```
 
 ```rust
-# use fava_accounts::FavaAccounts;
+# use std::sync::Arc;
 # use fava_publications::FavaPublications;
 # use fava_relay::Relay;
 # use fava_routing::FavaRouting;
 # use fava_primitives::{PublicKey, RelayUrl};
-# fn example(publications: &FavaPublications, accounts: FavaAccounts, routing: FavaRouting,
+# use fava_signer::Signer;
+# fn example(publications: &FavaPublications, signers: Vec<Arc<dyn Signer>>, routing: FavaRouting,
 #     relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static) {
-publications.start_delivery(accounts, routing, relay_for);
+publications.start_delivery(signers, routing, relay_for);
 # }
 ```
 
@@ -44,19 +45,22 @@ by the owner.
 
 ## Publish and observe progress
 
-`publish(Arc<Event>, ResolvedScope)` saves the event and scope and returns a `PublicationId`.
+`publish(Arc<Event>, ResolvedScope)` saves the event and the scope's connection account and
+returns a `PublicationId`.
 `publication(id)` returns `Option<Live<PublicationState>>`, including for retained stopped or
 finished publications. Unknown IDs return `None`.
 
 `PublicationState::record` is the publication's `PublicationRecord`:
 
 - `event`: the event, with its signature when available.
+- `account`: the key whose `(relay, account)` connection delivers it (the publishing scope's
+  signer key). It differs from the event's author when you republish someone else's event.
 - `targets` and `answers`: intended destinations and each relay's first `Accepted` or `Refused`
   answer, including its message. `unanswered_relays()` identifies pending targets.
 - `routing_finished` and `stopped`: destination discovery has finished, and delivery was
   cancelled.
 
-`PublicationState::signing_error` is an `Option<fava_accounts::SignError>`. An unstopped unsigned
+`PublicationState::signing_error` is an `Option<fava_signer::SignError>`. An unstopped unsigned
 event with no error is awaiting a signature, including while the signing call is running. An error
 reports why that delivery attempt ended. This error is runtime state; `PublicationStore` saves
 the `PublicationRecord`.
@@ -99,11 +103,18 @@ loop {
 target answered. A refusal settles its target too. Signing errors remain distinct from this
 durable terminality.
 
-Publishing requires a relay delivery path in the scope and a successful initial save. Missing
-signer attachment or availability leaves an unsigned publication awaiting the scope account's
-signer. A scope without an account records `SignError::NoAccount` as the signing error; the event's
-author and the current account never substitute. Signing preserves the finalized event's author,
-fields and ID, while relay lookup and signing both use the scope's account.
+Publishing requires a relay delivery path in the scope and a successful initial save. An unsigned
+event is signed by the signer whose key is its author. `publish` refuses an unsigned event
+immediately when the scope has no signer (`PublishError::NoSigner`) or its signer is not the
+author (`PublishError::SignerMismatch`). The signer lives in memory beside the record; the record
+stores only `account`. A signer whose remote end is offline leaves the sign request pending in the
+signer. Signing preserves the finalized event's author, fields and ID; relay lookup uses the
+record's `account`.
+
+After a restart, `start_delivery` receives the signers the app restored and matches each restored
+unsigned publication to the signer whose key is its event's author. A publication whose author has
+no signer there stays saved and unsigned with `SignError::SignerUnavailable(pubkey)` as its signing
+error; it signs on a later start that provides that signer.
 
 ## Stop delivery
 

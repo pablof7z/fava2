@@ -4,7 +4,7 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_doc_test", "rust_library
 LOCAL_DEPS = [
     "//crates/fava-event-builder:lib",
     "//crates/fava:lib",
-    "//crates/fava-accounts:lib",
+    "//crates/fava-signer:lib",
     "//crates/fava-primitives:lib",
     "//crates/fava-event-store:lib",
     "//crates/fava-event-store-memory:lib",
