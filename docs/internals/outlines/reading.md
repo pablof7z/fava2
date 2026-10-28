@@ -58,7 +58,7 @@ itself follow an account switch. An app that wants that builds its own live requ
 `FavaAccounts::live()`, the same way `follows` builds one off a live author set (§2); the scope itself
 is not where that liveness comes from. The read-relevant fields: `use_relays` (off is the
 opening's local-only case), `on_relays` (adds demand), `exclusive_relays` (the whole network
-demand, and together with `on_relays` the only provenance a read admits), `cache` (this read's own
+demand and the whole read admission; setting it clears `on_relays`), `cache` (this read's own
 cache contribution only — offline-first's table covers the rest, referenced not repeated).
 
 A retained publication's record uses the target fava-events handoff; fava-events owns processing, not

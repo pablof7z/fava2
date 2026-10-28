@@ -795,7 +795,7 @@ given:
   `on_relays(relays)` and `exclusive_relays(relays)` set one setting each, and
   `clear_account()` and `clear_exclusive_relays()` remove an inherited value. The methods are
   the only way to build a scope (agent decision, one way to do a thing): its fields are private,
-  `Sources` and `Update` are removed, and `Scope` has no `Default` and no serde. Its getters are
+  `Sources` and `Update` are removed, and `Scope` has no `Default` and no serde. Its getters are in
   A23. `on_relays([])` clears inherited
   on-relays because an empty set is their root default; `exclusive_relays([])` is still an empty
   exclusive set that suppresses routers (A4), so only `clear_exclusive_relays()` restores
