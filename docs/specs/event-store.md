@@ -273,7 +273,7 @@ neither ([Requested, not met by master](#requested-not-met-by-master); [fava](fa
 
 2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. *Adjacent* (scope): reading
 the cache restricted to what named relays sent needs the store to know where each event came
-from. The recent-check part is routing's.
+from. The recent-check part is fava-subscriptions' ([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks)).
 
 > … before I forget to mention an aside we need to capture:
 >

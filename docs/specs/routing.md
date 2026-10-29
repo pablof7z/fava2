@@ -244,7 +244,9 @@ plan for fava's outbox routing to reuse "recent, exact indexer completion eviden
 `SourceCoverage` as proof that one relay session "completed one exact query filter via valid EOSE
 at a known time", letting a max-age read skip that relay. The user answered that an earlier query
 containing the new one should count, not only an exact match. Changed on 2026-09-12 (below): no
-recent-check reuse in the primitives, only in the outbox router's own memory.
+recent-check reuse in the primitives, only in the outbox router's own memory. Changed again on
+2026-10-28: fava-subscriptions keeps recent relay checks per replaceable address
+([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks)).
 
 > 1. there should (almost) never be two ways of doing the same thing -- for example in fava we had routing engines having a different way of querying relays that was different to how apps queried relays. That's an immediate tell of a bad design. …
 
@@ -338,7 +340,7 @@ exploration.
 
 2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Item 1 answers an agent that
 had named the publication store "outbox". The `LastChecked` example is an idea; changed on
-2026-09-12 (below).
+2026-09-12 (below), and again on 2026-10-28 ([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks)).
 
 > The one problem I do see is that keeping the combination of relay plus effective filter, even disregarding the authentication conditions, plus EOSE time, might get pretty hairy from memory pressure point of view. Not sure how to think about it. Perhaps queries should opt in to having this kind of thing tracked or perhaps we only actual track it when the last time checked is part of the scopes query. Because I imagine, for example, the outbox router will need to do this in order to avoid acquiring for the kind 10,002 all the time, particularly for people who do not have a 10,002 event.
 
@@ -573,6 +575,9 @@ needs are closed; the user agreed. *Adjacent* ([fava-subscriptions](subscription
 2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Answering an agent's
 question about reusing recent relay checks. This changes the 2026-08-23, 2026-08-24 and 2026-09-07 ideas of a
 query- or scope-level "checked in the past x time": only the outbox router remembers, in memory.
+Changed on 2026-10-28 and 2026-10-29: a subscription can accept a recent relay check
+([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks)); the outbox router keeps its
+own map (A14, A30).
 
 > to be clear, outbox lookup memory should be an LRU map of pubkey<>relays, where a pubkey that EOSEs with no result gets an empty array or something like that indicating the known empty value -- ie. we don't just record the "we know there's nothing for this pubkey", we record all results so we don't need to constantly retrieve 10002, not even from the cache, when we've already loaded a result for that pubkey.
 
@@ -874,6 +879,14 @@ is unchanged.
     needs every current indexer to have finished, so adding one while a lookup is in flight
     delays it.
   - There is no `remove`; the user asked only to add.
+- A30. **Overlap with fava-subscriptions' recent relay checks (2026-10-29; follow-up, not part of
+  that change).** Once a subscription can accept a recent relay check
+  ([fava-subscriptions](subscriptions.md) A38–A43), the part of `Outbox`'s map that records "kind
+  10002 of this pubkey was looked up on the indexers" is a second memory of the same fact
+  (`10002:pubkey` checked on each indexer). The follow-up folds that part in where it can:
+  `Outbox`'s lookup `subscribe` accepts a staleness, and the map keeps pubkey to relay list,
+  which the user wants held so kind 10002 is not read again "not even from the cache"
+  (2026-09-13 above).
 
 ## Design
 

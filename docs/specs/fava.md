@@ -424,7 +424,31 @@ requests left, EOSE reading closed.
 
 2026-10-28 13:00, same session. Answered by A24.
 
+### Accepting a recent relay check
+
+> … fava.subscribe({ kinds:[0], authors:[alice,bob,carol] }, { accepted_staleness: 3600 })
+> …
+> I dont think this should go on a scope tbh
+
+2026-10-28 13:38, Claude Code session `e04fdd86-f6a6-4458-91a2-52ebb55e603a`. *Adjacent*
+([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks), where the whole exchange is
+quoted). Answered by A25.
+
 ## Assumptions
+
+- A25. **Subscribe options (2026-10-29 agent API choice; not implemented).**
+  `Scoped::subscribe(filter_input, options, on_change)` passes `SubscribeOptions` unchanged to
+  `FavaSubscriptions::subscribe`; `fava` re-exports the type. What `accepted_staleness` does is
+  fava-subscriptions' ([fava-subscriptions](subscriptions.md) A38–A43), and whether every call
+  passing options is the right spelling is open there (A41).
+
+  ```rust
+  let sub = fava.default().subscribe(
+      Filter::new().kind(Kind::METADATA).authors([alice, bob, carol]),
+      SubscribeOptions { accepted_staleness: Some(Duration::from_secs(3600)) },
+      on_change,
+  );
+  ```
 
 - A24. **Closing and stopping a held subscription (2026-10-28; implemented).**
   `Subscription::close(&self)` forwards `RelayRequests::close()` ([fava-subscriptions](subscriptions.md)
@@ -476,8 +500,8 @@ requests left, EOSE reading closed.
   copy or interpretation.
 
 - A20. **Subscription callback (2026-10-22 agent API decision).**
-  `Scoped::subscribe(filters, on_change)` forwards the creation-time observation callback
-  unchanged. The returned `Subscription` retains the observation and network demand. Event
+  `Scoped::subscribe(filters, options, on_change)` (options from A25) forwards the
+  creation-time observation callback unchanged. The returned `Subscription` retains the observation and network demand. Event
   collections, ordering and current-list snapshots belong to consumers that need them, not to
   this facade. Query remains a one-shot event list. Subscription request/progress handles remain
   independent of event delivery.
@@ -652,5 +676,5 @@ The app installs its routers on `fava.routing()` after construction. A router th
   them live (A6).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
-subscription types (`Subscription`, `FilterInput`, `RelayRequest`, `Eose`) used by normal scoped operations (A11). A `RelayRequest::relay` is the
+subscription types (`Subscription`, `FilterInput`, `SubscribeOptions`, `RelayRequest`, `Eose`) used by normal scoped operations (A11, A25). A `RelayRequest::relay` is the
 `Relay` connection holding that REQ ([fava-subscriptions](subscriptions.md) A37).

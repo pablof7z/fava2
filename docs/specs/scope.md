@@ -175,7 +175,8 @@ exploration. A handle that carries an account and performs operations (item 6) i
 
 2026-09-07 08:58, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. The origin of
 `fava.scoped({ … })`. Reusing a recent relay check (`LastChecked`) was dropped from the primitives
-on 2026-09-12 (below); the rest holds.
+on 2026-09-12 (below), and came back on 2026-10-28 as an option on `subscribe`, off the scope
+([below](#recent-relay-checks-stay-off-the-scope)); the rest holds.
 
 > The one problem I do see is that keeping the combination of relay plus effective filter, even disregarding the authentication conditions, plus EOSE time, might get pretty hairy from memory pressure point of view. Not sure how to think about it. Perhaps queries should opt in to having this kind of thing tracked or perhaps we only actual track it when the last time checked is part of the scopes query. …
 
@@ -360,7 +361,9 @@ the agent's 16:56 list, each item recommended "Yes":
 
 2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. This changes the
 2026-09-07 recent-check scope field (`LastChecked`, memory budget): `Scope` has no recent-check
-field. The outbox router's memory is in [fava-routing](routing.md).
+field. The outbox router's memory is in [fava-routing](routing.md). Its "no support for it at the
+primitive level" is changed on 2026-10-28 ([Recent relay checks stay off the
+scope](#recent-relay-checks-stay-off-the-scope)); `Scope` still has no such field.
 
 > … 1. app registers a cache-only subscription (i.e. creates no subscriptions of its own on relays) for {kinds:[0]}
 > 2. another part of the app registers a normal subscription for {kinds:[0],authors:[alice,bob]} …
@@ -801,6 +804,17 @@ Rust naming:
 2026-10-07 mixing rule for reads ("if something comes attributed to one of the relays in on_relays
 … accept it"): reads under an exclusive set admit only that set (A22). The second replaces A21's
 "`Scope` is write-only" (A23). The third adds A24 and the fourth A25. [e2e apps](e2e-apps.md) is constrained by both.
+
+### Recent relay checks stay off the scope
+
+> … fava.subscribe({ kinds:[0], authors:[alice,bob,carol] }, { accepted_staleness: 3600 })
+> …
+> I dont think this should go on a scope tbh
+
+2026-10-28 13:38, Claude Code session `e04fdd86-f6a6-4458-91a2-52ebb55e603a`. *Adjacent*
+([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks), where the whole message is
+quoted). Accepting a recent relay check is a per-call option on `subscribe`, not a `Scope` field
+(fava-subscriptions A41).
 
 ## Assumptions
 

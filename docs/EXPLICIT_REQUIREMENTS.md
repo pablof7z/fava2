@@ -232,7 +232,9 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   to follow a subscription, subscriptions are fixed (see fava-subscriptions).
 - Performance: concurrency and performance are weighed in every design (2026-09-03). The main
   measure and the matching algorithm are in fava-events; the competing SQLite store is in fava-event-store;
-  the recent-check memory and its LRU are in fava-routing.
+  the recent relay checks a subscription can accept are in fava-subscriptions (where they are
+  kept is open in the user's words: "it might be fava-subscriptions. Might."), and the outbox
+  router's LRU is in fava-routing.
 - Keep things correct even when a defect has no visible effect (2026-08-15). The architecture must
   be exquisite before higher-level work builds on it (2026-09-09).
 - The user's ideas are turned into idiomatic Rust and one cohesive design (2026-09-03, 2026-09-07);
@@ -1681,6 +1683,78 @@ the per-item delivery of 2026-10-22 for replacement and for backfill.
 
   (13:00 UTC). This changes an earlier agent decision, made without the user, that a
   subscription ends only by being dropped.
+- Reusing recent relay checks, change of direction. On 2026-09-12 the user decided there is no
+  support for it at the primitive level, only the outbox router's own memory, and said "We might
+  revisit this decision later" (see fava-routing). On 2026-10-28 and 2026-10-29 the user revisited
+  it. Claude Code session `e04fdd86-f6a6-4458-91a2-52ebb55e603a`, 2026-10-28 12:26 UTC:
+
+  > is there a way to express a subscription that checks the relays only if we haven't asked the relay in the past x time?
+  >
+  > for example
+  >
+  > t+0: sub1 = req kinds:0, authors:[alice]
+  > * fava checks cache: no matching event
+  > t+1: relay1 sends event1 and sends EOSE
+  > t+5: sub1 is closed
+  > t+5: cache marked event1 seen at t+5 (since any replaced event of event1 after EOSE and before we closed sub1 would have been sent to us)
+  > t+10: sub2 = req kinds:0, authors:[alice] if last_check > 7
+  > * fava checks cache: matching event, provide back to the observer
+  > * cached event found at t+5. 10 (when sub2 asked for the event) - 5 (when we know we had the best version relay1 had at that time) > 7 (what sub2 expressed it was willing to tolerate as "staleness") -> don't ask relay1 for a new one
+
+  An agent answered that nothing does this, cited the 2026-09-12 decision, noted that 10 − 5 = 5
+  is under 7 (the conclusion holds, the ">" is backwards) and asked whether to reverse the
+  decision. 13:38 UTC:
+
+  > I don't think it should be fava-relay directing that
+  >
+  > it might be fava-subscriptions. Might.
+  >
+  > I'd imagine it as
+  >
+  > fava.subscribe({ kinds:[0], authors:[alice,bob,carol] }, { accepted_staleness: 3600 })
+  >
+  > alice is on r1
+  > bob is on r1,r2
+  > carol is on r1,r3
+  >
+  > *something* (dont know what should keep state yet) knows we last check:
+  >
+  > alice on r1: 10 seconds ago
+  > bob on r1: never checked
+  > bob on r2: never checked
+  > carol on r1: 1 day ago
+  > carol on r3: 1 day ago
+  >
+  > so we'd send:
+  > r1 req for bob,carol
+  > r2 req for bob
+  > r3 req for carol
+  >
+  > I dont think this should go on a scope tbh
+
+  An agent asked three questions: what a check is keyed on, whether checks survive a restart, and
+  whether regular events would get a `since:` instead of a skip. 2026-10-29 12:15 UTC:
+
+  > 1. I'm not sure, what do you suggest? perhaps it could be a combination of all values like kinds:[0], authors:[alice,bob], the key woulkd be 0:alice and 0:bob, for kinds:[7], #e:[1,2] the key would be 7:1, 7:2?
+  > 2. ideally yes, this should probably be a separate way where we store this as it's a new primitive? not sure, I'm ok with skipping making these checks survive restarts.
+  > 3. I think we should only support replaceable events (so yes, the kind-7 example before wouldn't go), later adding a since: would be good, but let's focus on the replaceable events for now?
+
+  The user asked what splitting a mixed filter meant ("wdym?", 12:18 UTC). An agent explained
+  that `{ kinds:[0,1], authors:[alice,bob] }` with `0:alice` checked would have to be split into
+  two filters, and proposed the simpler rule: no splitting, a mixed filter is sent whole. 12:22
+  UTC:
+
+  > yeah, I think that's fine
+  >
+  > we obviously also need to key on the relay, right? so it wuld be r1:0:alice so a check on r1 10 seconds ago doesn't affect a check on r2
+
+  What holds now: a subscription can say how stale a relay check it accepts, as a per-call option
+  on `subscribe`, not on the scope; fava-relay does not direct it; a relay is asked only for what
+  was not checked there within that time, as in the r1/r2/r3 example; a check is keyed on the
+  relay and the replaceable event's kind and author; only replaceable events are supported (a
+  `since:` for regular events is an idea for later); checks need not survive a restart; a filter
+  is not split. Where the state lives was left open ("it might be fava-subscriptions. Might.").
+  This changes the 2026-09-12 "no support for it at the primitive level".
 
 ## fava-publications
 
@@ -2106,7 +2180,9 @@ fava-scope).
   locally supports this in some in-memory state"; "We might revisit this decision later". On
   2026-09-13: the outbox memory is an LRU map of pubkey to relays, recording an empty result for a
   pubkey whose lookup ended with EOSE and nothing, so kind 10002 is not fetched again, "not even
-  from the cache". The 2026-09-12 decision, with the 2026-09-13 detail, holds now.
+  from the cache". The 2026-09-13 detail, the outbox router's own map, holds now. The 2026-09-12
+  "no support for it at the primitive level" is changed by the user's 2026-10-28 and 2026-10-29
+  statements: a subscription can accept a recent relay check (see fava-subscriptions).
 - fava-router-outbox consumes the selected event data; it does not choose the replacement winner:
   "yes, outbox router shouldn't be doing that check; wherever that check belongs, it definitely
   doesn't belong in a consumer, and outbox router is just consuming that data" (2026-10-06,

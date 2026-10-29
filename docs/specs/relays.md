@@ -680,7 +680,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > KISS. No support for it at the primitive level. Only outbox router locally supports this in some in-memory state it tracks so it’s not constantly asking for 10002 of people. KISS. We might revisit this decision later but for now just build it in the outbox router.
 > …
 
-2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (routing, scope): relays keep no memory of recent checks (A26).
+2026-09-12 09:19, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (routing, scope): relays keep no memory of recent checks (A26). The primitive-level part is changed on 2026-10-28 ([Recent relay checks](#recent-relay-checks)); relays still keep none.
 
 > Don’t drop count() these are public APIs, just because it has no app using it is a reason to include it in the right e2e app, not to delete it
 > …
@@ -916,6 +916,19 @@ state for REQ", 2026-09-10), so the reason lives on `Relay`, not on the REQ (A41
 2026-10-23, current Codex conversation; exact UTC message time unavailable. The user requested
 the fava-relay-pools consumer contract before implementation and independent responsibility,
 logic and consumer-value review before completion.
+
+### Recent relay checks
+
+> I don't think it should be fava-relay directing that
+>
+> it might be fava-subscriptions. Might.
+> …
+
+2026-10-28 13:38, Claude Code session `e04fdd86-f6a6-4458-91a2-52ebb55e603a`. *Adjacent*
+([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks), where the whole message is
+quoted). Said of a subscription that asks a relay only if it was not asked within some time. The
+checks are fava-subscriptions' (its A38–A43); a relay keeps none (A26), and covering a new REQ
+with open ones stays its job (A8).
 
 ## Assumptions
 
