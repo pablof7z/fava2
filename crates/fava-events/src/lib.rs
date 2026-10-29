@@ -2,8 +2,8 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventRank,
-    EventSettledCallback, EventStopCallback, EventWithRelays, deletion_targets, expired,
+    DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventInput, EventRank,
+    EventStopCallback, EventWithRelays, deletion_targets, expired,
 };
 use fava_event_store::EventCache;
 use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp};
@@ -127,11 +127,14 @@ impl FavaEvents {
         Arc::new(move |record| inner.send(Input::Record(record)))
     }
 
-    /// Supplies the same ordering input to every producer: the task runs on the worker after every
-    /// arrival queued before this call has been delivered or rejected.
-    pub fn settled_callback(&self) -> EventSettledCallback {
+    /// Supplies a producer whose facts must follow its events: `settled` runs its task on the worker
+    /// after every arrival queued before the call has been delivered or rejected.
+    pub fn input(&self) -> EventInput {
         let inner = Arc::clone(&self.inner);
-        Arc::new(move |task| inner.send(Input::Settled(task)))
+        EventInput {
+            record: self.event_callback(),
+            settled: Arc::new(move |task| inner.send(Input::Settled(task))),
+        }
     }
 
     /// Supplies the same stop input to every producer: the app stopped publishing this event.
@@ -1134,7 +1137,7 @@ mod tests {
             events.accept(arrival);
         }
         let (done, settled) = mpsc::channel();
-        (events.settled_callback())(Box::new(move || done.send(()).unwrap()));
+        (events.input().settled)(Box::new(move || done.send(()).unwrap()));
         settled.recv().unwrap();
         let delivered: Vec<_> = changes
             .try_iter()

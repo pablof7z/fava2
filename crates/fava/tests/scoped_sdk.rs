@@ -804,9 +804,10 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
         .await
         .unwrap();
 
+    let mut changes = eose.changes();
     tokio::time::timeout(Duration::from_secs(5), async {
         while *eose.snapshot() != fava::Eose::Received {
-            tokio::task::yield_now().await;
+            changes.changed().await.unwrap();
         }
     })
     .await

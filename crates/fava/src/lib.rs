@@ -53,10 +53,10 @@ impl Fava {
         let publications = FavaPublications::open(publication_store)?;
         let events = FavaEvents::new(event_cache);
         let observations = FavaObservations::new(events.clone());
-        let records = events.event_callback();
-        publications.on_event(Arc::clone(&records));
+        let input = events.input();
+        publications.on_event(Arc::clone(&input.record));
         publications.on_stop(events.stop_callback());
-        let relays = FavaRelayPools::new(transport, records, events.settled_callback());
+        let relays = FavaRelayPools::new(transport, input);
         let inner = Arc::new(Inner {
             observations,
             routing: FavaRouting::new(),

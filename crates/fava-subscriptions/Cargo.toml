@@ -16,5 +16,6 @@ lru.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+fava-event-model.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

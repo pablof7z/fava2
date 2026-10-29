@@ -187,7 +187,7 @@ impl Transport for Offline {
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let owner = FavaSubscriptions::new(
     FavaRouting::new(),
-    Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
+    Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
 let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));

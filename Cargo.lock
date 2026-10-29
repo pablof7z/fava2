@@ -1147,6 +1147,7 @@ dependencies = [
 name = "fava-subscriptions"
 version = "0.1.0"
 dependencies = [
+ "fava-event-model",
  "fava-live",
  "fava-primitives",
  "fava-relay",
