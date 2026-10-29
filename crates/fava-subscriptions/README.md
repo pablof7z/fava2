@@ -74,6 +74,31 @@ On the calling thread, `subscribe`:
    a route, once opened, is re-opened from inside this task whenever the filters change and the
    scope still uses routers.
 
+## Recent relay checks: `subscribe_with_options`
+
+```text
+pub struct SubscribeOptions { pub accepted_staleness: Option<Duration> }
+impl FavaSubscriptions {
+    fn subscribe_with_options(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope, options: SubscribeOptions) -> RelayRequests
+    fn with_recent_check_capacity(self, capacity: NonZeroUsize) -> Self // default 100,000 keys
+}
+```
+
+`FavaSubscriptions` remembers, in memory and for every subscription it opens, when each relay
+last finished showing a replaceable address, keyed `relay:kind:author` (replaceable kinds) or
+`relay:kind:author:d` (addressable kinds with `#d`). A check is recorded when a subscription
+drops or moves a relay's REQ that had EOSE, whether or not it accepts staleness. A filter
+yields keys only when it names `kinds` and `authors` and has no `ids`, `limit`, `since`, `until`
+or tag other than `#d`.
+
+With `accepted_staleness: Some(d)`, each relay's filters lose the authors whose every key was
+checked there within `d` (an author the subscription already holds on that relay stays). A filter
+with a kind that yields no key is sent whole; a filter is never split. A relay left with no filter
+gets no REQ, and a subscription with nothing left to ask anywhere reads `Eose::Received`.
+Narrowing runs when demand is recomputed; nothing polls. Checks are evicted least recently used
+first and lost on restart. A relay that caps the authors it answers and then sends EOSE still
+records all of them; fava-relay will split such REQs later.
+
 ## Routing: what gets sent where
 
 Demand is computed fresh on every refresh, from the current filters, the scope and the current

@@ -191,6 +191,12 @@ let subscription = scoped.subscribe(filter, Arc::new(|change| {
 # }
 ```
 
+`subscribe_with_options(filters, SubscribeOptions { accepted_staleness: Some(d) }, on_change)`
+asks each relay only for the authors of replaceable events (`kind:author`, or `kind:author:d`
+with `#d`) not checked there within `d`; other filters are sent whole. Checks come from earlier
+subscriptions' REQs that had EOSE, are kept in memory (100,000 keys, set with
+`Fava::with_recent_check_capacity`) and are lost on restart.
+
 The whole initial backfill arrives as one change before `subscribe` returns. Later event
 membership and signature changes use the same callback, one change per store step (a replacement
 lists the new event as added and the old ID as removed), serialized per observation. The cache limits each filter's one-shot query

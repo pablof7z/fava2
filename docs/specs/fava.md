@@ -436,14 +436,15 @@ quoted). Answered by A25.
 
 ## Assumptions
 
-- A25. **Subscribe options (2026-10-29 agent API choice; not implemented).**
-  `Scoped::subscribe(filter_input, options, on_change)` passes `SubscribeOptions` unchanged to
-  `FavaSubscriptions::subscribe`; `fava` re-exports the type. What `accepted_staleness` does is
-  fava-subscriptions' ([fava-subscriptions](subscriptions.md) A38–A43), and whether every call
-  passing options is the right spelling is open there (A41).
+- A25. **Subscribe options (2026-10-29, user's "second method"; implemented).**
+  `Scoped::subscribe` is unchanged. `Scoped::subscribe_with_options(filter_input, options,
+  on_change)` passes `SubscribeOptions` unchanged to `FavaSubscriptions::subscribe_with_options`;
+  `fava` re-exports the type. `Fava::with_recent_check_capacity(n)` sets the recent-check LRU
+  size (default 100,000). What `accepted_staleness` does is fava-subscriptions'
+  ([fava-subscriptions](subscriptions.md) A38–A43, A41).
 
   ```rust
-  let sub = fava.default().subscribe(
+  let sub = fava.default().subscribe_with_options(
       Filter::new().kind(Kind::METADATA).authors([alice, bob, carol]),
       SubscribeOptions { accepted_staleness: Some(Duration::from_secs(3600)) },
       on_change,

@@ -989,13 +989,13 @@ rule: no splitting, a mixed filter is sent whole.
 
 ## Assumptions
 
-- A43. **EOSE when every pair is covered (2026-10-29 agent design; not implemented).** When the
+- A43. **EOSE when every pair is covered (2026-10-29 agent design; implemented).** When the
   current request wants relay work and A40 covers every pair of it, the subscription holds no
   `Req` and `eose()` reads `Received`: no relay owes it anything. This is the one exception to
   A35's "No request is `Waiting`", which still holds while no router has given a relay.
   `requests()` lists only the `Req`s held.
 
-- A42. **Open REQs and what the observer sees (2026-10-29 agent design; not implemented).** A
+- A42. **Open REQs and what the observer sees (2026-10-29 agent design; implemented).** A
   `Req` still held records nothing, even past EOSE (A39), so a subscription opened meanwhile asks
   for the pair itself. Whether that writes a second REQ is fava-relay's covering ([fava-relay and
   fava-relay-pools](relays.md) A8; the user, 2026-09-09: "the second query would not execute at
@@ -1006,9 +1006,11 @@ rule: no splitting, a mixed filter is sent whole.
   matching events from every source. A subscription that skips a pair whose event the store has
   lost shows nothing for it; the store is a cache ([fava-event-store](event-store.md)).
 
-- A41. **The option on `subscribe` (2026-10-29 agent API choice; not implemented).**
-  fava-subscriptions owns `SubscribeOptions`, since it owns per-relay demand; `fava` re-exports
-  it and `Scoped::subscribe` passes it through ([fava](fava.md) A25).
+- A41. **The option on a second `subscribe` method (2026-10-29, user's "second method";
+  implemented).** fava-subscriptions owns `SubscribeOptions`, since it owns per-relay demand;
+  `fava` re-exports it and `Scoped::subscribe_with_options` passes it through
+  ([fava](fava.md) A25). `subscribe` is unchanged and calls the new method with
+  `SubscribeOptions::default()`.
 
   ```rust
   #[derive(Clone, Copy, Debug, Default)]
@@ -1018,10 +1020,11 @@ rule: no splitting, a mixed filter is sent whole.
   }
 
   impl FavaSubscriptions {
-      pub fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope, options: SubscribeOptions) -> RelayRequests;
+      pub fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> RelayRequests;
+      pub fn subscribe_with_options(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope, options: SubscribeOptions) -> RelayRequests;
   }
 
-  let profiles = fava.default().subscribe(
+  let profiles = fava.default().subscribe_with_options(
       Filter::new().kind(Kind::METADATA).authors([alice, bob, carol]),
       SubscribeOptions { accepted_staleness: Some(Duration::from_secs(3600)) },
       on_change,
@@ -1030,10 +1033,8 @@ rule: no splitting, a mixed filter is sent whole.
 
   It is not a `Scope` field: the user ruled that out (2026-10-28 13:38, above), and a scope also
   carries the signer and relay sets that publishing uses, where staleness means nothing.
-  Open, the user's call: Rust has no default arguments, so every `subscribe` call passes the
-  options, `SubscribeOptions::default()` when it accepts no staleness.
 
-- A40. **Narrowing a relay's filters (2026-10-29 agent design; not implemented).** With
+- A40. **Narrowing a relay's filters (2026-10-29 agent design; implemented).** With
   `accepted_staleness: Some(d)`, `refresh()` narrows each relay's wanted filters (A11) before
   opening or moving that relay's `Req`. A key is covered on a relay when its latest check there
   is at most `d` old. An author leaves a
@@ -1052,7 +1053,7 @@ rule: no splitting, a mixed filter is sent whole.
   Narrowing runs when `refresh()` does, on a filter or route change. A skipped pair is not asked
   later just because its check ages past `d` while the subscription stays open: nothing polls.
 
-- A39. **Recording checks (2026-10-29 agent design; not implemented).** fava-subscriptions records
+- A39. **Recording checks (2026-10-29 agent design; implemented).** fava-subscriptions records
   a check when it stops holding filters on a relay: it drops that relay's `Req` (the relay is no
   longer wanted, `close()`, the last drop) or moves it to other filters with `Req::set_filters`.
   If the `Req`'s progress reads `eose: true` at that moment, every key its old filters yield is
@@ -1062,12 +1063,15 @@ rule: no splitting, a mixed filter is sent whole.
   on its current connection records nothing; a reconnect resets EOSE. Every subscription records,
   whether or not it accepts staleness. The checks are in memory in `FavaSubscriptions`, shared by
   every subscription it opens: an `lru` crate cache holding each key's latest check time. A
-  restart loses them, and an evicted key is asked again. Open, the user's call: the bound. The
-  outbox router's 1,000 ([fava-routing](routing.md) A14) counts pubkeys; these keys count relay ×
-  kind × author, so 500 follows' profiles on about 3 relays each is already 1,500 keys and would
-  evict on every feed. At about 100 bytes a key, 100,000 keys is about 10 MB.
+  restart loses them, and an evicted key is asked again. The bound is configurable, default
+  100,000 keys (the user, 2026-10-29: "LRU configurable; 100k is a good default"). The outbox
+  router's 1,000 ([fava-routing](routing.md) A14) counts pubkeys; these keys count relay × kind
+  × author, so 500 follows' profiles on about 3 relays each is already 1,500 keys. At about 100
+  bytes a key, 100,000 keys is about 10 MB. No configuration surface existed in
+  `FavaSubscriptions` or `Fava`, so the setting is `FavaSubscriptions::with_recent_check_capacity`
+  and `Fava::with_recent_check_capacity`. Times are `tokio::time::Instant`.
 
-- A38. **Recent relay check keys (2026-10-29 agent design; not implemented).** A check is keyed on
+- A38. **Recent relay check keys (2026-10-29 agent design; implemented).** A check is keyed on
   the relay URL and a replaceable event's address: `relay:kind:author` for a kind
   `Kind::is_replaceable` accepts and `relay:kind:author:d` for one `Kind::is_addressable` accepts
   ([fava-primitives](primitives.md)). A filter yields keys only when it names `kinds` and
@@ -1076,7 +1080,8 @@ rule: no splitting, a mixed filter is sent whole.
   addressable kind and `#d` value. Other filters and kinds yield none: their EOSE does not show
   that the relay sent the latest version of each address. An addressable kind without `#d` yields
   none either: one author can have any number of `d` values, and a relay that caps its answer
-  still ends it with EOSE.
+  still ends it with EOSE. The user confirmed this (2026-10-29, "yeah"). A replaceable kind with
+  a `#d` yields none: the filter does not ask for the latest version.
 
   ```
   { kinds:[0], authors:[alice,bob] }                    on r1   r1:0:alice, r1:0:bob
@@ -1088,7 +1093,11 @@ rule: no splitting, a mixed filter is sent whole.
 
   The same cap applies to a filter with many authors: a relay that returns 500 of 1,000 profiles
   and then EOSE gets all 1,000 recorded, and fava-subscriptions, which sees no events, cannot tell.
-  This design accepts that rather than invent an author threshold. The key names the URL, not
+  The user accepted this gap (2026-10-29: "that's a bug that we should fix at the fava-relay level,
+  but we'll do that later ... if a fava-relay will send a subscription with items in a filter that
+  exceed its limit it should split it in multiple REQs, for fava-subscriptions this will happen
+  transparently"). The fix is future fava-relay behaviour ([relays](relays.md)), tracked as
+  `fava2/fava-relay-splits-reqs-whose-filter`; this crate adds no author threshold. The key names the URL, not
   the account the connection answers AUTH as; the account never filters results (A24).
 
 - A37. **A relay request holds its connection, not a URL (2026-10-28 agent API choice;
@@ -1371,11 +1380,11 @@ directly to the injected fava-events input, never back through fava-subscription
 
 ### Recent relay checks
 
-Not implemented. `FavaSubscriptions` remembers, in memory, when each relay last finished showing
+`FavaSubscriptions` remembers, in memory, when each relay last finished showing
 a replaceable event's address: when a `Req` that had EOSE on its connection is released or moved
 to other filters, each `relay:kind:author` (or `relay:kind:author:d`) its filters name is
-recorded at that time (A38, A39). A subscription opened with `SubscribeOptions {
-accepted_staleness: Some(d) }` asks a relay only for the authors not checked there within `d`;
+recorded at that time (A38, A39). A subscription opened with `subscribe_with_options` and
+`SubscribeOptions { accepted_staleness: Some(d) }` asks a relay only for the authors not checked there within `d`;
 a filter that names anything else is sent whole (A40, A41). A relay left with nothing to ask
 gets no `Req`, and a subscription with nothing left to ask anywhere reads `Received` (A43). The
 cache supplies the skipped events as it supplies every backfill (A42).

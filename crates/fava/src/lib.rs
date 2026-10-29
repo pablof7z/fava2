@@ -19,7 +19,7 @@ use fava_routing::FavaRouting;
 pub use fava_scope::{ResolvedScope, Scope, Setting};
 pub use fava_signer::{SignError, Signer, SignerError};
 use fava_subscriptions::FavaSubscriptions;
-pub use fava_subscriptions::{Eose, RelayRequest};
+pub use fava_subscriptions::{Eose, RelayRequest, SubscribeOptions};
 
 struct Inner {
     observations: FavaObservations,
@@ -76,6 +76,14 @@ impl Fava {
             subscriptions,
             publications,
         })
+    }
+
+    /// Sets how many recent relay checks subscriptions remember (default 100,000 keys). Call it
+    /// right after construction: it starts an empty memory.
+    #[must_use]
+    pub fn with_recent_check_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
+        self.subscriptions = self.subscriptions.with_recent_check_capacity(capacity);
+        self
     }
 
     /// The shared routing owner. Install the app's routers on it once, after construction.
@@ -155,14 +163,28 @@ impl Scoped {
         filter_input: impl Into<FilterInput>,
         on_change: ObservationChangeCallback,
     ) -> Subscription {
+        self.subscribe_with_options(filter_input, SubscribeOptions::default(), on_change)
+    }
+    /// Like [`Self::subscribe`], accepting recent relay checks: with
+    /// `SubscribeOptions { accepted_staleness: Some(d) }` a relay is asked only for the authors
+    /// of replaceable events not checked there within `d`. See
+    /// `fava_subscriptions::FavaSubscriptions::subscribe_with_options`.
+    pub fn subscribe_with_options(
+        &self,
+        filter_input: impl Into<FilterInput>,
+        options: SubscribeOptions,
+        on_change: ObservationChangeCallback,
+    ) -> Subscription {
         let observation = self.observations.observe(
             filter_input,
             self.scope.exclusive_relays().cloned(),
             on_change,
         );
-        let demand = self
-            .subscriptions
-            .subscribe(observation.filters(), self.scope.clone());
+        let demand = self.subscriptions.subscribe_with_options(
+            observation.filters(),
+            self.scope.clone(),
+            options,
+        );
         Subscription {
             owner: Arc::new(SubscriptionOwner {
                 observation,

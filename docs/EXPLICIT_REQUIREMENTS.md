@@ -1756,6 +1756,22 @@ the per-item delivery of 2026-10-22 for replacement and for backfill.
   is not split. Where the state lives was left open ("it might be fava-subscriptions. Might.").
   This changes the 2026-09-12 "no support for it at the primitive level".
 
+  The agent then asked four calls. 2026-10-29 UTC, in order:
+
+  > second method
+
+  (the options go in a second subscribe method; `subscribe` is unchanged)
+
+  > LRU configurable; 100k is a good default
+
+  > Accept the gap, yes, that's a bug that we should fix at the fava-relay level, but we'll do that later ... basically if a fava-relay will send a subscription with items in a filter that exceed its limit it should split it in multiple REQs, for fava-subscriptions this will happen transparently
+
+  (tracked as `fava2/fava-relay-splits-reqs-whose-filter`)
+
+  > yeah
+
+  (to: an addressable kind without `#d` records nothing)
+
 ## fava-publications
 
 - On 2026-10-24 the user answered **"go ahead"** to the proposal to add live publication

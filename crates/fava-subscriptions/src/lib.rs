@@ -2,12 +2,167 @@
 #![doc = include_str!("../README.md")]
 
 use fava_live::{Live, Value};
-use fava_primitives::{Filter, PublicKey, RelayUrl};
+use fava_primitives::{Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use fava_relay::{Relay, Req, ReqProgress, ReqState};
 use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::ResolvedScope;
-use std::collections::BTreeMap;
+use lru::LruCache;
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::time::Instant;
+
+/// How many recent relay checks `FavaSubscriptions` remembers unless told otherwise.
+pub const DEFAULT_RECENT_CHECK_CAPACITY: NonZeroUsize = NonZeroUsize::new(100_000).unwrap();
+
+/// Per-subscription options for [`FavaSubscriptions::subscribe_with_options`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SubscribeOptions {
+    /// How old a relay check may be for that relay not to be asked again; `None` asks always.
+    pub accepted_staleness: Option<Duration>,
+}
+
+/// One remembered relay check: a relay and a replaceable event's address.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CheckKey {
+    relay: RelayUrl,
+    kind: Kind,
+    author: PublicKey,
+    d: Option<String>,
+}
+
+/// The addresses a filter's EOSE vouches for, per author.
+struct Addresses {
+    list: Vec<(Kind, Option<String>)>,
+    /// Every kind of the filter yielded an address.
+    complete: bool,
+}
+
+/// The addresses `filter` yields, or `None` when it yields none.
+fn addresses(filter: &Filter) -> Option<Addresses> {
+    let (Some(kinds), Some(authors)) = (&filter.kinds, &filter.authors) else {
+        return None;
+    };
+    if kinds.is_empty()
+        || authors.is_empty()
+        || filter.ids.is_some()
+        || filter.limit.is_some()
+        || filter.since.is_some()
+        || filter.until.is_some()
+    {
+        return None;
+    }
+    let d = match filter.generic_tags.len() {
+        0 => None,
+        1 => Some(filter.generic_tags.get(&SingleLetterTag::LOWERCASE_D)?),
+        _ => return None,
+    };
+    let mut list = Vec::new();
+    let mut complete = true;
+    for kind in kinds {
+        match d {
+            None if kind.is_replaceable() => list.push((*kind, None)),
+            Some(values) if kind.is_addressable() && !values.is_empty() => {
+                list.extend(values.iter().map(|value| (*kind, Some(value.clone()))));
+            }
+            _ => complete = false,
+        }
+    }
+    (!list.is_empty()).then_some(Addresses { list, complete })
+}
+
+/// Whether `filters` ask for `author`'s `address`.
+fn holds(filters: &[Filter], author: &PublicKey, address: &(Kind, Option<String>)) -> bool {
+    filters.iter().any(|filter| {
+        filter
+            .authors
+            .as_ref()
+            .is_some_and(|authors| authors.contains(author))
+            && addresses(filter).is_some_and(|found| found.list.contains(address))
+    })
+}
+
+/// When each relay last finished showing a replaceable address, in memory.
+struct Checks {
+    latest: Mutex<LruCache<CheckKey, Instant>>,
+}
+
+impl Checks {
+    fn new(capacity: NonZeroUsize) -> Self {
+        Self {
+            latest: Mutex::new(LruCache::new(capacity)),
+        }
+    }
+
+    fn record(&self, relay: &RelayUrl, filters: &[Filter], at: Instant) {
+        let mut latest = self.latest.lock().expect("recent checks lock poisoned");
+        for filter in filters {
+            let (Some(found), Some(authors)) = (addresses(filter), &filter.authors) else {
+                continue;
+            };
+            for author in authors {
+                for (kind, d) in &found.list {
+                    latest.put(
+                        CheckKey {
+                            relay: relay.clone(),
+                            kind: *kind,
+                            author: *author,
+                            d: d.clone(),
+                        },
+                        at,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `filters` less the authors whose every address was checked on `relay` within
+    /// `staleness`. An author the subscription already `held` there stays. A filter that yields
+    /// no address for one of its kinds is kept whole.
+    fn narrow(
+        &self,
+        relay: &RelayUrl,
+        filters: Vec<Filter>,
+        held: &[Filter],
+        staleness: Duration,
+    ) -> Vec<Filter> {
+        let now = Instant::now();
+        let mut latest = self.latest.lock().expect("recent checks lock poisoned");
+        filters
+            .into_iter()
+            .filter_map(|filter| {
+                let Some(found) = addresses(&filter).filter(|found| found.complete) else {
+                    return Some(filter);
+                };
+                let authors = filter.authors.as_ref()?;
+                let keep: BTreeSet<PublicKey> = authors
+                    .iter()
+                    .filter(|author| {
+                        found.list.iter().any(|address| {
+                            holds(held, author, address)
+                                || !latest
+                                    .get(&CheckKey {
+                                        relay: relay.clone(),
+                                        kind: address.0,
+                                        author: **author,
+                                        d: address.1.clone(),
+                                    })
+                                    .is_some_and(|at| {
+                                        now.saturating_duration_since(*at) <= staleness
+                                    })
+                        })
+                    })
+                    .copied()
+                    .collect();
+                (!keep.is_empty()).then_some(Filter {
+                    authors: Some(keep),
+                    ..filter
+                })
+            })
+            .collect()
+    }
+}
 
 /// One relay a subscription currently asks something of: the connection holding the REQ, the
 /// filters sent there, and that REQ's own progress.
@@ -45,6 +200,16 @@ struct Requests {
     /// `None` once closed.
     held: Mutex<Option<BTreeMap<RelayUrl, HeldRequest>>>,
     live: Value<Arc<[RelayRequest]>>,
+    /// Relay work is wanted and recent checks cover all of it, so no REQ is held.
+    covered: Value<bool>,
+    checks: Arc<Checks>,
+}
+
+/// Records a check for a REQ that had EOSE, then lets it go.
+fn release(checks: &Checks, relay: &RelayUrl, held: &HeldRequest, at: Instant) {
+    if held.request.progress().snapshot().eose {
+        checks.record(relay, &held.filters, at);
+    }
 }
 
 /// The owner of relay demand for every subscription an app opens.
@@ -55,11 +220,14 @@ struct Requests {
 /// is entirely its own choice, not this crate's.
 ///
 /// `FavaSubscriptions` holds no subscription state itself: each call to `subscribe` creates and owns
-/// its own demand.
+/// its own demand. It does remember, in memory and for every subscription it opens, when each
+/// relay last finished showing a replaceable event's address (see
+/// [`FavaSubscriptions::subscribe_with_options`]).
 #[derive(Clone)]
 pub struct FavaSubscriptions {
     routing: FavaRouting,
     relay_for: Arc<RelayFor>,
+    checks: Arc<Checks>,
 }
 
 impl FavaSubscriptions {
@@ -70,7 +238,20 @@ impl FavaSubscriptions {
     /// See [`FavaSubscriptions::subscribe`]'s example, which constructs a `FavaSubscriptions` this way
     /// before using it.
     pub fn new(routing: FavaRouting, relay_for: Arc<RelayFor>) -> Self {
-        Self { routing, relay_for }
+        Self {
+            routing,
+            relay_for,
+            checks: Arc::new(Checks::new(DEFAULT_RECENT_CHECK_CAPACITY)),
+        }
+    }
+
+    /// Sets how many recent relay checks are remembered (default
+    /// [`DEFAULT_RECENT_CHECK_CAPACITY`]); the least recently used is forgotten first. Call it
+    /// before opening subscriptions: it starts an empty memory.
+    #[must_use]
+    pub fn with_recent_check_capacity(mut self, capacity: NonZeroUsize) -> Self {
+        self.checks = Arc::new(Checks::new(capacity));
+        self
     }
 
     /// Opens relay demand for `filters` under `scope`, returning the `RelayRequests` handle that
@@ -129,6 +310,26 @@ impl FavaSubscriptions {
     /// # }
     /// ```
     pub fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> RelayRequests {
+        self.subscribe_with_options(filters, scope, SubscribeOptions::default())
+    }
+
+    /// Like [`Self::subscribe`], accepting recent relay checks.
+    ///
+    /// With `accepted_staleness: Some(d)`, a relay is asked only for the authors whose
+    /// replaceable address (`kind:author`, or `kind:author:d` for an addressable kind with `#d`)
+    /// was not checked on that relay within `d`. A check is recorded when a subscription releases
+    /// or moves a relay's REQ that had EOSE, whether or not it accepts staleness. A filter that
+    /// names anything else (`ids`, `limit`, `since`, `until`, other tags, a kind that is neither
+    /// replaceable nor addressable with `#d`) is sent whole; a filter is never split. A relay left
+    /// with nothing to ask gets no REQ, and a subscription with nothing left to ask anywhere reads
+    /// [`Eose::Received`]. Nothing polls: a skipped pair is not asked later when its check ages.
+    pub fn subscribe_with_options(
+        &self,
+        filters: Live<Vec<Filter>>,
+        scope: ResolvedScope,
+        options: SubscribeOptions,
+    ) -> RelayRequests {
+        let staleness = options.accepted_staleness;
         let mut filter_changes = filters.changes();
         let current = (*filters.snapshot()).clone();
         let mut route = (scope.uses_routers() && !current.is_empty())
@@ -136,8 +337,17 @@ impl FavaSubscriptions {
         let demands = Arc::new(Requests {
             held: Mutex::new(Some(BTreeMap::new())),
             live: Value::new(Arc::from([])),
+            covered: Value::new(false),
+            checks: Arc::clone(&self.checks),
         });
-        refresh(&current, &scope, route.as_ref(), &self.relay_for, &demands);
+        refresh(
+            &current,
+            &scope,
+            route.as_ref(),
+            &self.relay_for,
+            &demands,
+            staleness,
+        );
         let mut route_changes = route.as_ref().map(|route| route.live().changes());
         let routing = self.routing.clone();
         let relay_for = Arc::clone(&self.relay_for);
@@ -153,7 +363,7 @@ impl FavaSubscriptions {
                     route = (!current.is_empty()).then(|| routing.route(RouteRequest::read(current.clone())));
                     route_changes = route.as_ref().map(|route| route.live().changes());
                 }
-                refresh(&current, &scope, route.as_ref(), &relay_for, &retained);
+                refresh(&current, &scope, route.as_ref(), &relay_for, &retained, staleness);
             }
         }));
         RelayRequests {
@@ -171,6 +381,7 @@ fn refresh(
     route: Option<&Route>,
     relay_for: &Arc<RelayFor>,
     demand_set: &Requests,
+    staleness: Option<Duration>,
 ) {
     let mut wanted = BTreeMap::<RelayUrl, Vec<Filter>>::new();
     if scope.uses_relays() && !filters.is_empty() {
@@ -197,11 +408,35 @@ fn refresh(
     let Some(held) = guard.as_mut() else {
         return;
     };
+    let wants_relay_work = !wanted.is_empty();
+    if let Some(staleness) = staleness {
+        wanted = wanted
+            .into_iter()
+            .filter_map(|(relay, filters)| {
+                let current = held.get(&relay).map_or(&[][..], |held| &held.filters[..]);
+                let narrowed = demand_set
+                    .checks
+                    .narrow(&relay, filters, current, staleness);
+                (!narrowed.is_empty()).then_some((relay, narrowed))
+            })
+            .collect();
+    }
+    let covered = wants_relay_work && wanted.is_empty();
+    let now = Instant::now();
     // A relay no longer wanted drops its REQ; a held relay's REQ is moved to its new filters by
     // `fava-relay`, which decides what that means on the wire.
-    held.retain(|relay, _| wanted.contains_key(relay));
+    held.retain(|relay, request| {
+        let keep = wanted.contains_key(relay);
+        if !keep {
+            release(&demand_set.checks, relay, request, now);
+        }
+        keep
+    });
     for (relay, filters) in wanted {
         if let Some(existing) = held.get_mut(&relay) {
+            if existing.filters.as_ref() != filters.as_slice() {
+                release(&demand_set.checks, &relay, existing, now);
+            }
             existing.request.set_filters(filters.clone());
             existing.filters = filters.into();
         } else {
@@ -227,6 +462,7 @@ fn refresh(
         .collect::<Arc<[RelayRequest]>>();
     // Published under the lock, so a close cannot interleave between the check and this.
     let _ = demand_set.live.set(current);
+    let _ = demand_set.covered.set(covered);
 }
 fn add_filters(
     wanted: &mut BTreeMap<RelayUrl, Vec<Filter>>,
@@ -260,9 +496,16 @@ impl Owner {
             .lock()
             .expect("subscription demands lock poisoned");
         // Dropping the map drops every `Req`, which detaches it and wakes its relay.
-        drop(held.take());
+        if let Some(released) = held.take() {
+            let now = Instant::now();
+            for (relay, request) in &released {
+                release(&self.demands.checks, relay, request, now);
+            }
+        }
         let _ = self.demands.live.set(Arc::from([]));
         self.demands.live.close();
+        let _ = self.demands.covered.set(false);
+        self.demands.covered.close();
     }
 }
 impl Drop for Owner {
@@ -336,6 +579,12 @@ impl RelayRequests {
     /// assert_eq!(*demand.eose().snapshot(), Eose::Waiting);
     /// ```
     pub fn eose(&self) -> Live<Eose> {
+        let covered = self
+            .owner
+            .demands
+            .covered
+            .live()
+            .keep_alive(Arc::clone(&self.owner));
         self.requests()
             .map(|requests| {
                 requests
@@ -349,7 +598,8 @@ impl RelayRequests {
                     .collect::<Vec<_>>()
             })
             .all()
-            .map(|progress| {
+            .zip(&covered)
+            .map(|(progress, covered)| {
                 if let Some((relay, message)) =
                     progress.iter().find_map(|request| match &request.1.state {
                         ReqState::Closed(message) => Some((request.0.clone(), message.clone())),
@@ -357,7 +607,13 @@ impl RelayRequests {
                     })
                 {
                     Eose::Closed { relay, message }
-                } else if !progress.is_empty() && progress.iter().all(|request| request.1.eose) {
+                } else if progress.is_empty() {
+                    if **covered {
+                        Eose::Received
+                    } else {
+                        Eose::Waiting
+                    }
+                } else if progress.iter().all(|request| request.1.eose) {
                     Eose::Received
                 } else {
                     Eose::Waiting
@@ -666,5 +922,239 @@ mod tests {
         assert!(subscription.owner.demands.held.lock().unwrap().is_none());
         subscription.close();
         drop(requests);
+    }
+
+    fn key(byte: u8) -> PublicKey {
+        PublicKey::from_hex(&format!("{byte:02x}").repeat(32)).unwrap()
+    }
+
+    fn url(name: &str) -> RelayUrl {
+        RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
+    }
+
+    /// Never connects, and keeps no timer that paused time could advance.
+    struct Silent;
+    impl Transport for Silent {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            Box::pin(std::future::pending())
+        }
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    /// A router that sends each author's part of a read to that author's relays.
+    struct Placed(Vec<(PublicKey, Vec<RelayUrl>)>);
+    struct PlacedWork(Vec<(PublicKey, Vec<RelayUrl>)>, Vec<Filter>);
+    impl fava_routing::Router for Placed {
+        fn open(&self, request: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
+            let filters = request.as_read().unwrap().filters().to_vec();
+            Box::new(PlacedWork(self.0.clone(), filters))
+        }
+    }
+    impl fava_routing::RouterWork for PlacedWork {
+        fn routes(&self, _: &[fava_routing::Destination]) -> fava_routing::RouterObservation {
+            let mut by_relay = BTreeMap::<RelayUrl, BTreeSet<PublicKey>>::new();
+            for (author, relays) in &self.0 {
+                for relay in relays {
+                    by_relay.entry(relay.clone()).or_default().insert(*author);
+                }
+            }
+            fava_routing::RouterObservation {
+                destinations: by_relay
+                    .into_iter()
+                    .map(|(relay, authors)| fava_routing::Destination {
+                        relay,
+                        filters: self
+                            .1
+                            .iter()
+                            .map(|filter| Filter {
+                                authors: Some(authors.clone()),
+                                ..filter.clone()
+                            })
+                            .collect(),
+                        covers: authors,
+                    })
+                    .collect(),
+                finished: true,
+            }
+        }
+    }
+
+    fn sent(subscription: &RelayRequests, relay: &RelayUrl) -> Option<BTreeSet<PublicKey>> {
+        subscription
+            .requests()
+            .snapshot()
+            .iter()
+            .find(|request| request.relay.url() == relay)
+            .map(|request| request.filters[0].authors.clone().unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn accepted_staleness_asks_each_relay_only_for_authors_not_checked_there() {
+        let (alice, bob, carol) = (key(1), key(2), key(3));
+        let (r1, r2, r3) = (url("r1"), url("r2"), url("r3"));
+        let routing = FavaRouting::new();
+        routing.install(fava_routing::Routers::new().with(Placed(vec![
+            (alice, vec![r1.clone()]),
+            (bob, vec![r1.clone(), r2.clone()]),
+            (carol, vec![r1.clone(), r3.clone()]),
+        ])));
+        let owner = FavaSubscriptions::new(
+            routing,
+            Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Silent), Arc::new(|_| {}))),
+        );
+        let profile = |author| Filter::new().kind(Kind::METADATA).author(author);
+        let check = |relay: &RelayUrl, author| {
+            owner
+                .checks
+                .record(relay, &[profile(author)], Instant::now());
+        };
+        // carol was checked on r1 and r3 a day ago, alice on r1 ten seconds ago.
+        check(&r1, carol);
+        check(&r3, carol);
+        tokio::time::advance(Duration::from_secs(24 * 3600 - 10)).await;
+        check(&r1, alice);
+        tokio::time::advance(Duration::from_secs(10)).await;
+
+        let filters = Value::new(vec![
+            Filter::new()
+                .kind(Kind::METADATA)
+                .authors([alice, bob, carol]),
+        ]);
+        let scope = ResolvedScope::default();
+        let options = SubscribeOptions {
+            accepted_staleness: Some(Duration::from_secs(3600)),
+        };
+        let stale = owner.subscribe_with_options(filters.live(), scope.clone(), options);
+        assert_eq!(sent(&stale, &r1), Some(BTreeSet::from([bob, carol])));
+        assert_eq!(sent(&stale, &r2), Some(BTreeSet::from([bob])));
+        assert_eq!(sent(&stale, &r3), Some(BTreeSet::from([carol])));
+
+        // Without the option every relay is asked for everyone it serves.
+        let always = owner.subscribe(filters.live(), scope);
+        assert_eq!(
+            sent(&always, &r1),
+            Some(BTreeSet::from([alice, bob, carol]))
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_released_req_with_eose_is_a_check_and_a_covered_subscription_reads_received() {
+        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        let transport = Arc::new(Answered(connect));
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            Arc::new(move |url, _| Relay::new(url.clone(), transport.clone(), Arc::new(|_| {}))),
+        );
+        let relay = url("r1");
+        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let accepting = SubscribeOptions {
+            accepted_staleness: Some(Duration::from_secs(3600)),
+        };
+        let alice = key(1);
+        let profile = Value::new(vec![Filter::new().kind(Kind::METADATA).author(alice)]);
+
+        // No EOSE yet: closing records nothing.
+        let first = owner.subscribe(profile.live(), scope.clone());
+        first.close();
+        let asked = owner.subscribe_with_options(profile.live(), scope.clone(), accepting);
+        assert!(
+            sent(&asked, &relay).is_some(),
+            "an unfinished REQ is no check"
+        );
+        asked.close();
+        tokio::task::yield_now().await;
+        while connections.try_recv().is_ok() {}
+
+        // EOSE, then close: a check.
+        let second = owner.subscribe(profile.live(), scope.clone());
+        let (_, id, replies) = accept(&mut connections).await;
+        replies
+            .send(Ok(fava_relay::InboundFrame::Eose {
+                subscription_id: id,
+            }))
+            .await
+            .unwrap();
+        let mut progress = second.requests().snapshot()[0].progress.clone();
+        while !progress.snapshot().eose {
+            progress.changed().await.unwrap();
+        }
+        second.close();
+
+        let covered = owner.subscribe_with_options(profile.live(), scope.clone(), accepting);
+        assert!(
+            covered.requests().snapshot().is_empty(),
+            "no relay left to ask"
+        );
+        assert_eq!(*covered.eose().snapshot(), Eose::Received);
+        // Aged past the accepted staleness, the relay is asked again.
+        tokio::time::advance(Duration::from_secs(3601)).await;
+        let aged = owner.subscribe_with_options(profile.live(), scope.clone(), accepting);
+        assert!(sent(&aged, &relay).is_some());
+        assert_eq!(*aged.eose().snapshot(), Eose::Waiting);
+        // A subscription that accepts nothing asks regardless.
+        assert!(sent(&owner.subscribe(profile.live(), scope), &relay).is_some());
+    }
+
+    #[test]
+    fn filters_yield_check_addresses_only_when_eose_vouches_for_the_latest_version() {
+        let alice = key(1);
+        let yields = |filter: Filter| addresses(&filter).map(|found| (found.list, found.complete));
+        let post = || Kind::from(30_023);
+        assert_eq!(
+            yields(Filter::new().kind(Kind::METADATA).author(alice)),
+            Some((vec![(Kind::METADATA, None)], true))
+        );
+        assert_eq!(
+            yields(Filter::new().kind(post()).author(alice).identifier("p1")),
+            Some((vec![(post(), Some("p1".into()))], true))
+        );
+        assert!(yields(Filter::new().kind(post()).author(alice)).is_none());
+        assert_eq!(
+            yields(
+                Filter::new()
+                    .kinds([Kind::METADATA, Kind::TEXT_NOTE])
+                    .author(alice)
+            ),
+            Some((vec![(Kind::METADATA, None)], false))
+        );
+        assert!(yields(Filter::new().kind(Kind::METADATA)).is_none());
+        assert!(yields(Filter::new().kind(Kind::METADATA).author(alice).limit(1)).is_none());
+        assert!(
+            yields(
+                Filter::new()
+                    .kind(Kind::METADATA)
+                    .author(alice)
+                    .hashtag("x")
+            )
+            .is_none()
+        );
+        assert!(yields(Filter::new().kind(Kind::TEXT_NOTE).author(alice)).is_none());
+    }
+
+    #[test]
+    fn the_recent_check_memory_forgets_the_least_recently_used_key() {
+        let checks = Checks::new(NonZeroUsize::new(2).unwrap());
+        let relay = url("r1");
+        let at = Instant::now();
+        for byte in 1..=3 {
+            checks.record(
+                &relay,
+                &[Filter::new().kind(Kind::METADATA).author(key(byte))],
+                at,
+            );
+        }
+        let all = (1..=3).map(key).collect::<BTreeSet<_>>();
+        let asked = checks.narrow(
+            &relay,
+            vec![Filter::new().kind(Kind::METADATA).authors(all)],
+            &[],
+            Duration::from_secs(60),
+        );
+        assert_eq!(asked[0].authors, Some(BTreeSet::from([key(1)])));
     }
 }

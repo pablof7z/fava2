@@ -930,6 +930,14 @@ quoted). Said of a subscription that asks a relay only if it was not asked withi
 checks are fava-subscriptions' (its A38–A43); a relay keeps none (A26), and covering a new REQ
 with open ones stays its job (A8).
 
+Known gap, future fava-relay behaviour (the user, 2026-10-29: "that's a bug that we should fix at
+the fava-relay level, but we'll do that later ... basically if a fava-relay will send a
+subscription with items in a filter that exceed its limit it should split it in multiple REQs,
+for fava-subscriptions this will happen transparently"). A relay that caps a filter's authors and
+answers part of them still ends with EOSE, so fava-subscriptions records every author as checked.
+fava-relay should split a REQ whose filter exceeds the relay's limit into several REQs. Not
+implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
+
 ## Assumptions
 
 - A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
