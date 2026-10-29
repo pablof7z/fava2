@@ -22,3 +22,14 @@ fn query_script_runs_against_the_ordinary_fixture() {
         &["--event-cache", &cache],
     );
 }
+
+#[test]
+fn staleness_script_runs_against_the_ordinary_fixture() {
+    let cache = support::event_cache("staleness");
+    support::against_the_fixture(
+        "ordinary",
+        "subscriptions",
+        "staleness.txt",
+        &["--event-cache", &cache],
+    );
+}

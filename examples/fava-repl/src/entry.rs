@@ -562,7 +562,7 @@ mod tests {
         entry.set_text("use fava::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(entry.text(), "use fava::");
-        assert_eq!(entry.menu_rows(), 4);
+        assert_eq!(entry.menu_rows(), 5);
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(entry.text(), "use fava::Fava::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
@@ -578,7 +578,7 @@ mod tests {
         let (mut entry, _) = entry(Kind::Line);
         type_text(&mut entry, "use fava::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
-        assert_eq!(entry.menu_rows(), 4);
+        assert_eq!(entry.menu_rows(), 5);
         type_text(&mut entry, "S");
         assert_eq!(entry.menu_rows(), 0);
     }

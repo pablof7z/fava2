@@ -5,7 +5,9 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fava::{Eose, Fava, RelayRequest, Scope, Scoped, Setting, Signer, Subscription};
+use fava::{
+    Eose, Fava, RelayRequest, Scope, Scoped, Setting, Signer, SubscribeOptions, Subscription,
+};
 use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
@@ -157,6 +159,7 @@ pub enum Native {
     Fava(Fava),
     Scoped(Scoped),
     Scope(Scope),
+    SubscribeOptions(SubscribeOptions),
     PublicKey(PublicKey),
     Signer(LocalSigner),
     Builder(EventBuilder),
@@ -185,6 +188,7 @@ impl Native {
             Self::Fava(_) => "Fava",
             Self::Scoped(_) => "Scoped",
             Self::Scope(_) => "Scope",
+            Self::SubscribeOptions(_) => "SubscribeOptions",
             Self::PublicKey(_) => "PublicKey",
             Self::Signer(_) => "LocalSigner",
             Self::Builder(_) => "EventBuilder",
@@ -291,6 +295,9 @@ impl Native {
             Self::Fava(_) => json!("Fava"),
             Self::Scoped(scoped) => json!({ "account": scoped.account().map(|key| key.to_hex()) }),
             Self::Scope(scope) => render_scope(scope),
+            Self::SubscribeOptions(options) => json!({
+                "accepted_staleness": options.accepted_staleness.map(|d| d.as_secs()),
+            }),
             Self::PublicKey(key) if whole => account_record(*key),
             Self::PublicKey(key) => json!(key.to_hex()),
             Self::Signer(signer) => {

@@ -2014,7 +2014,10 @@ A11.
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
     (`fava_follows`), `subscriptions` (the REPL's `subscriptions::query`; the old explorer's
-    `subscribe.txt` and `query.txt`),
+    `subscribe.txt` and `query.txt`; `staleness.txt` covers `Scoped::subscribe_with_options` and
+    `SubscribeOptions { accepted_staleness: <seconds | null> }`, bound as a struct literal in the
+    `fava` module, and shows what was sent to which relay through `requests()` and the card, per
+    the user, 2026-10-29: "just show what was sent to which relays and that's it"),
     `relays` (`fava_relay_pools`, `fava_relay` and their cards; `relays.txt`) and `routing`
     (`fava_router_outbox`, `fava_router_fallback` and the `routing` module; `routing.txt`). The
     relay-query-routing-explorer was three things an app does, so it is three showcases.

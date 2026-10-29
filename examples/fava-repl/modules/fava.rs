@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use fava::{Scope, Setting};
+use fava::{Scope, Setting, SubscribeOptions};
 use serde_json::json;
 
 use super::{SubscriptionCard, native, params, this};
@@ -20,8 +20,25 @@ pub fn fava() -> Module {
             scope_type(),
             subscription_type(),
         ],
-        functions: Vec::new(),
+        functions: vec![subscribe_options()],
     }
+}
+
+fn subscribe_options() -> Function {
+    Function::record(
+        "SubscribeOptions",
+        params![("accepted_staleness", "Option<Duration>")],
+        "SubscribeOptions { accepted_staleness: Option<Duration> }",
+        "Per-subscription options. accepted_staleness is whole seconds (null asks every relay always): a relay checked within that long ago is not asked again for the same replaceable events.",
+        |call| {
+            let accepted_staleness =
+                call.convert(0, |value| convert::optional(value, convert::seconds))?;
+            Ok(native!(
+                SubscribeOptions,
+                SubscribeOptions { accepted_staleness }
+            ))
+        },
+    )
 }
 
 fn subscription_type() -> TypeBinding {
@@ -195,7 +212,28 @@ fn scoped_type() -> TypeBinding {
                 "A live subscription to the filters. Takes one argument where Rust takes two: the REPL has no closures, so the callback is its collector, and the Subscription holds the events collected (`events`, `event_count`).",
                 |call| {
                     let filters = call.convert(0, convert::filters)?;
-                    let (subscription, events) = collect_events(this!(call, Scoped), filters);
+                    let (subscription, events) =
+                        collect_events(this!(call, Scoped), filters, Default::default());
+                    Ok(native!(
+                        Subscription,
+                        Arc::new(Collected::new(subscription, events))
+                    ))
+                },
+            ),
+            Function::sync(
+                "subscribe_with_options",
+                Some(Receiver::Ref),
+                params![
+                    ("filter_input", "impl Into<FilterInput>"),
+                    ("options", "SubscribeOptions")
+                ],
+                "pub fn subscribe_with_options(&self, filter_input: impl Into<FilterInput>, options: SubscribeOptions, on_change: ObservationChangeCallback) -> Subscription",
+                "Like subscribe, accepting recent relay checks: with accepted_staleness set, a relay is asked only for the authors of replaceable events not checked there within that many seconds. A relay left with nothing to ask gets no REQ (requests() omits it), and a subscription with nothing to ask anywhere reads eose() Received. requests() shows what was sent to which relay. Takes two arguments where Rust takes three: the callback is the REPL's collector.",
+                |call| {
+                    let filters = call.convert(0, convert::filters)?;
+                    let options = call.convert(1, convert::subscribe_options)?;
+                    let (subscription, events) =
+                        collect_events(this!(call, Scoped), filters, options);
                     Ok(native!(
                         Subscription,
                         Arc::new(Collected::new(subscription, events))

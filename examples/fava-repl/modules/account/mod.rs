@@ -35,6 +35,7 @@ pub(super) fn account() -> Module {
                     .fava()
                     .scoped(Scope::new().with_exclusive_relays([relay])),
                 live_author_filters(kind, authors),
+                Default::default(),
             );
             Ok(Value::Native(Native::Subscription(Arc::new(
                 Collected::new(subscription, events),

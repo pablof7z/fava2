@@ -204,7 +204,7 @@ pub fn tab_completes_and_lists_choices(binary: &Path) {
     let screen = terminal.screen();
     assert!(screen.contains("fava::Scoped::"), "{screen}");
     // Typing closes the list.
-    terminal.send("Sub");
+    terminal.send("Subscrip");
     terminal.wait_until_gone("fava::Scoped::");
     terminal.send("\t");
     terminal.wait_for("fava> use fava::Subscription::");

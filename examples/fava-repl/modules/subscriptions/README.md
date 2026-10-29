@@ -42,6 +42,33 @@ relay closes its request. `wait!` evaluates its comparison again each time a liv
 changes, and fails at the 30 second deadline showing the last value it found. Events read newest
 first. `$fava.default().subscribe(..)` uses the default scope, which `$fava.apply(..)` changes.
 
+## Skip relays checked recently
+
+`subscribe_with_options` takes `SubscribeOptions { accepted_staleness: <seconds | null> }`. A relay
+whose REQ received EOSE and was then released (`close()`, or the filters moved) counts as checked
+at that time for each replaceable event's `relay:kind:author`. A later subscription accepting a
+check up to `accepted_staleness` seconds old asks a relay only for the authors not checked there;
+`null` asks always. `requests()` and the card's relay rows show what was sent to which relay:
+
+```text
+use fava::SubscribeOptions
+
+$first = $fava.scoped($on_a).subscribe({"authors": [$alice], "kinds": [0]})
+wait!($first.eose() == "Received")
+$first.close()                        # records the check on relay A
+$options = SubscribeOptions { accepted_staleness: 3600 }
+$covered = $fava.scoped($on_a).subscribe_with_options({"authors": [$alice], "kinds": [0]}, $options)
+assert_eq!($covered.requests().count, 0)      # no REQ; the card reads "no relay requests"
+assert_eq!($covered.eose(), "Received")       # no relay owes anything; events come from the cache
+$mixed = $fava.scoped($on_a).subscribe_with_options({"authors": [$alice, $bob], "kinds": [0]}, $options)
+assert_eq!($mixed.requests().0.filters.0.authors, [$bob])   # relay A is asked for Bob alone
+```
+
+A filter that names anything but replaceable or addressable kinds and authors is sent whole. The
+check memory holds 100,000 keys by default; the REPL does not configure it. `scripts/staleness.txt`
+runs this. The design is [`docs/specs/subscriptions.md`](../../../../docs/specs/subscriptions.md)
+(A38 to A43).
+
 ## See it
 
 At a terminal a bound `subscribe` line is a chip on the status bar, an EOSE glyph and the events
@@ -108,7 +135,7 @@ let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())
     .zip(&followed)
     .map(|(chosen, followed)| { /* fixed ∪ live ∪ followed */ });
-let (subscription, events) = collect_events(&scope, live_author_filters(Kind::TEXT_NOTE, authors));
+let (subscription, events) = collect_events(&scope, live_author_filters(Kind::TEXT_NOTE, authors), Default::default());
 ```
 
 `fixture::occurrences` is the relays the session's cache saw an event on; an empty list does not
