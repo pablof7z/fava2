@@ -44,16 +44,17 @@ first. `$fava.default().subscribe(..)` uses the default scope, which `$fava.appl
 
 ## See it
 
-At a terminal a `subscribe` line is drawn as a card: EOSE, a row per relay with its REQ's state
-and filters, and the events collected, live. A line that binds nothing keeps the subscription
-open under the name its card gets (`$w1`):
+At a terminal a bound `subscribe` line is a chip on the status bar, an EOSE glyph and the events
+collected (`◐ ↓0`, then `● ↓5`); `/show $sub` expands it to a card: EOSE, a row per relay with its
+REQ's state and filters, and the events, live. A line that binds nothing drops the subscription
+at once and says so (`dropped: assign it to keep it open`):
 
 ```text
-$fava.scoped($on_a).subscribe({"kinds": [1], "limit": 5})
+$sub = $fava.scoped($on_a).subscribe({"kinds": [1], "limit": 5})
 ```
 
-`c`, `s` and `d` on the card run `$w1.close()`, `$w1.stop()` and `drop($w1)`, and `drop` ends the
-card with a summary. [`fava-repl`](../../README.md) describes the cards.
+`c`, `s` and `d` on the card run `$sub.close()`, `$sub.stop()` and `drop($sub)`, and `drop` ends
+the chip with a summary. [`fava-repl`](../../README.md) describes the widgets.
 
 ## End it
 

@@ -748,7 +748,7 @@ Modules:",
             }
             Err(failure) => return Err(CommandError::new(failure.message())),
         };
-        let note = if binding.is_none() && by_value_chain {
+        let mut note = if binding.is_none() && by_value_chain {
             self.hint(&expr, &value, source)
         } else {
             None
@@ -756,20 +756,34 @@ Modules:",
         let shown = value.to_json(true);
         if let Some(name) = &binding {
             // The name no longer holds what its widget was shown for.
-            self.widgets.remove(name);
+            if let Some(id) = self.widgets.remove(name) {
+                reader.forget(id);
+            }
         }
-        // A bare variable prints its value; `/show` brings its widget back.
-        let widget = if reader.interactive() && !matches!(expr, Expr::Var(_)) {
-            self.widget_of(&value)
-        } else {
-            None
+        // A value held by a variable gets a chip on the status bar (A89); a value held by none
+        // gets no widget. A bare variable prints its value; `/show` brings its widget back.
+        let interactive = reader.interactive() && !matches!(expr, Expr::Var(_));
+        if interactive
+            && binding.is_none()
+            && self
+                .widget_type(&value)
+                .is_some_and(|drawing| drawing.ends_when_dropped())
+        {
+            let warning = "dropped: assign it to keep it open".to_owned();
+            note = Some(match note {
+                Some(note) => format!("{note}\n{warning}"),
+                None => warning,
+            });
+        }
+        let widget = match &binding {
+            Some(_) if interactive => self.widget_of(&value),
+            _ => None,
         };
+        // A line that binds a value with a widget prints nothing: its chip is the answer.
         let drawn = widget.is_some();
-        if let Some((view, drawing)) = widget {
-            let name = match &binding {
-                Some(name) => name.clone(),
-                None => self.widget_name(),
-            };
+        if let Some((view, drawing)) = widget
+            && let Some(name) = &binding
+        {
             self.shown += 1;
             self.widgets.insert(name.clone(), self.shown);
             reader.show(Shown {
@@ -778,12 +792,6 @@ Modules:",
                 view,
                 drawing,
             });
-            if binding.is_none() {
-                self.bindings.bind(&name, value);
-                return Ok(Reply::Help(format!(
-                    "not bound: its widget names it ${name}"
-                )));
-            }
         }
         if let Some(name) = binding {
             // `$y = $x` moves a value that is not `Clone`.
@@ -798,17 +806,14 @@ Modules:",
             }
             self.bindings.bind(&name, value);
         }
-        // At a terminal the widget is the value's drawing, in place of its JSON.
         if drawn {
             return Ok(Reply::Silent);
         }
         Ok(Reply::Json { shown, note })
     }
 
-    /// The `Live` of a value whose current value has a widget, and that widget. A value that is
-    /// not a `Live` has one when its type's widget says which changes wake it, as a `Relay`'s
-    /// does.
-    fn widget_of(&self, value: &Value) -> Option<(LiveView, Arc<dyn Drawing>)> {
+    /// The widget of the type a value holds: a `Live`'s current value, or the value itself.
+    fn widget_type(&self, value: &Value) -> Option<Arc<dyn Drawing>> {
         let Value::Native(native) = value else {
             return None;
         };
@@ -816,10 +821,22 @@ Modules:",
             let Value::Native(current) = view.read() else {
                 return None;
             };
-            let drawing = self.registry.widget(current.type_name())?;
+            return self.registry.widget(current.type_name());
+        }
+        self.registry.widget(native.type_name())
+    }
+
+    /// The `Live` of a value whose current value has a widget, and that widget. A value that is
+    /// not a `Live` has one when its type's widget says which changes wake it, as a `Relay`'s
+    /// does.
+    fn widget_of(&self, value: &Value) -> Option<(LiveView, Arc<dyn Drawing>)> {
+        let drawing = self.widget_type(value)?;
+        let Value::Native(native) = value else {
+            return None;
+        };
+        if let Native::Live(view) = native {
             return Some((view.clone(), drawing));
         }
-        let drawing = self.registry.widget(native.type_name())?;
         let kept = drawing.kept(value).unwrap_or_else(|| value.clone());
         if drawing.changes(&kept).is_empty() {
             return None;
@@ -830,18 +847,9 @@ Modules:",
         Some((view, drawing))
     }
 
-    /// The name an unbound line's widget gets: `w1`, `w2`, ..., skipping names in use.
-    fn widget_name(&self) -> String {
-        let taken = self.bindings.names();
-        (1..)
-            .map(|number| format!("w{number}"))
-            .find(|name| !taken.contains(name))
-            .expect("a free name")
-    }
-
-    /// A screen instruction (A85): `/show $p` puts the widget `$p`'s value had back on the
-    /// screen, `/hide $p` takes it off. They are the terminal's, not the language's: a script
-    /// cannot use them.
+    /// A screen instruction (A85, A89): `/show $p` puts the widget `$p`'s value had on the status
+    /// bar if it is off and expands it, `/hide $p` collapses it to its chip. They are the
+    /// terminal's, not the language's: a script cannot use them.
     pub(crate) async fn screen_instruction(
         &self,
         text: &str,

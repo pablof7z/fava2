@@ -174,14 +174,43 @@ also stops delivery. A `Live` taken from it (`$sub.eose()`) keeps it alive while
 
 ## Live widgets
 
-At a terminal, a line whose value is a `Live` holding a type with a widget draws it between the
-output and the prompt, in place of its JSON, and redraws it as it changes while you type other
-lines. A live publication is drawn as a card:
+At a terminal, a line that binds a variable to a value with a widget (a `Live` holding a type
+with one, or a `Relay`) puts a chip for it on a status bar under the prompt, in place of the
+value's JSON. A line that binds nothing registers no widget. The chip is one line of glyphs and
+numbers that follows the value while you type other lines; the variable's name shows only while
+the chip is focused:
 
 ```text
 $s = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays(["ws://127.0.0.1:9"]))
 $p = $s.publication($s.publish(EventBuilder::new().kind(1).content("hello").finalize($k.public_key())))
+$sub = $s.subscribe({"kinds": [1], "limit": 5})
+$pool = $fava.relays().relays()
 ```
+
+```text
+fava>
+ ⠹ 0/1   ◐ ↓0   1/1 ●
+⌥↓ status bar
+```
+
+| widget | chip | meaning |
+|---|---|---|
+| publication | `⠹ 1/2`, `✓ 2/2`, `◑ 1/2`, `✕ 0/2`, `■ 0/2`, `✎` | spinner while sending with relays answered over targets; delivered, partly delivered, refused, stopped (accepted or answered over targets); awaiting a signature |
+| subscription | `◐ ↓37` | `◐◓◑◒` waiting for EOSE, `●` EOSE received, `✕` a relay closed its request, `○` no relay requests; events collected |
+| relay | `● damus.io ⇄2` | `●` connected, `✕` last attempt failed, `○` not connected; host; REQs on the wire |
+| relay pool | `3/4 ●` | relays connected over relays; the dot is green, amber or red by how many failed |
+
+Option+Down moves into the bar (iTerm2 works with defaults; Terminal.app needs Settings > Profiles
+> Keyboard > "Use Option as Meta key"). There ←/→ move between chips (the focused one shows its
+variable, `$p ⠹ 0/1`), Enter expands or collapses its card, `x` takes the chip off the bar (the
+value lives on until its variable drops), and Esc goes back to the prompt. An expanded chip is
+marked `▾` and its card draws between the output and the prompt; several can be open. Up from a
+chip selects the rows of the open cards, ↑ and ↓ move, and the keys the hint lists run an ordinary
+line on the value's variable as if you typed it: `s` runs
+`$fava.default().stop_publication($p.record.id)`, and `r` on a relay that refused publishes the
+signed event again to that relay only, into `$p_retry`, which gets a chip of its own.
+
+A publication card:
 
 ```text
   SENDING   Publication  kind 1                                   ⠋ 1.1 s
@@ -192,33 +221,27 @@ $p = $s.publication($s.publish(EventBuilder::new().kind(1).content("hello").fina
   ◌ 127.0.0.1:9   sending
 
   ━━━━━━━━━━━━━━━━━━━━━━━━  0 of 1 relays answered
-
-⌥↑ select a widget
-fava>
 ```
 
-When the value is over the widget leaves, and its summary (`$p: delivered to 1 of 1 relays`)
-goes into the output at that moment and scrolls with it. Option+Up selects the last row (iTerm2 works with defaults; Terminal.app needs Settings > Profiles > Keyboard > "Use Option as Meta key"), ↑ and ↓ move, Esc goes back to the prompt, and the keys the hint lists run an
-ordinary line on the value's variable as if you typed it: `s` runs
-`$fava.default().stop_publication($p.record.id)`, and `r` on a relay that refused publishes the
-signed event again to that relay only. A line that binds nothing gets a name for its widget
-(`not bound: its widget names it $w1`).
+When the value is over, its chip leaves the bar and its summary (`$p: delivered to 1 of 1
+relays`) goes into the output at that moment and scrolls with it.
 
-`/show $p` brings a widget back, live, until `/hide $p` takes it away and prints its summary. These
-two are instructions to the terminal, not statements: a script rejects them. A script draws
-nothing and prints the value as JSON.
+`/show $p` puts a widget on the bar if it is off and expands it; `/hide $p` collapses it to its
+chip. These two are instructions to the terminal, not statements: a script rejects them. A script
+draws nothing and prints the value as JSON.
 
 The relay pool's relays (`$pool = $fava.relays().relays()`) are a card with a row per relay:
 connected, not connected, or failed with the connection error, and its REQ count. `o` on a row
-runs `$fava.relays().relay("wss://relay.example", null)`, whose `Relay` has its own card: the
-connection, the NIP-11 document once fetched (showing the card fetches it), and each REQ with its
-id, state, EOSE, holders and filters. Neither ends, so each stays until `/hide` or its `x hide`.
+runs `$relay_relay_example = $fava.relays().relay("wss://relay.example", null)`, whose `Relay` has
+its own chip and card: the connection, the NIP-11 document once fetched (expanding the card
+fetches it), and each REQ with its id, state, EOSE, holders and filters. Neither ends, so each
+stays on the bar until you remove it; `x hide` on a card collapses it to its chip.
 
-A `Subscription` is a card too, and a `subscribe` line that binds nothing keeps it open under its
-widget's name (`$w1`) instead of dropping it at once:
+A `Subscription` is a card too. A `subscribe` line that binds nothing is dropped on the spot, as in
+a script, and says so (`dropped: assign it to keep it open`); bind it to keep it open:
 
 ```text
-$fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5})
+$sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5})
 ```
 
 ```text
@@ -231,10 +254,10 @@ $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subsc
 ```
 
 The badge is the subscription's `eose()`; a row per relay shows its REQ's state, EOSE, connection
-error and the filters sent to it; the events are the ones `$w1.events` holds. `c` runs
-`$w1.close()`, `s` runs `$w1.stop()`, `d` runs `drop($w1)`, and `o` on a relay row opens that
-relay's card. `drop($w1)` closes the REQs and ends the card with its summary
-(`$w1: dropped, 5 events, EOSE received, 1 relay request`).
+error and the filters sent to it; the events are the ones `$sub.events` holds. `c` runs
+`$sub.close()`, `s` runs `$sub.stop()`, `d` runs `drop($sub)`, and `o` on a relay row opens that
+relay's chip. `drop($sub)` closes the REQs and ends the widget with its summary
+(`$sub: dropped, 5 events, EOSE received, 1 relay request`).
 
 ```text
   1 OF 2 CONNECTED   Relay pool  2 relays · 1 failed                       2 REQs
@@ -257,8 +280,9 @@ relay's card. `drop($w1)` closes the REQs and ends the card with its summary
 ```
 
 A widget belongs to a value type: the type's binding supplies it with
-`TypeBinding::with_widget(widget)`, where `widget` implements `Widget` (its height, its drawing
-with `ratatui`, its selectable rows and their `Action` lines, whether it is over, its summary).
+`TypeBinding::with_widget(widget)`, where `widget` implements `Widget` (its chip for the status
+bar, its height, its drawing with `ratatui`, its selectable rows and their `Action` lines,
+whether it is over, whether it ends when dropped, its summary).
 A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
 names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
 The cards are `fava_publications`' widget for `PublicationState`, `fava_relay_pools`' for

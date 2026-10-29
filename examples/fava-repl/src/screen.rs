@@ -1,20 +1,22 @@
 //! The terminal screen a person types at.
 //!
 //! ratatui's inline viewport sits under the shell's own scrollback at the bottom of the
-//! terminal. It holds, top to bottom, a blank row, the live widgets (A85), a dim row for the hint
-//! about selecting them, the entry being typed and its completion menu. With no widget it holds
-//! only the entry and its menu. A widget stays where it started while later lines print above
-//! it. Everything finished goes into the real scrollback above the viewport: the echoed line,
-//! results, help, errors and, when a widget is over, one summary line of its own between blank
-//! rows, which then scrolls with the lines after it. A widget that ends while a line runs waits
-//! for that line's output to print first.
+//! terminal. It holds, top to bottom, a blank row and the expanded cards of the live widgets
+//! (A85), the entry being typed and its completion menu, then the status bar (A89): one chip per
+//! widget, side by side and wrapped onto more rows when they do not fit, and a dim hint row.
+//! With no widget it holds only the entry and its menu. Everything finished goes into the real
+//! scrollback above the viewport: the echoed line, results, help, errors and, when a widget is
+//! over, one summary line of its own between blank rows, which then scrolls with the lines
+//! after it. A widget that ends while a line runs waits for that line's output to print first.
 //!
-//! Option+Up (Alt+Up) at the prompt selects the last row of the live widgets, the one nearest the
-//! prompt. Arrows move between rows (of one widget and of the next), a key listed in the hint runs that action's line as if typed, and Esc
-//! returns to the prompt. What was half typed comes back at the next prompt.
+//! Option+Down (Alt+Down) at the prompt moves into the status bar. Left and Right move between
+//! chips, Enter expands or collapses the focused chip's card, `x` takes the chip off the bar and
+//! Esc returns to the prompt. Up from a chip selects the rows of the expanded cards; there
+//! arrows move between rows, a key listed in the hint runs that action's line as if typed, and
+//! Esc returns to the prompt. What was half typed comes back at the next prompt.
 //!
 //! One task owns the terminal. It waits on keys, on requests from the engine, on a wake from any
-//! widget's value, and on a 100 ms tick that exists only while a widget is on screen and only
+//! widget's value, and on a 100 ms tick that exists only while a widget is on the bar and only
 //! advances its animation: no value is read on a tick.
 //!
 //! ratatui fixes an inline viewport's height when its terminal is made, and asks the terminal
@@ -58,6 +60,11 @@ use crate::value::{LiveView, Value};
 use crate::widget::{Action, Drawing, Pulse, Row, Shown};
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
+
+// The status bar's own 256-colour palette, the same greys the cards use.
+const BAR: Color = Color::Indexed(238);
+const SELECTED: Color = Color::Indexed(240);
+const FG: Color = Color::Indexed(253);
 
 /// The terminal in raw mode with bracketed paste, until dropped.
 struct RawMode;
@@ -103,7 +110,7 @@ impl Input {
                 let _reading = reading_gate.lock().unwrap_or_else(PoisonError::into_inner);
                 let read = match crossterm::event::poll(Duration::from_millis(25)) {
                     Ok(false) => continue,
-                    Ok(true) => read_folding_alt_up(),
+                    Ok(true) => read_folding_alt_arrows(),
                     Err(error) => Err(error),
                 };
                 let (read, failed) = match read {
@@ -142,28 +149,39 @@ impl Input {
     }
 }
 
-/// Reads the next event. Option+Up arrives as `ESC [ 1;3 A` from iTerm2 with its Option key on
-/// Normal, which crossterm reads as Up with Alt. With the Option key sending Esc+ (iTerm2) or "Use
-/// Option as Meta key" (Terminal.app) it arrives as `ESC ESC [ A`, which crossterm reads as three
-/// events: Esc, `[` and `A`. Those three, when they arrive together, are Up with Alt.
-fn read_folding_alt_up() -> io::Result<Vec<Event>> {
+/// Reads the next event. Option+Down arrives as `ESC [ 1;3 B` from iTerm2 with its Option key on
+/// Normal, which crossterm reads as Down with Alt. With the Option key sending Esc+ (iTerm2) or
+/// "Use Option as Meta key" (Terminal.app) it arrives as `ESC ESC [ B`, which crossterm reads as
+/// three events: Esc, `[` and `B`. Those three, when they arrive together, are Down with Alt (and
+/// `ESC ESC [ A`, Up with Alt).
+fn read_folding_alt_arrows() -> io::Result<Vec<Event>> {
     let first = crossterm::event::read()?;
     if !matches!(&first, Event::Key(key) if key.code == KeyCode::Esc && key.modifiers.is_empty()) {
         return Ok(vec![first]);
     }
     let mut held = vec![first];
-    for want in ['[', 'A'] {
-        if !crossterm::event::poll(Duration::from_millis(5))? {
-            return Ok(held);
-        }
-        let next = crossterm::event::read()?;
-        let wanted = matches!(&next, Event::Key(key) if key.code == KeyCode::Char(want));
-        held.push(next);
-        if !wanted {
-            return Ok(held);
+    if !crossterm::event::poll(Duration::from_millis(5))? {
+        return Ok(held);
+    }
+    let bracket = crossterm::event::read()?;
+    let is_bracket = matches!(&bracket, Event::Key(key) if key.code == KeyCode::Char('['));
+    held.push(bracket);
+    if !is_bracket || !crossterm::event::poll(Duration::from_millis(5))? {
+        return Ok(held);
+    }
+    let arrow = crossterm::event::read()?;
+    let code = match &arrow {
+        Event::Key(key) if key.code == KeyCode::Char('A') => Some(KeyCode::Up),
+        Event::Key(key) if key.code == KeyCode::Char('B') => Some(KeyCode::Down),
+        _ => None,
+    };
+    match code {
+        Some(code) => Ok(vec![Event::Key(KeyEvent::new(code, KeyModifiers::ALT))]),
+        None => {
+            held.push(arrow);
+            Ok(held)
         }
     }
-    Ok(vec![Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT))])
 }
 
 /// A wake from widget `id`'s value: read it again. `closed` says it can change no more.
@@ -201,9 +219,11 @@ struct Running {
     /// The value at the last wake. Only a wake replaces it.
     value: Value,
     started: Instant,
-    /// Whether `/show` put it back: it then stays on screen until `/hide`, whatever its value
-    /// says.
+    /// Whether `/show` put it back: it then stays on the bar until a person takes it off, even
+    /// once its value is over.
     pinned: bool,
+    /// Whether its card is drawn between the output and the entry, not only its chip.
+    expanded: bool,
 }
 
 impl Running {
@@ -222,27 +242,82 @@ impl Running {
         Line::from(spans)
     }
 
-    /// The rows a person can select: the widget's own, and `x hide` on each when `/show` put the
-    /// widget back.
+    /// The rows a person can select in its card: the widget's own.
     fn rows(&self) -> Vec<Row> {
-        let mut rows = self.drawing.rows(&self.value, &self.name);
-        if self.pinned {
-            for row in &mut rows {
-                if !row.actions.iter().any(|action| action.key == 'x') {
-                    row.actions
-                        .push(Action::new('x', "hide", format!("/hide {}", self.name)));
-                }
-            }
+        self.drawing.rows(&self.value, &self.name)
+    }
+
+    /// The chip: the widget's own content, with the variable's name first when `focused`, a
+    /// mark when the card is expanded, and a background that shows the focus.
+    fn chip(&self, focused: bool) -> Line<'static> {
+        let background = if focused { SELECTED } else { BAR };
+        let mut spans = vec![Span::raw(if self.expanded { "▾" } else { " " })];
+        if focused {
+            spans.push(Span::styled(
+                format!("{} ", self.name),
+                Style::new().add_modifier(Modifier::BOLD),
+            ));
         }
-        rows
+        spans.extend(
+            self.drawing
+                .chip(&self.value, Pulse::new(self.started.elapsed())),
+        );
+        spans.push(Span::raw(" "));
+        Line::from(
+            spans
+                .into_iter()
+                .map(|span| {
+                    let style = span.style.bg(background);
+                    let style = if style.fg.is_none() {
+                        style.fg(FG)
+                    } else {
+                        style
+                    };
+                    Span::styled(span.content, style)
+                })
+                .collect::<Vec<_>>(),
+        )
     }
 }
 
-/// The selected row: a widget's, by index into its rows.
+/// Lays chips side by side, one column apart, onto as many rows as `width` takes.
+fn bar_lines(chips: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
+    let width = usize::from(width.max(1));
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut used = 0;
+    let mut current: Vec<Span<'static>> = Vec::new();
+    for chip in chips {
+        let chip_width = chip.width();
+        if used > 0 && used + 1 + chip_width > width {
+            lines.push(Line::from(std::mem::take(&mut current)));
+            used = 0;
+        }
+        if used > 0 {
+            current.push(Span::raw(" "));
+            used += 1;
+        }
+        used += chip_width;
+        current.extend(chip.spans);
+    }
+    if !current.is_empty() {
+        lines.push(Line::from(current));
+    }
+    lines
+}
+
+/// What is selected: a chip on the bar, or a row of an expanded card.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Focus {
-    widget: u64,
-    row: usize,
+enum Focus {
+    Chip(u64),
+    Row { widget: u64, row: usize },
+}
+
+impl Focus {
+    fn widget(self) -> u64 {
+        match self {
+            Self::Chip(widget) | Self::Row { widget, .. } => widget,
+        }
+    }
 }
 
 /// Breaks every line at `width` columns, so nothing a result shows is cut off.
@@ -275,43 +350,61 @@ fn wrap(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
     wrapped
 }
 
-/// How the viewport divides its rows, top to bottom: a blank row, the widgets, a row for the
-/// hint, the entry and the menu.
+/// How the viewport divides its rows, top to bottom: a blank row, the expanded cards, the entry,
+/// the menu, the status bar and a row for the hint.
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
-    /// The blank row between the scrollback and the widgets; none when the scrollback ends in one.
+    /// The blank row between the scrollback and the cards; none when the scrollback ends in one.
     lead: u16,
-    /// The widgets shown, as `(index, rows)`, oldest first; the last rows of a widget too tall
-    /// for the room are cut.
+    /// The cards shown, as `(index, rows)`, oldest first; the last rows of a card too tall for
+    /// the room are cut.
     widgets: Vec<(usize, u16)>,
-    /// Older widgets left out for lack of room.
+    /// Older cards left out for lack of room.
     hidden: usize,
-    /// The row under the widgets that carries the hint. Zero with no widgets.
-    hint: u16,
     editor: u16,
     menu: u16,
+    /// The rows of the status bar; the last chip rows are cut when the room is short.
+    bar: u16,
+    /// The row under the bar that carries the hint. Zero with no bar.
+    hint: u16,
 }
 
-/// Divides `rows` among the widgets (given by their heights), the entry and the menu. The entry
-/// and menu keep their rows; the newest widgets keep theirs before older ones, and when there is
-/// room for none the widgets are left out.
-fn plan(heights: &[u16], rows: u16, editor: u16, menu: u16, scrollback_ends_blank: bool) -> Plan {
+/// Divides `rows` among the cards (given by their heights, zero for a collapsed widget), the
+/// entry, the menu and the status bar (`bar_rows` of chips). The entry and menu keep their rows,
+/// then the bar and its hint; the newest cards keep theirs before older ones, and when there is
+/// room for none the cards are left out.
+fn plan(
+    heights: &[u16],
+    bar_rows: u16,
+    rows: u16,
+    editor: u16,
+    menu: u16,
+    scrollback_ends_blank: bool,
+) -> Plan {
     let editor = editor.min(rows);
     let menu = menu.min(rows - editor);
-    let room = rows - editor - menu;
+    let mut room = rows - editor - menu;
+    let (bar, hint) = match room {
+        _ if bar_rows == 0 => (0, 0),
+        0 => (0, 0),
+        room if room > bar_rows => (bar_rows, 1),
+        room => (room, 0),
+    };
+    room -= bar + hint;
     let lead = u16::from(!scrollback_ends_blank);
     let mut plan = Plan {
         lead: 0,
         widgets: Vec::new(),
         hidden: 0,
-        hint: 0,
         editor,
         menu,
+        bar,
+        hint,
     };
-    if heights.iter().all(|height| *height == 0) || room < lead + 2 {
+    if heights.iter().all(|height| *height == 0) || room < lead + 1 {
         return plan;
     }
-    let mut budget = room - lead - 1;
+    let mut budget = room - lead;
     for (index, height) in heights.iter().enumerate().rev() {
         if *height == 0 {
             continue;
@@ -326,7 +419,6 @@ fn plan(heights: &[u16], rows: u16, editor: u16, menu: u16, scrollback_ends_blan
     }
     plan.widgets.reverse();
     plan.lead = lead;
-    plan.hint = 1;
     plan
 }
 
@@ -342,25 +434,47 @@ fn summary_block(line: Line<'static>, scrollback_ends_blank: bool) -> Vec<Line<'
     block
 }
 
-/// The dim row under the widgets: how to select one, or what the selected row can do.
-fn hint(actions: Option<&[Action]>) -> Line<'static> {
+/// What the dim row under the bar says.
+enum Hint<'a> {
+    /// Nothing is selected: how to get into the bar.
+    Enter,
+    /// A chip is selected; `expanded` says whether its card is open.
+    Chip { expanded: bool },
+    /// A card row is selected: what its keys do.
+    Row(&'a [Action]),
+}
+
+/// The dim row under the bar: how to get into it, or what the selection can do.
+fn hint(hint: &Hint<'_>) -> Line<'static> {
     let dim = Style::new().add_modifier(Modifier::DIM);
     let key = Style::new().add_modifier(Modifier::BOLD);
-    let Some(actions) = actions else {
-        return Line::from(vec![
-            Span::styled("⌥↑", key),
-            Span::styled(" select a widget", dim),
-        ]);
-    };
     let mut spans = Vec::new();
-    for action in actions {
-        spans.push(Span::styled(action.key.to_string(), key));
-        spans.push(Span::styled(format!(" {}  ·  ", action.label), dim));
+    let mut add = |keys: &str, what: &str, last: bool| {
+        spans.push(Span::styled(keys.to_owned(), key));
+        spans.push(Span::styled(
+            format!(" {what}{}", if last { "" } else { "  ·  " }),
+            dim,
+        ));
+    };
+    match hint {
+        Hint::Enter => add("⌥↓", "status bar", true),
+        Hint::Chip { expanded } => {
+            add("←→", "move", false);
+            add("⏎", if *expanded { "collapse" } else { "expand" }, false);
+            add("x", "remove", false);
+            if *expanded {
+                add("↑", "rows", false);
+            }
+            add("esc", "back to the prompt", true);
+        }
+        Hint::Row(actions) => {
+            for action in *actions {
+                add(&action.key.to_string(), &action.label, false);
+            }
+            add("↑↓", "move", false);
+            add("esc", "back to the prompt", true);
+        }
     }
-    spans.push(Span::styled("↑↓", key));
-    spans.push(Span::styled(" move  ·  ", dim));
-    spans.push(Span::styled("esc", key));
-    spans.push(Span::styled(" back to the prompt", dim));
     Line::from(spans)
 }
 
@@ -475,24 +589,46 @@ impl Screen {
         let heights: Vec<u16> = self
             .widgets
             .iter()
-            .map(|widget| widget.drawing.height(&widget.value, width))
+            .map(|widget| {
+                if widget.expanded {
+                    widget.drawing.height(&widget.value, width)
+                } else {
+                    0
+                }
+            })
             .collect();
+        let focus = self.focus;
+        let chips: Vec<Line<'static>> = self
+            .widgets
+            .iter()
+            .map(|widget| widget.chip(focus.is_some_and(|focus| focus.widget() == widget.id)))
+            .collect();
+        let bar = bar_lines(chips, width);
         // Two rows of the window always stay above the viewport; see the module's notes.
         let rows = self.size.height.saturating_sub(2).max(1);
         let plan = plan(
             &heights,
+            u16::try_from(bar.len()).unwrap_or(u16::MAX),
             rows,
             self.entry.as_ref().map_or(0, Entry::rows),
             self.entry.as_ref().map_or(0, Entry::menu_rows),
             self.ends_blank,
         );
         let shown: u16 = plan.widgets.iter().map(|(_, height)| height).sum();
-        let drawn = plan.lead + shown + plan.hint + plan.editor + plan.menu;
+        let drawn = plan.lead + shown + plan.editor + plan.menu + plan.bar + plan.hint;
         self.fit(input, drawn.max(1))?;
-        let focused = self.focus.and_then(|focus| {
-            let widget = self.widgets.iter().find(|w| w.id == focus.widget)?;
-            Some((focus, widget.rows().get(focus.row)?.actions.clone()))
-        });
+        let row_actions = match focus {
+            Some(Focus::Row { widget, row }) => self
+                .widgets
+                .iter()
+                .find(|w| w.id == widget)
+                .and_then(|w| Some(w.rows().get(row)?.actions.clone())),
+            _ => None,
+        };
+        let chip_expanded = match focus {
+            Some(Focus::Chip(id)) => self.widgets.iter().any(|w| w.id == id && w.expanded),
+            _ => false,
+        };
         let entry = self.entry.as_ref();
         let widgets = &self.widgets;
         self.terminal.draw(|frame| {
@@ -503,17 +639,18 @@ impl Screen {
                     .map(|(_, height)| Constraint::Length(*height)),
             );
             constraints.extend([
-                Constraint::Length(plan.hint),
                 Constraint::Length(plan.editor),
                 Constraint::Length(plan.menu),
+                Constraint::Length(plan.bar),
+                Constraint::Length(plan.hint),
             ]);
             let areas = Layout::vertical(constraints).split(frame.area());
             for ((index, _), area) in plan.widgets.iter().zip(&areas[1..]) {
                 let widget = &widgets[*index];
-                let row = focused
-                    .as_ref()
-                    .filter(|(focus, _)| focus.widget == widget.id)
-                    .map(|(focus, _)| focus.row);
+                let row = match focus {
+                    Some(Focus::Row { widget: id, row }) if id == widget.id => Some(row),
+                    _ => None,
+                };
                 widget.drawing.draw(
                     &widget.value,
                     Pulse::new(widget.started.elapsed()),
@@ -522,22 +659,36 @@ impl Screen {
                     frame.buffer_mut(),
                 );
             }
-            let at = areas.len() - 3;
+            let at = areas.len() - 4;
+            if let Some(entry) = entry {
+                let cursor = entry.render(frame, areas[at], areas[at + 1]);
+                if focus.is_none() {
+                    frame.set_cursor_position(cursor);
+                }
+            }
+            if plan.bar > 0 {
+                let shown = bar.iter().take(usize::from(plan.bar)).cloned();
+                frame.render_widget(
+                    Paragraph::new(Text::from(shown.collect::<Vec<_>>())),
+                    areas[at + 2],
+                );
+            }
             if plan.hint > 0 {
-                let mut line = hint(focused.as_ref().map(|(_, actions)| actions.as_slice()));
+                let kind = match (&row_actions, focus) {
+                    (Some(actions), _) => Hint::Row(actions),
+                    (None, Some(_)) => Hint::Chip {
+                        expanded: chip_expanded,
+                    },
+                    (None, None) => Hint::Enter,
+                };
+                let mut line = hint(&kind);
                 if plan.hidden > 0 {
                     line.spans.push(Span::styled(
                         format!("  ·  {} older hidden", plan.hidden),
                         Style::new().add_modifier(Modifier::DIM),
                     ));
                 }
-                frame.render_widget(Paragraph::new(line), areas[at]);
-            }
-            if let Some(entry) = entry {
-                let cursor = entry.render(frame, areas[at + 1], areas[at + 2]);
-                if focused.is_none() {
-                    frame.set_cursor_position(cursor);
-                }
+                frame.render_widget(Paragraph::new(line), areas[at + 3]);
             }
         })?;
         Ok(())
@@ -580,6 +731,10 @@ impl Screen {
             }
             Ask::Print(printed) => self.print(printed),
             Ask::Show(shown) => self.show(shown),
+            Ask::Forget { id } => {
+                self.remove_chip(id);
+                self.kept.retain(|widget| widget.id != id);
+            }
             Ask::Visibility { id, visible, reply } => {
                 let _ = reply.send(self.set_visible(id, visible));
             }
@@ -626,7 +781,8 @@ impl Screen {
         self.scrollback.push(lines);
     }
 
-    /// A line's value has a widget: it goes on screen until it is over, following its value.
+    /// A variable's value has a widget: its chip goes on the bar until the value is over,
+    /// following the value.
     fn show(&mut self, shown: Shown) {
         follow(shown.id, shown.view.clone(), self.wakes.clone());
         let widget = Running {
@@ -637,6 +793,7 @@ impl Screen {
             drawing: shown.drawing,
             started: Instant::now(),
             pinned: false,
+            expanded: false,
         };
         if widget.done() {
             self.end(&widget);
@@ -646,33 +803,40 @@ impl Screen {
         }
     }
 
-    /// `/show` puts a widget back on screen, where it stays until `/hide`; `/hide` takes it off
-    /// and prints its summary line. Either on a widget already as asked does nothing.
+    /// `/show` puts a widget on the bar if it is off, and expands it; it then stays on the bar until a person takes it off (even once over). `/hide` collapses it
+    /// to its chip.
+    /// Either on a widget already as asked does nothing.
     fn set_visible(&mut self, id: u64, visible: bool) -> Result<(), String> {
-        let shown = self.widgets.iter().position(|widget| widget.id == id);
-        let kept = self.kept.iter().position(|widget| widget.id == id);
-        match (visible, shown, kept) {
-            (true, Some(_), _) | (false, None, Some(_)) => {}
-            (_, None, None) => return Err("the terminal no longer has its widget".to_owned()),
-            (true, None, Some(index)) => {
-                let mut widget = self.kept.remove(index);
-                widget.value = widget.view.read();
-                widget.pinned = true;
-                self.widgets.push(widget);
+        if let Some(index) = self.kept.iter().position(|widget| widget.id == id) {
+            if !visible {
+                return Ok(());
             }
-            (false, Some(index), _) => {
-                let mut widget = self.widgets.remove(index);
-                widget.pinned = false;
-                self.end(&widget);
-                self.kept.push(widget);
-                self.reselect();
-            }
+            let mut widget = self.kept.remove(index);
+            widget.value = widget.view.read();
+            widget.pinned = true;
+            self.widgets.push(widget);
         }
+        match self.widgets.iter_mut().find(|widget| widget.id == id) {
+            Some(widget) => widget.expanded = visible,
+            None => return Err("the terminal no longer has its widget".to_owned()),
+        }
+        self.reselect();
         Ok(())
     }
 
-    /// Widget `id`'s value woke: read it, once, and take the widget off the screen when it is
-    /// over or can change no more. A widget `/show` put back stays.
+    /// Takes widget `id`'s chip off the bar. The value lives on; `/show` brings the chip back.
+    fn remove_chip(&mut self, id: u64) {
+        if let Some(index) = self.widgets.iter().position(|widget| widget.id == id) {
+            let mut widget = self.widgets.remove(index);
+            widget.expanded = false;
+            widget.pinned = false;
+            self.kept.push(widget);
+        }
+        self.reselect();
+    }
+
+    /// Widget `id`'s value woke: read it, once, and take the widget off the bar when it is over
+    /// or can change no more. A widget `/show` put back after it was over stays.
     fn woke(&mut self, wake: &Wake) {
         if let Some(index) = self.widgets.iter().position(|widget| widget.id == wake.id) {
             let widget = &mut self.widgets[index];
@@ -710,12 +874,13 @@ impl Screen {
         }
     }
 
-    /// Every selectable row of every widget on screen, top to bottom.
+    /// Every selectable row of every expanded card, top to bottom.
     fn selectable(&self) -> Vec<Focus> {
         self.widgets
             .iter()
+            .filter(|widget| widget.expanded)
             .flat_map(|widget| {
-                (0..widget.rows().len()).map(|row| Focus {
+                (0..widget.rows().len()).map(|row| Focus::Row {
                     widget: widget.id,
                     row,
                 })
@@ -723,53 +888,98 @@ impl Screen {
             .collect()
     }
 
-    /// Keeps the selection on a row that still exists: the same widget's last row when its rows
-    /// shrank, none when the widget or every row is gone.
+    /// Keeps the selection on something that still exists: the same card's last row when its
+    /// rows shrank, its chip when its card closed or has no rows, none when the chip is gone.
     fn reselect(&mut self) {
         let Some(focus) = self.focus else {
             return;
         };
-        let rows = self
-            .widgets
-            .iter()
-            .find(|widget| widget.id == focus.widget)
-            .map_or(0, |widget| widget.rows().len());
-        self.focus = match rows {
-            0 => None,
-            rows => Some(Focus {
-                row: focus.row.min(rows - 1),
-                ..focus
-            }),
+        let Some(widget) = self.widgets.iter().find(|w| w.id == focus.widget()) else {
+            self.focus = None;
+            return;
+        };
+        self.focus = match focus {
+            Focus::Row { widget: id, row } => match widget.rows().len() {
+                rows if widget.expanded && rows > 0 => Some(Focus::Row {
+                    widget: id,
+                    row: row.min(rows - 1),
+                }),
+                _ => Some(Focus::Chip(id)),
+            },
+            chip @ Focus::Chip(_) => Some(chip),
         };
     }
 
-    /// A key while a row is selected: arrows move, an action's key runs it, Esc goes back to the
-    /// prompt.
+    /// A key while the bar or a card row is selected. On a chip: Left and Right move between
+    /// chips, Enter expands or collapses the card, `x` takes the chip off the bar, Up goes to
+    /// the cards' rows. On a row: arrows move between rows (Down from the last goes back to its
+    /// chip), an action's key runs it. Esc goes back to the prompt from either.
     fn select_key(&mut self, key: KeyEvent) {
         let Some(focus) = self.focus else {
             return;
         };
-        let rows = self.selectable();
-        if rows.is_empty() {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && control) {
             self.focus = None;
             return;
         }
-        let at = rows.iter().position(|row| *row == focus).unwrap_or(0);
-        let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Esc => self.focus = None,
-            KeyCode::Char('c') if control => self.focus = None,
-            KeyCode::Up => self.focus = Some(rows[at.saturating_sub(1)]),
-            KeyCode::Down => self.focus = Some(rows[(at + 1).min(rows.len() - 1)]),
-            KeyCode::Enter | KeyCode::Char(_) if !control => {
+        match focus {
+            Focus::Chip(id) => self.chip_key(id, key.code, control),
+            Focus::Row { .. } => self.row_key(focus, key.code, control),
+        }
+    }
+
+    fn chip_key(&mut self, id: u64, code: KeyCode, control: bool) {
+        let at = self.widgets.iter().position(|widget| widget.id == id);
+        let Some(at) = at else {
+            self.focus = None;
+            return;
+        };
+        match code {
+            KeyCode::Left => self.focus = Some(Focus::Chip(self.widgets[at.saturating_sub(1)].id)),
+            KeyCode::Right => {
+                let next = (at + 1).min(self.widgets.len() - 1);
+                self.focus = Some(Focus::Chip(self.widgets[next].id));
+            }
+            KeyCode::Enter => self.widgets[at].expanded = !self.widgets[at].expanded,
+            KeyCode::Char('x') if !control => {
+                self.remove_chip(id);
+                self.focus = self
+                    .widgets
+                    .get(at.min(self.widgets.len().saturating_sub(1)))
+                    .map(|widget| Focus::Chip(widget.id));
+            }
+            KeyCode::Up => {
+                let rows = self.selectable();
+                let own = rows
+                    .iter()
+                    .rev()
+                    .find(|row| matches!(row, Focus::Row { widget, .. } if *widget == id));
+                self.focus = own.or(rows.last()).copied().or(self.focus);
+            }
+            _ => {}
+        }
+    }
+
+    fn row_key(&mut self, focus: Focus, code: KeyCode, control: bool) {
+        let Focus::Row { widget: id, row } = focus else {
+            return;
+        };
+        let rows = self.selectable();
+        let at = rows.iter().position(|candidate| *candidate == focus);
+        match (code, at) {
+            (KeyCode::Up, Some(at)) => self.focus = Some(rows[at.saturating_sub(1)]),
+            (KeyCode::Down, Some(at)) if at + 1 < rows.len() => self.focus = Some(rows[at + 1]),
+            (KeyCode::Down, _) => self.focus = Some(Focus::Chip(id)),
+            (KeyCode::Enter | KeyCode::Char(_), _) if !control => {
                 let actions = self
                     .widgets
                     .iter()
-                    .find(|widget| widget.id == focus.widget)
-                    .and_then(|widget| widget.rows().into_iter().nth(focus.row))
+                    .find(|widget| widget.id == id)
+                    .and_then(|widget| widget.rows().into_iter().nth(row))
                     .map(|row| row.actions)
                     .unwrap_or_default();
-                let chosen = match key.code {
+                let chosen = match code {
                     KeyCode::Char(character) => actions
                         .into_iter()
                         .find(|action| action.key == character.to_ascii_lowercase()),
@@ -843,14 +1053,14 @@ impl Screen {
         let Some(entry) = &mut self.entry else {
             return;
         };
-        // Option+Up at a line's prompt, with no menu open, selects the last widget row.
-        if key.code == KeyCode::Up
+        // Option+Down at a line's prompt, with no menu open, moves into the status bar.
+        if key.code == KeyCode::Down
             && key.modifiers == KeyModifiers::ALT
             && key.kind != KeyEventKind::Release
             && entry.kind() == Kind::Line
             && entry.menu_rows() == 0
         {
-            self.focus = self.selectable().last().copied();
+            self.focus = self.widgets.first().map(|widget| Focus::Chip(widget.id));
             if self.focus.is_some() {
                 return;
             }
@@ -978,44 +1188,81 @@ mod tests {
     #[test]
     fn the_editor_keeps_its_rows_before_the_menu() {
         let rows = |planned: Plan| (planned.editor, planned.menu);
-        assert_eq!(rows(plan(&[], 20, 2, 3, false)), (2, 3));
-        assert_eq!(rows(plan(&[], 4, 3, 5, false)), (3, 1));
-        assert_eq!(rows(plan(&[], 2, 5, 5, false)), (2, 0));
+        assert_eq!(rows(plan(&[], 0, 20, 2, 3, false)), (2, 3));
+        assert_eq!(rows(plan(&[], 0, 4, 3, 5, false)), (3, 1));
+        assert_eq!(rows(plan(&[], 0, 2, 5, 5, false)), (2, 0));
     }
 
     #[test]
-    fn widgets_that_fit_are_all_shown_between_a_blank_row_and_the_hint() {
+    fn cards_that_fit_are_all_shown_above_the_entry_and_the_bar_under_it() {
         assert_eq!(
-            plan(&[3, 4], 20, 1, 0, false),
+            plan(&[3, 0, 4], 1, 20, 1, 0, false),
             Plan {
                 lead: 1,
-                widgets: vec![(0, 3), (1, 4)],
+                widgets: vec![(0, 3), (2, 4)],
                 hidden: 0,
-                hint: 1,
                 editor: 1,
                 menu: 0,
+                bar: 1,
+                hint: 1,
             }
         );
-        assert_eq!(plan(&[3], 20, 1, 0, true).lead, 0);
+        assert_eq!(plan(&[3], 1, 20, 1, 0, true).lead, 0);
+    }
+
+    #[test]
+    fn a_bar_without_expanded_cards_is_the_entry_the_chips_and_the_hint() {
+        let planned = plan(&[0, 0], 2, 20, 1, 0, false);
+        assert_eq!(
+            (
+                planned.lead,
+                planned.widgets.len(),
+                planned.bar,
+                planned.hint
+            ),
+            (0, 0, 2, 1)
+        );
     }
 
     #[test]
     fn no_widgets_leave_only_the_editor() {
-        let planned = plan(&[], 20, 2, 1, false);
+        let planned = plan(&[], 0, 20, 2, 1, false);
         assert_eq!(
-            (planned.lead, planned.hint, planned.widgets.len()),
-            (0, 0, 0)
+            (
+                planned.lead,
+                planned.bar,
+                planned.hint,
+                planned.widgets.len()
+            ),
+            (0, 0, 0, 0)
         );
     }
 
     #[test]
-    fn the_newest_widgets_keep_their_rows_and_older_ones_are_left_out() {
-        // 10 rows, 1 for the entry, a blank row and the hint leave 7 for widgets.
-        let planned = plan(&[4, 4, 4], 10, 1, 0, false);
-        assert_eq!(planned.widgets, vec![(1, 3), (2, 4)]);
+    fn the_bar_keeps_its_rows_before_the_cards_and_loses_its_hint_first() {
+        assert_eq!(plan(&[0], 3, 5, 1, 0, false).hint, 1);
+        let planned = plan(&[0], 3, 3, 1, 0, false);
+        assert_eq!((planned.bar, planned.hint), (2, 0));
+    }
+
+    #[test]
+    fn the_newest_cards_keep_their_rows_and_older_ones_are_left_out() {
+        // 10 rows, 1 for the entry, a blank row, the bar and its hint leave 6 for cards.
+        let planned = plan(&[4, 4, 4], 1, 10, 1, 0, false);
+        assert_eq!(planned.widgets, vec![(1, 2), (2, 4)]);
         assert_eq!(planned.hidden, 1);
-        assert_eq!(plan(&[30], 10, 1, 0, false).widgets, vec![(0, 7)]);
-        assert!(plan(&[2], 4, 3, 5, false).widgets.is_empty());
+        assert_eq!(plan(&[30], 1, 10, 1, 0, false).widgets, vec![(0, 6)]);
+        assert!(plan(&[2], 1, 4, 3, 5, false).widgets.is_empty());
+    }
+
+    #[test]
+    fn chips_sit_side_by_side_and_wrap_when_the_width_is_short() {
+        let chip = |text: &str| Line::from(text.to_owned());
+        let chips = || vec![chip(" ● a "), chip(" ● b "), chip(" ● c ")];
+        assert_eq!(text(&bar_lines(chips(), 20)), [" ● a   ● b   ● c "]);
+        assert_eq!(text(&bar_lines(chips(), 12)), [" ● a   ● b ", " ● c "]);
+        assert_eq!(text(&bar_lines(chips(), 3)), [" ● a ", " ● b ", " ● c "]);
+        assert!(bar_lines(Vec::new(), 10).is_empty());
     }
 
     #[test]
@@ -1029,14 +1276,22 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_names_the_actions_of_the_selected_row() {
-        assert_eq!(hint(None).to_string(), "⌥↑ select a widget");
+    fn the_hint_names_what_the_selection_can_do() {
+        assert_eq!(hint(&Hint::Enter).to_string(), "⌥↓ status bar");
+        assert_eq!(
+            hint(&Hint::Chip { expanded: false }).to_string(),
+            "←→ move  ·  ⏎ expand  ·  x remove  ·  esc back to the prompt"
+        );
+        assert_eq!(
+            hint(&Hint::Chip { expanded: true }).to_string(),
+            "←→ move  ·  ⏎ collapse  ·  x remove  ·  ↑ rows  ·  esc back to the prompt"
+        );
         let actions = [
             Action::new('r', "retry", "a"),
             Action::new('s', "stop", "b"),
         ];
         assert_eq!(
-            hint(Some(&actions)).to_string(),
+            hint(&Hint::Row(&actions)).to_string(),
             "r retry  ·  s stop  ·  ↑↓ move  ·  esc back to the prompt"
         );
     }
