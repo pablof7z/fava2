@@ -25,6 +25,22 @@ impl EventWithRelays {
 /// Receives an event with the relays that accepted or showed it.
 pub type EventCallback = Arc<dyn Fn(EventWithRelays) + Send + Sync>;
 
+/// Runs a task once every event the paired [`EventCallback`] received before this call has been
+/// delivered to its observers or rejected. A producer uses it to act on a relay's `EOSE` only
+/// after the events the relay sent ahead of it.
+pub type EventSettledCallback = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
+/// What a producer needs to hand events to `fava-events`: the callback that receives them and the
+/// one that orders its own facts after them. Both come from one `FavaEvents`, so they share a
+/// worker.
+#[derive(Clone)]
+pub struct EventInput {
+    /// Receives each arriving event.
+    pub record: EventCallback,
+    /// Runs a task after every event given to `record` so far has been delivered or rejected.
+    pub settled: EventSettledCallback,
+}
+
 /// Receives the ID of an event whose publication the app stopped.
 pub type EventStopCallback = Arc<dyn Fn(EventId) + Send + Sync>;
 

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
-use fava_event_model::{EventCallback, EventWithRelays};
+use fava_event_model::{EventInput, EventWithRelays};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
@@ -217,7 +217,10 @@ impl SendHandle {
     /// let relay = Relay::new(
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(TestTransport { connects }),
-    ///     Arc::new(|_record: fava_event_model::EventWithRelays| {}),
+    ///     fava_event_model::EventInput {
+    ///         record: Arc::new(|_| {}),
+    ///         settled: Arc::new(|task| task()),
+    ///     },
     /// );
     ///
     /// // This `Req` is the *other* demand that keeps the connection open
@@ -382,7 +385,7 @@ struct Wake {
 struct Inner {
     relay: RelayUrl,
     transport: Arc<dyn Transport>,
-    records: EventCallback,
+    input: EventInput,
     pending: Mutex<BTreeMap<EventId, Pending>>,
     requests: Mutex<BTreeMap<String, Request>>,
     next_request: AtomicU64,
@@ -414,7 +417,8 @@ pub struct Relay(Arc<Inner>);
 
 impl Relay {
     /// Creates a relay runtime for `relay`, talking over `transport`, and
-    /// calling `records` for every event it accepts. Must be called from
+    /// calling `input.record` for every event it accepts, and `input.settled` to apply `EOSE`/`CLOSED`
+    /// after the events sent before them. Must be called from
     /// inside a Tokio runtime: it spawns one background task that drives
     /// the relay for as long as any strong handle to its shared state
     /// exists (a `Relay` clone, a retained `Req`, or an unreleased `SendHandle`),
@@ -468,7 +472,7 @@ impl Relay {
     /// let relay = Relay::new(
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(TestTransport { connects }),
-    ///     records,
+    ///     fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     /// );
     /// let mut connected = relay.connected();
     /// assert!(!*connected.snapshot());
@@ -507,14 +511,14 @@ impl Relay {
     /// assert!(!*connected.snapshot());
     /// # }
     /// ```
-    pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, on_record: EventCallback) -> Self {
+    pub fn new(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> Self {
         let wake = Arc::new(Wake {
             notify: Notify::new(),
         });
         let relay = Self(Arc::new(Inner {
             relay,
             transport,
-            records: on_record,
+            input,
             pending: Mutex::new(BTreeMap::new()),
             requests: Mutex::new(BTreeMap::new()),
             next_request: AtomicU64::new(1),
@@ -623,7 +627,10 @@ impl Relay {
     /// let relay = Relay::new(
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(TestTransport { connects }),
-    ///     Arc::new(|_record: fava_event_model::EventWithRelays| {}),
+    ///     fava_event_model::EventInput {
+    ///         record: Arc::new(|_| {}),
+    ///         settled: Arc::new(|task| task()),
+    ///     },
     /// );
     ///
     /// let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
@@ -715,7 +722,11 @@ impl Relay {
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
     /// let url = "wss://relay.example".parse::<RelayUrl>().unwrap();
-    /// let relay = Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}));
+    /// let relay = Relay::new(
+    /// url.clone(),
+    /// Arc::new(Offline),
+    /// fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) },
+    /// );
     /// assert_eq!(relay.url(), &url);
     /// # }
     /// ```
@@ -806,7 +817,10 @@ impl Relay {
     /// let relay = Relay::new(
     ///     "wss://relay.example".parse::<RelayUrl>().unwrap(),
     ///     Arc::new(FixtureTransport { document_addr: address }),
-    ///     Arc::new(|_record: fava_event_model::EventWithRelays| {}),
+    ///     fava_event_model::EventInput {
+    ///         record: Arc::new(|_| {}),
+    ///         settled: Arc::new(|task| task()),
+    ///     },
     /// );
     ///
     /// let mut document = relay.nip11();
@@ -1218,35 +1232,52 @@ async fn write_pending(
     Ok(())
 }
 
-fn receive_progress(inner: &Inner, subscription_id: &str, progress: ReqProgress) {
-    let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
-    if let Some(request) = requests.get_mut(subscription_id) {
-        set_progress(request, progress);
-        publish_subscriptions(inner, &requests);
-    }
+/// Applies `EOSE` or `CLOSED` once every event this relay sent before it has been delivered or
+/// rejected. A reconnect in between drops it: the request is no longer on `connection`.
+fn receive_progress(
+    inner: &Arc<Inner>,
+    subscription_id: String,
+    progress: ReqProgress,
+    connection: u64,
+) {
+    let apply = {
+        let inner = Arc::clone(inner);
+        move || {
+            let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+            if let Some(request) = requests.get_mut(&subscription_id)
+                && request.sent_on == connection
+            {
+                set_progress(request, progress);
+                publish_subscriptions(&inner, &requests);
+            }
+        }
+    };
+    (inner.input.settled)(Box::new(apply));
 }
 
-fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
+fn receive(inner: &Arc<Inner>, frame: InboundFrame, connection: u64) -> bool {
     match frame {
         InboundFrame::Event { event, .. } => emit(inner, event),
         InboundFrame::Eose { subscription_id } => receive_progress(
             inner,
-            &subscription_id,
+            subscription_id,
             ReqProgress {
                 state: ReqState::Active,
                 eose: true,
             },
+            connection,
         ),
         InboundFrame::Closed {
             subscription_id,
             message,
         } => receive_progress(
             inner,
-            &subscription_id,
+            subscription_id,
             ReqProgress {
                 state: ReqState::Closed(message),
                 eose: false,
             },
+            connection,
         ),
         InboundFrame::Ok {
             event_id,
@@ -1282,7 +1313,7 @@ fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
 }
 
 fn emit(inner: &Inner, event: Event) {
-    (inner.records)(EventWithRelays {
+    (inner.input.record)(EventWithRelays {
         event: Arc::new(event),
         relays: [inner.relay.clone()].into(),
     });
@@ -1292,6 +1323,7 @@ fn emit(inner: &Inner, event: Event) {
 mod tests {
     use super::*;
     use crate::{BoxFuture, TransportSession, TransportWriter};
+    use fava_event_model::EventCallback;
     use fava_primitives::Kind;
     use fava_test_support::TestAccount;
     use tokio::sync::mpsc;
@@ -1308,14 +1340,21 @@ mod tests {
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
-    fn record_sink(records: mpsc::UnboundedSender<EventWithRelays>) -> EventCallback {
-        Arc::new(move |record| {
-            let _ = records.send(record);
-        })
+    fn immediate(record: EventCallback) -> EventInput {
+        EventInput {
+            record,
+            settled: Arc::new(|task| task()),
+        }
     }
 
-    fn discarded_records() -> EventCallback {
-        Arc::new(|_| {})
+    fn record_sink(records: mpsc::UnboundedSender<EventWithRelays>) -> EventInput {
+        immediate(Arc::new(move |record| {
+            let _ = records.send(record);
+        }))
+    }
+
+    fn discarded_records() -> EventInput {
+        immediate(Arc::new(|_| {}))
     }
 
     impl TransportWriter for TestWriter {
@@ -1895,6 +1934,206 @@ mod tests {
             ReqState::Active
         ));
         drop(request);
+    }
+
+    type Held = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+    type Log = Arc<Mutex<Vec<&'static str>>>;
+
+    /// An event input standing in for a slow event worker: each event is logged as it arrives, and
+    /// each settle request is logged and its task held until the test runs it.
+    fn held_input() -> (Held, Log, EventInput) {
+        let held: Held = Arc::default();
+        let log: Log = Arc::default();
+        let (events, settles) = (Arc::clone(&log), Arc::clone(&log));
+        let queue = Arc::clone(&held);
+        (
+            held,
+            log,
+            EventInput {
+                record: Arc::new(move |_| events.lock().unwrap().push("event")),
+                settled: Arc::new(move |task| {
+                    settles.lock().unwrap().push("settle");
+                    queue.lock().unwrap().push(task);
+                }),
+            },
+        )
+    }
+
+    struct HeldSession {
+        relay: Relay,
+        request: Req,
+        held: Held,
+        log: Log,
+        subscription_id: String,
+        incoming: mpsc::Sender<Result<InboundFrame, TransportError>>,
+        writes: mpsc::UnboundedReceiver<OutboundFrame>,
+    }
+
+    async fn held_session() -> HeldSession {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let (held, log, input) = held_input();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            input,
+        );
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, incoming, session) = session();
+        assert!(connect.send(session).is_ok());
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = writes.recv().await.unwrap()
+        else {
+            panic!("expected REQ");
+        };
+        HeldSession {
+            relay,
+            request,
+            held,
+            log,
+            subscription_id,
+            incoming,
+            writes,
+        }
+    }
+
+    async fn held_task(held: &Held) -> Box<dyn FnOnce() + Send> {
+        // The frame has been read once its settle task is held.
+        while held.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        held.lock().unwrap().remove(0)
+    }
+
+    #[tokio::test]
+    async fn eose_is_applied_only_after_the_events_before_it_settle() {
+        let session = held_session().await;
+        let progress = session.request.progress();
+        let id = session.subscription_id.clone();
+        for _ in 0..2 {
+            session
+                .incoming
+                .send(Ok(InboundFrame::Event {
+                    subscription_id: id.clone(),
+                    event: event("before eose").await,
+                }))
+                .await
+                .unwrap();
+        }
+        session
+            .incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: id,
+            }))
+            .await
+            .unwrap();
+        let task = held_task(&session.held).await;
+        // Both events reached the event input before the EOSE asked to be ordered after them.
+        assert_eq!(*session.log.lock().unwrap(), ["event", "event", "settle"]);
+        assert!(!progress.snapshot().eose);
+        task();
+        assert!(progress.snapshot().eose);
+    }
+
+    #[tokio::test]
+    async fn closed_is_applied_only_after_the_events_before_it_settle() {
+        let session = held_session().await;
+        let progress = session.request.progress();
+        let id = session.subscription_id.clone();
+        session
+            .incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: id.clone(),
+                event: event("before closed").await,
+            }))
+            .await
+            .unwrap();
+        session
+            .incoming
+            .send(Ok(InboundFrame::Closed {
+                subscription_id: id,
+                message: "auth-required".into(),
+            }))
+            .await
+            .unwrap();
+        let task = held_task(&session.held).await;
+        assert_eq!(*session.log.lock().unwrap(), ["event", "settle"]);
+        assert_eq!(progress.snapshot().state, ReqState::Active);
+        task();
+        assert_eq!(
+            progress.snapshot().state,
+            ReqState::Closed("auth-required".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_eose_that_settles_after_a_reconnect_is_dropped() {
+        let session = held_session().await;
+        session
+            .incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: session.subscription_id.clone(),
+            }))
+            .await
+            .unwrap();
+        let task = held_task(&session.held).await;
+        // The connection ends before the held task runs.
+        let HeldSession {
+            request,
+            incoming,
+            writes,
+            ..
+        } = session;
+        drop(incoming);
+        drop(writes);
+        while request.progress().snapshot().state != ReqState::Pending {
+            tokio::task::yield_now().await;
+        }
+        task();
+        assert_eq!(*request.progress().snapshot(), ReqProgress::default());
+    }
+
+    #[tokio::test]
+    async fn an_eose_that_settles_after_the_last_holder_left_does_not_reach_a_new_holder() {
+        let mut session = held_session().await;
+        session
+            .incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: session.subscription_id.clone(),
+            }))
+            .await
+            .unwrap();
+        let task = held_task(&session.held).await;
+        // The last holder leaves and an equal request joins before the relay writes anything.
+        drop(session.request);
+        let rejoined = session
+            .relay
+            .request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let mut closed = false;
+        let new_id = loop {
+            match session.writes.recv().await.unwrap() {
+                OutboundFrame::Close { subscription_id } => {
+                    assert_eq!(subscription_id, session.subscription_id);
+                    closed = true;
+                }
+                OutboundFrame::Req {
+                    subscription_id, ..
+                } => break subscription_id,
+                frame => panic!("unexpected {frame:?}"),
+            }
+        };
+        assert!(closed);
+        // The new holder gets its own subscription id, so the old EOSE has nothing to mark.
+        assert_ne!(new_id, session.subscription_id);
+        task();
+        assert_eq!(
+            *rejoined.progress().snapshot(),
+            ReqProgress {
+                state: ReqState::Active,
+                eose: false
+            }
+        );
     }
 
     #[tokio::test]

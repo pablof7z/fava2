@@ -190,7 +190,10 @@ async fn main() {
     let relay = Relay::new(
         format!("ws://{address}").parse().unwrap(),
         Arc::new(WebSocketTransport::new()),
-        Arc::new(|_record: fava_event_model::EventWithRelays| {}),
+        fava_event_model::EventInput {
+            record: Arc::new(|_| {}),
+            settled: Arc::new(|task| task()),
+        },
     );
     // The REQ crosses the socket and the answer comes back as an inbound frame.
     let req = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);

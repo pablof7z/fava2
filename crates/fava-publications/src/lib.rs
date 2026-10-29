@@ -1037,6 +1037,13 @@ mod tests {
         Arc::new(|_| {})
     }
 
+    fn relay_input(record: EventCallback) -> fava_event_model::EventInput {
+        fava_event_model::EventInput {
+            record,
+            settled: Arc::new(|task| task()),
+        }
+    }
+
     use fava_event_builder::EventBuilder;
     use fava_live::{Changes, Value};
     use fava_primitives::Event;
@@ -1185,7 +1192,7 @@ mod tests {
         let relay = Relay::new(
             relay_url.clone(),
             Arc::new(TestTransport(connects)),
-            discarded(),
+            relay_input(discarded()),
         );
         let publications = open_with_delivery(
             store.clone(),
@@ -1871,7 +1878,7 @@ mod tests {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(relay_url.clone(), transport, sink(records));
+        let relay = Relay::new(relay_url.clone(), transport, relay_input(sink(records)));
         let acquired_as = Arc::new(Mutex::new(Vec::new()));
         let seen_accounts = Arc::clone(&acquired_as);
         let publications = open_with_delivery(
@@ -2007,7 +2014,11 @@ mod tests {
         drop(saved);
 
         let (connects, _requested) = mpsc::unbounded_channel();
-        let relay = Relay::new(relay_url, Arc::new(TestTransport(connects)), discarded());
+        let relay = Relay::new(
+            relay_url,
+            Arc::new(TestTransport(connects)),
+            relay_input(discarded()),
+        );
         let publications = open_with_delivery(
             store.clone(),
             vec![bob.signer()],
@@ -2074,7 +2085,11 @@ mod tests {
 
         let (connects, mut requested) = mpsc::unbounded_channel();
         let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(relay_url, Arc::new(TestTransport(connects)), sink(records));
+        let relay = Relay::new(
+            relay_url,
+            Arc::new(TestTransport(connects)),
+            relay_input(sink(records)),
+        );
         let publications = open_with_delivery(
             store,
             no_signers(),
@@ -2111,7 +2126,7 @@ mod tests {
         let (connects, _) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
-        let runtime = Relay::new(relay.clone(), transport, sink(records));
+        let runtime = Relay::new(relay.clone(), transport, relay_input(sink(records)));
         let first_runtime = runtime.clone();
         let publications = open_with_delivery(
             MemoryStore::default(),
@@ -2202,7 +2217,7 @@ mod tests {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
-        let runtime = Relay::new(direct.clone(), transport, sink(records));
+        let runtime = Relay::new(direct.clone(), transport, relay_input(sink(records)));
         let publications = open_with_delivery(
             store,
             no_signers(),
@@ -2295,7 +2310,7 @@ mod tests {
                     .entry(url.clone())
                     .or_insert_with(|| {
                         let (records, _) = mpsc::unbounded_channel();
-                        Relay::new(url, Arc::clone(&transport), sink(records))
+                        Relay::new(url, Arc::clone(&transport), relay_input(sink(records)))
                     })
                     .clone()
             },
@@ -2343,13 +2358,13 @@ mod tests {
         let accepted_runtime = Relay::new(
             accepted_relay.clone(),
             Arc::new(TestTransport(accepted_connects)),
-            sink(records),
+            relay_input(sink(records)),
         );
         let (records, _) = mpsc::unbounded_channel();
         let unreachable_runtime = Relay::new(
             unreachable_relay.clone(),
             Arc::new(TestTransport(unreachable_connects)),
-            sink(records),
+            relay_input(sink(records)),
         );
         let accepted_for_delivery = accepted_relay.clone();
         let unreachable_for_delivery = unreachable_runtime.clone();
@@ -2519,7 +2534,7 @@ mod tests {
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
-        let relay = Relay::new(relay_url.clone(), transport, sink(records));
+        let relay = Relay::new(relay_url.clone(), transport, relay_input(sink(records)));
         let publications = open_with_delivery(
             MemoryStore::default(),
             no_signers(),

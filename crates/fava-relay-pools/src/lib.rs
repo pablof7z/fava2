@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use fava_event_model::EventCallback;
+use fava_event_model::EventInput;
 use fava_live::{Live, Value};
 use fava_primitives::{PublicKey, RelayUrl};
 use fava_relay::{Relay, Transport};
@@ -17,7 +17,7 @@ pub struct FavaRelayPools {
 
 struct Inner {
     transport: Arc<dyn Transport>,
-    on_record: EventCallback,
+    input: EventInput,
     relays: Value<Arc<RelayMap>>,
     /// Serializes creation so two lookups of one key share one relay.
     creating: Mutex<()>,
@@ -29,12 +29,13 @@ struct Inner {
 pub type RelayMap = BTreeMap<(RelayUrl, Option<PublicKey>), Relay>;
 
 impl FavaRelayPools {
-    /// Supplies transport and accepted-event delivery for every relay created here.
-    pub fn new(transport: Arc<dyn Transport>, on_record: EventCallback) -> Self {
+    /// Supplies transport and event input for every relay created here. Each relay applies its
+    /// `EOSE` through `input.settled`, after the events it sent before it.
+    pub fn new(transport: Arc<dyn Transport>, input: EventInput) -> Self {
         Self {
             inner: Arc::new(Inner {
                 transport,
-                on_record,
+                input,
                 relays: Value::new(Arc::new(BTreeMap::new())),
                 creating: Mutex::new(()),
             }),
@@ -64,7 +65,7 @@ impl FavaRelayPools {
         let relay = Relay::new(
             url,
             Arc::clone(&self.inner.transport),
-            Arc::clone(&self.inner.on_record),
+            self.inner.input.clone(),
         );
         let mut grown = RelayMap::clone(&held);
         grown.insert(key, relay.clone());
@@ -95,7 +96,13 @@ mod tests {
     }
 
     fn registry() -> FavaRelayPools {
-        FavaRelayPools::new(Arc::new(IdleTransport), Arc::new(|_| {}))
+        FavaRelayPools::new(
+            Arc::new(IdleTransport),
+            EventInput {
+                record: Arc::new(|_| {}),
+                settled: Arc::new(|task| task()),
+            },
+        )
     }
 
     #[tokio::test]

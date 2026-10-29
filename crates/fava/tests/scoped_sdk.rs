@@ -740,3 +740,77 @@ async fn a_restart_binds_unsigned_publications_to_the_signers_given_to_fava_new(
     })
     .await;
 }
+
+#[tokio::test]
+async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
+    let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+    let fava = Fava::new(
+        MemoryStore::default(),
+        Arc::new(EventStore::new(MemoryCache::default())),
+        Arc::new(TestTransport { connects }),
+        [],
+    )
+    .unwrap();
+    let relay = RelayUrl::parse("wss://relay.example").unwrap();
+    fava.apply(Scope::new().with_exclusive_relays([relay]));
+    let author = TestAccount::new("author");
+    let filter = Filter::new()
+        .kind(Kind::TEXT_NOTE)
+        .author(author.public_key());
+    let collected = collect_events(&fava.default(), filter);
+    let eose = collected._subscription.eose();
+
+    let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (written, mut outbound) = mpsc::unbounded_channel();
+    let (incoming, received) = mpsc::channel(64);
+    assert!(
+        session
+            .send(TransportSession {
+                writer: Arc::new(TestWriter(written)),
+                incoming: received,
+            })
+            .is_ok()
+    );
+    let OutboundFrame::Req {
+        subscription_id, ..
+    } = outbound.recv().await.unwrap()
+    else {
+        panic!("expected REQ");
+    };
+    const SENT: usize = 40;
+    for number in 0..SENT {
+        let event = author
+            .sign(
+                EventBuilder::new()
+                    .kind(Kind::TEXT_NOTE)
+                    .content(format!("note {number}"))
+                    .finalize(author.public_key())
+                    .unwrap(),
+            )
+            .await;
+        incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: subscription_id.clone(),
+                event,
+            }))
+            .await
+            .unwrap();
+    }
+    incoming
+        .send(Ok(InboundFrame::Eose { subscription_id }))
+        .await
+        .unwrap();
+
+    let mut changes = eose.changes();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while *eose.snapshot() != fava::Eose::Received {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(collected.events.snapshot().len(), SENT);
+}

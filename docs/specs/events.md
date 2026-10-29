@@ -1440,6 +1440,11 @@ A13–A15.
   event is useful (for example, not an older version of one already known). This keeps source
   handling implementation-neutral. It does not approve r33's two independent semantic reducers,
   a Feed framework, a delivery channel, or an API signature.
+- A53. **Settled tasks (2026-10-30; implemented).** `FavaEvents::input()` returns an `EventInput`
+  (`fava_event_model`): `record` is the event callback and `settled` runs a task on the worker, in
+  order, after every arrival queued before it has been delivered through `on_change` or rejected,
+  so both share one worker. Producers use it to order their own
+  facts after the events they sent ([relays](relays.md) A43).
 - A28. **First-core implementation decision (2026-10-13), replaced by A37.** The former
   shared read-only source contract is removed. Shared event values remain in `fava-event-model`.
 

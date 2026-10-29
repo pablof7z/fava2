@@ -13,13 +13,16 @@ accepted or showed, with that relay, to that callback.
 
 ```rust
 # use std::sync::Arc;
-# use fava_event_model::EventCallback;
+# use fava_event_model::{EventCallback, EventInput};
 # use fava_relay_pools::FavaRelayPools;
 # fn example(transport: Arc<dyn fava_relay::Transport>) {
 let on_record: EventCallback = Arc::new(|record| {
     println!("accepted event: {}", record.event.id);
 });
-let pools = FavaRelayPools::new(transport, on_record);
+// `FavaEvents::input()` supplies both callbacks; `settled` runs a task after every event given to
+// `record` so far has been delivered or rejected, and a relay applies its `EOSE` through it.
+let input = EventInput { record: on_record, settled: Arc::new(|task| task()) };
+let pools = FavaRelayPools::new(transport, input);
 # }
 ```
 

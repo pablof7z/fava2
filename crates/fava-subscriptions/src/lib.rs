@@ -289,7 +289,7 @@ impl FavaSubscriptions {
     /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let subscriptions = FavaSubscriptions::new(
     ///     FavaRouting::new(),
-    ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
+    ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
     /// );
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
     /// let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
@@ -678,7 +678,14 @@ mod tests {
     #[tokio::test]
     async fn request_names_the_connection_the_factory_returned() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let made = Relay::new(relay.clone(), Arc::new(Offline), Arc::new(|_| {}));
+        let made = Relay::new(
+            relay.clone(),
+            Arc::new(Offline),
+            fava_event_model::EventInput {
+                record: Arc::new(|_| {}),
+                settled: Arc::new(|task| task()),
+            },
+        );
         let handed_out = made.clone();
         let owner =
             FavaSubscriptions::new(FavaRouting::new(), Arc::new(move |_, _| handed_out.clone()));
@@ -698,7 +705,16 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), Arc::new(|_| {}))),
+            Arc::new(|url, _| {
+                Relay::new(
+                    url.clone(),
+                    Arc::new(Offline),
+                    fava_event_model::EventInput {
+                        record: Arc::new(|_| {}),
+                        settled: Arc::new(|task| task()),
+                    },
+                )
+            }),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
@@ -811,7 +827,16 @@ mod tests {
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |url, _| Relay::new(url.clone(), transport.clone(), Arc::new(|_| {}))),
+            Arc::new(move |url, _| {
+                Relay::new(
+                    url.clone(),
+                    transport.clone(),
+                    fava_event_model::EventInput {
+                        record: Arc::new(|_| {}),
+                        settled: Arc::new(|task| task()),
+                    },
+                )
+            }),
         );
         let first = RelayUrl::parse("wss://first.example").unwrap();
         let second = RelayUrl::parse("wss://second.example").unwrap();
@@ -870,7 +895,16 @@ mod tests {
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |url, _| Relay::new(url.clone(), transport.clone(), Arc::new(|_| {}))),
+            Arc::new(move |url, _| {
+                Relay::new(
+                    url.clone(),
+                    transport.clone(),
+                    fava_event_model::EventInput {
+                        record: Arc::new(|_| {}),
+                        settled: Arc::new(|task| task()),
+                    },
+                )
+            }),
         );
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
@@ -1005,7 +1039,16 @@ mod tests {
         ])));
         let owner = FavaSubscriptions::new(
             routing,
-            Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Silent), Arc::new(|_| {}))),
+            Arc::new(|url, _| {
+                Relay::new(
+                    url.clone(),
+                    Arc::new(Silent),
+                    fava_event_model::EventInput {
+                        record: Arc::new(|_| {}),
+                        settled: Arc::new(|task| task()),
+                    },
+                )
+            }),
         );
         let profile = |author| Filter::new().kind(Kind::METADATA).author(author);
         let check = |relay: &RelayUrl, author| {
@@ -1048,7 +1091,16 @@ mod tests {
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |url, _| Relay::new(url.clone(), transport.clone(), Arc::new(|_| {}))),
+            Arc::new(move |url, _| {
+                Relay::new(
+                    url.clone(),
+                    transport.clone(),
+                    fava_event_model::EventInput {
+                        record: Arc::new(|_| {}),
+                        settled: Arc::new(|task| task()),
+                    },
+                )
+            }),
         );
         let relay = url("r1");
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));

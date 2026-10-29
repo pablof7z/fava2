@@ -80,7 +80,9 @@ a reconnect resets every still-retained subscription's state back to `Pending` a
 existing) subscription with those filters; it is a no-op only when called with filters that already
 equal what this exact `Req` currently has. The same `progress()` `Live` keeps working across any number
 of `set_filters()` calls; it closes only when this `Req` itself drops. `eose` is a plain flag, not a
-state: it becomes `true` once the relay's `EOSE` arrives and goes back to `false` on every
+state: it becomes `true` once the relay's `EOSE` arrives, after the events the relay sent before it
+have been delivered or rejected (`Relay::new` takes `EventInput { record, settled }` from one
+`FavaEvents::input()`), and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events. Dropping the last
 `Req` on a subscription writes `CLOSE` for it only if that subscription's `REQ` had actually been
 written on the current connection; one that never made it onto the wire — for example, the relay
@@ -97,7 +99,7 @@ not awaited here. Both it and `nip11()` close only when the relay's whole shared
 
 ## Accepted events
 
-`Relay::new` takes a `fava_event_model::EventCallback` (`Arc<dyn Fn(EventWithRelays) + std::marker::Send + Sync>`) as its sink for
+`Relay::new` takes a `fava_event_model::EventInput`, whose `record` is a `fava_event_model::EventCallback` (`Arc<dyn Fn(EventWithRelays) + std::marker::Send + Sync>`), as its sink for
 everything the relay accepts, and calls it **synchronously**, inline on its own background task,
 once per accepted event, with no relay-internal lock held across the call. There are
 two distinct sources handed to it:
@@ -165,7 +167,7 @@ failure.
 
 ```text
 impl Relay {
-    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, on_record: EventCallback) -> Relay
+    fn new(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> Relay
     fn url(&self) -> &RelayUrl
     fn send(&self, event: fava_primitives::Event) -> SendHandle
     fn request(&self, filters: Vec<Filter>) -> Req
@@ -195,6 +197,7 @@ struct RelaySubscription { id: String, filters: Vec<Filter>, holders: usize, pro
 enum ReqState { Pending, Active, Closed(String) }
 struct RelayDocument { fields: serde_json::Value, self_key: Option<fava_primitives::PublicKey> }
 type EventCallback = Arc<dyn Fn(fava_event_model::EventWithRelays) + std::marker::Send + Sync>
+struct EventInput { record: EventCallback, settled: Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync> }
 
 trait Transport: std::marker::Send + Sync + 'static {
     fn connect(&self, relay: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>>;
@@ -297,7 +300,7 @@ async fn main() {
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
-        records,
+        fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
     let mut connected = relay.connected();
     assert!(!*connected.snapshot());
@@ -390,7 +393,7 @@ async fn main() {
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
-        records,
+        fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
 
     let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
@@ -538,7 +541,7 @@ async fn main() {
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         transport,
-        records,
+        fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
 
     // This `Req` is the *other* demand that will keep the connection open
@@ -664,7 +667,7 @@ async fn main() {
     let relay = Relay::new(
         "wss://relay.example".parse::<RelayUrl>().unwrap(),
         Arc::new(FixtureTransport { document_addr: address }),
-        Arc::new(|_record: fava_event_model::EventWithRelays| {}),
+        fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) },
     );
 
     let mut document = relay.nip11();
