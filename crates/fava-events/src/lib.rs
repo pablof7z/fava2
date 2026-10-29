@@ -2,8 +2,8 @@
 #![doc = include_str!("../README.md")]
 
 use fava_event_model::{
-    DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventRank, EventStopCallback,
-    EventWithRelays, deletion_targets, expired,
+    DeletionTarget, EventCallback, EventChange, EventChangeCallback, EventRank,
+    EventSettledCallback, EventStopCallback, EventWithRelays, deletion_targets, expired,
 };
 use fava_event_store::EventCache;
 use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp};
@@ -72,6 +72,7 @@ impl Interner {
 
 enum Input {
     Record(EventWithRelays),
+    Settled(Box<dyn FnOnce() + Send>),
     Stopped(EventId),
     Expirations(Vec<(EventId, Timestamp)>),
 }
@@ -124,6 +125,13 @@ impl FavaEvents {
     pub fn event_callback(&self) -> EventCallback {
         let inner = Arc::clone(&self.inner);
         Arc::new(move |record| inner.send(Input::Record(record)))
+    }
+
+    /// Supplies the same ordering input to every producer: the task runs on the worker after every
+    /// arrival queued before this call has been delivered or rejected.
+    pub fn settled_callback(&self) -> EventSettledCallback {
+        let inner = Arc::clone(&self.inner);
+        Arc::new(move |task| inner.send(Input::Settled(task)))
     }
 
     /// Supplies the same stop input to every producer: the app stopped publishing this event.
@@ -180,6 +188,7 @@ impl Worker {
             };
             match input {
                 Ok(Input::Record(record)) => self.accept(record),
+                Ok(Input::Settled(task)) => task(),
                 Ok(Input::Stopped(id)) => self.stop(id),
                 Ok(Input::Expirations(expirations)) => self.schedule(expirations),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1108,6 +1117,30 @@ mod tests {
         assert_eq!(changes.recv().unwrap().event, Some(target));
         events.accept(between.clone());
         assert_eq!(changes.recv().unwrap().event, Some(between));
+    }
+
+    #[tokio::test]
+    async fn a_settled_task_runs_after_every_earlier_arrival_is_delivered_or_rejected() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let author = TestAccount::new("author");
+        let first = record(&author, 1, vec![]).await;
+        let second = record(&author, 2, vec![]).await;
+        let mut forged = record(&author, 3, vec![]).await;
+        let mut event = (*forged.event).clone();
+        event.content = "tampered".into();
+        forged.event = Arc::new(event);
+        forged.relays = [RelayUrl::parse("wss://r.example").unwrap()].into();
+        for arrival in [first.clone(), forged, second.clone()] {
+            events.accept(arrival);
+        }
+        let (done, settled) = mpsc::channel();
+        (events.settled_callback())(Box::new(move || done.send(()).unwrap()));
+        settled.recv().unwrap();
+        let delivered: Vec<_> = changes
+            .try_iter()
+            .map(|c| c.event.unwrap().event.id)
+            .collect();
+        assert_eq!(delivered, vec![first.id(), second.id()]);
     }
 
     #[tokio::test]

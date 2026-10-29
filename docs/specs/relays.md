@@ -941,7 +941,7 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
 ## Assumptions
 
 - A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
-  `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventCallback)` and
+  `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventCallback, EventSettledCallback)` and
   `relay(RelayUrl, Option<PublicKey>) -> fava_relay::Relay`. Clones share one registry; lookup
   creates a relay on first use and retains it for the registry's lifetime. Equal URL/account
   keys reuse that relay; distinct keys create distinct handles. Retention preserves identity
@@ -1021,7 +1021,8 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
 - A12. A `Req` yields no events. Each event the relay sends on a relay subscription goes through
   that subscription's ordered pipeline to `FavaEvents::accept(events, Source::Relay(url))`, once per
   relay subscription however many REQs hold it, in batches of up to 30 events already queued. An
-  `EOSE` or `CLOSED` is handled only after the events before it were accepted. `fava-relay`
+  app that reads a REQ's `eosed` or `Closed` has already received every event the relay sent
+  before it, delivered or rejected (A43). `fava-relay`
   depends on `fava-events` and reads no store. The relay-facing receiver is responsible for any
   checks it decides are needed before handing an event to fava-events; the user illustrated, but did not
   lock, this placement as "somewhere around the fava-relay crate or something".
@@ -1139,6 +1140,18 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   nothing failed to connect; a failed attempt after that does. It stays after the last holder
   leaves, like `connected()`. An app reading a REQ's `Pending` progress on a relay that is not
   connected reads this to say why it is not connecting; the REQ has no connecting state.
+- A43. **EOSE and CLOSED follow the events before them (2026-10-30, user's "EOSE needs to be seen
+  by apps in the right order, yes"; agent design).** `fava-events` delivers on its own worker, so
+  a relay's `EVENT`s and the `EOSE` after them take different routes and the `EOSE` could win. The
+  rule: an app that reads a REQ's `eosed` (or `Closed`) has already received every event the
+  relay sent before that frame, delivered to its observers or rejected. `fava-relay` owns the
+  frame order, so it applies `EOSE` and `CLOSED` through `EventSettledCallback`
+  (`fava_event_model`): `fava-events` runs the task on its worker after every arrival queued
+  before it, and `Relay::order_progress_after_events` installs it (`FavaRelayPools::new` does so
+  for every relay it creates). A task that runs after the connection ended is dropped, as A13
+  drops a stale `EOSE`. A relay without the callback applies them at once, correct only when its
+  `EventCallback` delivers before returning. Events still take the one path of A12; the callback
+  carries a task, not an event, and nothing polls.
 
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
@@ -1162,7 +1175,7 @@ through `FavaRelayPools::relay(url, required_account)` (A38). fava assembles the
 its transport and event callback.
 
 ```rust,ignore
-let pools = FavaRelayPools::new(transport, on_record);
+let pools = FavaRelayPools::new(transport, on_record, settled);
 let relay = pools.relay("wss://relay.example".parse()?, None);
 let req = relay.request(vec![Filter::new().author(bob)]);
 let progress = req.progress();                          // Live<ReqProgress>

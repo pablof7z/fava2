@@ -86,6 +86,10 @@ on_record(record);
 # }
 ```
 
+`settled_callback()` returns an `EventSettledCallback` for producers whose own facts must follow
+their events: its task runs on the worker after every arrival queued before it has been delivered
+or rejected. `fava-relay` applies a relay's `EOSE` through it.
+
 ## Consume resolved changes
 
 The `on_change` callback receives `EventChange` values:

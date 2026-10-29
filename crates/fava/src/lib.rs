@@ -56,7 +56,7 @@ impl Fava {
         let records = events.event_callback();
         publications.on_event(Arc::clone(&records));
         publications.on_stop(events.stop_callback());
-        let relays = FavaRelayPools::new(transport, records);
+        let relays = FavaRelayPools::new(transport, records, events.settled_callback());
         let inner = Arc::new(Inner {
             observations,
             routing: FavaRouting::new(),

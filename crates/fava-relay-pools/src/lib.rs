@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use fava_event_model::EventCallback;
+use fava_event_model::{EventCallback, EventSettledCallback};
 use fava_live::{Live, Value};
 use fava_primitives::{PublicKey, RelayUrl};
 use fava_relay::{Relay, Transport};
@@ -18,6 +18,7 @@ pub struct FavaRelayPools {
 struct Inner {
     transport: Arc<dyn Transport>,
     on_record: EventCallback,
+    settled: EventSettledCallback,
     relays: Value<Arc<RelayMap>>,
     /// Serializes creation so two lookups of one key share one relay.
     creating: Mutex<()>,
@@ -29,12 +30,19 @@ struct Inner {
 pub type RelayMap = BTreeMap<(RelayUrl, Option<PublicKey>), Relay>;
 
 impl FavaRelayPools {
-    /// Supplies transport and accepted-event delivery for every relay created here.
-    pub fn new(transport: Arc<dyn Transport>, on_record: EventCallback) -> Self {
+    /// Supplies transport and accepted-event delivery for every relay created here. `settled`
+    /// orders each relay's `EOSE` after the events it sent before it
+    /// ([`Relay::order_progress_after_events`]).
+    pub fn new(
+        transport: Arc<dyn Transport>,
+        on_record: EventCallback,
+        settled: EventSettledCallback,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 transport,
                 on_record,
+                settled,
                 relays: Value::new(Arc::new(BTreeMap::new())),
                 creating: Mutex::new(()),
             }),
@@ -66,6 +74,7 @@ impl FavaRelayPools {
             Arc::clone(&self.inner.transport),
             Arc::clone(&self.inner.on_record),
         );
+        relay.order_progress_after_events(Arc::clone(&self.inner.settled));
         let mut grown = RelayMap::clone(&held);
         grown.insert(key, relay.clone());
         let _ = self.inner.relays.set(Arc::new(grown));
@@ -95,7 +104,11 @@ mod tests {
     }
 
     fn registry() -> FavaRelayPools {
-        FavaRelayPools::new(Arc::new(IdleTransport), Arc::new(|_| {}))
+        FavaRelayPools::new(
+            Arc::new(IdleTransport),
+            Arc::new(|_| {}),
+            Arc::new(|task| task()),
+        )
     }
 
     #[tokio::test]

@@ -25,6 +25,11 @@ impl EventWithRelays {
 /// Receives an event with the relays that accepted or showed it.
 pub type EventCallback = Arc<dyn Fn(EventWithRelays) + Send + Sync>;
 
+/// Runs a task once every event the paired [`EventCallback`] received before this call has been
+/// delivered to its observers or rejected. A producer uses it to act on a relay's `EOSE` only
+/// after the events the relay sent ahead of it.
+pub type EventSettledCallback = Arc<dyn Fn(Box<dyn FnOnce() + Send>) + Send + Sync>;
+
 /// Receives the ID of an event whose publication the app stopped.
 pub type EventStopCallback = Arc<dyn Fn(EventId) + Send + Sync>;
 

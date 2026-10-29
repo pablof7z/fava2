@@ -859,6 +859,12 @@ user answered (2026-10-28, current conversation; exact session and UTC message t
 
 > yes, keep the reason it didnt connect I guess
 
+Seeing a relay's EOSE only after the events sent before it: an agent reported that an app can
+read a subscription's EOSE as received while events the relay sent ahead of that EOSE have not
+reached it yet. The user answered (2026-10-30; exact session and UTC message time unavailable):
+
+> EOSE needs to be seen by apps in the right order, yes
+
 ## fava-event-store
 
 - On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an

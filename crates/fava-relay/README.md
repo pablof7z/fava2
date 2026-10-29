@@ -80,7 +80,9 @@ a reconnect resets every still-retained subscription's state back to `Pending` a
 existing) subscription with those filters; it is a no-op only when called with filters that already
 equal what this exact `Req` currently has. The same `progress()` `Live` keeps working across any number
 of `set_filters()` calls; it closes only when this `Req` itself drops. `eose` is a plain flag, not a
-state: it becomes `true` once the relay's `EOSE` arrives and goes back to `false` on every
+state: it becomes `true` once the relay's `EOSE` arrives, after the events the relay sent before it
+have been delivered or rejected (`relay.order_progress_after_events(settled)` installs the
+ordering; `FavaRelayPools` does so for every relay it creates), and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events. Dropping the last
 `Req` on a subscription writes `CLOSE` for it only if that subscription's `REQ` had actually been
 written on the current connection; one that never made it onto the wire — for example, the relay

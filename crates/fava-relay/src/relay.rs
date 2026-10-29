@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
 
-use fava_event_model::{EventCallback, EventWithRelays};
+use fava_event_model::{EventCallback, EventSettledCallback, EventWithRelays};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
@@ -383,6 +383,7 @@ struct Inner {
     relay: RelayUrl,
     transport: Arc<dyn Transport>,
     records: EventCallback,
+    settled: OnceLock<EventSettledCallback>,
     pending: Mutex<BTreeMap<EventId, Pending>>,
     requests: Mutex<BTreeMap<String, Request>>,
     next_request: AtomicU64,
@@ -413,6 +414,15 @@ impl Drop for Inner {
 pub struct Relay(Arc<Inner>);
 
 impl Relay {
+    /// Orders this relay's `EOSE` and `CLOSED` after the events it sent before them. `settled` runs
+    /// its task once every event already given to `records` has been delivered or rejected, so a
+    /// reader that sees a request's `eose` has seen those events. Without it the relay applies
+    /// them at once, which is right only when `records` delivers before returning. Set once,
+    /// before the first `Req`; later calls are ignored.
+    pub fn order_progress_after_events(&self, settled: EventSettledCallback) {
+        let _ = self.0.settled.set(settled);
+    }
+
     /// Creates a relay runtime for `relay`, talking over `transport`, and
     /// calling `records` for every event it accepts. Must be called from
     /// inside a Tokio runtime: it spawns one background task that drives
@@ -515,6 +525,7 @@ impl Relay {
             relay,
             transport,
             records: on_record,
+            settled: OnceLock::new(),
             pending: Mutex::new(BTreeMap::new()),
             requests: Mutex::new(BTreeMap::new()),
             next_request: AtomicU64::new(1),
@@ -1218,35 +1229,55 @@ async fn write_pending(
     Ok(())
 }
 
-fn receive_progress(inner: &Inner, subscription_id: &str, progress: ReqProgress) {
-    let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
-    if let Some(request) = requests.get_mut(subscription_id) {
-        set_progress(request, progress);
-        publish_subscriptions(inner, &requests);
+/// Applies `EOSE` or `CLOSED` once every event this relay sent before it has been delivered or
+/// rejected. A reconnect in between drops it: the request is no longer on `connection`.
+fn receive_progress(
+    inner: &Arc<Inner>,
+    subscription_id: String,
+    progress: ReqProgress,
+    connection: u64,
+) {
+    let apply = {
+        let inner = Arc::clone(inner);
+        move || {
+            let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+            if let Some(request) = requests.get_mut(&subscription_id)
+                && request.sent_on == connection
+            {
+                set_progress(request, progress);
+                publish_subscriptions(&inner, &requests);
+            }
+        }
+    };
+    match inner.settled.get() {
+        Some(settled) => settled(Box::new(apply)),
+        None => apply(),
     }
 }
 
-fn receive(inner: &Inner, frame: InboundFrame, connection: u64) -> bool {
+fn receive(inner: &Arc<Inner>, frame: InboundFrame, connection: u64) -> bool {
     match frame {
         InboundFrame::Event { event, .. } => emit(inner, event),
         InboundFrame::Eose { subscription_id } => receive_progress(
             inner,
-            &subscription_id,
+            subscription_id,
             ReqProgress {
                 state: ReqState::Active,
                 eose: true,
             },
+            connection,
         ),
         InboundFrame::Closed {
             subscription_id,
             message,
         } => receive_progress(
             inner,
-            &subscription_id,
+            subscription_id,
             ReqProgress {
                 state: ReqState::Closed(message),
                 eose: false,
             },
+            connection,
         ),
         InboundFrame::Ok {
             event_id,
@@ -1895,6 +1926,84 @@ mod tests {
             ReqState::Active
         ));
         drop(request);
+    }
+
+    type Held = Arc<Mutex<Vec<Box<dyn FnOnce() + Send>>>>;
+
+    /// A settled callback that holds each task until the test runs it, as a slow event worker
+    /// would.
+    fn held_settled() -> (Held, EventSettledCallback) {
+        let held: Held = Arc::default();
+        let queue = Arc::clone(&held);
+        (held, Arc::new(move |task| queue.lock().unwrap().push(task)))
+    }
+
+    async fn eose_session() -> (
+        Relay,
+        Req,
+        Held,
+        String,
+        mpsc::Sender<Result<InboundFrame, TransportError>>,
+        mpsc::UnboundedReceiver<OutboundFrame>,
+    ) {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let (held, settled) = held_settled();
+        relay.order_progress_after_events(settled);
+        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, incoming, session) = session();
+        assert!(connect.send(session).is_ok());
+        let OutboundFrame::Req {
+            subscription_id, ..
+        } = writes.recv().await.unwrap()
+        else {
+            panic!("expected REQ");
+        };
+        (relay, request, held, subscription_id, incoming, writes)
+    }
+
+    #[tokio::test]
+    async fn eose_is_applied_only_after_the_events_before_it_settle() {
+        let (_relay, request, held, subscription_id, incoming, _writes) = eose_session().await;
+        let progress = request.progress();
+        incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+        // The EOSE frame has been read once its settle task is held.
+        while held.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert!(!progress.snapshot().eose);
+        let task = held.lock().unwrap().remove(0);
+        task();
+        assert!(progress.snapshot().eose);
+    }
+
+    #[tokio::test]
+    async fn an_eose_that_settles_after_a_reconnect_is_dropped() {
+        let (_relay, request, held, subscription_id, incoming, writes) = eose_session().await;
+        incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+        while held.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        // The connection ends before the held task runs.
+        drop(incoming);
+        drop(writes);
+        while request.progress().snapshot().state != ReqState::Pending {
+            tokio::task::yield_now().await;
+        }
+        let task = held.lock().unwrap().remove(0);
+        task();
+        assert_eq!(*request.progress().snapshot(), ReqProgress::default());
     }
 
     #[tokio::test]
