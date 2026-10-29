@@ -3,7 +3,7 @@
 An app that shows its connections reads the relay pool: which relays fava holds, whether each is
 connected, the REQs on each relay's wire with their holders and EOSE, and a relay's NIP-11
 document. `modules/relays` binds `fava_relay_pools` (`FavaRelayPools`, `RelayMap`) and
-`fava_relay` (`Relay`), and draws both as live cards at a terminal.
+`fava_relay` (`Relay`), and draws both as chips and live cards at a terminal.
 
 ```sh
 export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
@@ -43,9 +43,10 @@ fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/qu
 
 ## Watch it
 
-At a terminal the pool is a live card, and `o` on a relay's row opens that relay's own card with
-its NIP-11 document and REQs ([`fava-repl`'s README](../../README.md) shows both). With no
-environment:
+At a terminal each bound value is a chip on the status bar (the pool as `1/2 ●`, a relay as
+`● relay.damus.io ⇄1`), `/show` or Enter expands it to a live card, and `o` on a pool row opens
+that relay into `$relay_HOST` with its own chip, NIP-11 document and REQs
+([`fava-repl`'s README](../../README.md) shows both). With no environment:
 
 ```text
 tools/cargow run -p fava-repl

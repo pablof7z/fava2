@@ -1,8 +1,8 @@
-//! The relay pool and a relay drawn as cards (`docs/specs/e2e-apps.md`, A86), driven through a
-//! real pseudo-terminal: the pool card's rows follow relays as they connect, fail and lose their
-//! REQs; a relay row's `o open` reads that relay, whose own card shows its NIP-11 document and its
-//! REQs; and `x hide` takes a card off with its summary. The app starts with no environment; the
-//! relays are an ordinary relay the test owns and a port nothing listens on.
+//! The relay pool and a relay as chips and cards (`docs/specs/e2e-apps.md`, A86, A89), driven
+//! through a real pseudo-terminal: the pool card's rows follow relays as they connect, fail and
+//! lose their REQs; a relay row's `o open` reads that relay into a variable, whose card shows its
+//! NIP-11 document and its REQs; and `x hide` collapses a card to its chip. The app starts with no
+//! environment; the relays are an ordinary relay the test owns and a port nothing listens on.
 #![cfg(unix)]
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -15,8 +15,8 @@ const ROWS: u16 = 50;
 const COLUMNS: u16 = 160;
 const UNREACHABLE: &str = "ws://127.0.0.1:9";
 const UP: &str = "\x1b[A";
-/// Option+Up as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
-const ALT_UP: &str = "\x1b[1;3A";
+/// Option+Down as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
+const ALT_DOWN: &str = "\x1b[1;3B";
 
 /// An ordinary relay the test owns, which serves a NIP-11 document named `fava2-e2e-isolated`.
 struct OrdinaryRelay {
@@ -84,23 +84,29 @@ fn line_with(screen: &str, wanted: &str) -> String {
         .to_owned()
 }
 
-/// A line binding the pool's relays shows the pool card, whose rows follow each relay; a relay
-/// row opens that relay's own card, with its NIP-11 document and its REQs; both cards stay until
-/// hidden, and leave a summary.
-pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, relay: &Path) {
+/// A line binding the pool's relays puts a chip on the bar, `connected/relays` and a dot, and
+/// `/show` expands the pool card, whose rows follow each relay; a relay row opens that relay into
+/// a variable, whose chip is the host and its REQs and whose card shows its NIP-11 document and
+/// its REQs; `x hide` on a card collapses it to its chip, which stays on the bar.
+pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, relay: &Path) {
     let relay = OrdinaryRelay::start(launcher, relay);
     let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
     terminal.wait_for("fava>");
     enter(&mut terminal, "use fava::Scope");
 
-    // Nothing has used a relay: the pool card says so.
+    // Nothing has used a relay: the chip counts none, and the card says so.
     enter(&mut terminal, "$pool = $fava.relays().relays()");
+    terminal.wait_for("0/0 ●");
+    let screen = terminal.screen();
+    println!("--- the empty pool's chip\n{screen}");
+    assert!(!screen.contains("Relay pool"), "{screen}");
+    assert!(!screen.contains("[]"), "{screen}");
+    enter(&mut terminal, "/show $pool");
     terminal.wait_for("Relay pool");
     terminal.wait_for("no relays yet");
     let screen = terminal.screen();
     println!("--- the empty pool\n{screen}");
     assert!(screen.contains("0 OF 0 CONNECTED"), "{screen}");
-    assert!(!screen.contains("[]"), "{screen}");
 
     // A read on the owned relay connects it; a read on a port nothing listens on fails. The
     // card's rows follow without another line reading the pool.
@@ -112,8 +118,6 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
         ),
     );
     terminal.wait_for("1 OF 1 CONNECTED");
-    // The subscriptions have cards of their own (A88); this test is about the pool's.
-    enter(&mut terminal, "/hide $sub");
     enter(
         &mut terminal,
         &format!(
@@ -122,7 +126,6 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
     );
     terminal.wait_for("1 OF 2 CONNECTED");
     terminal.wait_for("1 failed");
-    enter(&mut terminal, "/hide $bad");
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();
     println!("--- one relay connected, one failed\n{screen}");
@@ -133,9 +136,14 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
     let bad = line_with(&screen, "127.0.0.1:9 ");
     assert!(bad.contains("✕ "), "{screen}");
     assert!(bad.contains("failed"), "{screen}");
+    // The pool's chip is on the bar with the two subscriptions' chips beside it.
+    assert!(line_with(&screen, "1/2 ●").contains("↓0"), "{screen}");
 
-    // Option+Up selects the pool's last row; up to the owned relay's row, which offers `o open`.
-    terminal.send(ALT_UP);
+    // Option+Down moves into the bar, on the pool's chip; Up selects the pool's last row, then up
+    // to the owned relay's row, which offers `o open`.
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("x remove");
+    terminal.send(UP);
     terminal.wait_for("x hide");
     for _ in 0..3 {
         let screen = terminal.screen();
@@ -153,14 +161,16 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
     assert!(line_with(&screen, "▸").contains(relay.host()), "{screen}");
     assert!(screen.contains("o open"), "{screen}");
 
-    // `o` runs the line that reads the relay from the pool: its card shows the NIP-11 document
-    // once fetched, and the read's REQ with its EOSE.
+    // `o` runs the line that reads the relay from the pool into a variable named for its host:
+    // its chip joins the bar, and `/show` draws its card with the NIP-11 document once fetched
+    // and the read's REQ with its EOSE.
+    let variable = format!("$relay_{}", relay.host().replace(['.', ':'], "_"));
     terminal.send("o");
     terminal.wait_for(&format!(
-        "fava> $fava.relays().relay(\"{}\", null)",
+        "fava> {variable} = $fava.relays().relay(\"{}\", null)",
         relay.url
     ));
-    terminal.wait_for("not bound: its widget names it $w1");
+    enter(&mut terminal, &format!("/show {variable}"));
     terminal.wait_for("fava2-e2e-isolated");
     terminal.wait_for("EOSE ✓");
     terminal.settle(Duration::from_millis(300));
@@ -174,8 +184,14 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
     );
     assert!(line_with(&screen, "  NIPs").contains("11"), "{screen}");
     assert!(screen.contains("software"), "{screen}");
+    assert!(
+        screen
+            .lines()
+            .any(|line| line.contains(relay.host()) && line.contains("⇄1") && line.contains('▾')),
+        "the relay's chip, expanded, with its REQ: {screen}"
+    );
 
-    // Dropping the read closes its REQ: both cards follow.
+    // Dropping the read closes its REQ: both cards and the relay's chip follow.
     enter(&mut terminal, "drop($sub)");
     terminal.wait_for("0 on the wire");
     terminal.settle(Duration::from_millis(300));
@@ -185,23 +201,31 @@ pub fn the_pool_and_a_relay_are_drawn_as_cards(binary: &Path, launcher: &Path, r
         line_with(&screen, &format!("{}  ", relay.host())).contains("0 REQs"),
         "{screen}"
     );
+    assert!(screen.contains("⇄0"), "{screen}");
 
-    // Neither card ends; `/hide` and the `x hide` action take each off with its summary.
-    enter(&mut terminal, "/hide $w1");
-    terminal.wait_for(&format!("$w1: {}", relay.url));
-    terminal.send(ALT_UP);
+    // Neither value ends. `/hide` and the `x hide` action collapse a card to its chip, which stays
+    // on the bar with no summary.
+    enter(&mut terminal, &format!("/hide {variable}"));
+    terminal.settle(Duration::from_millis(300));
+    assert!(!terminal.screen().contains("NIPs"), "{}", terminal.screen());
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("x remove");
+    terminal.send(UP);
     terminal.wait_for("x hide");
     terminal.send("x");
     terminal.wait_for("fava> /hide $pool");
-    terminal.wait_for("$pool: 2 relays, ");
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();
-    println!("--- both hidden\n{screen}");
+    println!("--- both collapsed\n{screen}");
     assert!(!screen.contains("Relay pool"), "{screen}");
-    let summary = line_with(&screen, "$pool: 2 relays");
-    assert!(summary.contains("1 failed"), "{screen}");
-    assert!(summary.contains("(127.0.0.1:9: "), "{screen}");
-    // No line failed; the connection error in the summary is the relay's.
+    assert!(!screen.contains("$pool: "), "{screen}");
+    assert!(!screen.contains(&format!("{variable}: ")), "{screen}");
+    // Both chips stay on the bar.
+    assert!(
+        line_with(&screen, "0/2 ●").contains(relay.host()),
+        "{screen}"
+    );
+    // No line failed.
     assert!(
         !screen.lines().any(|line| line.starts_with("error:")),
         "{screen}"

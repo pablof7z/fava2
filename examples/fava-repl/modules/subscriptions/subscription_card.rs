@@ -340,6 +340,30 @@ impl Widget for SubscriptionCard {
         }))))
     }
 
+    /// Where the relays stand on catching up as a glyph, then the events collected as `↓N`:
+    /// `◐` (turning) waiting for EOSE, `●` EOSE received, `✕` a relay closed its request, `○`
+    /// no relay requests.
+    fn chip(&self, facts: &Facts, pulse: Pulse) -> Vec<Span<'static>> {
+        let snapshot = facts.snapshot();
+        let (glyph, colour) = match &snapshot.eose {
+            Eose::Closed { .. } => ('✕', RED),
+            Eose::Received => ('●', GREEN),
+            Eose::Waiting if snapshot.relays.is_empty() => ('○', DIM),
+            Eose::Waiting => {
+                let turn = usize::try_from(pulse.elapsed().as_millis() / 250).unwrap_or(0);
+                (['◐', '◓', '◑', '◒'][turn % 4], AMBER)
+            }
+        };
+        vec![
+            bold(glyph.to_string(), colour),
+            styled(format!(" ↓{}", snapshot.events.len()), FG),
+        ]
+    }
+
+    fn ends_when_dropped(&self) -> bool {
+        true
+    }
+
     fn height(&self, facts: &Facts, width: u16) -> u16 {
         let lines = Self::lines(&facts.snapshot(), facts.dropped(), None, usize::from(width)).len();
         u16::try_from(lines).unwrap_or(u16::MAX)

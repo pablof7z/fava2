@@ -1,9 +1,10 @@
-//! A live publication drawn as a card (`docs/specs/e2e-apps.md`, A85), driven through a real
-//! pseudo-terminal: the card follows the publication while the person types other lines, its
-//! summary goes into the scrollback when it is over, its rows are selected and acted on from the
-//! keyboard, and `/show` and `/hide` bring it back and take it away. The relays are a port nothing
-//! listens on, so a send never ends, and a refusing relay the test owns; no other fixture runs
-//! and the app starts with no environment.
+//! A live publication on the status bar and as a card (`docs/specs/e2e-apps.md`, A85, A89),
+//! driven through a real pseudo-terminal: a bound publication is a chip that follows it while the
+//! person types other lines, its card is expanded with `/show` or from the bar, its summary goes
+//! into the scrollback when it is over, its rows are selected and acted on from the keyboard,
+//! and `/hide` collapses it. The relays are a port nothing listens on, so a send never ends, and
+//! a refusing relay the test owns; no other fixture runs and the app starts with no
+//! environment.
 #![cfg(unix)]
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -20,11 +21,14 @@ const UNREACHABLE: &str = "ws://127.0.0.1:9";
 const ESC: &str = "\x1b";
 const DOWN: &str = "\x1b[B";
 const UP: &str = "\x1b[A";
-/// Option+Up as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
-const ALT_UP: &str = "\x1b[1;3A";
-/// Option+Up with "Use Option as Meta key" (Terminal.app) or Esc+ (iTerm2): an Esc before Up.
-const META_UP: &str = "\x1b\x1b[A";
+const LEFT: &str = "\x1b[D";
+const RIGHT: &str = "\x1b[C";
+/// Option+Down as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
+const ALT_DOWN: &str = "\x1b[1;3B";
+/// Option+Down with "Use Option as Meta key" (Terminal.app) or Esc+ (iTerm2): an Esc before Down.
+const META_DOWN: &str = "\x1b\x1b[B";
 const CTRL_C: &str = "\x03";
+const BAR_HINT: &str = "⌥↓ status bar";
 
 fn start(binary: &Path) -> Terminal {
     let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
@@ -59,21 +63,37 @@ fn scope(terminal: &mut Terminal, name: &str, relays: &[&str]) {
     terminal.wait_for("\"account\"");
 }
 
-/// Publishes `content` through scope `$scope` and binds `$name` to the live publication, or
-/// leaves it unbound when `name` is empty.
+/// Publishes `content` through scope `$scope` and binds `$name` to the live publication, whose
+/// chip shows on the bar once it is signed and sending.
 fn publish(terminal: &mut Terminal, name: &str, scope: &str, content: &str) {
-    let binding = if name.is_empty() {
-        String::new()
-    } else {
-        format!("${name} = ")
-    };
     enter(
         terminal,
         &format!(
-            "{binding}${scope}.publication(${scope}.publish(EventBuilder::new().kind(1).content(\"{content}\").finalize($k.public_key())))"
+            "${name} = ${scope}.publication(${scope}.publish(EventBuilder::new().kind(1).content(\"{content}\").finalize($k.public_key())))"
         ),
     );
+    wait_until(terminal, spinning);
+}
+
+/// Publishes as [`publish`] does and expands the card with `/show`.
+fn publish_expanded(terminal: &mut Terminal, name: &str, scope: &str, content: &str) {
+    publish(terminal, name, scope, content);
+    enter(terminal, &format!("/show ${name}"));
     terminal.wait_for(&format!("“{content}”"));
+}
+
+/// Waits until the screen satisfies `wanted`.
+fn wait_until(terminal: &mut Terminal, wanted: impl Fn(&str) -> bool) {
+    for _ in 0..200 {
+        if wanted(&terminal.screen()) {
+            return;
+        }
+        terminal.settle(Duration::from_millis(50));
+    }
+    panic!(
+        "the screen never satisfied the wait:\n{}",
+        terminal.screen()
+    );
 }
 
 fn stop(name: &str) -> String {
@@ -104,6 +124,21 @@ fn position(text: &str, wanted: &str) -> usize {
 
 fn last_line(screen: &str) -> &str {
     screen.lines().last().unwrap_or_default()
+}
+
+/// The last row that holds a prompt: the status bar and its hint are under it.
+fn prompt_line(screen: &str) -> &str {
+    screen
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("fava>"))
+        .unwrap_or_default()
+}
+
+/// The status bar's last row, which is the one above the hint.
+fn last_line_but_one(screen: &str) -> &str {
+    let lines: Vec<&str> = screen.lines().collect();
+    lines.len().checked_sub(2).map_or("", |index| lines[index])
 }
 
 /// A relay that refuses every event, owned by the test.
@@ -146,64 +181,88 @@ impl Drop for RefusingRelay {
     }
 }
 
-/// A line whose value is a live publication shows the card in place of the value's JSON; the
-/// card follows the publication while the prompt waits, animates on its own, and leaves a
-/// summary when it is over.
-pub fn a_live_publication_is_drawn_as_a_card_that_follows_it(binary: &Path, relay_script: &Path) {
+/// A line that binds a live publication shows a chip under the prompt in place of the value's
+/// JSON; the chip follows the publication while the prompt waits, animates on its own, shows no
+/// variable name until focused, and leaves a summary when the publication is over. An unbound
+/// publication prints as JSON and gets no chip.
+pub fn a_live_publication_is_a_chip_that_follows_it(binary: &Path, relay_script: &Path) {
     let relay = RefusingRelay::start(relay_script);
     let mut terminal = start(binary);
     scope(&mut terminal, "two", &[&relay.url, UNREACHABLE]);
     publish(&mut terminal, "p", "two", "hello");
     // The refusal arrives after the line has returned: no line asks for it.
-    terminal.wait_for("1 of 2 relays answered");
-    terminal.wait_for("refused by owned fixture");
+    wait_until(&mut terminal, |screen| screen.contains(" 1/2"));
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();
-    println!("--- the card\n{screen}");
-    assert!(screen.contains("SENDING"), "{screen}");
-    assert!(screen.contains("✓ signed"), "{screen}");
+    println!("--- the chip\n{screen}");
     assert!(spinning(&screen), "{screen}");
+    assert!(!screen.contains("Publication"), "{screen}");
     assert!(!screen.contains("\"record\""), "{screen}");
-    // The card sits under the echoed line, apart from it by a blank row, with the selection hint
-    // under it and the prompt last.
+    // The chip sits under the prompt, the hint under the chip, and the chip omits the name.
     let lines: Vec<&str> = screen.lines().collect();
-    let card = position(&screen, "Publication");
-    assert!(
-        position(&screen, "fava> $p = $two.publication(") < card,
-        "{screen}"
-    );
-    assert!(lines[card - 1].trim().is_empty(), "{screen}");
     let last = lines.len() - 1;
-    assert!(lines[last].starts_with("fava>"), "{screen}");
-    assert!(lines[last - 1].contains("⌥↑ select a widget"), "{screen}");
+    assert!(lines[last].contains(BAR_HINT), "{screen}");
+    assert!(lines[last - 1].contains(" 1/2"), "{screen}");
+    assert!(!lines[last - 1].contains("$p"), "{screen}");
+    assert!(lines[last - 2].starts_with("fava>"), "{screen}");
 
     // The spinner advances on its own tick.
     let before = spinner_frame(&terminal.screen());
     terminal.settle(Duration::from_millis(350));
     assert_ne!(before, spinner_frame(&terminal.screen()));
 
-    // `$p` reads the current state; stopping it ends the card, whose summary joins the
-    // scrollback under the stop line.
-    enter(&mut terminal, "$p.record.answers.count");
-    terminal.wait_for("fava> $p.record.answers.count");
+    // `/show` expands the card between the output and the prompt: apart from the echoed line by
+    // a blank row, with the chip under the prompt marked as expanded.
+    enter(&mut terminal, "/show $p");
+    terminal.wait_for("refused by owned fixture");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.screen();
+    println!("--- the card\n{screen}");
+    assert!(screen.contains("SENDING"), "{screen}");
+    assert!(screen.contains("✓ signed"), "{screen}");
+    assert!(screen.contains("1 of 2 relays answered"), "{screen}");
+    let lines: Vec<&str> = screen.lines().collect();
+    let card = position(&screen, "Publication");
+    assert!(position(&screen, "fava> /show $p") < card, "{screen}");
+    assert!(lines[card - 1].trim().is_empty(), "{screen}");
+    let last = lines.len() - 1;
+    assert!(lines[last].contains(BAR_HINT), "{screen}");
+    assert!(lines[last - 1].contains('▾'), "{screen}");
+    assert!(lines[last - 2].starts_with("fava>"), "{screen}");
+    assert!(position(&screen, "Publication") < last - 2, "{screen}");
+
+    // `/hide` collapses it to the chip.
+    enter(&mut terminal, "/hide $p");
+    terminal.settle(Duration::from_millis(400));
+    let screen = terminal.screen();
+    assert!(!screen.contains("Publication"), "{screen}");
+    assert!(spinning(&screen), "{screen}");
+
+    // Stopping it ends the chip, whose summary joins the scrollback under the stop line.
     enter(&mut terminal, &stop("p"));
     terminal.wait_for("$p: stopped after 1 of 2 relays answered");
     terminal.settle(Duration::from_millis(400));
     let screen = terminal.screen();
     println!("--- after the stop\n{screen}");
     assert!(!spinning(&screen), "{screen}");
-    assert!(!screen.contains("Publication"), "{screen}");
+    assert!(!screen.contains(BAR_HINT), "{screen}");
     assert!(
         position(&screen, &format!("fava> {}", stop("p"))) < position(&screen, "$p: stopped"),
         "{screen}"
     );
     assert!(last_line(&screen).starts_with("fava>"), "{screen}");
 
-    // An unbound line's card is named for its actions.
-    publish(&mut terminal, "", "two", "unbound");
-    terminal.wait_for("not bound: its widget names it $w1");
-    enter(&mut terminal, &stop("w1"));
-    terminal.wait_for("$w1: stopped");
+    // An unbound publication has no widget: its JSON is printed and no chip appears.
+    enter(
+        &mut terminal,
+        "$two.publication($two.publish(EventBuilder::new().kind(1).content(\"unbound\").finalize($k.public_key())))",
+    );
+    terminal.wait_for("\"signing_error\"");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.screen();
+    assert!(!screen.contains("not bound"), "{screen}");
+    assert!(!screen.contains(BAR_HINT), "{screen}");
+    assert!(last_line(&screen).starts_with("fava>"), "{screen}");
 }
 
 /// Live cards sit between the output and the prompt; a summary goes where the card was and then
@@ -211,8 +270,8 @@ pub fn a_live_publication_is_drawn_as_a_card_that_follows_it(binary: &Path, rela
 pub fn summaries_stay_inline_and_scroll_with_the_output(binary: &Path) {
     let mut terminal = start(binary);
     scope(&mut terminal, "s", &[UNREACHABLE]);
-    publish(&mut terminal, "one", "s", "first");
-    publish(&mut terminal, "two", "s", "second");
+    publish_expanded(&mut terminal, "one", "s", "first");
+    publish_expanded(&mut terminal, "two", "s", "second");
     enter(&mut terminal, "$k.public_key()");
     terminal.wait_for("fava> $k.public_key()");
     terminal.settle(Duration::from_millis(300));
@@ -276,18 +335,30 @@ pub fn summaries_stay_inline_and_scroll_with_the_output(binary: &Path) {
     );
 }
 
-/// Option+Up selects the last row of the cards, arrows move between rows and cards, an action's key
-/// runs its line as if typed, and Esc goes back to the prompt.
+/// Option+Down moves into the bar; Up from a chip selects the last row of the cards, arrows move
+/// between rows and cards, an action's key runs its line as if typed, and Esc goes back to the
+/// prompt.
 pub fn a_row_is_selected_and_its_action_runs_as_a_typed_line(binary: &Path) {
     let mut terminal = start(binary);
     scope(&mut terminal, "s", &[UNREACHABLE]);
-    publish(&mut terminal, "one", "s", "one");
-    publish(&mut terminal, "two", "s", "two");
+    publish_expanded(&mut terminal, "one", "s", "one");
+    publish_expanded(&mut terminal, "two", "s", "two");
     terminal.settle(Duration::from_millis(300));
 
-    // Something half typed waits while a row is selected.
+    // Something half typed waits while a row is selected. Option+Down focuses the first chip,
+    // which shows its name; Right moves to the second; Up goes to that card's last row.
     terminal.send("$k.pub");
-    terminal.send(ALT_UP);
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("⏎ collapse");
+    let screen = terminal.screen();
+    println!("--- the first chip focused\n{screen}");
+    assert!(last_line_but_one(&screen).contains("$one"), "{screen}");
+    terminal.send(RIGHT);
+    terminal.settle(Duration::from_millis(250));
+    let screen = terminal.screen();
+    assert!(last_line_but_one(&screen).contains("$two"), "{screen}");
+    assert!(!last_line_but_one(&screen).contains("$one"), "{screen}");
+    terminal.send(UP);
     terminal.wait_for("s stop");
     let screen = terminal.screen();
     println!("--- the last row selected\n{screen}");
@@ -329,24 +400,101 @@ pub fn a_row_is_selected_and_its_action_runs_as_a_typed_line(binary: &Path) {
     assert!(screen.contains("“one”"), "{screen}");
     assert!(!screen.contains("“two”"), "{screen}");
     assert!(!screen.contains("▸"), "{screen}");
-    // The half-typed line is back at the prompt.
-    assert!(last_line(&screen).starts_with("fava> $k.pub"), "{screen}");
+    // The half-typed line is back at the prompt, above the bar and its hint.
+    assert!(prompt_line(&screen).starts_with("fava> $k.pub"), "{screen}");
     // The action went into the history like a typed line.
     terminal.send(CTRL_C);
     terminal.send(UP);
     terminal.wait_for(&format!("fava> {}", stop("two")));
 
-    // Esc goes back to the prompt without running anything.
+    // Esc goes back to the prompt without running anything, from a chip and from a row; the
+    // Esc-prefixed form of Option+Down also moves into the bar.
     terminal.send(CTRL_C);
-    terminal.send(ALT_UP);
+    terminal.send(META_DOWN);
+    terminal.wait_for("esc back to the prompt");
+    terminal.send(UP);
+    terminal.wait_for("s stop");
+    terminal.send(ESC);
+    terminal.wait_for(BAR_HINT);
+    terminal.send(ALT_DOWN);
     terminal.wait_for("esc back to the prompt");
     terminal.send(ESC);
-    terminal.wait_for("⌥↑ select a widget");
+    terminal.wait_for(BAR_HINT);
     // Esc at the prompt selects nothing.
     terminal.send(ESC);
     terminal.settle(Duration::from_millis(300));
     assert!(!terminal.screen().contains("▸"), "{}", terminal.screen());
-    assert!(!terminal.screen().contains("▸"), "{}", terminal.screen());
+    assert!(
+        terminal.screen().contains(BAR_HINT),
+        "{}",
+        terminal.screen()
+    );
+}
+
+/// From the bar, Enter expands and collapses the focused chip's card and `x` takes the chip
+/// off; the publication goes on, and `/show` puts the chip back with its card expanded.
+pub fn a_chip_is_expanded_collapsed_and_removed_from_the_keyboard(binary: &Path) {
+    let mut terminal = start(binary);
+    scope(&mut terminal, "s", &[UNREACHABLE]);
+    publish(&mut terminal, "one", "s", "one");
+    publish(&mut terminal, "two", "s", "two");
+    terminal.settle(Duration::from_millis(300));
+    assert!(
+        !terminal.screen().contains("“one”"),
+        "{}",
+        terminal.screen()
+    );
+
+    // Enter expands the focused chip's card, and again collapses it.
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("⏎ expand");
+    terminal.send("\r");
+    terminal.wait_for("⏎ collapse");
+    assert!(terminal.screen().contains("“one”"), "{}", terminal.screen());
+    assert!(
+        !terminal.screen().contains("“two”"),
+        "{}",
+        terminal.screen()
+    );
+    terminal.send("\r");
+    terminal.wait_until_gone("“one”");
+
+    // Left stays on the first chip; Right moves; `x` takes the focused chip off the bar and the
+    // focus moves to the chip beside it.
+    terminal.send(LEFT);
+    terminal.send(RIGHT);
+    terminal.settle(Duration::from_millis(250));
+    assert!(last_line_but_one(&terminal.screen()).contains("$two"));
+    terminal.send("x");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.screen();
+    println!("--- the second chip removed\n{screen}");
+    assert!(last_line_but_one(&screen).contains("$one"), "{screen}");
+    assert_eq!(
+        last_line_but_one(&screen).matches("0/1").count(),
+        1,
+        "{screen}"
+    );
+    terminal.send(ESC);
+    terminal.wait_for(BAR_HINT);
+
+    // The removed publication goes on: stopping it prints nothing for the bar, and `/show`
+    // brings its chip back, expanded.
+    enter(&mut terminal, "assert_eq!($two.record.stopped, false)");
+    enter(&mut terminal, "/show $two");
+    terminal.wait_for("“two”");
+    enter(&mut terminal, &stop("two"));
+    terminal.settle(Duration::from_millis(400));
+    assert!(
+        terminal.screen().contains("“two”"),
+        "a /show stays on the bar after it is over:\n{}",
+        terminal.screen()
+    );
+    assert!(
+        !terminal.screen().contains("error:"),
+        "{}",
+        terminal.screen()
+    );
 }
 
 /// A refused relay's row offers a retry: a line that publishes the signed event again to that
@@ -356,10 +504,12 @@ pub fn a_refusing_relay_can_be_retried_from_its_row(binary: &Path, relay_script:
     let mut terminal = start(binary);
     // A second relay that never answers keeps the card up.
     scope(&mut terminal, "two", &[&relay.url, UNREACHABLE]);
-    publish(&mut terminal, "q", "two", "retry me");
+    publish_expanded(&mut terminal, "q", "two", "retry me");
     terminal.wait_for("1 of 2 relays answered");
     terminal.settle(Duration::from_millis(300));
-    terminal.send(ALT_UP);
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("⏎ collapse");
+    terminal.send(UP);
     terminal.wait_for("s stop");
     // Up to the refused relay's row: `r retry` is offered next to `s stop`.
     for _ in 0..3 {
@@ -376,21 +526,23 @@ pub fn a_refusing_relay_can_be_retried_from_its_row(binary: &Path, relay_script:
 
     terminal.send("r");
     terminal.wait_for(&format!(
-        "fava> $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{}\"])).publish($q.record.event))",
+        "fava> $q_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{}\"])).publish($q.record.event))",
         relay.url
     ));
-    // The retry is a new publication, named for its card, and the relay refuses it again.
-    terminal.wait_for("not bound: its widget names it $w1");
+    // The retry is a new publication, held by `$q_retry`, and the relay refuses it again.
     terminal.wait_for(&format!(
-        "$w1: delivered to 0 of 1 relays ({} refused: refused by owned fixture)",
+        "$q_retry: delivered to 0 of 1 relays ({} refused: refused by owned fixture)",
         relay.host()
     ));
     // It is the same signed event, and the first publication goes on.
     enter(
         &mut terminal,
-        "assert_eq!($w1.record.event.id, $q.record.event.id)",
+        "assert_eq!($q_retry.record.event.id, $q.record.event.id)",
     );
-    enter(&mut terminal, "assert_ne!($w1.record.id, $q.record.id)");
+    enter(
+        &mut terminal,
+        "assert_ne!($q_retry.record.id, $q.record.id)",
+    );
     enter(&mut terminal, &stop("q"));
     terminal.wait_for("$q: stopped after 1 of 2 relays answered");
     assert!(
@@ -408,7 +560,7 @@ pub fn a_card_works_on_the_last_rows_and_through_a_resize(binary: &Path) {
     enter(&mut terminal, "help!()");
     terminal.wait_for("continues on the next line");
     terminal.settle(Duration::from_millis(300));
-    publish(&mut terminal, "p", "s", "hello");
+    publish_expanded(&mut terminal, "p", "s", "hello");
     terminal.resize(ROWS - 20, COLUMNS - 30);
     terminal.settle(Duration::from_millis(500));
     assert!(
@@ -434,35 +586,49 @@ pub fn a_card_works_on_the_last_rows_and_through_a_resize(binary: &Path) {
     );
 }
 
-/// `/hide $p` takes a running card off and prints its summary; `/show $p` brings it back, with
-/// `x hide` on its rows, and it stays, redrawn, until hidden, even once the publication is over.
+/// `/show $p` expands a chip's card and `/hide $p` collapses it, printing nothing; a card that
+/// ends while expanded leaves with its summary. A chip taken off the bar comes back with `/show`
+/// and then stays, redrawn, even once the publication is over, until taken off again.
 pub fn a_card_can_be_hidden_and_shown_again(binary: &Path) {
     let mut terminal = start(binary);
     scope(&mut terminal, "s", &[UNREACHABLE]);
     publish(&mut terminal, "p", "s", "hello");
     terminal.settle(Duration::from_millis(300));
 
-    // Hiding a running card prints its summary and removes the card.
+    // Collapsing prints no summary and the publication stays on the bar.
+    enter(&mut terminal, "/show $p");
+    terminal.wait_for("“hello”");
     enter(&mut terminal, "/hide $p");
-    terminal.wait_for("$p: sending, 0 of 1 relays answered");
     terminal.settle(Duration::from_millis(400));
     let screen = terminal.screen();
-    println!("--- hidden while running\n{screen}");
+    println!("--- collapsed while running\n{screen}");
     assert!(!screen.contains("“hello”"), "{screen}");
+    assert!(!screen.contains("$p: "), "{screen}");
+    assert!(spinning(&screen), "{screen}");
+
+    // Taking the chip off the bar prints nothing either, and the publication goes on.
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("x remove");
+    terminal.send("x");
+    terminal.settle(Duration::from_millis(400));
+    let screen = terminal.screen();
+    println!("--- the chip taken off\n{screen}");
     assert!(!spinning(&screen), "{screen}");
+    assert!(!screen.contains("$p: "), "{screen}");
+    assert!(!screen.contains(BAR_HINT), "{screen}");
     assert!(last_line(&screen).starts_with("fava>"), "{screen}");
 
-    // Shown again, it draws the publication as it is now.
+    // `/show` puts the chip back, expanded, drawing the publication as it is now.
     enter(&mut terminal, "/show $p");
     terminal.wait_for("“hello”");
     terminal.settle(Duration::from_millis(300));
 
-    // Its rows offer `x hide` next to `s stop`. Stopping it redraws the card, which stays.
-    terminal.send(ALT_UP);
-    terminal.wait_for("x hide");
-    let screen = terminal.screen();
-    println!("--- selected, with x hide\n{screen}");
-    assert!(screen.contains("s stop"), "{screen}");
+    // The title bar offers `s stop`. Stopping it redraws the card, which stays: `/show` after the
+    // chip was taken off keeps it on the bar until taken off again.
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("⏎ collapse");
+    terminal.send(UP);
+    terminal.wait_for("s stop");
     terminal.send("s");
     terminal.wait_for("STOPPED");
     terminal.settle(Duration::from_millis(500));
@@ -478,20 +644,25 @@ pub fn a_card_can_be_hidden_and_shown_again(binary: &Path) {
     );
     assert!(!screen.contains("$p: stopped"), "{screen}");
 
-    // `x` runs `/hide $p` as a typed line: the card goes and its summary is printed.
-    terminal.send(META_UP);
-    terminal.wait_for("x hide");
+    // `x` on the chip takes it off for good, with no summary.
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("x remove");
     terminal.send("x");
-    terminal.wait_for("fava> /hide $p");
-    terminal.wait_for("$p: stopped after 0 of 1 relays answered");
     terminal.settle(Duration::from_millis(400));
-    assert!(
-        !terminal.screen().contains("“hello”"),
-        "{}",
-        terminal.screen()
-    );
+    let screen = terminal.screen();
+    assert!(!screen.contains("“hello”"), "{screen}");
+    assert!(!screen.contains("$p: stopped"), "{screen}");
 
     // A variable that never had a widget is an error.
     enter(&mut terminal, "/show $k");
     terminal.wait_for("/show: $k never had a widget");
+
+    // A card that ends while expanded and not pinned leaves with its summary.
+    publish_expanded(&mut terminal, "r", "s", "bye");
+    enter(&mut terminal, &stop("r"));
+    terminal.wait_for("$r: stopped after 0 of 1 relays answered");
+    terminal.settle(Duration::from_millis(400));
+    let screen = terminal.screen();
+    assert!(!screen.contains("“bye”"), "{screen}");
+    assert!(!screen.contains(BAR_HINT), "{screen}");
 }

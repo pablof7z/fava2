@@ -77,6 +77,8 @@ pub(crate) enum Ask {
     Print(Printed),
     /// A live value to draw with its widget, at a terminal (A85).
     Show(Shown),
+    /// The variable that held widget `id`'s value holds another: its chip goes, with no summary.
+    Forget { id: u64 },
     /// `/show` (`visible`) or `/hide` for widget `id`. The reply is why it cannot, if it cannot.
     Visibility {
         id: u64,
@@ -178,7 +180,12 @@ impl Console {
         let _ = self.asks.send(Ask::Show(shown));
     }
 
-    /// Puts widget `id` back on the screen or takes it off; the server says why it cannot.
+    /// Takes widget `id` off the screen for good: its variable holds another value now.
+    pub(crate) fn forget(&self, id: u64) {
+        let _ = self.asks.send(Ask::Forget { id });
+    }
+
+    /// Expands widget `id`, or collapses it; the server says why it cannot.
     pub(crate) async fn set_visible(&self, id: u64, visible: bool) -> Result<(), String> {
         let (reply, answer) = oneshot::channel();
         let gone = || "the terminal is gone".to_owned();
@@ -305,7 +312,7 @@ pub(crate) fn serve_input<I: Input, O: Write, E: Write>(
                 let _ = err.flush();
             }
             // Without a screen nothing is drawn; the engine asks neither here (A85).
-            Ask::Show(_) => {}
+            Ask::Show(_) | Ask::Forget { .. } => {}
             Ask::Visibility { reply, .. } => {
                 let _ = reply.send(Err("there is no terminal screen".to_owned()));
             }

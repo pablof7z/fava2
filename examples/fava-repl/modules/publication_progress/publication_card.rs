@@ -99,10 +99,11 @@ pub(crate) fn stop_line(variable: &str) -> String {
 }
 
 /// The line that publishes the signed event `variable` holds again, to `relay` only, as a new
-/// publication (publications A25), and reads it, so the new publication gets its own card.
+/// publication (publications A25), and reads it into `{variable}_retry`, so the new publication
+/// gets a chip and a card of its own.
 pub(crate) fn retry_line(variable: &str, relay: &RelayUrl) -> String {
     format!(
-        "$fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{relay}\"])).publish({variable}.record.event))"
+        "{variable}_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{relay}\"])).publish({variable}.record.event))"
     )
 }
 
@@ -232,6 +233,35 @@ impl Widget for Card {
         }
     }
 
+    /// A glyph for how it stands and `answered/total` relays (`accepted/total` once it is
+    /// over): a spinner while sending, `✎` awaiting a signature, `✓` delivered, `◑` partly
+    /// delivered, `✕` refused or not signed, `■` stopped.
+    fn chip(&self, state: &PublicationState, pulse: Pulse) -> Vec<Span<'static>> {
+        let record = &state.record;
+        let total = record.targets.len();
+        let (answered, accepted) = answered(record);
+        let (glyph, colour, count) = if state.signing_error.is_some() {
+            ("✕".to_owned(), RED, None)
+        } else if record.event.sig.is_none() {
+            ("✎".to_owned(), AMBER, None)
+        } else if record.stopped {
+            ("■".to_owned(), AMBER, Some(answered))
+        } else if !record.is_terminal() {
+            (spinner(pulse).to_string(), BLUE, Some(answered))
+        } else if accepted == answered {
+            ("✓".to_owned(), GREEN, Some(accepted))
+        } else if accepted == 0 {
+            ("✕".to_owned(), RED, Some(accepted))
+        } else {
+            ("◑".to_owned(), AMBER, Some(accepted))
+        };
+        let mut spans = vec![bold(glyph, colour)];
+        if let Some(count) = count {
+            spans.push(styled(format!(" {count}/{total}"), FG));
+        }
+        spans
+    }
+
     fn height(&self, state: &PublicationState, _: u16) -> u16 {
         u16::try_from(HEAD + state.record.targets.len() + FOOT).unwrap_or(u16::MAX)
     }
@@ -337,7 +367,7 @@ mod tests {
         let relay: RelayUrl = "ws://127.0.0.1:9".parse().unwrap();
         assert_eq!(
             retry_line("$p", &relay),
-            "$fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"ws://127.0.0.1:9\"])).publish($p.record.event))"
+            "$p_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"ws://127.0.0.1:9\"])).publish($p.record.event))"
         );
     }
 }

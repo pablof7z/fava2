@@ -868,6 +868,17 @@ relay-pool card ("a live table of every relay with connected or not, the connect
 open subscriptions") and said it would invent no action beyond what fava already offers.
 Answered by A86.
 
+> I want to have a way to choose which widget shows up expanded; initially widgets should show up on the status bar, and only when they are assigned to a variable; if it's not bounded to anything just don't register it as a live widget, below the input
+
+> so the idea would be, when I run a command that produces a widget it should show up in the status bar like with a one liner that shows something useful, for exampel a subscription might show an indicator of its status like eose, receiving events or something like that, I dont know what the status might be, and then maybe the number of events that subscription has received, or for a relay it might be a the status of the relay and it's name, or for a relay pool the number of relays or somethign like htat
+
+> so basically widgets start in this minimized state, side by side, I can press some combination to go down to them to select one of them to expand or to remove from the status bar.
+
+> 1. don't show the var name until it's focused (to save width space) 2. use more indicators, icons, etc; instead of labels like "connected" or "eose" or "events"
+
+2026-10-29, same REPL; exact UTC message times unavailable. The last answers an agent's design,
+whose other points the user accepted. Answered by A89.
+
 ### Configuring the routers from the REPL
 
 > ```
@@ -1792,39 +1803,39 @@ A11.
     engine and the screen know nothing about what a widget draws. A widget says its height,
     draws into the area it is given, lists the rows a person can select with each row's key
     actions, says when the value is over, and gives a one-line summary.
-  - A line at a terminal whose value is a `Live` currently holding a type with a widget shows the
-    widget in place of the value's JSON, and the widget follows the `Live`'s changes while the
+  - A line at a terminal that binds a variable to a `Live` currently holding a type with a widget
+    shows the widget in place of the value's JSON (A89 says where: a chip on the status bar,
+    expanded into the card on request), and the widget follows the `Live`'s changes while the
     person types other lines. A line that only reads a variable (`$p`) prints it; `/show` brings
     its widget back. In a script nothing is drawn and the value prints as JSON, as before.
   - A widget's actions are ordinary lines, which it writes on the value's variable. A key runs
     the line as if typed: echoed, answered to the prompt and kept in the history, so an action
     has no second path into fava (one door). What was half typed comes back at the next prompt.
-  - An unbound line whose value has a widget is bound to `$w1`, `$w2`, ... (the first name not
-    in use) so the actions and `/show` can name it, and prints
-    `not bound: its widget names it $w1`, in the manner of A69's hint. Binding a name to another
-    value forgets its widget.
-  - Layout: the viewport holds a blank row, the widgets in start order (the newest keep their
-    rows when the window is short), a dim hint row, the entry and its menu. A widget whose value
-    is over leaves, and its summary (`$p: ...`) goes into the scrollback between blank rows at
-    that moment, after the output of a line still running, and then scrolls with the rest. A
-    widget's animation ticks every 100 ms while one is on screen; a value is read only when it
-    changes.
-  - Keyboard: Option+Up (Alt+Up) at the prompt (no menu open) selects the last row, the one
-    nearest the prompt; ↑ and ↓ move through every widget's rows; a listed key runs its action;
+  - Superseded by A89: an unbound line whose value has a widget was once bound to `$w1`, `$w2`,
+    ... and printed `not bound: its widget names it $w1`. A value bound to no variable now gets no
+    widget. Binding a name to another value forgets its widget.
+  - Layout (A89 moved the hint and added the bar): the viewport holds a blank row, the expanded
+    cards in start order (the newest keep their rows when the window is short), the entry and its
+    menu, the status bar and a dim hint row. A widget whose value is over leaves, and its summary
+    (`$p: ...`) goes into the scrollback between blank rows at that moment, after the output of a
+    line still running, and then scrolls with the rest. The animation ticks every 100 ms while a
+    widget is on the bar; a value is read only when it changes.
+  - Keyboard (A89 replaced Option+Up with Option+Down into the bar; the card rows' keys are as
+    before): ↑ and ↓ move through the rows of the expanded cards; a listed key runs its action;
     Esc goes back to the prompt. Ruled by the user on 2026-10-28 (see the ledger): Cmd is not
     reliably delivered, so the gesture is Option. iTerm2 3.7 with Option on Normal sends it as
-    `ESC [ 1;3 A`, with or without the kitty keyboard protocol, so the app pushes no keyboard
+    `ESC [ 1;3 B`, with or without the kitty keyboard protocol, so the app pushes no keyboard
     flags. With Esc+ in iTerm2, or "Use Option as Meta key" in Terminal.app, it arrives as
-    `ESC ESC [ A`, which crossterm reads as Esc, `[`, `A`; the key reader folds those three, when
-    they arrive together, into Alt+Up. Terminal.app with defaults sends a plain `ESC [ A`, the
-    same as Up, so there "Use Option as Meta key" must be on.
+    `ESC ESC [ B`, which crossterm reads as Esc, `[`, `B`; the key reader folds those three, when
+    they arrive together, into Alt+Down (and `ESC ESC [ A` into Alt+Up). Terminal.app with
+    defaults sends a plain `ESC [ B`, the same as Down, so there "Use Option as Meta key" must be
+    on.
   - Slash lines: a line starting with `/` is an instruction to the terminal, read before the
-    grammar and never part of the language. There are two: `/show $p` puts the widget of `$p`'s
-    value back on screen, live, until hidden, even once its value is over, with `x hide` added to
-    its rows; `/hide $p` takes a widget off and prints its summary. `$p` must be bound and hold
-    the value a line showed a widget for (`/show: $p never had a widget` otherwise). A script
-    rejects either: `` `/show` is a terminal instruction, not part of the language: a script cannot
-    use it``.
+    grammar and never part of the language. There are two, which A89 redefined: `/show $p` puts
+    the widget of `$p`'s value on the bar if it is off and expands its card; `/hide $p` collapses
+    it to its chip. `$p` must be bound and hold the value a line showed a widget for (`/show: $p
+    never had a widget` otherwise). A script rejects either: `` `/show` is a terminal
+    instruction, not part of the language: a script cannot use it``.
   - The publication card is `fava_publications`' widget for `PublicationState` (proposal A): a
     title bar with a status badge (awaiting signature, sending, delivered, partly delivered,
     refused, stopped, signing failed), a spinner and the seconds shown, the content, the
@@ -1835,8 +1846,8 @@ A11.
     the row. The title bar and each relay row offer `s stop` while delivery goes on:
     `$fava.default().stop_publication($p.record.id)`. A relay that refused a signed event offers
     `r retry`, publications A25's new publication of the signed event to that relay only, read
-    as a live publication so it gets its own card:
-    `$fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays(["R"])).publish($p.record.event))`.
+    as a live publication into `$p_retry` (A89) so it gets a chip and a card of its own:
+    `$p_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays(["R"])).publish($p.record.event))`.
     It needs `fava` mounted, as every app does. The summary says how it ended:
     `delivered to 1 of 2 relays (r refused: ..)`, `stopped after N of M relays answered`.
   - The REPL binding these lines needed: `PublicationRecord`'s public fields `id` and `event` read
@@ -1848,8 +1859,9 @@ A11.
   - The pty tests (`examples/fava-repl/modules/publication_progress/tests/pty.rs` since A87) run the REPL with no
     environment against a port nothing listens on and a refusing relay of their own: the card
     and its live redraw, the summary's place and scroll, selection and stop by key, the retry
-    line, `/show` and `/hide`, the last rows and a resize. The engine's tests check the card's
-    lines run as ordinary lines, the `$w1` naming and that a script rejects slash lines.
+    line, `/show` and `/hide`, the last rows and a resize (A89 rewrote them for the bar). The
+    engine's tests check the card's lines run as ordinary lines, that only a bound value has a
+    widget and that a script rejects slash lines.
 - A86. **Relay pool and relay cards (2026-10-28; the user's words are under "Live widgets",
   Requested).** Two more widgets in the publication card's visual language (A85), sharing its
   palette and row drawing.
@@ -1861,9 +1873,11 @@ A11.
     or `failed` with the connection error, its REQ count, and its required account when it has
     one. These are what fava-relay exposes: `connected`, `connect_error` and `subscriptions`.
     It has no "connecting" state and no connection time, so the card shows neither.
-  - A relay row offers `o open`, the line `$fava.relays().relay("URL", null)` (the account's hex
-    in place of `null` for a relay with one). `FavaRelayPools::relay` returns the pool's relay for
-    that key, so the line reads the relay the row shows; no binding was added.
+  - A relay row offers `o open`, the line
+    `$relay_HOST = $fava.relays().relay("URL", null)` (A89: `HOST` is the host with every
+    character a name cannot hold turned into `_`, and the first eight characters of the account's
+    key follow when the relay has one, whose hex replaces `null`). `FavaRelayPools::relay` returns
+    the pool's relay for that key, so the line reads the relay the row shows; no binding was added.
   - The relay card is `fava_relay`'s widget for `Relay`: a badge with the connection state, the
     URL and the REQ count; the last connection error when the relay is not connected; the NIP-11
     document's `name`, `description`, `pubkey`, `contact`, `software`, `version`,
@@ -1879,10 +1893,11 @@ A11.
     (`relay_changes`): `wait!` on a `Relay` wakes on them, the pool's `Live` wakes on every
     relay's, and the relay card adds `nip11`. `wait!` leaves `nip11` out because asking for it
     starts a fetch. Nothing polls.
-  - Neither card ends: the pool and its relays live as long as fava. Each stays until `/hide`;
-    every row offers `x hide` (A85's `x hide`, offered from the start). The summaries:
+  - Neither widget ends: the pool and its relays live as long as fava. Each stays on the bar
+    until taken off, and every row offers `x hide`, which collapses the card to its chip (A89).
+    The summaries, printed when the program ends with the chips on the bar:
     `$pool: 2 relays, 1 connected, 1 failed, 2 REQs (127.0.0.1:9: <error>)` and
-    `$w1: wss://relay.example connected, 1 REQ`.
+    `$relay_relay_example: wss://relay.example connected, 1 REQ`.
   - Actions: fava offers no operation on a relay's REQ by id (a REQ closes when its last `Req`
     holder drops), so the relay card offers only `x hide`. `drop($sub)` on the subscription that
     holds a REQ closes it, and both cards follow.
@@ -1890,7 +1905,7 @@ A11.
     environment, against an ordinary relay of its own and a port nothing listens on: the empty
     pool, a row connecting and one failing, `o open` and the relay card with the fixture's NIP-11
     name and an active REQ with EOSE, the REQ leaving both cards on `drop`, and `/hide` and
-    `x hide` with their summaries.
+    `x hide` collapsing a card to its chip (A89).
 - A88. **Subscription card (2026-10-28; the user's words are under "Live widgets", Requested).**
   The third card of A85/A86, `Subscription`'s widget (`modules/subscriptions/subscription_card.rs`),
   bound on the `fava` module's `Subscription` type. It draws only what fava exposes:
@@ -1907,25 +1922,85 @@ A11.
     `$sub.events` reads.
   - Nothing polls: the card wakes on the collector's changes, `requests()`, and each request's
     `progress`, `connected` and `connect_error`.
-  - Actions: the title bar offers `c close REQs` (`$w1.close()`), `s stop` (`$w1.stop()`),
-    `d drop` (`drop($w1)`, the language's) and `x hide`; a relay row offers `o open`, the line
-    `$fava.relays().relay("URL", null)` (A86), and `x hide`. `Relay` exposes no required account,
-    so `o open` always asks for the relay without one.
+  - Actions: the title bar offers `c close REQs` (`$sub.close()`), `s stop` (`$sub.stop()`),
+    `d drop` (`drop($sub)`, the language's) and `x hide`; a relay row offers `o open`, the line
+    `$relay_HOST = $fava.relays().relay("URL", null)` (A86, A89), and `x hide`. `Relay` exposes no
+    required account, so `o open` always asks for the relay without one.
   - `drop($sub)` ends the card, and its summary says what it last showed:
-    `$w1: dropped, 1 event, EOSE received, 1 relay request`. A `Live` taken from a
+    `$sub: dropped, 1 event, EOSE received, 1 relay request`. A `Live` taken from a
     `Subscription` is a holder, so the screen must not hold one: `Widget::kept` gives the screen
     a value that reads the subscription through a `Weak` and takes short-lived `Live`s from it,
     and `Collected`'s `Drop` tells the card, which keeps the last reading. Dropping the variable
     still closes the REQs (the pty test checks the relay card's REQ list empties).
-  - An unassigned `subscribe` line gets a widget name (A85) and so stays open: the name binds
-    the subscription. `$fava.scoped(..).subscribe({..})` no longer drops at once at a terminal.
+  - An unassigned `subscribe` line gets no widget (A89), so the subscription drops at once, as it
+    does in a script, and the line says so: `dropped: assign it to keep it open`.
   - Not shown, because fava exposes none: whether `close()` or `stop()` was called (after
     `close()` the card reads `no relay requests`; `stop()` leaves nothing to read), the
     filter as the caller gave it, a subscription's age, and per-relay event counts.
   - The pty test (`examples/fava-repl/modules/subscriptions/tests/pty.rs`) runs the REPL against
-    an ordinary relay of its own: an unassigned `subscribe` shows `$w1` with EOSE, a published
-    note arrives, `o open` reads the relay, and `drop($w1)` closes the REQ, empties the relay
-    card's REQs and leaves the summary.
+    an ordinary relay of its own: an unassigned `subscribe` is dropped and says so, a bound one is
+    a chip with EOSE, a published note arrives, `o open` reads the relay, and `drop($sub)` closes
+    the REQ, empties the relay card's REQs and leaves the summary.
+- A89. **Status bar of minimized widgets (2026-10-29; the user's words are under "Live widgets",
+  Requested).** Replaces where A85 to A88 put a widget. Terminal only; a script draws nothing.
+  - **Which values.** Only a value a variable holds gets a widget: a line that binds
+    (`$p = ...`) to a value whose type has one. A value bound to nothing is printed as before, with
+    no widget, and does not register one. `$w1`, `$w2` naming and `not bound: its widget names it`
+    are gone. A type whose value dies when dropped (a `Subscription`: its REQs close with its last
+    holder) says so (`Widget::ends_when_dropped`), and the line that gives such a value and binds
+    it to nothing adds `dropped: assign it to keep it open` after the printed value. Binding a
+    name to another value takes the old value's chip off the bar with no summary.
+  - **Widgets are chips first.** A widget starts as one chip on a status bar under the input. The
+    bar holds the assigned widgets side by side in start order, one column apart, and wraps onto
+    more rows when they do not fit on one. The widget draws its own chip: `Widget::chip` is a new
+    required method of the trait, beside `draw`, and returns a few spans (foreground colours; the
+    screen adds the chip's background). The screen frames it with a mark column and a trailing
+    space and shows the variable's name (`$sub `) only on the focused chip, to save width. The
+    chips use glyphs and numbers, not words:
+
+    | widget | chip | glyphs |
+    |---|---|---|
+    | subscription | `◐ ↓37` | `◐◓◑◒` (turning) waiting for EOSE, `●` EOSE received, `✕` a relay closed its request, `○` no relay requests; `↓N` events collected |
+    | relay | `● damus.io ⇄2` | `●` connected, `✕` last attempt failed, `○` not connected; host; `⇄N` REQs on the wire |
+    | relay pool | `3/4 ●` | connected/relays; the dot is green when some are connected and none failed, amber when some failed, red when some failed and none connected, dim otherwise |
+    | publication | `⠹ 1/2` | spinner while sending with relays answered/targets; `✓ 2/2` delivered, `◑ 1/2` partly, `✕ 0/2` refused, `■ 0/2` stopped (all count accepted over targets once over, answered while stopped), `✎` awaiting a signature, `✕` signing failed |
+
+    A focused chip reads `$sub ◐ ↓37`. An expanded chip's mark column is `▾`.
+  - **Expanded cards** render where A85 draws cards (between the output and the entry), in start
+    order; several may be expanded; their rows' keys are unchanged. A card's `x hide` collapses
+    it to its chip.
+  - **Keyboard (one way in).** Option+Down at the prompt (no menu open) moves into the bar, onto
+    the first chip. Left and Right move between chips, Enter expands or collapses the focused
+    chip's card, `x` takes the chip off the bar (the value stays alive until its variable drops
+    or is rebound; `/show` brings the chip back), Esc returns to the prompt. Up from a chip
+    selects the rows of the expanded cards (the focused chip's own card first), where Up and Down
+    move between rows, a row's listed keys run their lines, Down from the last row goes back to
+    the chip, and Esc returns to the prompt. The agent chose Option+Down and removed A85's
+    Option+Up: the bar is under the input, so Down is where it is, one gesture reaches every
+    widget, and the cards (above the input) are reached from the bar. The user's "some
+    combination to go down to them" asked for a combination; the key reader still folds
+    `ESC ESC [ B` into Alt+Down (A85's Option notes apply).
+  - **`/show $x` and `/hide $x`.** `/show` puts the widget on the bar if it is off (it then stays
+    even once its value is over, until `x`) and expands it; `/hide` collapses it to its chip and
+    prints nothing. They no longer print a summary.
+  - **Finishing.** When a value is over (a publication settles, a subscription is dropped) its
+    one-line summary is printed into the output as A85 has it and its chip leaves the bar.
+    Widgets that never end (the pool, a relay) print their summary only when the program exits.
+  - **Viewport.** The viewport holds, top to bottom, a blank row and the expanded cards, the
+    entry, its menu, the bar and one dim hint row (`⌥↓ status bar`; what the focus can do while
+    focused). The entry and menu keep their rows first, then the bar and its hint, then the
+    newest cards, as A85 kept the entry before the cards. The terminal constraints stand: the
+    viewport is fixed by ratatui when its terminal is made and re-made when its height changes,
+    every cursor query runs inside `Input::pausing`, and two rows of the window stay above it.
+  - **Actions that open values.** A row's action line that reads a value into a widget now binds
+    it: publication retry runs `$p_retry = ...` (A85), `o open` runs
+    `$relay_HOST = $fava.relays().relay(..)` (A86). Rebinding the same name (a second retry)
+    replaces the earlier chip.
+  - **The pty tests** (the three showcases' `tests/pty.rs`) drive the bar: the chip, its glyphs
+    and counts, the hidden name, `/show` and `/hide`, ⌥↓ with the chips' keys, rows by Up,
+    removal and the unassigned warning. The engine's tests check that only
+    bound values have a widget and the screen's tests check the plan with a bar and the chip
+    wrapping.
 - A87. **One REPL, with showcases (2026-10-28; the user's words are under "One REPL, with
   showcases", Requested).** The six e2e apps had become lists of mounted modules plus a little
   app code, so they are one binary, `fava-repl` (`examples/fava-repl`), and the units the apps
