@@ -62,17 +62,21 @@ let ranked: Live<Vec<Arc<Event>>> = feed.events().zip(&closeness).map(|(events, 
 ## Loading older events
 
 `feed.load_older(count)` asks, for each source and each relay the source currently asks something
-of, for up to `count` events older than the oldest event the feed shows from that relay. Each
-relay has its own position, so a relay with a deeper history is not skipped past by a shallower
-one. Events join the list as they arrive.
+of, for up to `count` events older than the oldest event that relay returned to this source (its
+first request and its earlier pages). Each relay has its own position, so a relay with a deeper
+history is not skipped past by a shallower one, and events the cache holds from the relay for other
+reasons do not move it. Events join the list as they arrive.
 
 - Pages add up: every call extends what the previous calls loaded.
-- A relay whose previous page has not reached EOSE is not asked again by a later call.
+- A relay that has not reached EOSE on the source's first request or on its previous page is not
+  asked by a call.
+- A relay whose latest page returned nothing new has no older history for the source and is not
+  asked again. A filter change resets this.
 - A page's relay request closes once its relay answers with EOSE; a deletion of a paged event
   still reaches the list.
 - When a source's live filters change, its pages stop. The list then shows what the new filters
   select, and the next `load_older` pages from there.
-- The feed does not report the end of history. A relay with nothing older returns no events.
+- The feed stops asking a relay at the end of its history but does not report it to the app.
 
 ## Out of scope
 

@@ -76,19 +76,25 @@ boilerplate (the feed adds behavior: merging, order, paging).
 - A3. `Feed::new` calls `Scoped::subscribe` once per source, with a callback that feeds the list.
   The feed has no other read path and no state of its own beyond who selects which event.
 - A4. `load_older(count)` runs per source and, in it, per relay of the source's current
-  `Subscription::requests()`. The relay's cursor is the oldest `created_at` among the events the
-  source selects that the relay has shown, found by a `Scoped::query` under a scope pinned to that
-  relay. A relay that showed the source nothing in the window the source covers takes the
-  source's oldest event as its cursor. A source that selects nothing has no cursor and asks
-  nothing. One cursor shared by all relays would skip events of a relay with a deeper history. The
-  cursor is a second that can hold more events than the previous page took, so the next page starts
-  at it, not one second below it.
+  `Subscription::requests()`. The relay's cursor is the oldest `created_at` among the events that
+  relay returned to this source: on the head's request to it and on the source's earlier pages to
+  it, each reported as `ReqProgress::oldest_created_at` ([fava-relay and
+  fava-relay-pools](relays.md) A44, [Subscriptions](subscriptions.md) A44; 2026-10-30 agent
+  decision, pending the user's answer to question 18 in the `pads/questions` pad). The cache is
+  not read: it also holds what the relay showed other subscriptions and earlier sessions, and a
+  cursor taken from it can sit below events nobody asked the relay for (the cache holds the
+  relay's week-old notes, the head backfills them, the relay returns today's 20: the cursor would
+  be last week's and everything between would never be asked). A relay whose head request has not
+  reached EOSE has not answered and is not paged yet. One cursor shared by all relays would skip
+  events of a relay with a deeper history. The cursor is a second that can hold more events than
+  the previous page took, so the next page starts at it, not one second below it.
 - A5. The page is a new `Scoped::subscribe` under the source's scope with
   `Scope::with_exclusive_relays([relay])` layered over it (`Scoped::scoped`, [fava](fava.md) A26),
   so the source's signer and account stay. Its filters are the filters actually sent to that
   relay (`RelayRequest::filters`) with `until` set to the cursor (the lesser of that
-  and the filter's own `until`) and `limit` set to `count` plus the number of the source's events
-  the relay shows at the cursor second, which the page brings again and event ids merge. A filter
+  and the filter's own `until`) and `limit` set to `count` plus the number of events the source
+  holds at the cursor second (read from the feed's own list, not the cache), which the page brings
+  again and event ids merge; it can over-ask, never under-ask. A filter
   whose `since` is above the cursor gets no page, and a relay left with no filter gets none. The
   head subscription's REQ is not touched.
 - A6. A page keeps what its observation selects. Events the cache already holds reach it from
@@ -98,8 +104,15 @@ boilerplate (the feed adds behavior: merging, order, paging).
   `stop()`: the relay REQ ends, the observation stays, and a deletion of a paged event still
   removes it. A relay whose page has not reached EOSE gets no further page from `load_older`. A page that holds no relay request has no EOSE to
   wait for and counts as reached.
-- A8. Pages add up and are never removed except by A9. The feed reports no end of history: a
-  relay with nothing older returns no events and a further `load_older` asks it again.
+- A8. Pages add up and are never removed except by A9. The feed does not report the end of
+  history to the app. Internally a relay is not paged again once its latest page to this source
+  reached EOSE and returned no event, or once the next page would repeat the previous one exactly
+  (same `until` and `limit`; the `until` includes the cursor second, so a relay at the end of its
+  history returns the events at that second again, and the repeat is the signal that none are
+  new). Both are the end of that relay's history for this source, kept with the pages and reset by
+  A9's filter change. A page the relay refused (`CLOSED`) is not the end: it is asked again from
+  the oldest event it did return. If the previous page's events had not reached the feed's list
+  yet, one `load_older` may skip the relay; the next asks it.
 - A9. When the head subscription's `requests()` change after its live filters change, the
   source's pages stop (`stop()`) and the events only they selected leave the list. The feed
   watches the requests, not the filters, because a page is built from the requests and they follow
@@ -113,8 +126,9 @@ boilerplate (the feed adds behavior: merging, order, paging).
 - A11. Sorting other than by time is the app's. It derives a list from `Feed::events()` with
   `fava-live`'s `zip` and `map` and its own rank input; `Feed` takes no sort closure and has no
   `sorted_by`. The README shows the pattern.
-- A12. Open, not built: reposts shown as their target events, detection of the end of a relay's
-  history, and list virtualization. Each is the app's until the user asks.
+- A12. Open, not built: reposts shown as their target events, telling the app that a relay's
+  history has ended (the feed only stops asking, A8), and list virtualization. Each is the app's
+  until the user asks.
 - A13. The REPL has a `fava_feed` module (`Source`, `Feed`) and a `Feed` card: a chip `≡ ↓N`, a
   card listing the events newest first, and `l` running `$feed.load_older(20)`
   ([End-to-end apps](e2e-apps.md)).

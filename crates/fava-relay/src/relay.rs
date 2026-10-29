@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 
 use fava_event_model::{EventInput, EventWithRelays};
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl, Timestamp};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
@@ -75,6 +75,13 @@ pub struct ReqProgress {
     /// resets to `false` on every reconnect; holding the `Req` after `EOSE`
     /// keeps asking for later matching events.
     pub eose: bool,
+    /// The oldest `created_at` among the events the relay sent on this subscription, as of the
+    /// latest progress change (`Active`, `EOSE`, `CLOSED`, reconnect) or of a later event older
+    /// than every one before it, once `EOSE` has arrived. `None` while the relay has sent none.
+    /// A timestamp only: the events themselves reach the sink through `EventInput`, and this
+    /// counts events `fava-events` may later reject. A reconnect keeps it: the rewritten `REQ`
+    /// asks the same filters.
+    pub oldest_created_at: Option<Timestamp>,
 }
 
 /// Whether a retained REQ is currently on the relay connection.
@@ -369,6 +376,9 @@ struct Request {
     filters: Vec<Filter>,
     sent_on: u64,
     progress: ReqProgress,
+    /// The oldest `created_at` among the events received on this subscription; copied into
+    /// `progress` by `set_progress`.
+    oldest: Option<Timestamp>,
     demands: BTreeMap<u64, Value<ReqProgress>>,
 }
 
@@ -940,6 +950,7 @@ fn move_demand(inner: &Inner, demand: u64, progress: Value<ReqProgress>, filters
         filters,
         sent_on: 0,
         progress: ReqProgress::default(),
+        oldest: None,
         demands: BTreeMap::new(),
     });
     let _ = progress.set(request.progress.clone());
@@ -947,7 +958,8 @@ fn move_demand(inner: &Inner, demand: u64, progress: Value<ReqProgress>, filters
     publish_subscriptions(inner, &requests);
 }
 
-fn set_progress(request: &mut Request, progress: ReqProgress) {
+fn set_progress(request: &mut Request, mut progress: ReqProgress) {
+    progress.oldest_created_at = request.oldest;
     request.progress = progress.clone();
     for demand in request.demands.values() {
         let _ = demand.set(progress.clone());
@@ -1223,6 +1235,7 @@ async fn write_pending(
                     ReqProgress {
                         state: ReqState::Active,
                         eose: false,
+                        ..ReqProgress::default()
                     },
                 );
             }
@@ -1255,15 +1268,41 @@ fn receive_progress(
     (inner.input.settled)(Box::new(apply));
 }
 
+/// Remembers the oldest `created_at` the relay sent on a subscription. It is published with the
+/// next progress change, normally the `EOSE` that follows the events; once `EOSE` has arrived, an
+/// older event publishes it at once.
+fn note_oldest(inner: &Inner, subscription_id: &str, created_at: Timestamp, connection: u64) {
+    let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+    let Some(request) = requests.get_mut(subscription_id) else {
+        return;
+    };
+    if request.sent_on != connection || request.oldest.is_some_and(|oldest| oldest <= created_at) {
+        return;
+    }
+    request.oldest = Some(created_at);
+    if request.progress.eose {
+        let progress = request.progress.clone();
+        set_progress(request, progress);
+        publish_subscriptions(inner, &requests);
+    }
+}
+
 fn receive(inner: &Arc<Inner>, frame: InboundFrame, connection: u64) -> bool {
     match frame {
-        InboundFrame::Event { event, .. } => emit(inner, event),
+        InboundFrame::Event {
+            subscription_id,
+            event,
+        } => {
+            note_oldest(inner, &subscription_id, event.created_at, connection);
+            emit(inner, event);
+        }
         InboundFrame::Eose { subscription_id } => receive_progress(
             inner,
             subscription_id,
             ReqProgress {
                 state: ReqState::Active,
                 eose: true,
+                ..ReqProgress::default()
             },
             connection,
         ),
@@ -1276,6 +1315,7 @@ fn receive(inner: &Arc<Inner>, frame: InboundFrame, connection: u64) -> bool {
             ReqProgress {
                 state: ReqState::Closed(message),
                 eose: false,
+                ..ReqProgress::default()
             },
             connection,
         ),
@@ -2037,6 +2077,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn progress_reports_the_oldest_created_at_the_relay_sent_on_the_subscription() {
+        let session = held_session().await;
+        let progress = session.request.progress();
+        let id = session.subscription_id.clone();
+        let account = TestAccount::new("relay-tests");
+        for at in [300, 100, 200] {
+            session
+                .incoming
+                .send(Ok(InboundFrame::Event {
+                    subscription_id: id.clone(),
+                    event: account.note("page", at).await,
+                }))
+                .await
+                .unwrap();
+        }
+        // An event on another subscription does not count.
+        session
+            .incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: "other".into(),
+                event: account.note("elsewhere", 1).await,
+            }))
+            .await
+            .unwrap();
+        session
+            .incoming
+            .send(Ok(InboundFrame::Eose {
+                subscription_id: id.clone(),
+            }))
+            .await
+            .unwrap();
+        let task = held_task(&session.held).await;
+        assert_eq!(progress.snapshot().oldest_created_at, None);
+        task();
+        assert_eq!(
+            progress.snapshot().oldest_created_at,
+            Some(Timestamp::from_secs(100))
+        );
+        // After EOSE an older event publishes at once.
+        session
+            .incoming
+            .send(Ok(InboundFrame::Event {
+                subscription_id: id,
+                event: account.note("late", 50).await,
+            }))
+            .await
+            .unwrap();
+        let mut progress = progress;
+        while progress.snapshot().oldest_created_at != Some(Timestamp::from_secs(50)) {
+            progress.changed().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn closed_is_applied_only_after_the_events_before_it_settle() {
         let session = held_session().await;
         let progress = session.request.progress();
@@ -2131,7 +2225,8 @@ mod tests {
             *rejoined.progress().snapshot(),
             ReqProgress {
                 state: ReqState::Active,
-                eose: false
+                eose: false,
+                oldest_created_at: None,
             }
         );
     }

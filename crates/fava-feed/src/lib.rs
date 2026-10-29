@@ -79,10 +79,13 @@ impl Feed {
     }
 
     /// Asks for up to `count` events older than what each source shows, from every relay the
-    /// source asks something of. Each relay is asked on its own, from the oldest event the feed
-    /// shows from that relay, so a relay with a deeper history is not skipped past by one with a
-    /// shallower one. The events join [`events`](Self::events) when they arrive, and pages add up
-    /// across calls. A relay whose previous page has not reached EOSE yet is not asked again.
+    /// source asks something of. Each relay is asked on its own, from the oldest event it returned
+    /// to this feed (the source's head request and earlier pages), whatever else the cache holds
+    /// from it, so a relay with a deeper history is not skipped past by one with a shallower one
+    /// and nothing between what it returned and the page is skipped. The events join
+    /// [`events`](Self::events) when they arrive, and pages add up across calls. A relay whose
+    /// head request or previous page has not reached EOSE yet is not asked, and one whose latest
+    /// page returned nothing has no older history for the source and is not asked again.
     ///
     /// A deleted event is not replaced by an older one. A source whose live filters change drops
     /// the pages it had, and `load_older` starts again from what the new filters show.
@@ -176,12 +179,26 @@ impl Inner {
             if source.pages.in_flight(&relay) {
                 continue;
             }
+            let Some(until) = source.pages.cursor(&relay, request) else {
+                continue;
+            };
+            // The page includes the cursor second: events the relay holds there that did not fit
+            // in the previous page come with it, and those already held merge by id, so the
+            // limit grows by their number.
+            let limit = count
+                + self
+                    .shared
+                    .state
+                    .lock()
+                    .expect("feed state poisoned")
+                    .held_at(index, until);
+            // The previous page asked exactly this and nothing new came: the relay has no more.
+            if source.pages.asked(&relay) == Some((until, limit)) {
+                continue;
+            }
             let pinned = source
                 .scoped
                 .scoped(Scope::new().with_exclusive_relays([relay.clone()]));
-            let Some((until, shown_again)) = self.cursor(index, &pinned, request) else {
-                continue;
-            };
             // A filter whose `since` is above the cursor selects nothing older: it gets no page.
             let filters: Vec<_> = request
                 .filters
@@ -189,7 +206,7 @@ impl Inner {
                 .filter(|filter| filter.since.is_none_or(|since| since <= until))
                 .map(|filter| {
                     let until = filter.until.map_or(until, |held| held.min(until));
-                    filter.clone().until(until).limit(count + shown_again)
+                    filter.clone().until(until).limit(limit)
                 })
                 .collect();
             if filters.is_empty() {
@@ -211,7 +228,9 @@ impl Inner {
             let done = Arc::new(AtomicBool::new(false));
             tokio::spawn(close_after_eose(
                 Arc::clone(&subscription),
+                relay.clone(),
                 Arc::clone(&done),
+                (Arc::clone(&source.pages), generation),
                 self.ended.clone(),
             ));
             let page = Page {
@@ -222,7 +241,7 @@ impl Inner {
             };
             // The head's requests changed while this page was built: it belongs to filters the
             // source no longer has.
-            if let Some(page) = source.pages.add(page, generation) {
+            if let Some(page) = source.pages.add(page, generation, (until, limit)) {
                 page.subscription.stop();
                 if self
                     .shared
@@ -236,51 +255,19 @@ impl Inner {
             }
         }
     }
-
-    /// The latest `created_at` a page from this relay may reach: the oldest event of this source
-    /// that the relay has shown. Events the relay holds at that second that did not fit in the
-    /// previous page come again with the page; those already shown merge by id, and their number
-    /// comes with the cursor so the page can ask for that many more. A relay that showed the
-    /// source nothing in the window the source covers is asked from the source's oldest event.
-    /// `None` when the source holds no events.
-    fn cursor(
-        &self,
-        index: usize,
-        pinned: &Scoped,
-        request: &RelayRequest,
-    ) -> Option<(Timestamp, usize)> {
-        let held = self
-            .shared
-            .state
-            .lock()
-            .expect("feed state poisoned")
-            .held_by(index);
-        let oldest = held.values().min().copied()?;
-        let window: Vec<_> = request
-            .filters
-            .iter()
-            .map(|filter| {
-                let since = filter.since.map_or(oldest, |since| since.max(oldest));
-                filter.clone().since(since).limit(usize::MAX)
-            })
-            .collect();
-        let shown: Vec<_> = pinned
-            .query(&window)
-            .iter()
-            .filter(|event| held.contains_key(&event.id))
-            .map(|event| event.created_at)
-            .collect();
-        let from_relay = shown.iter().min().copied().unwrap_or(oldest);
-        let shown_again = shown.iter().filter(|at| **at == from_relay).count().max(1);
-        Some((from_relay, shown_again))
-    }
 }
 
 /// Closes a page's relay demand once its relays have answered, keeping the observation open so a
 /// deletion of a paged event still arrives.
+///
+/// What the relay answered goes into the source's [`Pages`] before the page counts as done, so
+/// the next `load_older` pages from there. `generation` is the one the page was built under: an
+/// answer to pages dropped since is not recorded.
 async fn close_after_eose(
     subscription: Arc<Subscription>,
+    relay: RelayUrl,
     done: Arc<AtomicBool>,
+    (pages, generation): (Arc<Pages>, u64),
     mut ended: watch::Receiver<()>,
 ) {
     let eose = subscription.eose();
@@ -291,6 +278,24 @@ async fn close_after_eose(
         if matches!(*eose.snapshot(), Eose::Received | Eose::Closed { .. })
             || subscription.requests().snapshot().is_empty()
         {
+            let answers: Vec<_> = subscription
+                .requests()
+                .snapshot()
+                .iter()
+                .filter(|request| request.relay.url() == &relay)
+                .map(|request| request.progress.snapshot())
+                .collect();
+            if !answers.is_empty() {
+                pages.record(
+                    generation,
+                    &relay,
+                    answers
+                        .iter()
+                        .filter_map(|answer| answer.oldest_created_at)
+                        .min(),
+                    answers.iter().all(|answer| answer.eose),
+                );
+            }
             subscription.close();
             done.store(true, Ordering::Release);
             return;
@@ -329,22 +334,84 @@ struct PageSet {
     /// Counts the times the pages were dropped.
     generation: u64,
     pages: Vec<Page>,
+    /// What the relays answered to this source's pages, dropped with the pages.
+    relays: BTreeMap<RelayUrl, Answered>,
+}
+
+/// What one relay has answered to this source's pages.
+#[derive(Default)]
+struct Answered {
+    /// The oldest `created_at` among the events its pages returned.
+    oldest: Option<Timestamp>,
+    /// Its latest page reached EOSE with no event: it has nothing older for this source.
+    exhausted: bool,
+    /// The `until` and `limit` of its latest page.
+    asked: Option<(Timestamp, usize)>,
 }
 
 impl Pages {
+    /// The latest `created_at` the next page to `request`'s relay may reach: the oldest event the
+    /// relay returned to this source, on the head's request and on its pages. `None` when the
+    /// relay is not to be paged: the head's request has not reached EOSE (the relay has not
+    /// answered yet), it returned nothing, or a page of it returned nothing.
+    fn cursor(&self, relay: &RelayUrl, request: &RelayRequest) -> Option<Timestamp> {
+        let head = request.progress.snapshot();
+        if !head.eose {
+            return None;
+        }
+        let set = self.0.lock().expect("feed pages poisoned");
+        let answered = set.relays.get(relay);
+        if answered.is_some_and(|answered| answered.exhausted) {
+            return None;
+        }
+        [
+            head.oldest_created_at,
+            answered.and_then(|answered| answered.oldest),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Records what `relay` answered to a page built under `generation`, unless the pages were
+    /// dropped since. `reached_eose` and no event: the relay has nothing older.
+    fn record(
+        &self,
+        generation: u64,
+        relay: &RelayUrl,
+        oldest: Option<Timestamp>,
+        reached_eose: bool,
+    ) {
+        let mut set = self.0.lock().expect("feed pages poisoned");
+        if set.generation != generation {
+            return;
+        }
+        let answered = set.relays.entry(relay.clone()).or_default();
+        answered.oldest = [answered.oldest, oldest].into_iter().flatten().min();
+        answered.exhausted = reached_eose && oldest.is_none();
+    }
+
     /// The count to give [`add`](Self::add) for a page built from what is read now.
     fn generation(&self) -> u64 {
         self.0.lock().expect("feed pages poisoned").generation
     }
 
     /// Keeps `page`, unless the pages were dropped since `generation`; then it is handed back.
-    fn add(&self, page: Page, generation: u64) -> Option<Page> {
+    /// `asked` is the `until` and `limit` the page was built with.
+    fn add(&self, page: Page, generation: u64, asked: (Timestamp, usize)) -> Option<Page> {
         let mut set = self.0.lock().expect("feed pages poisoned");
         if set.generation != generation {
             return Some(page);
         }
+        set.relays.entry(page.relay.clone()).or_default().asked = Some(asked);
         set.pages.push(page);
         None
+    }
+
+    /// The `until` and `limit` of the latest page to `relay`.
+    fn asked(&self, relay: &RelayUrl) -> Option<(Timestamp, usize)> {
+        let set = self.0.lock().expect("feed pages poisoned");
+        set.relays.get(relay).and_then(|answered| answered.asked)
     }
 
     fn in_flight(&self, relay: &RelayUrl) -> bool {
@@ -366,6 +433,7 @@ impl Pages {
     fn take(&self) -> Vec<Page> {
         let mut set = self.0.lock().expect("feed pages poisoned");
         set.generation += 1;
+        set.relays.clear();
         std::mem::take(&mut set.pages)
     }
 
@@ -494,13 +562,15 @@ impl State {
             .fold(false, |changed, id| self.release(key, id) | changed)
     }
 
-    /// The events any observation of `source` selects, with their times.
-    fn held_by(&self, source: usize) -> BTreeMap<EventId, Timestamp> {
-        self.entries
-            .iter()
-            .filter(|(_, entry)| entry.holders.iter().any(|key| key.source == source))
-            .map(|(id, entry)| (*id, entry.event.created_at))
-            .collect()
+    /// How many events any observation of `source` selects at second `at`.
+    fn held_at(&self, source: usize, at: Timestamp) -> usize {
+        let first = (Reverse(at), EventId::from_byte_array([0; 32]));
+        let last = (Reverse(at), EventId::from_byte_array([u8::MAX; 32]));
+        self.order
+            .range(first..=last)
+            .filter_map(|(_, id)| self.entries.get(id))
+            .filter(|entry| entry.holders.iter().any(|key| key.source == source))
+            .count()
     }
 
     fn list(&self) -> Vec<Arc<Event>> {

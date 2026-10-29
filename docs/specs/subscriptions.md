@@ -996,6 +996,14 @@ rule: no splitting, a mixed filter is sent whole.
 
 ## Assumptions
 
+- A44. **Per-request oldest `created_at` (2026-10-30 agent decision, pending the user's answer to
+  question 18 in the `pads/questions` pad; implemented).** `RelayRequest::progress` is the
+  relay's `ReqProgress`, so it carries `oldest_created_at`, the oldest `created_at` among the
+  events that relay sent on that REQ ([fava-relay and fava-relay-pools](relays.md) A44). This
+  crate adds no field and no code for it: per-request facts already flow up as `progress`, and a
+  second copy on `RelayRequest` would be two doors for one fact. `fava-feed` reads it to page
+  each relay ([Feed](feed.md) A4).
+
 - A43. **EOSE when every pair is covered (2026-10-29 agent design; implemented).** When the
   current request wants relay work and A40 covers every pair of it, the subscription holds no
   `Req` and `eose()` reads `Received`: no relay owes it anything. This is the one exception to

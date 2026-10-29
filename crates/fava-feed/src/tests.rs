@@ -392,6 +392,7 @@ async fn two_relays_with_history(harness: &Harness) -> (Feed, Live<Vec<Arc<Event
     ]);
     let events = feed.events();
     eventually("both heads", || events.snapshot().len() == 6).await;
+    head_answered(&feed).await;
     (feed, events)
 }
 
@@ -581,6 +582,7 @@ async fn a_page_brings_in_events_the_cache_already_holds() {
     )]);
     let events = feed.events();
     assert_eq!(times(&events), [105, 104, 103]);
+    head_answered(&feed).await;
 
     feed.load_older(2);
 
@@ -602,6 +604,7 @@ async fn events_at_the_boundary_second_that_missed_the_previous_page_are_loaded(
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     assert_eq!(times(&events), [110, 108]);
+    head_answered(&feed).await;
 
     feed.load_older(2);
 
@@ -626,6 +629,7 @@ async fn a_page_requested_during_a_filter_change_does_not_outlive_it() {
     )]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
+    head_answered(&feed).await;
 
     authors
         .set(vec![Filter::new().author(bob.public_key())])
@@ -679,6 +683,7 @@ async fn a_filter_that_starts_after_the_cursor_gets_no_page() {
     )]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 3).await;
+    head_answered(&feed).await;
 
     feed.load_older(2);
 
@@ -689,6 +694,111 @@ async fn a_filter_that_starts_after_the_cursor_gets_no_page() {
     feed.load_older(2);
     eventually("the relay is asked again", || {
         harness.world.page_requests().len() == 2
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_relay_is_paged_from_what_it_returned_to_the_feed_not_from_older_cached_events() {
+    let harness = Harness::new();
+    harness.relay("a").store(
+        harness
+            .notes(&[205, 204, 203, 202, 201, 200, 150, 140, 102, 101])
+            .await,
+    );
+    // An earlier session read last week's notes from the relay: the cache holds them as shown by it.
+    let earlier = harness.on("a").subscribe(
+        harness.alice_notes().until(Timestamp::from_secs(105)),
+        Arc::new(|_| {}),
+    );
+    let old = [harness.alice_notes().until(Timestamp::from_secs(105))];
+    eventually("cache holds the old notes", || {
+        harness.on("a").query(&old).len() == 2
+    })
+    .await;
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(3),
+    )]);
+    let events = feed.events();
+    eventually("head and its backfill", || {
+        times(&events) == [205, 204, 203, 102, 101]
+    })
+    .await;
+    head_answered(&feed).await;
+
+    feed.load_older(3);
+
+    eventually("the notes between", || {
+        times(&events) == [205, 204, 203, 202, 201, 200, 102, 101]
+    })
+    .await;
+    // The earlier session's read (also bounded by `until`) is not a page: pages have a limit.
+    let pages: Vec<_> = harness
+        .world
+        .page_requests()
+        .into_iter()
+        .filter(|(.., filters)| filters[0].limit.is_some())
+        .collect();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(
+        pages[0].2,
+        vec![
+            harness
+                .alice_notes()
+                .until(Timestamp::from_secs(203))
+                .limit(3 + 1)
+        ],
+        "from the oldest event the relay returned to the head, one extra for the one held at 203"
+    );
+    drop(earlier);
+}
+
+#[tokio::test]
+async fn a_relay_whose_page_returned_nothing_is_not_asked_again() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106]).await);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(2),
+    )]);
+    let events = feed.events();
+    eventually("head", || events.snapshot().len() == 2).await;
+    head_answered(&feed).await;
+
+    feed.load_older(2);
+    eventually("last note", || times(&events) == [110, 108, 106]).await;
+    eventually("page done", || {
+        harness.world.closed(&harness.world.page_requests()[0].1)
+    })
+    .await;
+    feed.load_older(2);
+    eventually("an empty page", || harness.world.page_requests().len() == 2).await;
+    eventually("empty page done", || {
+        harness.world.closed(&harness.world.page_requests()[1].1)
+    })
+    .await;
+    feed.load_older(2);
+
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(
+            harness.world.page_requests().len(),
+            2,
+            "end of that relay's history"
+        );
+    }
+}
+
+/// Waits until every source's head request has been answered: `load_older` pages from answers.
+async fn head_answered(feed: &Feed) {
+    eventually("every head answered", || {
+        feed.inner
+            .sources
+            .iter()
+            .all(|source| matches!(*source.head.eose().snapshot(), Eose::Received))
     })
     .await;
 }
