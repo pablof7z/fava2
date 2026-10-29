@@ -420,11 +420,11 @@ async fn load_older_asks_each_relay_from_its_own_oldest_event() {
         [
             (
                 Harness::url("a"),
-                vec![base.clone().until(Timestamp::from_secs(105)).limit(2)]
+                vec![base.clone().until(Timestamp::from_secs(106)).limit(3)]
             ),
             (
                 Harness::url("b"),
-                vec![base.until(Timestamp::from_secs(104)).limit(2)]
+                vec![base.until(Timestamp::from_secs(105)).limit(3)]
             ),
         ],
         "relay A shows 106 as its oldest, relay B 105"
@@ -587,4 +587,108 @@ async fn a_page_brings_in_events_the_cache_already_holds() {
     eventually("the page", || events.snapshot().len() == 5).await;
     assert_eq!(times(&events), [105, 104, 103, 102, 101]);
     drop(everything);
+}
+
+#[tokio::test]
+async fn events_at_the_boundary_second_that_missed_the_previous_page_are_loaded() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 108, 108, 106]).await);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(2),
+    )]);
+    let events = feed.events();
+    eventually("head", || events.snapshot().len() == 2).await;
+    assert_eq!(times(&events), [110, 108]);
+
+    feed.load_older(2);
+
+    eventually("both other events of the boundary second", || {
+        times(&events) == [110, 108, 108, 108]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_page_requested_during_a_filter_change_does_not_outlive_it() {
+    let harness = Harness::new();
+    let bob = TestAccount::new("bob");
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    harness.relay("a").store([bob.note("bob", 107).await]);
+    let authors = fava_live::Value::new(vec![harness.alice_notes().limit(2)]);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        FilterInput::live(authors.live()),
+    )]);
+    let events = feed.events();
+    eventually("head", || events.snapshot().len() == 2).await;
+
+    authors
+        .set(vec![Filter::new().author(bob.public_key())])
+        .unwrap();
+    feed.load_older(2);
+
+    eventually("list follows the new filters", || times(&events) == [107]).await;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(times(&events), [107], "no page of the old filters stays");
+    }
+}
+
+#[tokio::test]
+async fn a_late_change_from_a_dropped_page_is_ignored() {
+    let harness = Harness::new();
+    let note = harness.alice.note("late", 100).await;
+    let mut state = State::default();
+    let key = Key { source: 0, page: 1 };
+    state.open_page(key);
+    state.drop_key(key);
+
+    let changed = state.apply(
+        key,
+        ObservationChange {
+            added_or_updated: [Arc::new(note)].into_iter().collect(),
+            removed: Default::default(),
+        },
+    );
+
+    assert!(!changed);
+    assert!(state.entries.is_empty(), "no entry nobody can release");
+}
+
+#[tokio::test]
+async fn a_filter_that_starts_after_the_cursor_gets_no_page() {
+    let harness = Harness::new();
+    let bob = TestAccount::new("bob");
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106]).await);
+    harness.relay("a").store([bob.note("bob", 1100).await]);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        vec![
+            harness.alice_notes().limit(2),
+            Filter::new()
+                .author(bob.public_key())
+                .since(Timestamp::from_secs(1000)),
+        ],
+    )]);
+    let events = feed.events();
+    eventually("head", || events.snapshot().len() == 3).await;
+
+    feed.load_older(2);
+
+    eventually("page asked", || harness.world.page_requests().len() == 1).await;
+    let (_, _, filters) = harness.world.page_requests().remove(0);
+    assert_eq!(filters.len(), 1, "bob's filter starts after the cursor");
+    eventually("page done", || times(&events) == [1100, 110, 108, 106]).await;
+    feed.load_older(2);
+    eventually("the relay is asked again", || {
+        harness.world.page_requests().len() == 2
+    })
+    .await;
 }

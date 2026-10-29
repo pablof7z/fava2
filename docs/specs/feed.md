@@ -80,24 +80,33 @@ boilerplate (the feed adds behavior: merging, order, paging).
   source selects that the relay has shown, found by a `Scoped::query` under a scope pinned to that
   relay. A relay that showed the source nothing in the window the source covers takes the
   source's oldest event as its cursor. A source that selects nothing has no cursor and asks
-  nothing. One cursor shared by all relays would skip events of a relay with a deeper history.
+  nothing. One cursor shared by all relays would skip events of a relay with a deeper history. The
+  cursor is a second that can hold more events than the previous page took, so the next page starts
+  at it, not one second below it.
 - A5. The page is a new `Scoped::subscribe` under the source's scope with
   `Scope::with_exclusive_relays([relay])` layered over it (`Scoped::scoped`, [fava](fava.md) A26),
   so the source's signer and account stay. Its filters are the filters actually sent to that
-  relay (`RelayRequest::filters`) with `until` set to the cursor minus one second (the lesser of
-  that and the filter's own `until`) and `limit` set to `count`. The head subscription's REQ is not
-  touched.
+  relay (`RelayRequest::filters`) with `until` set to the cursor (the lesser of that
+  and the filter's own `until`) and `limit` set to `count` plus the number of the source's events
+  the relay shows at the cursor second, which the page brings again and event ids merge. A filter
+  whose `since` is above the cursor gets no page, and a relay left with no filter gets none. The
+  head subscription's REQ is not touched.
 - A6. A page keeps what its observation selects. Events the cache already holds reach it from
   its backfill, and the source's head observation does not see them: a held event arriving again
   from the relay changes nothing it selects. An event both select is one entry, held by both.
 - A7. When a page's subscription reports EOSE (or `Closed`), the feed calls `close()` on it, not
   `stop()`: the relay REQ ends, the observation stays, and a deletion of a paged event still
-  removes it. A relay whose page has not reached EOSE gets no further page from `load_older`.
+  removes it. A relay whose page has not reached EOSE gets no further page from `load_older`. A page that holds no relay request has no EOSE to
+  wait for and counts as reached.
 - A8. Pages add up and are never removed except by A9. The feed reports no end of history: a
   relay with nothing older returns no events and a further `load_older` asks it again.
-- A9. When a source's live filters change, the source's pages stop (`stop()`) and the events only
-  they selected leave the list. The head observation refilters itself. The next `load_older`
-  starts again from what the new filters show.
+- A9. When the head subscription's `requests()` change after its live filters change, the
+  source's pages stop (`stop()`) and the events only they selected leave the list. The feed
+  watches the requests, not the filters, because a page is built from the requests and they follow
+  the filters later. A `load_older` that read the requests before the change cannot add its page
+  afterwards, and a change a stopped page delivers late is ignored, so no page of old filters
+  stays and no event stays held by a page that is gone. The head observation refilters itself. The
+  next `load_older` starts again from what the new filters show.
 - A10. Dropping the last `Feed` clone and the last `events()` value stops every subscription the
   feed opened. The crate requires a Tokio runtime: it spawns a task per page awaiting EOSE and one
   per live source.
