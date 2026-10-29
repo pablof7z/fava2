@@ -1,0 +1,590 @@
+//! The feed's own behavior, against in-process relays that answer REQs from what they store.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fava::{Fava, Scope};
+use fava_event_builder::EventBuilder;
+use fava_primitives::{Event, EventId, Filter, Kind, RelayUrl, Tag, Timestamp, matches_filter};
+use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
+use fava_relay::{
+    BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+    TransportWriter,
+};
+use fava_test_support::TestAccount;
+use tokio::sync::mpsc;
+
+use super::*;
+
+#[derive(Clone, Default)]
+struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
+
+impl PublicationStore for MemoryStore {
+    fn load(&self) -> Result<Vec<PublicationRecord>, StoreFailure> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn save(&self, publication: &PublicationRecord) -> Result<(), StoreFailure> {
+        let mut records = self.0.lock().unwrap();
+        records.retain(|record| record.id != publication.id);
+        records.push(publication.clone());
+        Ok(())
+    }
+}
+
+/// What the relays were sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Sent {
+    Req {
+        relay: RelayUrl,
+        id: String,
+        filters: Vec<Filter>,
+    },
+    Close {
+        relay: RelayUrl,
+        id: String,
+    },
+}
+
+/// One in-process relay: it stores events and answers a REQ with the newest matching ones up to
+/// the filter's limit, then EOSE, like a relay does.
+#[derive(Default)]
+struct FakeRelay {
+    stored: Mutex<Vec<Event>>,
+    open: Mutex<BTreeMap<String, Vec<Filter>>>,
+    incoming: Mutex<Option<mpsc::Sender<Result<InboundFrame, TransportError>>>>,
+}
+
+impl FakeRelay {
+    /// History: stored, never pushed.
+    fn store(&self, events: impl IntoIterator<Item = Event>) {
+        self.stored.lock().unwrap().extend(events);
+    }
+
+    /// A new event: stored and pushed to the REQs it matches.
+    async fn push(&self, event: Event) {
+        self.stored.lock().unwrap().push(event.clone());
+        let matching: Vec<String> = self
+            .open
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, filters)| filters.iter().any(|filter| matches_filter(&event, filter)))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let incoming = self.incoming.lock().unwrap().clone().expect("connected");
+        for subscription_id in matching {
+            incoming
+                .send(Ok(InboundFrame::Event {
+                    subscription_id,
+                    event: event.clone(),
+                }))
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[derive(Default)]
+struct World {
+    relays: Mutex<BTreeMap<RelayUrl, Arc<FakeRelay>>>,
+    sent: Mutex<Vec<Sent>>,
+    /// Relays store REQs but answer nothing.
+    silent: AtomicBool,
+}
+
+impl World {
+    fn relay(&self, url: &RelayUrl) -> Arc<FakeRelay> {
+        Arc::clone(self.relays.lock().unwrap().entry(url.clone()).or_default())
+    }
+
+    fn sent(&self) -> Vec<Sent> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    /// The REQs that ask for a page: the ones with an `until`.
+    fn page_requests(&self) -> Vec<(RelayUrl, String, Vec<Filter>)> {
+        self.sent()
+            .into_iter()
+            .filter_map(|sent| match sent {
+                Sent::Req { relay, id, filters }
+                    if filters.iter().all(|filter| filter.until.is_some()) =>
+                {
+                    Some((relay, id, filters))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn closed(&self, id: &str) -> bool {
+        self.sent()
+            .iter()
+            .any(|sent| matches!(sent, Sent::Close { id: closed, .. } if closed == id))
+    }
+}
+
+struct WorldTransport(Arc<World>);
+
+impl Transport for WorldTransport {
+    fn connect(&self, url: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+        let (incoming, received) = mpsc::channel(1000);
+        *self.0.relay(&url).incoming.lock().unwrap() = Some(incoming);
+        let writer = Arc::new(WorldWriter {
+            world: Arc::clone(&self.0),
+            url,
+        });
+        Box::pin(async move {
+            Ok(TransportSession {
+                writer,
+                incoming: received,
+            })
+        })
+    }
+
+    fn document(
+        &self,
+        _: RelayUrl,
+    ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+struct WorldWriter {
+    world: Arc<World>,
+    url: RelayUrl,
+}
+
+impl TransportWriter for WorldWriter {
+    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+        let relay = self.world.relay(&self.url);
+        let world = Arc::clone(&self.world);
+        let url = self.url.clone();
+        Box::pin(async move {
+            let incoming = relay.incoming.lock().unwrap().clone().expect("connected");
+            match frame {
+                OutboundFrame::Req {
+                    subscription_id,
+                    filters,
+                } => {
+                    world.sent.lock().unwrap().push(Sent::Req {
+                        relay: url,
+                        id: subscription_id.clone(),
+                        filters: filters.clone(),
+                    });
+                    relay
+                        .open
+                        .lock()
+                        .unwrap()
+                        .insert(subscription_id.clone(), filters.clone());
+                    if world.silent.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    let mut answer = BTreeMap::new();
+                    for filter in &filters {
+                        let mut matching: Vec<Event> = relay
+                            .stored
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .filter(|event| matches_filter(event, filter))
+                            .cloned()
+                            .collect();
+                        matching.sort_by_key(|event| (Reverse(event.created_at), event.id));
+                        matching.truncate(filter.limit.unwrap_or(usize::MAX));
+                        answer.extend(matching.into_iter().map(|event| (event.id, event)));
+                    }
+                    for event in answer.into_values() {
+                        incoming
+                            .send(Ok(InboundFrame::Event {
+                                subscription_id: subscription_id.clone(),
+                                event,
+                            }))
+                            .await
+                            .unwrap();
+                    }
+                    incoming
+                        .send(Ok(InboundFrame::Eose { subscription_id }))
+                        .await
+                        .unwrap();
+                }
+                OutboundFrame::Close { subscription_id } => {
+                    relay.open.lock().unwrap().remove(&subscription_id);
+                    world.sent.lock().unwrap().push(Sent::Close {
+                        relay: url,
+                        id: subscription_id,
+                    });
+                }
+                OutboundFrame::Event(_) => {}
+            }
+            Ok(())
+        })
+    }
+}
+
+struct Harness {
+    fava: Fava,
+    world: Arc<World>,
+    alice: TestAccount,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let world = Arc::new(World::default());
+        let fava = Fava::new(
+            MemoryStore::default(),
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
+            Arc::new(WorldTransport(Arc::clone(&world))),
+            [],
+        )
+        .unwrap();
+        Self {
+            fava,
+            world,
+            alice: TestAccount::new("alice"),
+        }
+    }
+
+    fn url(name: &str) -> RelayUrl {
+        RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
+    }
+
+    fn relay(&self, name: &str) -> Arc<FakeRelay> {
+        self.world.relay(&Self::url(name))
+    }
+
+    /// A scope that reads from one relay only.
+    fn on(&self, name: &str) -> Scoped {
+        self.fava
+            .scoped(Scope::new().with_exclusive_relays([Self::url(name)]))
+    }
+
+    fn alice_notes(&self) -> Filter {
+        Filter::new().author(self.alice.public_key())
+    }
+
+    async fn notes(&self, times: &[u64]) -> Vec<Event> {
+        let mut notes = Vec::new();
+        for time in times {
+            notes.push(
+                self.alice
+                    .note(&format!("note {} at {time}", notes.len()), *time)
+                    .await,
+            );
+        }
+        notes
+    }
+
+    async fn deletion(&self, deleted: &Event, at: u64) -> Event {
+        self.alice
+            .sign(
+                EventBuilder::new()
+                    .kind(Kind::EVENT_DELETION)
+                    .tag(Tag::parse(["e".to_owned(), deleted.id.to_hex()]).unwrap())
+                    .created_at(Timestamp::from_secs(at))
+                    .finalize(self.alice.public_key())
+                    .unwrap(),
+            )
+            .await
+    }
+}
+
+fn ids(events: &Live<Vec<Arc<Event>>>) -> Vec<EventId> {
+    events.snapshot().iter().map(|event| event.id).collect()
+}
+
+fn times(events: &Live<Vec<Arc<Event>>>) -> Vec<u64> {
+    events
+        .snapshot()
+        .iter()
+        .map(|event| event.created_at.as_secs())
+        .collect()
+}
+
+/// Waits for `condition`, which the feed reaches asynchronously, for up to two seconds.
+async fn eventually(what: &str, condition: impl Fn() -> bool) {
+    for _ in 0..400 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("did not happen: {what}");
+}
+
+#[tokio::test]
+async fn merges_sources_into_one_list_newest_first_with_each_event_once() {
+    let harness = Harness::new();
+    let notes = harness.notes(&[10, 20, 25, 30, 30]).await;
+    let (ten, twenty, twenty_five, thirty_a, thirty_b) =
+        (&notes[0], &notes[1], &notes[2], &notes[3], &notes[4]);
+    harness
+        .relay("a")
+        .store([ten.clone(), twenty.clone(), thirty_a.clone()]);
+    harness
+        .relay("b")
+        .store([twenty.clone(), twenty_five.clone(), thirty_b.clone()]);
+
+    let feed = Feed::new([
+        Source::new(&harness.on("a"), harness.alice_notes()),
+        Source::new(&harness.on("b"), harness.alice_notes()),
+    ]);
+    let events = feed.events();
+
+    eventually("five events", || events.snapshot().len() == 5).await;
+    let mut tied = [thirty_a.id, thirty_b.id];
+    tied.sort();
+    assert_eq!(
+        ids(&events),
+        [tied[0], tied[1], twenty_five.id, twenty.id, ten.id],
+        "newest first, ties by id, the event on both relays once"
+    );
+}
+
+#[tokio::test]
+async fn follows_live_arrivals_and_removals_without_refilling() {
+    let harness = Harness::new();
+    let notes = harness.notes(&[10, 20, 30]).await;
+    harness.relay("a").store(notes.clone());
+    let feed = Feed::new([Source::new(&harness.on("a"), harness.alice_notes())]);
+    let events = feed.events();
+    eventually("backfill", || events.snapshot().len() == 3).await;
+
+    let arrival = harness.alice.note("arrival", 40).await;
+    harness.relay("a").push(arrival.clone()).await;
+    eventually("arrival first", || {
+        ids(&events).first() == Some(&arrival.id)
+    })
+    .await;
+
+    let deletion = harness.deletion(&notes[1], 50).await;
+    harness.relay("a").push(deletion.clone()).await;
+    eventually("deleted event gone", || {
+        !ids(&events).contains(&notes[1].id)
+    })
+    .await;
+    assert_eq!(
+        ids(&events),
+        [deletion.id, arrival.id, notes[2].id, notes[0].id],
+        "the deletion event is selected too; no older event takes the deleted one's place"
+    );
+}
+
+/// Relay A holds 110, 108, 106, 104, 102 and relay B 109, 107, 105, 103, 101; each source's head
+/// reads three.
+async fn two_relays_with_history(harness: &Harness) -> (Feed, Live<Vec<Arc<Event>>>) {
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104, 102]).await);
+    harness
+        .relay("b")
+        .store(harness.notes(&[109, 107, 105, 103, 101]).await);
+    let filter = harness.alice_notes().limit(3);
+    let feed = Feed::new([
+        Source::new(&harness.on("a"), filter.clone()),
+        Source::new(&harness.on("b"), filter),
+    ]);
+    let events = feed.events();
+    eventually("both heads", || events.snapshot().len() == 6).await;
+    (feed, events)
+}
+
+#[tokio::test]
+async fn load_older_asks_each_relay_from_its_own_oldest_event() {
+    let harness = Harness::new();
+    let (feed, events) = two_relays_with_history(&harness).await;
+    assert_eq!(times(&events), [110, 109, 108, 107, 106, 105]);
+
+    feed.load_older(2);
+
+    eventually("older pages", || events.snapshot().len() == 10).await;
+    assert_eq!(
+        times(&events),
+        [110, 109, 108, 107, 106, 105, 104, 103, 102, 101]
+    );
+    let mut pages = harness.world.page_requests();
+    pages.sort_by_key(|(relay, ..)| relay.clone());
+    let pages: Vec<_> = pages
+        .into_iter()
+        .map(|(relay, _, filters)| (relay, filters))
+        .collect();
+    let base = harness.alice_notes();
+    assert_eq!(
+        pages,
+        [
+            (
+                Harness::url("a"),
+                vec![base.clone().until(Timestamp::from_secs(105)).limit(2)]
+            ),
+            (
+                Harness::url("b"),
+                vec![base.until(Timestamp::from_secs(104)).limit(2)]
+            ),
+        ],
+        "relay A shows 106 as its oldest, relay B 105"
+    );
+}
+
+#[tokio::test]
+async fn pages_add_up_across_calls() {
+    let harness = Harness::new();
+    let (feed, events) = two_relays_with_history(&harness).await;
+
+    feed.load_older(1);
+    eventually("one more per relay", || events.snapshot().len() == 8).await;
+    feed.load_older(1);
+    eventually("one more again", || events.snapshot().len() == 10).await;
+    assert_eq!(
+        times(&events),
+        [110, 109, 108, 107, 106, 105, 104, 103, 102, 101]
+    );
+}
+
+#[tokio::test]
+async fn a_page_closes_after_eose_and_a_paged_event_can_still_be_deleted() {
+    let harness = Harness::new();
+    let (feed, events) = two_relays_with_history(&harness).await;
+    let heads: Vec<String> = harness
+        .world
+        .sent()
+        .into_iter()
+        .filter_map(|sent| match sent {
+            Sent::Req { id, .. } => Some(id),
+            Sent::Close { .. } => None,
+        })
+        .collect();
+
+    feed.load_older(2);
+    eventually("older pages", || events.snapshot().len() == 10).await;
+
+    let pages = harness.world.page_requests();
+    assert_eq!(pages.len(), 2);
+    for (_, id, _) in &pages {
+        eventually("page closed", || harness.world.closed(id)).await;
+    }
+    assert!(
+        heads.iter().all(|id| !harness.world.closed(id)),
+        "the sources' own REQs stay open"
+    );
+
+    let paged = events
+        .snapshot()
+        .iter()
+        .find(|event| event.created_at.as_secs() == 104)
+        .cloned()
+        .unwrap();
+    harness
+        .relay("a")
+        .push(harness.deletion(&paged, 200).await)
+        .await;
+    eventually("paged event deleted", || !ids(&events).contains(&paged.id)).await;
+}
+
+#[tokio::test]
+async fn a_relay_that_has_not_answered_its_page_is_not_asked_again() {
+    let harness = Harness::new();
+    let (feed, events) = two_relays_with_history(&harness).await;
+    harness.world.silent.store(true, Ordering::Release);
+
+    feed.load_older(2);
+    feed.load_older(2);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert_eq!(harness.world.page_requests().len(), 2, "one per relay");
+    assert_eq!(events.snapshot().len(), 6);
+}
+
+#[tokio::test]
+async fn a_live_filter_change_stops_the_pages() {
+    let harness = Harness::new();
+    let bob = TestAccount::new("bob");
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    harness.relay("a").store([bob.note("bob", 107).await]);
+    let authors = fava_live::Value::new(vec![harness.alice_notes().limit(2)]);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        FilterInput::live(authors.live()),
+    )]);
+    let events = feed.events();
+    eventually("head", || events.snapshot().len() == 2).await;
+    harness.world.silent.store(true, Ordering::Release);
+    feed.load_older(2);
+    eventually("page asked", || harness.world.page_requests().len() == 1).await;
+    let (_, page, _) = harness.world.page_requests().remove(0);
+    assert!(!harness.world.closed(&page), "silent: no EOSE closed it");
+
+    harness.world.silent.store(false, Ordering::Release);
+    authors
+        .set(vec![Filter::new().author(bob.public_key())])
+        .unwrap();
+
+    eventually("page stopped", || harness.world.closed(&page)).await;
+    eventually("list follows the new filters", || times(&events) == [107]).await;
+}
+
+#[tokio::test]
+async fn dropping_the_feed_ends_its_relay_demand() {
+    let harness = Harness::new();
+    harness.relay("a").store(harness.notes(&[10]).await);
+    let feed = Feed::new([Source::new(&harness.on("a"), harness.alice_notes())]);
+    let events = feed.events();
+    eventually("backfill", || events.snapshot().len() == 1).await;
+    drop(feed);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        harness
+            .world
+            .sent()
+            .iter()
+            .all(|sent| !matches!(sent, Sent::Close { .. })),
+        "the events value still keeps the feed open"
+    );
+
+    drop(events);
+
+    eventually("demand closed", || {
+        harness
+            .world
+            .sent()
+            .iter()
+            .any(|sent| matches!(sent, Sent::Close { .. }))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_page_brings_in_events_the_cache_already_holds() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[105, 104, 103, 102, 101]).await);
+    // Something else reads everything from the relay, so the cache holds all five.
+    let everything = harness
+        .on("a")
+        .subscribe(harness.alice_notes(), Arc::new(|_| {}));
+    let filters = [harness.alice_notes()];
+    eventually("cache filled", || {
+        harness.on("a").query(&filters).len() == 5
+    })
+    .await;
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(3),
+    )]);
+    let events = feed.events();
+    assert_eq!(times(&events), [105, 104, 103]);
+
+    feed.load_older(2);
+
+    eventually("the page", || events.snapshot().len() == 5).await;
+    assert_eq!(times(&events), [105, 104, 103, 102, 101]);
+    drop(everything);
+}

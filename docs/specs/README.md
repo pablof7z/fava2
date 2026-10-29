@@ -23,6 +23,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [fava-routing](routing.md): routers, the outbox and hints routers, and how routes grow.
 - [fava-scope](scope.md): the scope an operation runs under, and `FavaHandle`.
 - [fava](fava.md): assembly and the single entry point.
+- [fava-feed](feed.md): one ordered list of events merged from several sources, with older pages on demand.
 - [Protocols](protocols.md): crates that give a NIP its builders, decoders, and live values.
 - [End-to-end apps](e2e-apps.md): the example apps that prove the library, and the REPL engine.
 - [Verification](verification.md): the gates, fixtures, benchmarks, and how the build is checked.

@@ -6,6 +6,7 @@ LOCAL_DEPS = [
     "//crates/fava-signer:lib",
     "//crates/fava-event-builder:lib",
     "//crates/fava-event-model:lib",
+    "//crates/fava-feed:lib",
     "//crates/fava-follows:lib",
     "//crates/fava-primitives:lib",
     "//crates/fava-nip19:lib",
@@ -186,6 +187,23 @@ rust_test(
 )
 
 rust_test(
+    name = "feed_terminal",
+    crate_name = "fava_repl_feed_terminal",
+    crate_root = "modules/feed/tests/terminal.rs",
+    srcs = [
+        "modules/feed/tests/pty.rs",
+        "modules/feed/tests/terminal.rs",
+        "tests/support.rs",
+    ],
+    edition = crate_edition(),
+    aliases = aliases(normal_dev = True),
+    deps = all_crate_deps(normal_dev = True) + ["//examples/crates/e2e-terminal:lib"],
+    data = [":fava-repl"] + FIXTURE,
+    env_inherit = ["PATH"],
+    rustc_env = {"FAVA_E2E_ORDINARY_RELAY_RUNFILE": "$(rootpath //:nostr-rs-relay)"},
+)
+
+rust_test(
     name = "subscriptions_terminal",
     crate_name = "fava_repl_subscriptions_terminal",
     crate_root = "modules/subscriptions/tests/terminal.rs",
@@ -218,6 +236,7 @@ rust_test(
         timeout = "long",
     )
     for showcase in [
+        "feed",
         "relays",
         "replaceable_update",
         "routing",

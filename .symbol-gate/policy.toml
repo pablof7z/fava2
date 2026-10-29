@@ -10,6 +10,7 @@ roots = [
     "crates/fava-event-store-memory",
     "crates/fava-events",
     "crates/fava-observations",
+    "crates/fava-feed",
     "crates/fava-follows",
     "crates/fava-live",
     "crates/fava-publications",

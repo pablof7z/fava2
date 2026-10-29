@@ -148,6 +148,16 @@ pub struct Scoped {
     scope: ResolvedScope,
 }
 impl Scoped {
+    /// A handle whose operations use `scope` applied over this handle's scope: a layer on top of
+    /// what this handle already carries, as [`Fava::scoped`] layers one over the defaults.
+    pub fn scoped(&self, scope: Scope) -> Self {
+        let mut resolved = self.scope.clone();
+        resolved.apply(&scope);
+        Self {
+            scope: resolved,
+            ..self.clone()
+        }
+    }
     /// The known events matching any of `filters` under this scope's relay admission.
     /// Requests no relay work.
     pub fn query(&self, filters: &[Filter]) -> Vec<Arc<Event>> {

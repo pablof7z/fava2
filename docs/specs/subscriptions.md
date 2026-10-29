@@ -397,6 +397,13 @@ receives what other reads bring in. Item 4 is an "if it's easy" idea (see [fava-
 said needed their own agreed contracts or explicit exclusion from the first API contract. This
 changes the 2026-09-03 11:06 question: pagination is out of scope.
 
+> I want to introduce a fava-feed that is a wrapper to consult a feed of events; what I would imagine is that it handles stuff like pagination, sorting algorithms and stuff like that, but I'm not sure how to design it, like say if I have an app that shows a list of events given a bunch of different subscriptions
+
+2026-10-29, Claude Code session `89a853ce-9fc3-4a75-987e-b08ed884e637`; exact UTC time
+unavailable. This changes the 2026-09-07 10:12 ruling that pagination is out of scope, and takes
+up the 2026-08-24 14:43 idea of aggregating queries into one feed. Both are specified in
+[fava-feed](feed.md), which holds the later requests of this thread.
+
 > read … -- this is how things should work
 
 2026-09-09 13:48, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, endorsing an agent-written
@@ -1328,9 +1335,13 @@ rule: no splitting, a mixed filter is sent whole.
   `fava_follows::follows(&fava, ..)`, which subscribes with `Fava`'s defaults); a subscription does
   not pass its scope to the observations behind its inputs. This is master's behavior, not the
   user's requirement ([Requested, not met by master](#requested-not-met-by-master)).
-- A26. Pagination is out of scope: the user excluded it from the first API contract on
-  2026-09-07, and no later message raises it (searched the fava2 corpus for "paginat").
-- A27. Observing several requests as one feed (2026-08-24) is not built.
+- A26. Pagination is built above subscriptions, in [fava-feed](feed.md). The user excluded it
+  from the first API contract on 2026-09-07 and asked for it again on 2026-10-29 ("a wrapper to
+  consult a feed of events … pagination"); this changes the 2026-09-07 ruling. A subscription
+  keeps no cursor and never rewrites a sent REQ: a page is a further subscription.
+- A27. Observing several requests as one feed (2026-08-24) is `fava-feed`'s `Feed` over several
+  `Source`s, each a `Scoped` handle with its filters ([fava-feed](feed.md)); `fava-subscriptions`
+  has no multi-request type.
 - A28. Results do not say which router chose a relay; the user's 2026-09-10 "cherry-on-top" wish
   for a runtime explanation is not built ([fava-routing](routing.md)).
 - A29. A subscription has no authentication status of its own. A REQ the relay answers with

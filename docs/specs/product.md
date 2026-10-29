@@ -1237,13 +1237,14 @@ no domain state of its own ([fava](fava.md)).
 | `fava-router-app`, `fava-router-hints`, `fava-router-outbox`, `fava-router-fallback` | The four routers |
 | `fava-subscriptions` | Relay routing and per-relay demand and progress |
 | `fava-scope` | Operation defaults |
+| `fava-feed` | One ordered list of events merged from several sources, and older pages on demand |
 | `fava-follows` | NIP-02 follow lists as live values, and follow edits |
 | `fava-simple-groups` (pending implementation) | NIP-29 simple groups as live values, and builders |
 
 A crate exists for one of the reasons in A5. The crates sit flat under `crates/`; the user settled
 on directories grouped by purpose (2026-09-07 08:58), which [fava](fava.md) records as not met by
 master. Dependencies point one way: `fava` depends on the
-owners and on no protocol or router crate; `fava-follows`, `fava-simple-groups` and
+owners and on no protocol or router crate; `fava-feed`, `fava-follows`, `fava-simple-groups` and
 `fava-router-outbox` depend on `fava`. fava-router-hints uses the
 existing fava-event-store provider for its fixed cache provenance lookup ([Protocols](protocols.md),
 [fava-routing](routing.md) A12). New requirements grow the product in

@@ -387,7 +387,7 @@ newer list remain separate from the chosen-record edit demonstrated by `replacea
 
 **Current availability (2026-10-18):** no dedicated feed crate. fava-observations supplies filtered live
 records; the query/routing explorer demonstrates live author and follow inputs. The obsolete
-group-dependent `reactive-feed` executable is removed; the desired composed feed remains unimplemented.
+group-dependent `reactive-feed` executable is removed. Update (2026-10-30): `fava-feed` merges several sources into one ordered list with per-relay older pages (see docs/specs/feed.md); perspectives, repost items and non-chronological order stay the app's.
 
 ## Articles and content rendering
 
@@ -1470,7 +1470,7 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 | Mutes and blocks | adapt | none | mute list and blocked relays; blocked relays never connected |
 | Reactions | yes | none | builder; counting deferred (2026-10-22) |
 | Threads and replies | yes | `fava-event-builder` `reply`; the repost builder stays open; reading: live query | NIP-10 or NIP-22 chosen from the target |
-| Feeds | adapt | generic live observations; query/routing explorer | full composed feed remains unimplemented |
+| Feeds | adapt | `fava-feed`: merged ordered list, older pages | perspectives, repost items remain the app's |
 | Articles and content rendering | adapt | none | typed builder idea; rendering out of scope |
 | Direct messages | parked | none | own routing crate; "no marmot" (2026-07-11) |
 | Groups (NIP-29) | yes | implementation absent | group requirements retained; no runnable group example |

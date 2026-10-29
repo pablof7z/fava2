@@ -1,7 +1,9 @@
 //! The visual language the cards share (A85): a 256-colour palette, rows padded to the card's
 //! width with a right-aligned part, and the selection margin.
 
-use fava_primitives::RelayUrl;
+use std::sync::Arc;
+
+use fava_primitives::{Event, RelayUrl, Timestamp};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -149,4 +151,70 @@ impl Selection {
             Span::raw(plain)
         }
     }
+}
+
+/// How long ago, in the largest whole unit.
+pub(crate) fn age(created_at: Timestamp) -> String {
+    let seconds = Timestamp::now()
+        .as_secs()
+        .saturating_sub(created_at.as_secs());
+    match seconds {
+        0..60 => format!("{seconds}s ago"),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86400 => format!("{}h ago", seconds / 3600),
+        _ => format!("{}d ago", seconds / 86400),
+    }
+}
+
+pub(crate) fn count(number: usize, noun: &str) -> String {
+    format!("{number} {noun}{}", if number == 1 { "" } else { "s" })
+}
+
+/// The events list of a card: a heading, up to `shown` events (kind, author, age, first words)
+/// and the count of the rest.
+pub(crate) fn event_rows(
+    events: &[Arc<Event>],
+    shown: usize,
+    heading: &str,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = vec![row(
+        vec![bold("  Events", FG), styled(format!("  {heading}"), DIM)],
+        Vec::new(),
+        width,
+        BG,
+    )];
+    if events.is_empty() {
+        lines.push(row(vec![styled("  none yet", DIM)], Vec::new(), width, BG));
+    }
+    for event in events.iter().take(shown) {
+        let preview = event
+            .content
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push(row(
+            vec![
+                styled(format!("  kind {:<6}", event.kind), DIM),
+                styled(pad(&short_id(&event.pubkey.to_hex()), 19), DIM),
+                styled(pad(&age(event.created_at), 9), DIM),
+                styled(preview, FG),
+            ],
+            Vec::new(),
+            width,
+            BG,
+        ));
+    }
+    if events.len() > shown {
+        lines.push(row(
+            vec![styled(
+                format!("  … and {} more", events.len() - shown),
+                DIM,
+            )],
+            Vec::new(),
+            width,
+            BG,
+        ));
+    }
+    lines
 }

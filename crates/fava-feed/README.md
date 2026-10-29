@@ -1,0 +1,80 @@
+# fava-feed
+
+One live list of events merged from several sources, newest first, with older events loaded page
+by page. An app that shows a timeline gives it the sources and renders the list; merging,
+ordering, de-duplication and paging are the feed's.
+
+```rust
+use fava::Scoped;
+use fava_feed::{Feed, Source};
+use fava_primitives::{Filter, Kind, PublicKey};
+
+# fn example(on_a: &Scoped, on_b: &Scoped, author: PublicKey) {
+let notes = Filter::new().kind(Kind::TEXT_NOTE).author(author).limit(20);
+let feed = Feed::new([Source::new(on_a, notes.clone()), Source::new(on_b, notes)]);
+
+let events = feed.events();            // Live<Vec<Arc<Event>>>: render this
+feed.load_older(20);                   // "load more": up to 20 older events per relay
+# }
+```
+
+## Sources
+
+A `Source` is a `Scoped` handle plus filters. The handle decides which relays are asked and as
+which account, so sources can read from different relay sets. Filters that share a scope belong in
+one source as a list; their union is read once. Filters may be live (`FilterInput::live`): the
+source follows them as `Scoped::subscribe` does.
+
+`Feed::new` opens every source with `Scoped::subscribe`. Events already known reach the list
+before it returns. It requires a Tokio runtime.
+
+## The list
+
+`feed.events()` is a `Live<Vec<Arc<Event>>>`.
+
+- Newest `created_at` first; equal times are ordered by event id.
+- An event appears once, however many sources and relays supply it.
+- A replaced, deleted or expired event leaves the list, as does one a live filter stops
+  selecting. A removal does not pull in an older event to fill its place.
+- Dropping the feed and every `events()` value ends the feed's subscriptions.
+
+### Other orders
+
+The feed orders by time only. To rank otherwise, derive a list from `events()` with the app's own
+inputs:
+
+```rust
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use fava_feed::Feed;
+use fava_live::Live;
+use fava_primitives::{Event, PublicKey};
+
+# fn example(feed: &Feed, closeness: Live<BTreeMap<PublicKey, u32>>) {
+let ranked: Live<Vec<Arc<Event>>> = feed.events().zip(&closeness).map(|(events, closeness)| {
+    let mut events = events.as_ref().clone();
+    events.sort_by_key(|event| std::cmp::Reverse(closeness.get(&event.pubkey).copied()));
+    events // stable sort: ties stay newest first
+});
+# }
+```
+
+## Loading older events
+
+`feed.load_older(count)` asks, for each source and each relay the source currently asks something
+of, for up to `count` events older than the oldest event the feed shows from that relay. Each
+relay has its own position, so a relay with a deeper history is not skipped past by a shallower
+one. Events join the list as they arrive.
+
+- Pages add up: every call extends what the previous calls loaded.
+- A relay whose previous page has not reached EOSE is not asked again by a later call.
+- A page's relay request closes once its relay answers with EOSE; a deletion of a paged event
+  still reaches the list.
+- When a source's live filters change, its pages stop. The list then shows what the new filters
+  select, and the next `load_older` pages from there.
+- The feed does not report the end of history. A relay with nothing older returns no events.
+
+## Out of scope
+
+Reposts shown as their target events, end-of-history detection and list virtualization belong to
+the app.
