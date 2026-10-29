@@ -101,13 +101,16 @@ fn open(
     source: Source,
 ) -> OpenSource {
     let pages = Arc::new(Pages::default());
-    let changes = match &source.filters {
-        FilterInput::Live(filters) => Some(filters.changes()),
-        FilterInput::Fixed(_) => None,
-    };
     let head = source
         .scoped
         .subscribe(source.filters.clone(), collector(shared, Key::head(index)));
+    // The pages depend on the requests the head sends, which follow a filter change only after
+    // the subscription's debounce: the pages are dropped when the requests change, so a page
+    // built between the two is dropped too.
+    let changes = match &source.filters {
+        FilterInput::Live(_) => Some(head.requests().changes()),
+        FilterInput::Fixed(_) => None,
+    };
     if let Some(mut changes) = changes {
         let (shared, pages, mut ended) = (Arc::clone(shared), Arc::clone(&pages), ended.clone());
         tokio::spawn(async move {
@@ -166,6 +169,7 @@ impl Drop for Inner {
 
 impl Inner {
     fn load_older(&self, index: usize, source: &OpenSource, count: usize) {
+        let generation = source.pages.generation();
         let requests = source.head.requests();
         for request in requests.snapshot().iter() {
             let relay = request.relay.url().clone();
@@ -175,15 +179,17 @@ impl Inner {
             let pinned = source
                 .scoped
                 .scoped(Scope::new().with_exclusive_relays([relay.clone()]));
-            let Some(until) = self.cursor(index, &pinned, request) else {
+            let Some((until, shown_again)) = self.cursor(index, &pinned, request) else {
                 continue;
             };
+            // A filter whose `since` is above the cursor selects nothing older: it gets no page.
             let filters: Vec<_> = request
                 .filters
                 .iter()
+                .filter(|filter| filter.since.is_none_or(|since| since <= until))
                 .map(|filter| {
                     let until = filter.until.map_or(until, |held| held.min(until));
-                    filter.clone().until(until).limit(count)
+                    filter.clone().until(until).limit(count + shown_again)
                 })
                 .collect();
             if filters.is_empty() {
@@ -196,6 +202,11 @@ impl Inner {
                 source: index,
                 page: self.shared.next_page.fetch_add(1, Ordering::Relaxed),
             };
+            self.shared
+                .state
+                .lock()
+                .expect("feed state poisoned")
+                .open_page(key);
             let subscription = Arc::new(pinned.subscribe(filters, collector(&self.shared, key)));
             let done = Arc::new(AtomicBool::new(false));
             tokio::spawn(close_after_eose(
@@ -203,20 +214,41 @@ impl Inner {
                 Arc::clone(&done),
                 self.ended.clone(),
             ));
-            source.pages.add(Page {
+            let page = Page {
                 key,
                 relay,
                 subscription,
                 done,
-            });
+            };
+            // The head's requests changed while this page was built: it belongs to filters the
+            // source no longer has.
+            if let Some(page) = source.pages.add(page, generation) {
+                page.subscription.stop();
+                if self
+                    .shared
+                    .state
+                    .lock()
+                    .expect("feed state poisoned")
+                    .drop_key(page.key)
+                {
+                    self.shared.bump();
+                }
+            }
         }
     }
 
-    /// The latest `created_at` a page from this relay may reach: one second before the oldest
-    /// event of this source that the relay has shown. A relay that showed the source nothing in
-    /// the window the source covers is asked from one second before the source's oldest event.
+    /// The latest `created_at` a page from this relay may reach: the oldest event of this source
+    /// that the relay has shown. Events the relay holds at that second that did not fit in the
+    /// previous page come again with the page; those already shown merge by id, and their number
+    /// comes with the cursor so the page can ask for that many more. A relay that showed the
+    /// source nothing in the window the source covers is asked from the source's oldest event.
     /// `None` when the source holds no events.
-    fn cursor(&self, index: usize, pinned: &Scoped, request: &RelayRequest) -> Option<Timestamp> {
+    fn cursor(
+        &self,
+        index: usize,
+        pinned: &Scoped,
+        request: &RelayRequest,
+    ) -> Option<(Timestamp, usize)> {
         let held = self
             .shared
             .state
@@ -232,17 +264,15 @@ impl Inner {
                 filter.clone().since(since).limit(usize::MAX)
             })
             .collect();
-        let from_relay = pinned
+        let shown: Vec<_> = pinned
             .query(&window)
             .iter()
             .filter(|event| held.contains_key(&event.id))
             .map(|event| event.created_at)
-            .min()
-            .unwrap_or(oldest);
-        from_relay
-            .as_secs()
-            .checked_sub(1)
-            .map(Timestamp::from_secs)
+            .collect();
+        let from_relay = shown.iter().min().copied().unwrap_or(oldest);
+        let shown_again = shown.iter().filter(|at| **at == from_relay).count().max(1);
+        Some((from_relay, shown_again))
     }
 }
 
@@ -256,7 +286,11 @@ async fn close_after_eose(
     let eose = subscription.eose();
     let mut changes = eose.changes();
     loop {
-        if matches!(*eose.snapshot(), Eose::Received | Eose::Closed { .. }) {
+        // A page with no relay request has no relay to wait for; its EOSE would read `Waiting`
+        // forever and its relay would never be paged again.
+        if matches!(*eose.snapshot(), Eose::Received | Eose::Closed { .. })
+            || subscription.requests().snapshot().is_empty()
+        {
             subscription.close();
             done.store(true, Ordering::Release);
             return;
@@ -288,17 +322,36 @@ struct Page {
 }
 
 #[derive(Default)]
-struct Pages(Mutex<Vec<Page>>);
+struct Pages(Mutex<PageSet>);
+
+#[derive(Default)]
+struct PageSet {
+    /// Counts the times the pages were dropped.
+    generation: u64,
+    pages: Vec<Page>,
+}
 
 impl Pages {
-    fn add(&self, page: Page) {
-        self.0.lock().expect("feed pages poisoned").push(page);
+    /// The count to give [`add`](Self::add) for a page built from what is read now.
+    fn generation(&self) -> u64 {
+        self.0.lock().expect("feed pages poisoned").generation
+    }
+
+    /// Keeps `page`, unless the pages were dropped since `generation`; then it is handed back.
+    fn add(&self, page: Page, generation: u64) -> Option<Page> {
+        let mut set = self.0.lock().expect("feed pages poisoned");
+        if set.generation != generation {
+            return Some(page);
+        }
+        set.pages.push(page);
+        None
     }
 
     fn in_flight(&self, relay: &RelayUrl) -> bool {
         self.0
             .lock()
             .expect("feed pages poisoned")
+            .pages
             .iter()
             .any(|page| &page.relay == relay && !page.done.load(Ordering::Acquire))
     }
@@ -311,7 +364,9 @@ impl Pages {
     }
 
     fn take(&self) -> Vec<Page> {
-        std::mem::take(&mut *self.0.lock().expect("feed pages poisoned"))
+        let mut set = self.0.lock().expect("feed pages poisoned");
+        set.generation += 1;
+        std::mem::take(&mut set.pages)
     }
 
     /// Ends every page and removes what only they held.
@@ -368,11 +423,16 @@ struct Entry {
 struct State {
     entries: BTreeMap<EventId, Entry>,
     order: BTreeSet<(Reverse<Timestamp>, EventId)>,
+    /// The pages that are open. A change from a page not in it is late and is ignored.
+    open_pages: BTreeSet<Key>,
 }
 
 impl State {
     /// Applies one observation's change; whether the list differs afterwards.
     fn apply(&mut self, key: Key, change: ObservationChange) -> bool {
+        if key.page != 0 && !self.open_pages.contains(&key) {
+            return false;
+        }
         let mut changed = false;
         for id in change.removed {
             changed |= self.release(key, &id);
@@ -402,6 +462,10 @@ impl State {
         changed
     }
 
+    fn open_page(&mut self, key: Key) {
+        self.open_pages.insert(key);
+    }
+
     fn release(&mut self, key: Key, id: &EventId) -> bool {
         let Some(entry) = self.entries.get_mut(id) else {
             return false;
@@ -419,6 +483,7 @@ impl State {
 
     /// Removes `key` as a holder of everything it held; whether the list differs afterwards.
     fn drop_key(&mut self, key: Key) -> bool {
+        self.open_pages.remove(&key);
         let held: Vec<EventId> = self
             .entries
             .iter()
