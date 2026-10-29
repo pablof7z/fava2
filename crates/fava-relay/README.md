@@ -85,9 +85,11 @@ have been delivered or rejected (`Relay::new` takes `EventInput { record, settle
 `FavaEvents::input()`), and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events.
 `oldest_created_at` is the oldest `created_at` among the `EVENT` frames the relay sent on the
-subscription, `None` until it sends one: a timestamp only (the events themselves go to `record`, and
-include ones `fava-events` later rejects). It is published with the next progress change, which is
-the `EOSE` after the events, and at once when a later event is older; a reconnect keeps it. Dropping the last
+subscription before its `EOSE`, `None` until it sends one: a timestamp only (the events themselves
+go to `record`, and include ones `fava-events` later rejects). It is published with the next
+progress change, which is the `EOSE` after the events. Events after the `EOSE` are live arrivals
+and do not lower it, so a rebroadcast old note leaves it alone. A reconnect keeps it, and the
+events the rewritten `REQ` replays before the new `EOSE` can lower it. Dropping the last
 `Req` on a subscription writes `CLOSE` for it only if that subscription's `REQ` had actually been
 written on the current connection; one that never made it onto the wire — for example, the relay
 is not currently connected — is simply forgotten, since there is nothing on the wire to close. A

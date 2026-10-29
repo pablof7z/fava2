@@ -1140,17 +1140,6 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   nothing failed to connect; a failed attempt after that does. It stays after the last holder
   leaves, like `connected()`. An app reading a REQ's `Pending` progress on a relay that is not
   connected reads this to say why it is not connecting; the REQ has no connecting state.
-- A44. **A REQ reports the oldest `created_at` it returned (2026-10-30 agent decision, pending the
-  user's answer to question 18 in the `pads/questions` pad; implemented).**
-  `ReqProgress::oldest_created_at: Option<Timestamp>` is the oldest `created_at` among the
-  `EVENT` frames the relay sent on that REQ. A timestamp only: events still reach the store only
-  through `EventInput::record` (A12, "a REQ yields no events"), and a frame `fava-events` later
-  rejects still counts. It rides the pattern of `eose`: `fava-relay` notes it when the frame
-  arrives, which is before the `EOSE` that follows, and publishes it with the next progress change;
-  once `EOSE` has arrived, an older event publishes it at once. A reconnect keeps it, since the
-  rewritten `REQ` asks the same filters. Shared REQs share it like every other progress fact.
-  `fava-feed` pages each relay from it ([Feed](feed.md) A4).
-
 - A43. **EOSE and CLOSED follow the events before them (2026-10-30, user's "EOSE needs to be seen
   by apps in the right order, yes"; agent design).** `fava-events` delivers on its own worker, so
   a relay's `EVENT`s and the `EOSE` after them take different routes and the `EOSE` could win. The
@@ -1163,6 +1152,19 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   drops a stale `EOSE`. A REQ whose last holder left is never reused: an equal request that joins
   later gets a new subscription id, so a queued `EOSE` finds nothing to mark. Events still take
   the one path of A12; the callback carries a task, not an event, and nothing polls.
+
+- A44. **A REQ reports the oldest `created_at` it returned (2026-10-30 agent decision, pending the
+  user's answer to question 18 in the `pads/questions` pad; implemented).**
+  `ReqProgress::oldest_created_at: Option<Timestamp>` is the oldest `created_at` among the
+  `EVENT` frames the relay sent on that REQ before its `EOSE`. A timestamp only: events still reach
+  the store only through `EventInput::record` (A12, "a REQ yields no events"), and a frame
+  `fava-events` later rejects still counts. It rides the pattern of `eose`: `fava-relay` notes it
+  when the frame arrives, which is before the `EOSE` that follows, and publishes it with the next
+  progress change. The `EOSE` frame ends it for that connection: an event after it is a live
+  arrival, and a rebroadcast old note must not move a cursor that `fava-feed` pages from, so it
+  does not lower the value. A reconnect keeps the value, since the rewritten `REQ` asks the same
+  filters, and the events it replays before the new `EOSE` can lower it. Shared REQs share it like
+  every other progress fact. `fava-feed` pages each relay from it ([Feed](feed.md) A4).
 
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the

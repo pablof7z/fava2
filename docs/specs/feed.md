@@ -102,24 +102,33 @@ boilerplate (the feed adds behavior: merging, order, paging).
   from the relay changes nothing it selects. An event both select is one entry, held by both.
 - A7. When a page's subscription reports EOSE (or `Closed`), the feed calls `close()` on it, not
   `stop()`: the relay REQ ends, the observation stays, and a deletion of a paged event still
-  removes it. A relay whose page has not reached EOSE gets no further page from `load_older`. A page that holds no relay request has no EOSE to
-  wait for and counts as reached.
+  removes it. A relay whose page has not reached EOSE gets no further page until it has (A14). A
+  page that holds no relay request has no EOSE to wait for and counts as reached, but records
+  nothing: the next `load_older` builds the same page again.
 - A8. Pages add up and are never removed except by A9. The feed does not report the end of
   history to the app. Internally a relay is not paged again once its latest page to this source
-  reached EOSE and returned no event, or once the next page would repeat the previous one exactly
-  (same `until` and `limit`; the `until` includes the cursor second, so a relay at the end of its
-  history returns the events at that second again, and the repeat is the signal that none are
-  new). Both are the end of that relay's history for this source, kept with the pages and reset by
-  A9's filter change. A page the relay refused (`CLOSED`) is not the end: it is asked again from
-  the oldest event it did return. If the previous page's events had not reached the feed's list
-  yet, one `load_older` may skip the relay; the next asks it.
-- A9. When the head subscription's `requests()` change after its live filters change, the
-  source's pages stop (`stop()`) and the events only they selected leave the list. The feed
-  watches the requests, not the filters, because a page is built from the requests and they follow
-  the filters later. A `load_older` that read the requests before the change cannot add its page
-  afterwards, and a change a stopped page delivers late is ignored, so no page of old filters
+  reached EOSE and returned no event. The `until` includes the cursor second, so a relay at the
+  end of its history returns the events at that second again; when the next page would repeat the
+  previous one exactly (same `until` and `limit`), the feed asks once more with `until` one second
+  below the cursor, because a relay that caps `limit` below the events it holds at that second
+  also repeats. That page returning nothing is the end of that relay's history for this source;
+  returning events moves the cursor on. The end is kept with the pages and reset by A9. A page's
+  `until` and `limit` count as asked only when every answer to it reached EOSE: a page the relay
+  refused (`CLOSED`, a rate limit, auth) is not the end and is not recorded, so the next call
+  asks the same page again, from the oldest event the relay did return. If the previous page's
+  events had not reached the feed's list yet, one `load_older` may skip the relay; the next asks
+  it.
+- A9. When the head subscription's `requests()` change, the feed compares each page's relay and
+  the filters of the head's request it was built from with the new requests, and stops (`stop()`)
+  the pages whose relay left or whose filters differ; the events only they selected leave the list.
+  Other pages stay: the subscription sets `requests()` again on a route refresh whether or not
+  anything changed, and outbox routing changes one relay's request without touching the others. The
+  feed watches the requests, not the filters, because a page is built from the requests and they
+  follow the filters later. A `load_older` that read the requests before the change cannot add its
+  page afterwards, and a change a stopped page delivers late is ignored, so no page of old filters
   stays and no event stays held by a page that is gone. The head observation refilters itself. The
-  next `load_older` starts again from what the new filters show.
+  end of a dropped relay's history (A8) is forgotten with its pages, and the next `load_older`
+  starts again from what its new request shows.
 - A10. Dropping the last `Feed` clone and the last `events()` value stops every subscription the
   feed opened. The crate requires a Tokio runtime: it spawns a task per page awaiting EOSE and one
   per live source.
@@ -132,6 +141,15 @@ boilerplate (the feed adds behavior: merging, order, paging).
 - A13. The REPL has a `fava_feed` module (`Source`, `Feed`) and a `Feed` card: a chip `≡ ↓N`, a
   card listing the events newest first, and `l` running `$feed.load_older(20)`
   ([End-to-end apps](e2e-apps.md)).
+- A14. A `load_older(count)` that finds a relay not ready (A4: its head request has not reached
+  EOSE, which also happens after a reconnect resets it; A7: its previous page is in flight) is not
+  lost: the feed remembers `count` for that relay and sends the page when the block clears. A
+  later call for the same relay replaces the remembered count, as it supersedes the earlier call
+  (counts do not add: an app that calls on every scroll event would multiply them). A call that
+  sends at once clears the remembered one. A relay that leaves the head's requests loses it. A
+  relay at the end of its history (A8) is not waited for. An in-flight page unblocks the relay
+  only when it reached EOSE: a refused page (A8) does not trigger an immediate re-ask of the
+  relay that refused it, and the app's next call does.
 
 ## Design
 

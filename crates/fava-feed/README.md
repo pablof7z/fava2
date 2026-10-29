@@ -65,17 +65,24 @@ let ranked: Live<Vec<Arc<Event>>> = feed.events().zip(&closeness).map(|(events, 
 of, for up to `count` events older than the oldest event that relay returned to this source (its
 first request and its earlier pages). Each relay has its own position, so a relay with a deeper
 history is not skipped past by a shallower one, and events the cache holds from the relay for other
-reasons do not move it. Events join the list as they arrive.
+reasons do not move it, nor does an old note a relay rebroadcasts after its first request ended.
+Events join the list as they arrive.
 
 - Pages add up: every call extends what the previous calls loaded.
-- A relay that has not reached EOSE on the source's first request or on its previous page is not
-  asked by a call.
-- A relay whose latest page returned nothing new has no older history for the source and is not
-  asked again. A filter change resets this.
+- A relay that has not reached EOSE on the source's first request (also after a reconnect) or on
+  its previous page is not asked yet. The call is remembered and the page goes out as soon as the
+  relay can take it; a later call replaces the remembered count rather than adding to it.
+- A page the relay refuses (`CLOSED`: rate limit, auth) is not the end of its history: the next
+  call asks it again.
+- A relay that repeats its previous page is asked once more one second below it, since a relay can
+  cap `limit` below what it holds at that second. When that returns nothing, the relay has no older
+  history for the source and is not asked again.
 - A page's relay request closes once its relay answers with EOSE; a deletion of a paged event
   still reaches the list.
-- When a source's live filters change, its pages stop. The list then shows what the new filters
-  select, and the next `load_older` pages from there.
+- A page stays until its relay leaves the source's requests or the filters sent to that relay
+  change (a live filter change, outbox routing). The list then shows what the new filters select,
+  and the next `load_older` pages that relay from there. A request set again unchanged drops
+  nothing.
 - The feed stops asking a relay at the end of its history but does not report it to the app.
 
 ## Out of scope

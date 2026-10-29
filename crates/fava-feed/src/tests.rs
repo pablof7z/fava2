@@ -1,7 +1,7 @@
 //! The feed's own behavior, against in-process relays that answer REQs from what they store.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,9 +55,57 @@ struct FakeRelay {
     stored: Mutex<Vec<Event>>,
     open: Mutex<BTreeMap<String, Vec<Filter>>>,
     incoming: Mutex<Option<mpsc::Sender<Result<InboundFrame, TransportError>>>>,
+    /// The REQs a silent world received and has not answered.
+    held: Mutex<Vec<(String, Vec<Filter>)>>,
+    /// The most events the relay returns per filter, whatever the limit asked; 0 for no cap.
+    cap: AtomicUsize,
 }
 
 impl FakeRelay {
+    /// Answers a REQ: the newest matching events up to each filter's limit, then EOSE.
+    async fn answer(&self, subscription_id: String, filters: &[Filter]) {
+        let incoming = self.incoming.lock().unwrap().clone().expect("connected");
+        let cap = match self.cap.load(Ordering::Acquire) {
+            0 => usize::MAX,
+            cap => cap,
+        };
+        let mut answer = BTreeMap::new();
+        for filter in filters {
+            let mut matching: Vec<Event> = self
+                .stored
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| matches_filter(event, filter))
+                .cloned()
+                .collect();
+            matching.sort_by_key(|event| (Reverse(event.created_at), event.id));
+            matching.truncate(filter.limit.unwrap_or(usize::MAX).min(cap));
+            answer.extend(matching.into_iter().map(|event| (event.id, event)));
+        }
+        for event in answer.into_values() {
+            incoming
+                .send(Ok(InboundFrame::Event {
+                    subscription_id: subscription_id.clone(),
+                    event,
+                }))
+                .await
+                .unwrap();
+        }
+        incoming
+            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .await
+            .unwrap();
+    }
+
+    /// Answers the REQs a silent world held back.
+    async fn answer_held(&self) {
+        let held = std::mem::take(&mut *self.held.lock().unwrap());
+        for (subscription_id, filters) in held {
+            self.answer(subscription_id, &filters).await;
+        }
+    }
+
     /// History: stored, never pushed.
     fn store(&self, events: impl IntoIterator<Item = Event>) {
         self.stored.lock().unwrap().extend(events);
@@ -93,6 +141,8 @@ struct World {
     sent: Mutex<Vec<Sent>>,
     /// Relays store REQs but answer nothing.
     silent: AtomicBool,
+    /// Relays refuse every REQ with `CLOSED`.
+    refuse: AtomicBool,
 }
 
 impl World {
@@ -180,35 +230,20 @@ impl TransportWriter for WorldWriter {
                         .unwrap()
                         .insert(subscription_id.clone(), filters.clone());
                     if world.silent.load(Ordering::Acquire) {
+                        relay.held.lock().unwrap().push((subscription_id, filters));
                         return Ok(());
                     }
-                    let mut answer = BTreeMap::new();
-                    for filter in &filters {
-                        let mut matching: Vec<Event> = relay
-                            .stored
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .filter(|event| matches_filter(event, filter))
-                            .cloned()
-                            .collect();
-                        matching.sort_by_key(|event| (Reverse(event.created_at), event.id));
-                        matching.truncate(filter.limit.unwrap_or(usize::MAX));
-                        answer.extend(matching.into_iter().map(|event| (event.id, event)));
-                    }
-                    for event in answer.into_values() {
+                    if world.refuse.load(Ordering::Acquire) {
                         incoming
-                            .send(Ok(InboundFrame::Event {
-                                subscription_id: subscription_id.clone(),
-                                event,
+                            .send(Ok(InboundFrame::Closed {
+                                subscription_id,
+                                message: "rate-limited: slow down".to_owned(),
                             }))
                             .await
                             .unwrap();
+                        return Ok(());
                     }
-                    incoming
-                        .send(Ok(InboundFrame::Eose { subscription_id }))
-                        .await
-                        .unwrap();
+                    relay.answer(subscription_id, &filters).await;
                 }
                 OutboundFrame::Close { subscription_id } => {
                     relay.open.lock().unwrap().remove(&subscription_id);
@@ -755,7 +790,8 @@ async fn a_relay_is_paged_from_what_it_returned_to_the_feed_not_from_older_cache
 }
 
 #[tokio::test]
-async fn a_relay_whose_page_returned_nothing_is_not_asked_again() {
+async fn a_page_that_repeats_the_previous_one_is_probed_one_second_below_once_then_the_relay_ends()
+{
     let harness = Harness::new();
     harness
         .relay("a")
@@ -774,10 +810,30 @@ async fn a_relay_whose_page_returned_nothing_is_not_asked_again() {
         harness.world.closed(&harness.world.page_requests()[0].1)
     })
     .await;
+    // The relay returns the second 106 again: the same page as the previous one.
     feed.load_older(2);
-    eventually("an empty page", || harness.world.page_requests().len() == 2).await;
-    eventually("empty page done", || {
+    eventually("a repeated page", || {
+        harness.world.page_requests().len() == 2
+    })
+    .await;
+    eventually("repeated page done", || {
         harness.world.closed(&harness.world.page_requests()[1].1)
+    })
+    .await;
+    feed.load_older(2);
+    eventually("the probe", || harness.world.page_requests().len() == 3).await;
+    assert_eq!(
+        harness.world.page_requests()[2].2,
+        vec![
+            harness
+                .alice_notes()
+                .until(Timestamp::from_secs(105))
+                .limit(2)
+        ],
+        "one second below the repeated cursor"
+    );
+    eventually("probe done", || {
+        harness.world.closed(&harness.world.page_requests()[2].1)
     })
     .await;
     feed.load_older(2);
@@ -786,10 +842,214 @@ async fn a_relay_whose_page_returned_nothing_is_not_asked_again() {
         tokio::time::sleep(Duration::from_millis(5)).await;
         assert_eq!(
             harness.world.page_requests().len(),
-            2,
+            3,
             "end of that relay's history"
         );
     }
+}
+
+#[tokio::test]
+async fn a_relay_that_caps_the_limit_is_probed_below_the_second_it_cannot_finish() {
+    let harness = Harness::new();
+    // Three notes at 108, and the relay returns at most two per request.
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 108, 108, 106]).await);
+    harness.relay("a").cap.store(2, Ordering::Release);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(2),
+    )]);
+    let events = feed.events();
+    eventually("head", || times(&events) == [110, 108]).await;
+    head_answered(&feed).await;
+
+    for (calls, wanted) in [
+        (1, vec![110, 108, 108]),
+        (2, vec![110, 108, 108]),
+        (3, vec![110, 108, 108, 106]),
+    ] {
+        feed.load_older(2);
+        eventually("page asked", || {
+            harness.world.page_requests().len() == calls
+        })
+        .await;
+        eventually("page done", || {
+            harness
+                .world
+                .closed(&harness.world.page_requests()[calls - 1].1)
+        })
+        .await;
+        eventually("list", || times(&events) == wanted).await;
+    }
+}
+
+#[tokio::test]
+async fn a_refused_page_is_asked_again_by_the_next_call() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(2),
+    )]);
+    let events = feed.events();
+    eventually("head", || times(&events) == [110, 108]).await;
+    head_answered(&feed).await;
+    let url = Harness::url("a");
+    harness.world.refuse.store(true, Ordering::Release);
+
+    feed.load_older(2);
+    eventually("page asked", || harness.world.page_requests().len() == 1).await;
+    eventually("page refused", || {
+        !feed.inner.sources[0].pages.in_flight(&url)
+    })
+    .await;
+    harness.world.refuse.store(false, Ordering::Release);
+    feed.load_older(2);
+
+    eventually("the same page is asked again", || {
+        harness.world.page_requests().len() == 2
+    })
+    .await;
+    eventually("older events", || times(&events) == [110, 108, 106, 104]).await;
+}
+
+#[tokio::test]
+async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
+    let harness = Harness::new();
+    let (a, b) = (Harness::url("a"), Harness::url("b"));
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    harness
+        .relay("b")
+        .store(harness.notes(&[109, 107, 105, 103]).await);
+    let both = harness
+        .fava
+        .scoped(Scope::new().with_exclusive_relays([a.clone(), b.clone()]));
+    let feed = Feed::new([Source::new(&both, harness.alice_notes().limit(2))]);
+    let events = feed.events();
+    eventually("head", || times(&events) == [110, 109, 108, 107]).await;
+    head_answered(&feed).await;
+    feed.load_older(2);
+    eventually("a page per relay", || events.snapshot().len() == 8).await;
+    let source = &feed.inner.sources[0];
+    let current = source.head.requests().snapshot();
+    let page_relays = |source: &OpenSource| -> Vec<RelayUrl> {
+        let mut relays: Vec<_> = source
+            .pages
+            .0
+            .lock()
+            .unwrap()
+            .pages
+            .iter()
+            .map(|page| page.relay.clone())
+            .collect();
+        relays.sort();
+        relays
+    };
+
+    // The requests set again, as a route refresh does: new values, same relays and filters.
+    let again: Arc<[RelayRequest]> = current.iter().cloned().collect();
+    assert!(
+        source
+            .pages
+            .retain(&fava_live::Value::new(again).live())
+            .is_empty()
+    );
+    assert_eq!(page_relays(source), [a.clone(), b.clone()]);
+
+    // Relay b's filters change and relay a's stay: b's page goes.
+    let rerouted: Arc<[RelayRequest]> = current
+        .iter()
+        .cloned()
+        .map(|mut request| {
+            if request.relay.url() == &b {
+                request.filters = Arc::from(vec![harness.alice_notes().limit(5)]);
+            }
+            request
+        })
+        .collect();
+    let dropped = source.pages.retain(&fava_live::Value::new(rerouted).live());
+    assert_eq!(
+        dropped.iter().map(|page| &page.relay).collect::<Vec<_>>(),
+        [&b]
+    );
+    assert_eq!(page_relays(source), std::slice::from_ref(&a));
+
+    // Relay a leaves: its page goes too.
+    let dropped = source
+        .pages
+        .retain(&fava_live::Value::new(Arc::<[RelayRequest]>::from([])).live());
+    assert_eq!(dropped.len(), 1);
+    assert!(page_relays(source).is_empty());
+}
+
+#[tokio::test]
+async fn a_call_before_the_head_answers_is_sent_when_it_does() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    harness.world.silent.store(true, Ordering::Release);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(2),
+    )]);
+    let events = feed.events();
+    eventually("head asked", || {
+        !harness.relay("a").held.lock().unwrap().is_empty()
+    })
+    .await;
+
+    feed.load_older(2);
+    harness.world.silent.store(false, Ordering::Release);
+    harness.relay("a").answer_held().await;
+
+    eventually("the waiting call went out", || {
+        times(&events) == [110, 108, 106, 104]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_call_while_a_page_is_in_flight_is_sent_when_it_answers_and_the_latest_count_wins() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104, 102]).await);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(2),
+    )]);
+    let events = feed.events();
+    eventually("head", || times(&events) == [110, 108]).await;
+    head_answered(&feed).await;
+    harness.world.silent.store(true, Ordering::Release);
+    feed.load_older(1);
+    eventually("page held", || {
+        !harness.relay("a").held.lock().unwrap().is_empty()
+    })
+    .await;
+
+    feed.load_older(5);
+    feed.load_older(3);
+    harness.world.silent.store(false, Ordering::Release);
+    harness.relay("a").answer_held().await;
+
+    eventually("the second page went out", || {
+        harness.world.page_requests().len() == 2
+    })
+    .await;
+    assert!(
+        // The latest count, 3, plus the events held at the cursor second (0 or 1, depending on
+        // whether the first page's events reached the list before it was answered).
+        matches!(harness.world.page_requests()[1].2[0].limit, Some(3 | 4)),
+        "not the 5 of the replaced call, nor the 1 of the first"
+    );
+    eventually("loaded", || times(&events) == [110, 108, 106, 104, 102]).await;
 }
 
 /// Waits until every source's head request has been answered: `load_older` pages from answers.

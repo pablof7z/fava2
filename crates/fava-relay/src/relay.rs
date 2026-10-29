@@ -75,12 +75,12 @@ pub struct ReqProgress {
     /// resets to `false` on every reconnect; holding the `Req` after `EOSE`
     /// keeps asking for later matching events.
     pub eose: bool,
-    /// The oldest `created_at` among the events the relay sent on this subscription, as of the
-    /// latest progress change (`Active`, `EOSE`, `CLOSED`, reconnect) or of a later event older
-    /// than every one before it, once `EOSE` has arrived. `None` while the relay has sent none.
-    /// A timestamp only: the events themselves reach the sink through `EventInput`, and this
-    /// counts events `fava-events` may later reject. A reconnect keeps it: the rewritten `REQ`
-    /// asks the same filters.
+    /// The oldest `created_at` among the events the relay sent on this subscription before its
+    /// `EOSE`, as of the latest progress change (`Active`, `EOSE`, `CLOSED`, reconnect). Events
+    /// after the `EOSE` are live arrivals and do not lower it. `None` while the relay has sent
+    /// none. A timestamp only: the events themselves reach the sink through `EventInput`, and
+    /// this counts events `fava-events` may later reject. A reconnect keeps it, and the events
+    /// the rewritten `REQ` replays before the new `EOSE` can lower it.
     pub oldest_created_at: Option<Timestamp>,
 }
 
@@ -379,6 +379,9 @@ struct Request {
     /// The oldest `created_at` among the events received on this subscription; copied into
     /// `progress` by `set_progress`.
     oldest: Option<Timestamp>,
+    /// The relay's `EOSE` frame has arrived on the current connection: later events are live
+    /// arrivals, not history, and do not lower `oldest`.
+    history_ended: bool,
     demands: BTreeMap<u64, Value<ReqProgress>>,
 }
 
@@ -951,6 +954,7 @@ fn move_demand(inner: &Inner, demand: u64, progress: Value<ReqProgress>, filters
         sent_on: 0,
         progress: ReqProgress::default(),
         oldest: None,
+        history_ended: false,
         demands: BTreeMap::new(),
     });
     let _ = progress.set(request.progress.clone());
@@ -1228,6 +1232,7 @@ async fn write_pending(
             set_progress(request, ReqProgress::default());
         } else {
             request.sent_on = connection;
+            request.history_ended = false;
             if !request.demands.is_empty() && !matches!(request.progress.state, ReqState::Closed(_))
             {
                 set_progress(
@@ -1268,22 +1273,30 @@ fn receive_progress(
     (inner.input.settled)(Box::new(apply));
 }
 
-/// Remembers the oldest `created_at` the relay sent on a subscription. It is published with the
-/// next progress change, normally the `EOSE` that follows the events; once `EOSE` has arrived, an
-/// older event publishes it at once.
+/// Remembers the oldest `created_at` the relay sent on a subscription before its `EOSE`. It is
+/// published with the next progress change, the `EOSE` that follows the events. Events after the
+/// `EOSE` frame are live arrivals (a rebroadcast old note among them) and do not count.
 fn note_oldest(inner: &Inner, subscription_id: &str, created_at: Timestamp, connection: u64) {
     let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
     let Some(request) = requests.get_mut(subscription_id) else {
         return;
     };
-    if request.sent_on != connection || request.oldest.is_some_and(|oldest| oldest <= created_at) {
+    if request.sent_on != connection
+        || request.history_ended
+        || request.oldest.is_some_and(|oldest| oldest <= created_at)
+    {
         return;
     }
     request.oldest = Some(created_at);
-    if request.progress.eose {
-        let progress = request.progress.clone();
-        set_progress(request, progress);
-        publish_subscriptions(inner, &requests);
+}
+
+/// Marks the end of the history the relay sends on a subscription: its `EOSE` frame arrived.
+fn end_history(inner: &Inner, subscription_id: &str, connection: u64) {
+    let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
+    if let Some(request) = requests.get_mut(subscription_id)
+        && request.sent_on == connection
+    {
+        request.history_ended = true;
     }
 }
 
@@ -1296,16 +1309,19 @@ fn receive(inner: &Arc<Inner>, frame: InboundFrame, connection: u64) -> bool {
             note_oldest(inner, &subscription_id, event.created_at, connection);
             emit(inner, event);
         }
-        InboundFrame::Eose { subscription_id } => receive_progress(
-            inner,
-            subscription_id,
-            ReqProgress {
-                state: ReqState::Active,
-                eose: true,
-                ..ReqProgress::default()
-            },
-            connection,
-        ),
+        InboundFrame::Eose { subscription_id } => {
+            end_history(inner, &subscription_id, connection);
+            receive_progress(
+                inner,
+                subscription_id,
+                ReqProgress {
+                    state: ReqState::Active,
+                    eose: true,
+                    ..ReqProgress::default()
+                },
+                connection,
+            );
+        }
         InboundFrame::Closed {
             subscription_id,
             message,
@@ -2115,19 +2131,41 @@ mod tests {
             progress.snapshot().oldest_created_at,
             Some(Timestamp::from_secs(100))
         );
-        // After EOSE an older event publishes at once.
+    }
+
+    #[tokio::test]
+    async fn an_old_event_after_eose_is_a_live_arrival_and_does_not_lower_the_oldest() {
+        let session = held_session().await;
+        let progress = session.request.progress();
+        let id = session.subscription_id.clone();
+        let account = TestAccount::new("relay-tests");
+        for frame in [
+            InboundFrame::Event {
+                subscription_id: id.clone(),
+                event: account.note("page", 100).await,
+            },
+            InboundFrame::Eose {
+                subscription_id: id.clone(),
+            },
+        ] {
+            session.incoming.send(Ok(frame)).await.unwrap();
+        }
+        let task = held_task(&session.held).await;
+        task();
+        // A rebroadcast old note.
         session
             .incoming
             .send(Ok(InboundFrame::Event {
                 subscription_id: id,
-                event: account.note("late", 50).await,
+                event: account.note("rebroadcast", 50).await,
             }))
             .await
             .unwrap();
-        let mut progress = progress;
-        while progress.snapshot().oldest_created_at != Some(Timestamp::from_secs(50)) {
-            progress.changed().await.unwrap();
-        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            progress.snapshot().oldest_created_at,
+            Some(Timestamp::from_secs(100))
+        );
     }
 
     #[tokio::test]
