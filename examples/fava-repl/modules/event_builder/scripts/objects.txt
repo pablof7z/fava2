@@ -1,8 +1,5 @@
 # Alice and Bob share one client. Alice posts a note that mentions Bob and carries a hashtag; Bob
 # posts his own. Each event is signed by the account its scope names.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()

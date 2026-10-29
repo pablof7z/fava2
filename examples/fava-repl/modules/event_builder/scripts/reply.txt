@@ -1,8 +1,5 @@
 # A thread: Alice asks Bob and Carol, Bob replies, Carol answers Bob. EventBuilder::reply chooses
 # the kind and the NIP-10 tags; the client writes the words and signs.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()

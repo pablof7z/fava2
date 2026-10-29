@@ -1,9 +1,5 @@
 # Alice's "my posts" column: one read whose author is the selected account, which follows her
 # switch to her project account.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use account::follow
 
 $relay = $env.FAVA_E2E_RELAY_URL
 $alice_signer = LocalSigner::generate()
@@ -19,7 +15,7 @@ $announcement = $as_project.sign(EventBuilder::new().kind(1).content("v1 is out"
 $hers_published = $as_alice.publish($hers)
 $announcement_published = $as_project.publish($announcement)
 
-$mine = follow(1, $relay)
+$mine = account::follow(1, $relay)
 wait!($mine.eose() == "Received")
 wait!($mine.events == [$hers])
 assert_eq!($mine.events.0.pubkey, $alice.pubkey)

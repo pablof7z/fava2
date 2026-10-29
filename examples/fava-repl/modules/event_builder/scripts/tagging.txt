@@ -1,8 +1,5 @@
 # Bob shares Alice's article and her note in one post. tag_event and tag_pubkey choose the rows
 # and skip the ones the draft already has; a row written by hand is kept as written.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()

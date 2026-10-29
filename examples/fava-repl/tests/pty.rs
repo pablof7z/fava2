@@ -195,10 +195,10 @@ pub fn a_window_resize_keeps_the_editor_working(binary: &Path) {
 
 pub fn tab_completes_and_lists_choices(binary: &Path) {
     let mut terminal = start(binary);
-    terminal.send("use fava_e");
+    terminal.send("$x = fava_e");
     terminal.send("\t");
-    terminal.wait_for("fava> use fava_event_builder::");
-    terminal.send("\x03use fava::\t");
+    terminal.wait_for("fava> $x = fava_event_builder::");
+    terminal.send("\x03$x = fava::\t");
     // The words share nothing more, so the choices are listed under the line.
     terminal.wait_for("fava::Subscription::");
     let screen = terminal.screen();
@@ -207,7 +207,7 @@ pub fn tab_completes_and_lists_choices(binary: &Path) {
     terminal.send("Subscrip");
     terminal.wait_until_gone("fava::Scoped::");
     terminal.send("\t");
-    terminal.wait_for("fava> use fava::Subscription::");
+    terminal.wait_for("fava> $x = fava::Subscription::");
 }
 
 pub fn up_recalls_the_previous_line(binary: &Path) {

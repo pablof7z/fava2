@@ -1,10 +1,5 @@
 # Recent relay checks. Run through the default fixture profile: FAVA_E2E_RELAY_URL is the ordinary
 # relay (A).
-use fava::Scope
-use fava::SubscribeOptions
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use fixture::seed
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()

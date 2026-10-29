@@ -15,11 +15,6 @@ tools/cargow run -p fava-repl < examples/fava-repl/modules/nip19/scripts/events.
 ## Share a profile
 
 ```text
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use fava_nip19::{Nip19, encode, decode}
-
 $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))

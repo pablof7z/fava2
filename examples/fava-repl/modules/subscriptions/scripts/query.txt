@@ -1,10 +1,5 @@
 # A relay's NIP-11 document, a signed round trip, and one live query whose authors change.
 # Run through the default fixture profile: FAVA_E2E_RELAY_URL is the ordinary relay.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use subscriptions::query
-use fixture::occurrences
 
 $relay = $env.FAVA_E2E_RELAY_URL
 $on_relay = Scope::new().with_exclusive_relays([$relay])

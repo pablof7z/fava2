@@ -92,7 +92,6 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     let relay = OrdinaryRelay::start(launcher, relay);
     let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
     terminal.wait_for("fava>");
-    enter(&mut terminal, "use fava::Scope");
 
     // Nothing has used a relay: the chip counts none, and the card says so.
     enter(&mut terminal, "$pool = $fava.relays().relays()");

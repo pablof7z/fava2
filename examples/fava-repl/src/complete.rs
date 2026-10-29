@@ -1,5 +1,5 @@
 //! Tab completion for the object-shaped language (A14): `$` names, the methods and fields of a
-//! value after `$x.`, and the mounted modules and their items after `use ` and `Path::`. All of
+//! value after `$x.`, and the mounted modules and their items, bare or after `Path::`. All of
 //! it comes from the bindings and the session's variables.
 
 use std::sync::Arc;
@@ -40,9 +40,8 @@ impl LanguageCompleter {
             self.variable_words(word)
         } else if word.contains("::")
             || word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            || (word.is_empty() && lead == "use")
         {
-            let mut found = self.path_words(word, lead == "use");
+            let mut found = self.path_words(word);
             if lead.is_empty() && !word.contains("::") {
                 found.extend(
                     MACROS
@@ -109,7 +108,7 @@ impl LanguageCompleter {
             .collect()
     }
 
-    fn path_words(&self, word: &str, after_use: bool) -> Vec<(String, bool)> {
+    fn path_words(&self, word: &str) -> Vec<(String, bool)> {
         let mut segments: Vec<&str> = word.split("::").collect();
         let partial = segments.pop().unwrap_or("");
         let parents: Vec<String> = segments
@@ -130,7 +129,12 @@ impl LanguageCompleter {
                     .map(|(name, done)| (format!("{prefix}{name}"), done)),
             );
         };
-        match parents.as_slice() {
+        let full = if parents.is_empty() {
+            parents
+        } else {
+            self.registry.resolve(&parents).unwrap_or(parents)
+        };
+        match full.as_slice() {
             [] => {
                 names(
                     self.registry
@@ -139,9 +143,26 @@ impl LanguageCompleter {
                         .collect(),
                     &mut found,
                 );
-                if !after_use {
-                    names(vec![("drop(".to_owned(), false)], &mut found);
-                }
+                let mut items: Vec<(String, bool)> = self
+                    .registry
+                    .modules()
+                    .flat_map(|module| {
+                        module
+                            .types
+                            .iter()
+                            .map(|binding| (format!("{}::", binding.name), false))
+                            .chain(
+                                module
+                                    .functions
+                                    .iter()
+                                    .map(|function| (format!("{}(", function.name), false)),
+                            )
+                    })
+                    .collect();
+                items.sort();
+                items.dedup();
+                names(items, &mut found);
+                names(vec![("drop(".to_owned(), false)], &mut found);
             }
             [module] => {
                 if let Some(module) = self.registry.module(module) {
@@ -247,10 +268,10 @@ mod tests {
     }
 
     #[test]
-    fn use_and_paths_complete_from_the_mounted_modules() {
-        assert_eq!(words("use fava_e"), ["fava_event_builder::"]);
+    fn paths_complete_from_the_mounted_modules() {
+        assert_eq!(words("$x = fava_e"), ["fava_event_builder::"]);
         assert_eq!(
-            words("use fava::"),
+            words("$x = fava::"),
             [
                 "fava::Fava::",
                 "fava::Scoped::",
@@ -263,7 +284,10 @@ mod tests {
             words("$d = fava_event_builder::EventBuilder::r"),
             ["fava_event_builder::EventBuilder::reply("]
         );
-        assert!(words("use fava_nope").is_empty());
+        assert_eq!(words("$x = Scope"), ["Scope::", "Scoped::"]);
+        assert_eq!(words("$x = Scope::n"), ["Scope::new("]);
+        assert_eq!(words("$x = EventB"), ["EventBuilder::"]);
+        assert!(words("$x = fava_nope").is_empty());
         assert_eq!(words("assert_e"), ["assert_eq!("]);
         assert_eq!(words("he"), ["help!("]);
         assert!(words("$x = assert_e").is_empty());

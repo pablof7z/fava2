@@ -556,17 +556,17 @@ mod tests {
     #[test]
     fn tab_completes_the_only_choice_and_then_cycles_the_shared_prefix() {
         let (mut entry, _) = entry(Kind::Line);
-        type_text(&mut entry, "use fava_e");
+        type_text(&mut entry, "$x = fava_e");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
-        assert_eq!(entry.text(), "use fava_event_builder::");
-        entry.set_text("use fava::");
+        assert_eq!(entry.text(), "$x = fava_event_builder::");
+        entry.set_text("$x = fava::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
-        assert_eq!(entry.text(), "use fava::");
+        assert_eq!(entry.text(), "$x = fava::");
         assert_eq!(entry.menu_rows(), 5);
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
-        assert_eq!(entry.text(), "use fava::Fava::");
+        assert_eq!(entry.text(), "$x = fava::Fava::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
-        assert_eq!(entry.text(), "use fava::Scoped::");
+        assert_eq!(entry.text(), "$x = fava::Scoped::");
         // Enter accepts the choice; the next Enter submits.
         assert!(matches!(enter(&mut entry), Step::Stay));
         assert_eq!(entry.menu_rows(), 0);
@@ -576,7 +576,7 @@ mod tests {
     #[test]
     fn typing_closes_the_menu() {
         let (mut entry, _) = entry(Kind::Line);
-        type_text(&mut entry, "use fava::");
+        type_text(&mut entry, "$x = fava::");
         press(&mut entry, &[], KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(entry.menu_rows(), 5);
         type_text(&mut entry, "S");

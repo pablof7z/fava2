@@ -2,9 +2,6 @@
 # the builder: `id`, `pubkey` and `sig` set the fields `finalize` would otherwise fill, and
 # `finalize` keeps them as they are. Signing does not repair a wrong id: a signer signs the id as
 # it stands.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()

@@ -1,7 +1,4 @@
 # A new user gets a key, backs it up, signs in, and adds a second account. Nothing is published.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
 
 # Before anyone signs in, the client signs nothing.
 $post = EventBuilder::new().kind(1).content("Hello Nostr, I'm new here")

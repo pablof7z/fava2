@@ -1,8 +1,5 @@
 # The relay pool's state: which relays it holds, and the REQs a relay has on the wire.
 # Run through the default fixture profile: FAVA_E2E_RELAY_URL is the ordinary relay.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
 
 $relay = $env.FAVA_E2E_RELAY_URL
 $on_relay = Scope::new().with_exclusive_relays([$relay])
