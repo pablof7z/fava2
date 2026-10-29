@@ -12,8 +12,13 @@ fn relay_script() -> PathBuf {
 }
 
 #[test]
-fn a_live_publication_is_drawn_as_a_card_that_follows_it() {
-    pty::a_live_publication_is_drawn_as_a_card_that_follows_it(&binary(), &relay_script());
+fn a_live_publication_is_a_chip_that_follows_it() {
+    pty::a_live_publication_is_a_chip_that_follows_it(&binary(), &relay_script());
+}
+
+#[test]
+fn a_chip_is_expanded_collapsed_and_removed_from_the_keyboard() {
+    pty::a_chip_is_expanded_collapsed_and_removed_from_the_keyboard(&binary());
 }
 
 #[test]

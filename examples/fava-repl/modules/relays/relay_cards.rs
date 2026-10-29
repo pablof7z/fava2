@@ -1,7 +1,8 @@
 //! The widgets of a live `RelayMap` and of a `Relay` (A86), in the publication card's visual
 //! language. The pool card has a row per relay, whose action reads that relay so it gets its own
 //! card; the relay card shows the connection, the NIP-11 document and the REQs on the wire.
-//! Neither ends: the pool and its relays live as long as fava, so each stays until `/hide`.
+//! Neither ends: the pool and its relays live as long as fava, so each stays on the status bar
+//! until taken off. A chip is the connection's dot with its counts (A89).
 
 use std::sync::Arc;
 
@@ -61,13 +62,29 @@ fn reqs(count: usize) -> String {
     }
 }
 
-/// The line that reads the pool's relay for `url` and `account`, so it gets its own card.
-pub(crate) fn open_line(url: &RelayUrl, account: Option<&PublicKey>) -> String {
-    let account = account.map_or_else(|| "null".to_owned(), |key| format!("\"{}\"", key.to_hex()));
-    format!("$fava.relays().relay(\"{url}\", {account})")
+/// The variable that holds the pool's relay for `url` and `account`: `$relay_` and the host with
+/// every character a name cannot hold turned into `_`, and the first eight characters of the
+/// account's key when there is one. It is a variable so the relay gets a chip on the status bar.
+fn relay_variable(url: &RelayUrl, account: Option<&PublicKey>) -> String {
+    let host: String = host(url)
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect();
+    match account {
+        Some(key) => format!("$relay_{host}_{}", &key.to_hex()[..8]),
+        None => format!("$relay_{host}"),
+    }
 }
 
-/// The terminal instruction that takes the card of `variable` off the screen.
+/// The line that reads the pool's relay for `url` and `account` into its variable, so it gets a
+/// chip and a card of its own.
+pub(crate) fn open_line(url: &RelayUrl, account: Option<&PublicKey>) -> String {
+    let variable = relay_variable(url, account);
+    let account = account.map_or_else(|| "null".to_owned(), |key| format!("\"{}\"", key.to_hex()));
+    format!("{variable} = $fava.relays().relay(\"{url}\", {account})")
+}
+
+/// The terminal instruction that collapses the card of `variable` to its chip.
 fn hide(variable: &str) -> Action {
     Action::new('x', "hide", format!("/hide {variable}"))
 }
@@ -92,10 +109,9 @@ fn pool_counts(relays: &RelayMap) -> (usize, usize, usize, usize) {
 }
 
 impl PoolCard {
-    fn lines(relays: &RelayMap, focus: Option<usize>, width: usize) -> Vec<Line<'static>> {
-        let selection = Selection(focus);
-        let (count, connected, failed, requests) = pool_counts(relays);
-        let colour = if failed > 0 && connected == 0 {
+    /// The pool's colour: how many relays are connected and how many failed.
+    fn colour(connected: usize, failed: usize) -> Color {
+        if failed > 0 && connected == 0 {
             RED
         } else if failed > 0 {
             AMBER
@@ -103,7 +119,13 @@ impl PoolCard {
             GREEN
         } else {
             DIM
-        };
+        }
+    }
+
+    fn lines(relays: &RelayMap, focus: Option<usize>, width: usize) -> Vec<Line<'static>> {
+        let selection = Selection(focus);
+        let (count, connected, failed, requests) = pool_counts(relays);
+        let colour = Self::colour(connected, failed);
         let mut lines = vec![row(
             vec![
                 selection.margin(0, " "),
@@ -175,6 +197,16 @@ impl Widget for PoolCard {
             Value::Native(Native::RelayMap(relays)) => Some(relays),
             _ => None,
         }
+    }
+
+    /// `connected/relays` and a dot: green when some are connected and none failed, amber when
+    /// some failed, red when some failed and none is connected, dim otherwise.
+    fn chip(&self, relays: &Arc<RelayMap>, _: Pulse) -> Vec<Span<'static>> {
+        let (count, connected, failed, _) = pool_counts(relays);
+        vec![
+            styled(format!("{connected}/{count} "), FG),
+            bold("●", Self::colour(connected, failed)),
+        ]
     }
 
     fn height(&self, relays: &Arc<RelayMap>, width: u16) -> u16 {
@@ -405,6 +437,21 @@ impl Widget for RelayCard {
         }
     }
 
+    /// The connection's dot, the host and the REQs on the wire as `⇄N`: `●` connected, `✕`
+    /// the last attempt failed, `○` not connected.
+    fn chip(&self, relay: &Relay, _: Pulse) -> Vec<Span<'static>> {
+        let (mark, colour) = match Link::of(relay) {
+            Link::Connected => ("●", GREEN),
+            Link::Failed(_) => ("✕", RED),
+            Link::Idle => ("○", DIM),
+        };
+        vec![
+            bold(mark, colour),
+            styled(format!(" {} ", host(relay.url())), FG),
+            styled(format!("⇄{}", relay.subscriptions().snapshot().len()), DIM),
+        ]
+    }
+
     fn height(&self, relay: &Relay, width: u16) -> u16 {
         let lines = Self::lines(relay, None, usize::from(width)).len();
         u16::try_from(lines).unwrap_or(u16::MAX)
@@ -454,12 +501,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opening_a_relay_is_a_line_that_reads_it_from_the_pool() {
+    fn opening_a_relay_is_a_line_that_reads_it_from_the_pool_into_a_variable() {
         let url: RelayUrl = "wss://relay.example".parse().unwrap();
         assert_eq!(
             open_line(&url, None),
-            format!("$fava.relays().relay(\"{url}\", null)")
+            format!("$relay_relay_example = $fava.relays().relay(\"{url}\", null)")
         );
+        let local: RelayUrl = "ws://127.0.0.1:7000".parse().unwrap();
+        assert_eq!(relay_variable(&local, None), "$relay_127_0_0_1_7000");
     }
 
     #[test]

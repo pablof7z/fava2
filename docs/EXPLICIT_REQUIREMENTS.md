@@ -2999,6 +2999,20 @@ fava-scope).
     view with some more details of the relay?" (e2e-apps A86).
   - After the relay cards, the user asked: "make a widget for the subscription too" (e2e-apps
     A88).
+  - A status bar of minimized widgets (2026-10-29, same REPL; exact UTC message times
+    unavailable), in order:
+
+    > I want to have a way to choose which widget shows up expanded; initially widgets should show up on the status bar, and only when they are assigned to a variable; if it's not bounded to anything just don't register it as a live widget, below the input
+
+    > so the idea would be, when I run a command that produces a widget it should show up in the status bar like with a one liner that shows something useful, for exampel a subscription might show an indicator of its status like eose, receiving events or something like that, I dont know what the status might be, and then maybe the number of events that subscription has received, or for a relay it might be a the status of the relay and it's name, or for a relay pool the number of relays or somethign like htat
+
+    > so basically widgets start in this minimized state, side by side, I can press some combination to go down to them to select one of them to expand or to remove from the status bar.
+
+    An agent proposed a design. The user answered with two changes, and accepted the rest:
+
+    > 1. don't show the var name until it's focused (to save width space) 2. use more indicators, icons, etc; instead of labels like "connected" or "eose" or "events"
+
+    (e2e-apps A89).
 - One REPL with showcases in place of separate e2e apps (2026-10-28, Claude Code session
   `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message times unavailable), in order:
 

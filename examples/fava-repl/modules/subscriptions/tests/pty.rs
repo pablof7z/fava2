@@ -1,8 +1,9 @@
-//! A subscription drawn as a card (`docs/specs/e2e-apps.md`, A88), driven through a real
-//! pseudo-terminal: a `subscribe` line that binds nothing keeps its REQ open under its widget's
-//! name; the card follows the relay's EOSE and the events that arrive; a relay row opens the
-//! relay's own card; and `drop` closes the REQ and ends the card with a summary. The app starts
-//! with no environment; the relay is an ordinary relay the test owns.
+//! A subscription as a chip and a card (`docs/specs/e2e-apps.md`, A88, A89), driven through a real
+//! pseudo-terminal: a `subscribe` line that binds nothing is dropped on the spot and says so; a
+//! bound one is a chip that follows the relay's EOSE and the events that arrive, and a card when
+//! expanded; a relay row opens the relay into a variable; and `drop` closes the REQ and ends the
+//! chip with a summary. The app starts with no environment; the relay is an ordinary relay the
+//! test owns.
 #![cfg(unix)]
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -15,8 +16,8 @@ const ROWS: u16 = 50;
 const COLUMNS: u16 = 160;
 const UP: &str = "\x1b[A";
 const DOWN: &str = "\x1b[B";
-/// Option+Up as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
-const ALT_UP: &str = "\x1b[1;3A";
+/// Option+Down as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
+const ALT_DOWN: &str = "\x1b[1;3B";
 
 /// An ordinary relay the test owns, which serves a NIP-11 document named `fava2-e2e-isolated`.
 struct OrdinaryRelay {
@@ -77,15 +78,12 @@ fn line_with(screen: &str, wanted: &str) -> String {
         .to_owned()
 }
 
-/// An unassigned `subscribe` line shows the card under `$w1` and keeps the subscription open: the
-/// relay answers EOSE and a published note arrives. A relay row opens the relay's card, where the
-/// REQ is on the wire; `drop($w1)` closes it, the relay card follows and the subscription card
-/// leaves with its summary.
-pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
-    binary: &Path,
-    launcher: &Path,
-    relay: &Path,
-) {
+/// An unassigned `subscribe` line has no widget and says it dropped; a bound one is a chip with
+/// an EOSE glyph and an event count, which `/show` expands: the relay answers EOSE and a
+/// published note arrives. A relay row opens the relay's chip, where the REQ is on the wire;
+/// `drop($sub)` closes it, the relay follows and the subscription leaves the bar with its
+/// summary.
+pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path, relay: &Path) {
     let relay = OrdinaryRelay::start(launcher, relay);
     let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
     terminal.wait_for("fava>");
@@ -94,7 +92,8 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
     enter(&mut terminal, "use fava_event_builder::EventBuilder");
     enter(&mut terminal, "$k = LocalSigner::generate()");
 
-    // Nothing is assigned: the card names the subscription, which stays open under that name.
+    // Nothing is assigned: the subscription is dropped on the spot and the line says so. No chip
+    // appears.
     enter(
         &mut terminal,
         &format!(
@@ -102,7 +101,29 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
             relay.url
         ),
     );
-    terminal.wait_for("not bound: its widget names it $w1");
+    terminal.wait_for("dropped: assign it to keep it open");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.screen();
+    println!("--- unassigned\n{screen}");
+    assert!(!screen.contains("⌥↓"), "{screen}");
+    assert!(!screen.contains("not bound"), "{screen}");
+
+    // Assigned, it is a chip: the EOSE glyph and the events collected.
+    enter(
+        &mut terminal,
+        &format!(
+            "$sub = $fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"kinds\": [1]}})",
+            relay.url
+        ),
+    );
+    terminal.wait_for("● ↓0");
+    let screen = terminal.screen();
+    println!("--- the chip after EOSE\n{screen}");
+    assert!(!screen.contains("Subscription"), "{screen}");
+    assert!(!last_but_one(&screen).contains("$sub"), "{screen}");
+
+    // `/show` expands the card.
+    enter(&mut terminal, "/show $sub");
     terminal.wait_for("EOSE RECEIVED");
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();
@@ -117,7 +138,8 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
     assert!(row.contains("EOSE ✓"), "{screen}");
     assert!(row.contains("{\"kinds\":[1]}"), "{screen}");
 
-    // A note published to that relay reaches the subscription; the card lists it.
+    // A note published to that relay reaches the subscription; the card lists it and the chip
+    // counts it.
     enter(
         &mut terminal,
         &format!(
@@ -127,7 +149,7 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
     );
     enter(
         &mut terminal,
-        "$s.publish(EventBuilder::new().kind(1).content(\"hello subscription card\").finalize($k.public_key()))",
+        "$p = $s.publication($s.publish(EventBuilder::new().kind(1).content(\"hello subscription card\").finalize($k.public_key())))",
     );
     terminal.wait_for("1 event");
     terminal.wait_for("hello subscription card");
@@ -137,10 +159,13 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
     let event = line_with(&screen, "kind 1  ");
     assert!(event.contains("hello subscription card"), "{screen}");
     assert!(event.contains("s ago"), "{screen}");
+    assert!(last_but_one(&screen).contains("↓1"), "{screen}");
 
-    // Option+Up selects the card's last row, the relay's, which offers `o open`; up from it is the
-    // title bar.
-    terminal.send(ALT_UP);
+    // Option+Down moves into the bar; Up selects the card's last row, the relay's, which offers
+    // `o open`; up from it is the title bar.
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("x remove");
+    terminal.send(UP);
     terminal.wait_for("o open");
     terminal.send(UP);
     terminal.wait_for("d drop");
@@ -152,10 +177,12 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
     terminal.send(DOWN);
     terminal.wait_for("o open");
     terminal.send("o");
+    let variable = format!("$relay_{}", relay.host().replace(['.', ':'], "_"));
     terminal.wait_for(&format!(
-        "fava> $fava.relays().relay(\"{}\", null)",
+        "fava> {variable} = $fava.relays().relay(\"{}\", null)",
         relay.url
     ));
+    enter(&mut terminal, &format!("/show {variable}"));
     terminal.wait_for("fava2-e2e-isolated");
     terminal.wait_for("1 on the wire");
     terminal.settle(Duration::from_millis(300));
@@ -163,10 +190,10 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
     println!("--- the relay's card\n{screen}");
     assert!(screen.contains("Relay  "), "{screen}");
 
-    // Dropping the subscription closes its REQ: the relay's card follows, and the subscription's
-    // card leaves with a summary that keeps what it last showed.
-    enter(&mut terminal, "drop($w1)");
-    terminal.wait_for("$w1: dropped, 1 event, EOSE received, 1 relay request");
+    // Dropping the subscription closes its REQ: the relay's card follows, and the subscription
+    // leaves the bar with a summary that keeps what it last showed.
+    enter(&mut terminal, "drop($sub)");
+    terminal.wait_for("$sub: dropped, 1 event, EOSE received, 1 relay request");
     terminal.wait_for("0 on the wire");
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();
@@ -176,4 +203,10 @@ pub fn a_subscription_is_drawn_as_a_card_that_ends_on_drop(
         !screen.lines().any(|line| line.starts_with("error:")),
         "{screen}"
     );
+}
+
+/// The status bar's last row, which is the one above the hint.
+fn last_but_one(screen: &str) -> &str {
+    let lines: Vec<&str> = screen.lines().collect();
+    lines.len().checked_sub(2).map_or("", |index| lines[index])
 }

@@ -1199,22 +1199,19 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn the_publication_card_s_stop_and_retry_lines_are_ordinary_lines() {
         let relay: fava_primitives::RelayUrl = "ws://127.0.0.1:10".parse().unwrap();
-        let retry = format!(
-            "$r = {}",
-            crate::bindings::publication_card::retry_line("$p", &relay)
-        );
+        let retry = crate::bindings::publication_card::retry_line("$p", &relay);
         let stop = crate::bindings::publication_card::stop_line("$p");
         let mut lines = PUBLICATION.to_vec();
         lines.extend([
             "wait!($p.record.event.sig != null)",
             // A retry is a new publication of the same signed event, to that relay only.
             &retry,
-            "assert_eq!($r.record.targets, [\"ws://127.0.0.1:10\"])",
-            "assert_eq!($r.record.event.id, $p.record.event.id)",
-            "assert_ne!($r.record.id, $p.record.id)",
+            "assert_eq!($p_retry.record.targets, [\"ws://127.0.0.1:10\"])",
+            "assert_eq!($p_retry.record.event.id, $p.record.event.id)",
+            "assert_ne!($p_retry.record.id, $p.record.id)",
             &stop,
             "assert_eq!($p.record.stopped, true)",
-            "assert_eq!($r.record.stopped, false)",
+            "assert_eq!($p_retry.record.stopped, false)",
         ]);
         let outcome = script(&lines).await;
         assert!(outcome.passed, "{}\n{}", outcome.out, outcome.err);
@@ -1242,37 +1239,41 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn at_a_terminal_an_unbound_widget_value_is_named_for_its_widget() {
+    async fn at_a_terminal_only_a_bound_widget_value_has_a_widget() {
         let mut lines = PUBLICATION[..4].to_vec();
         lines.extend([
+            // A bound value is drawn, so its line prints nothing.
+            "$w = $s.publication($id)",
+            // An unbound value has no widget, so it prints as JSON.
             "$s.publication($id)",
-            "assert_eq!($w1.record.stopped, false)",
+            "/show $w",
+            "/hide $w",
             "/show $k",
             "/show $nobody",
-            "/show $w1 extra",
+            "/show $w extra",
             // A line that only reads a variable prints it and shows no widget.
-            "$q = $w1",
+            "$q = $w",
             "/hide $q",
             // Binding the name to something else forgets its widget.
-            "$w1 = 1",
-            "/hide $w1",
+            "$w = 1",
+            "/hide $w",
         ]);
         let outcome = play(true, &lines, &[], &[]).await;
-        // The line's value is drawn, not printed: the note follows the publication's id, and the
-        // assertion's value follows the note.
-        assert!(
-            outcome
-                .out
-                .contains("\"\nnot bound: its widget names it $w1\nfalse\n"),
+        // Printed by the unbound line and by `$q = $w`, not by `$w = ...`.
+        assert_eq!(
+            outcome.out.matches("routing_finished").count(),
+            2,
             "{}",
             outcome.out
         );
+        assert!(!outcome.out.contains("not bound"), "{}", outcome.out);
+        assert!(!outcome.out.contains("dropped"), "{}", outcome.out);
         for expected in [
             "error: /show: $k never had a widget",
             "error: `$nobody` is not bound",
             "error: `/show` takes one variable, such as `/show $p`",
             "error: /hide: $q never had a widget",
-            "error: /hide: $w1 never had a widget",
+            "error: /hide: $w never had a widget",
         ] {
             assert!(
                 outcome.err.contains(expected),

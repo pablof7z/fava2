@@ -4,8 +4,8 @@
 //! [`TypeBinding::with_widget`](crate::module::TypeBinding::with_widget), and a line at a terminal whose
 //! value is a `Live` currently holding that type shows it. The widget decides its own height,
 //! draws into the area the screen gives it, lists the rows a person can select and the REPL line
-//! each row's keys run, and says how it reads in one line once it is over. The screen knows
-//! nothing about what a widget shows.
+//! each row's keys run, draws a compact chip for the status bar, and says how it reads in one
+//! line once it is over. The screen knows nothing about what a widget shows.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,6 +69,18 @@ pub trait Widget: Send + Sync + 'static {
     /// The state a value holds, when it is of the widget's type.
     fn state(value: &Value) -> Option<&Self::State>;
 
+    /// The widget in a few columns, for its chip on the status bar (A89): glyphs and numbers,
+    /// not words, such as `◐ ↓37`. Colour is foreground only; the screen adds the chip's
+    /// background, and the variable's name when the chip is focused.
+    fn chip(&self, state: &Self::State, pulse: Pulse) -> Vec<Span<'static>>;
+
+    /// Whether the value ends when it is held by no variable, as a `Subscription` does: its
+    /// relay REQs close when its last holder drops. A line that gives such a value and binds it
+    /// to nothing is told so. False by default.
+    fn ends_when_dropped(&self) -> bool {
+        false
+    }
+
     /// The rows the widget takes when drawn `width` columns wide.
     fn height(&self, state: &Self::State, width: u16) -> u16;
 
@@ -129,6 +141,8 @@ pub(crate) struct Shown {
 /// A widget with its state's type erased, for the registry and the screen. A value not of the
 /// widget's type draws nothing and is over.
 pub(crate) trait Drawing: Send + Sync {
+    fn chip(&self, value: &Value, pulse: Pulse) -> Vec<Span<'static>>;
+    fn ends_when_dropped(&self) -> bool;
     fn height(&self, value: &Value, width: u16) -> u16;
     fn draw(
         &self,
@@ -146,6 +160,14 @@ pub(crate) trait Drawing: Send + Sync {
 }
 
 impl<W: Widget> Drawing for W {
+    fn chip(&self, value: &Value, pulse: Pulse) -> Vec<Span<'static>> {
+        W::state(value).map_or_else(Vec::new, |state| Widget::chip(self, state, pulse))
+    }
+
+    fn ends_when_dropped(&self) -> bool {
+        Widget::ends_when_dropped(self)
+    }
+
     fn height(&self, value: &Value, width: u16) -> u16 {
         W::state(value).map_or(0, |state| Widget::height(self, state, width))
     }
