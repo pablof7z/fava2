@@ -2175,6 +2175,7 @@ Each is a directory of `examples/fava-repl/modules/` with its binding, README, s
 | `event_builder` | Building, tagging, replying, signing, validating and inspecting several events with several accounts, and events that fail verification, with no relay (A37, A73). |
 | `nip19` | `fava-nip19` as an app calls it: `encode`, `decode`, `Nip19::encode_event` for events, `Nip19::encode_pubkey` for keys, all seven formats decoded, errors by message (A85). |
 | `publication_progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, a retry of a refused post to its relay, and cancellation, drawn as a card at a terminal (A29, A83, A85). |
+| `feed` | One `Feed` over two relays' sources, merged newest first, extended by `load_older`, and its chip and card with the `l` key (`fava-feed`). |
 | `replaceable_update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing (A82). |
 | `subscriptions` | Scopes and subscriptions: backfill, live arrival, EOSE, exclusive-relay admission, NIP-09 deletion, `close`, `stop`, `limit`, signed relay readback and live author/follow inputs (A74). |
 | `relays` | The relay pool, each relay's REQs, holders and EOSE, and NIP-11, drawn as cards at a terminal (A86). |

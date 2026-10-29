@@ -18,6 +18,7 @@ members = [
     "crates/fava-event-store-memory",
     "crates/fava-events",
     "crates/fava-observations",
+    "crates/fava-feed",
     "crates/fava-follows",
     "crates/fava-live",
     "crates/fava-publications",
@@ -79,6 +80,7 @@ fava-event-store-sqlite = { path = "crates/fava-event-store-sqlite" }
 fava-event-store-memory = { path = "crates/fava-event-store-memory" }
 fava-events = { path = "crates/fava-events" }
 fava-observations = { path = "crates/fava-observations" }
+fava-feed = { path = "crates/fava-feed" }
 fava-follows = { path = "crates/fava-follows" }
 fava-live = { path = "crates/fava-live" }
 fava-publications = { path = "crates/fava-publications" }

@@ -1611,6 +1611,8 @@ the per-item delivery of 2026-10-22 for replacement and for backfill.
   the user had said an app wanting more backfill sends queries itself, and "let's not do any
   automatic negentropy, at least not for now"; apps that need a lot of syncing "can explicitly
   demand negentropy syncing" (2026-08-19).
+  The 2026-10-29 request for a feed crate, with pagination, changes the 2026-09-07 ruling (see
+  fava-feed).
 - A read that asks no relay still receives whatever other subscriptions bring in: "it should be
   possible to show a query that never initiates any subscription on a relay but that shows stuff
   coming in live from other subscriptions" (2026-09-07; again 2026-09-10, 2026-09-11, 2026-09-14,
@@ -2457,6 +2459,22 @@ fava-scope).
 - An agent called the `Fava::log_in` passthrough "a second door" beside fava-accounts and dropped the e2e
   REPL's log-in command that would use it; the user answered "remove the seocnd door, fine"
   (2026-09-24). The user did not say whether this also removes `Fava`'s other account passthroughs.
+
+## fava-feed
+
+- The user asked for a feed crate on 2026-10-29: "I want to introduce a fava-feed that is a wrapper
+  to consult a feed of events; what I would imagine is that it handles stuff like pagination,
+  sorting algorithms and stuff like that, but I'm not sure how to design it, like say if I have an
+  app that shows a list of events given a bunch of different subscriptions". This changes the
+  2026-09-07 ruling that pagination is out of scope (see fava-subscriptions): pagination is wanted,
+  in this crate.
+- On sorting the user asked a question, "would it make sense to sort via a closure?"; an agent
+  answered that the app orders other than by time, with `fava-live` combinators over the feed's
+  events, and the user then asked for the build.
+- On 2026-10-30 the user asked: "build it, implement it, test it, document it, add a repl widget
+  for it, ensure the DSL of fava-feed is good, ergonomic, and makes sense".
+- Related, from before: the 2026-08-24 idea to "aggregate two queries into a single feed", one
+  query per relay set, was floated and not settled (see fava-subscriptions).
 
 ## Protocols
 

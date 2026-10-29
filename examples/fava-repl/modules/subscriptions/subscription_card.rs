@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use fava::{Eose, Subscription};
 use fava_live::{Changes, Live, Value as Settable};
-use fava_primitives::{Event, RelayUrl, Timestamp};
+use fava_primitives::{Event, RelayUrl};
 use fava_relay::ReqState;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -22,8 +22,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget as _};
 
 use crate::bindings::card::{
-    AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, host, pad, row, short_id,
-    styled,
+    AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, count, event_rows, host,
+    pad, row, styled,
 };
 use crate::bindings::relays::open_line;
 use crate::value::{AppObject, Collected, Native, Value};
@@ -155,23 +155,6 @@ impl AppObject for Facts {
 /// Draws a subscription.
 pub(crate) struct SubscriptionCard;
 
-/// How long ago, in the largest whole unit.
-fn age(created_at: Timestamp) -> String {
-    let seconds = Timestamp::now()
-        .as_secs()
-        .saturating_sub(created_at.as_secs());
-    match seconds {
-        0..60 => format!("{seconds}s ago"),
-        60..3600 => format!("{}m ago", seconds / 60),
-        3600..86400 => format!("{}h ago", seconds / 3600),
-        _ => format!("{}d ago", seconds / 86400),
-    }
-}
-
-fn count(number: usize, noun: &str) -> String {
-    format!("{number} {noun}{}", if number == 1 { "" } else { "s" })
-}
-
 /// The badge: where the relays stand on catching up.
 fn status(snapshot: &Snapshot, dropped: bool) -> (&'static str, Color) {
     if dropped {
@@ -276,44 +259,7 @@ impl SubscriptionCard {
             ));
         }
         lines.push(blank(width));
-        lines.push(row(
-            vec![bold("  Events", FG), styled("  newest first", DIM)],
-            Vec::new(),
-            width,
-            BG,
-        ));
-        if snapshot.events.is_empty() {
-            lines.push(row(vec![styled("  none yet", DIM)], Vec::new(), width, BG));
-        }
-        for event in snapshot.events.iter().take(RECENT) {
-            let preview = event
-                .content
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            lines.push(row(
-                vec![
-                    styled(format!("  kind {:<6}", event.kind), DIM),
-                    styled(pad(&short_id(&event.pubkey.to_hex()), 19), DIM),
-                    styled(pad(&age(event.created_at), 9), DIM),
-                    styled(preview, FG),
-                ],
-                Vec::new(),
-                width,
-                BG,
-            ));
-        }
-        if snapshot.events.len() > RECENT {
-            lines.push(row(
-                vec![styled(
-                    format!("  … and {} more", snapshot.events.len() - RECENT),
-                    DIM,
-                )],
-                Vec::new(),
-                width,
-                BG,
-            ));
-        }
+        lines.extend(event_rows(&snapshot.events, RECENT, "newest first", width));
         lines.push(blank(width));
         lines
     }

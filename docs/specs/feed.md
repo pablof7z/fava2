@@ -1,0 +1,146 @@
+# fava-feed
+
+One live list of events merged from several sources, newest first, with older events loaded on
+demand: the `fava-feed` crate. It sits above [fava](fava.md)'s `Scoped::subscribe`.
+
+## Requested
+
+The 2026-10-29 and 2026-10-30 requests are in the Claude Code session
+`89a853ce-9fc3-4a75-987e-b08ed884e637`; exact UTC times are unavailable.
+
+> I want to introduce a fava-feed that is a wrapper to consult a feed of events; what I would imagine is that it handles stuff like pagination, sorting algorithms and stuff like that, but I'm not sure how to design it, like say if I have an app that shows a list of events given a bunch of different subscriptions
+
+2026-10-29. The user's first statement of the crate. This changes the 2026-09-07 10:12 ruling
+below that pagination is out of scope. "I'm not sure how to design it" leaves the design to the
+agents.
+
+> would it make sense to sort via a closure?
+
+2026-10-29. A question. An agent answered that sorting other than by time is the app's, through
+`fava-live`'s `zip` and `map` over the feed's events and the app's own rank input, so `Feed` takes
+no closure; the user then asked for the build (below).
+
+> build it, implement it, test it, document it, add a repl widget for it, ensure the DSL of fava-feed is good, ergonomic, and makes sense
+
+2026-10-30. After an agent proposed the design in Design below (sources, merged list, per-relay
+older pages, app-side sorting) and the user did not change it.
+
+### Earlier statements that bear on the feed
+
+> ah what we can do is aggregate two queries into a single feed I guess?
+>
+> feed = [ Query....from_relays([relay1]), Query.....from_relays([relay2])]
+
+2026-08-24 14:43, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. Idea, not settled then. A
+`Feed` over several `Source`s is the form it takes.
+
+> 3. pagination => out of scope
+
+2026-09-07 10:12, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`. Changed by the 2026-10-29
+request above.
+
+> the concept of timeline item existing in the nmp core sounds completely incorrect - "timeline" is a concept that should live in a higher level... not the kernel... don'g we have an nmp-feed for this kind of thing?
+
+2026-06-03 11:08, Claude Code session `7f143c67-6e46-424a-90a8-5bf844947fee`. A feed is a layer
+above the kernel, not part of it ([Boundaries](boundaries.md)).
+
+> I don’t want REQ merging after they’ve been executed!!!! They only get into a single REQ when they are accumulating before they get executed (a few millisecond debounce) I think this is the 5th I say this. Why does this fucking shit keep coming up??! Once a subscription fucking executed IT IS NOT DUCKING REPLACED!!!! MAN YOU LOVE ADDING COMPLEXITY FOR NO REASON!!!!
+
+2026-09-14 12:03, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. A page cannot move
+a sent REQ's `until`; each page is a further subscription.
+
+> "an observation shows the newest 20 events; one is deleted; it needs to fetch number 21" => No, just leave it at 19. Just because we had 20 and then one of them is deleted shouldn't trigger adding more to reach the arbitrary 20. YAGNI.
+
+2026-10-19, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time unavailable. A
+deletion does not refill the feed.
+
+> of course not!!! a limit:20 means "give me up to 20 stored events", but new events after EOSE continue to arrive!!!! FUCKING OF COURSE! the events that the observer is seeded with from events we already had when the observation started should respect that limit that was provided, but, as new events come in, the observe OF COURSE receives them and grows past fucking 20!!!!!
+
+2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC time unavailable. A
+source's `limit` bounds its first read only.
+
+Adjacent, stated in [Product](product.md) and [Boundaries](boundaries.md): one way to do a thing
+(a feed composes `Scoped::subscribe` and opens no second read path), and no crate that only packs
+boilerplate (the feed adds behavior: merging, order, paging).
+
+## Assumptions
+
+- A1. `Feed` takes a list of `Source`s; a `Source` is a `Scoped` handle and a `FilterInput`.
+  Sources are separate because a scope carries the relay set and account, so filters that need
+  different relays are different sources, and filters that share a scope are one source (a
+  `FilterInput` holds several filters, whose union is one observation). This takes the
+  2026-08-24 idea of a feed of per-relay-set queries.
+- A2. The list is one `Live<Vec<Arc<Event>>>`: newest `created_at` first, equal times by event id,
+  each event once however many sources and pages select it. An event leaves the list when no
+  source or page selects it. A removal does not refill the list (the 2026-10-19 ruling).
+- A3. `Feed::new` calls `Scoped::subscribe` once per source, with a callback that feeds the list.
+  The feed has no other read path and no state of its own beyond who selects which event.
+- A4. `load_older(count)` runs per source and, in it, per relay of the source's current
+  `Subscription::requests()`. The relay's cursor is the oldest `created_at` among the events the
+  source selects that the relay has shown, found by a `Scoped::query` under a scope pinned to that
+  relay. A relay that showed the source nothing in the window the source covers takes the
+  source's oldest event as its cursor. A source that selects nothing has no cursor and asks
+  nothing. One cursor shared by all relays would skip events of a relay with a deeper history.
+- A5. The page is a new `Scoped::subscribe` under the source's scope with
+  `Scope::with_exclusive_relays([relay])` layered over it (`Scoped::scoped`, [fava](fava.md) A26),
+  so the source's signer and account stay. Its filters are the filters actually sent to that
+  relay (`RelayRequest::filters`) with `until` set to the cursor minus one second (the lesser of
+  that and the filter's own `until`) and `limit` set to `count`. The head subscription's REQ is not
+  touched.
+- A6. A page keeps what its observation selects. Events the cache already holds reach it from
+  its backfill, and the source's head observation does not see them: a held event arriving again
+  from the relay changes nothing it selects. An event both select is one entry, held by both.
+- A7. When a page's subscription reports EOSE (or `Closed`), the feed calls `close()` on it, not
+  `stop()`: the relay REQ ends, the observation stays, and a deletion of a paged event still
+  removes it. A relay whose page has not reached EOSE gets no further page from `load_older`.
+- A8. Pages add up and are never removed except by A9. The feed reports no end of history: a
+  relay with nothing older returns no events and a further `load_older` asks it again.
+- A9. When a source's live filters change, the source's pages stop (`stop()`) and the events only
+  they selected leave the list. The head observation refilters itself. The next `load_older`
+  starts again from what the new filters show.
+- A10. Dropping the last `Feed` clone and the last `events()` value stops every subscription the
+  feed opened. The crate requires a Tokio runtime: it spawns a task per page awaiting EOSE and one
+  per live source.
+- A11. Sorting other than by time is the app's. It derives a list from `Feed::events()` with
+  `fava-live`'s `zip` and `map` and its own rank input; `Feed` takes no sort closure and has no
+  `sorted_by`. The README shows the pattern.
+- A12. Open, not built: reposts shown as their target events, detection of the end of a relay's
+  history, and list virtualization. Each is the app's until the user asks.
+- A13. The REPL has a `fava_feed` module (`Source`, `Feed`) and a `Feed` card: a chip `≡ ↓N`, a
+  card listing the events newest first, and `l` running `$feed.load_older(20)`
+  ([End-to-end apps](e2e-apps.md)).
+
+## Design
+
+`fava-feed` depends on `fava`, `fava-live` and `fava-primitives`.
+
+```rust
+pub struct Source { /* a Scoped and a FilterInput */ }
+impl Source {
+    pub fn new(scoped: &Scoped, filters: impl Into<FilterInput>) -> Source;
+}
+
+pub struct Feed { /* cloneable handle */ }
+impl Feed {
+    pub fn new(sources: impl IntoIterator<Item = Source>) -> Feed;
+    pub fn events(&self) -> Live<Vec<Arc<Event>>>;
+    pub fn load_older(&self, count: usize);
+}
+```
+
+An app that lists the newest notes of an author from two relay sets, loads a page when the user
+scrolls to the end, and ranks by closeness:
+
+```rust
+let notes = Filter::new().kind(Kind::TEXT_NOTE).author(author).limit(20);
+let feed = Feed::new([Source::new(&on_a, notes.clone()), Source::new(&on_b, notes)]);
+
+let events = feed.events();       // render this
+feed.load_older(20);              // end of the list reached
+
+let ranked = feed.events().zip(&closeness).map(|(events, closeness)| { /* sort */ });
+```
+
+Membership has one owner per fact: a source's head observation and each page observation say
+what they select; the feed keeps, for each event, which of them select it, and the list is that
+map in order.

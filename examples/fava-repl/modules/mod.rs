@@ -12,6 +12,7 @@ mod account;
 mod card;
 mod event_builder;
 mod fava;
+mod feed;
 mod fixture;
 mod live;
 mod nip19;
@@ -27,6 +28,7 @@ use std::error::Error;
 pub use account::fava_signer_local;
 pub use event_builder::fava_event_builder;
 pub use fava::fava;
+pub use feed::fava_feed;
 pub use live::fava_live;
 pub use nip19::fava_nip19;
 pub(crate) use nip19::render as render_nip19;
@@ -48,6 +50,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava(),
         fava_signer_local(),
         fava_follows(),
+        fava_feed(),
         fava_event_builder(),
         fava_primitives(),
         fava_nip19(),

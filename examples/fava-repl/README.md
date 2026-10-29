@@ -27,6 +27,7 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 | [`nip19`](modules/nip19/) | A client shares profile, note and article links, links to what a reply answers, and opens a pasted link. Binds `fava_nip19`. |
 | [`publication_progress`](modules/publication_progress/) | A post goes out: signed, each relay's answer, a retry after a refusal, routed targets, a cancel. Binds `fava_publications` and draws a live publication as a card. |
 | [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
+| [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. |
 | [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`, and a live query whose authors change; a `Subscription` is drawn as a card. The REPL's `subscriptions::query`. |
 | [`relays`](modules/relays/) | Reads the relay pool: which relays it holds, their REQs, their holders and EOSE, and a relay's NIP-11 document. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
@@ -321,6 +322,7 @@ is from.
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connected`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `follow`, `unfollow` |
+| `fava_feed` | `Source` (`new`), `Feed` (`new`, `events`, `load_older`, its card) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
 | `routing` | `outbox()`, `fallback()`: the two routers every session installs empty, fava-router-outbox first |

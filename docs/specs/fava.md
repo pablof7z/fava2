@@ -436,6 +436,12 @@ quoted). Answered by A25.
 
 ## Assumptions
 
+- A26. **A handle layers a scope over itself (2026-10-30 agent API choice).**
+  `Scoped::scoped(scope)` returns a handle whose operations use `scope` applied over the handle's own
+  scope, as `Fava::scoped` applies one over the defaults. [fava-feed](feed.md) needs it to pin a
+  page to one relay while keeping the source's signer and account. It adds no operation: the new
+  handle runs the same `query` and `subscribe`.
+
 - A25. **Subscribe options (2026-10-29, user's "second method"; implemented).**
   `Scoped::subscribe` is unchanged. `Scoped::subscribe_with_options(filter_input, options,
   on_change)` passes `SubscribeOptions` unchanged to `FavaSubscriptions::subscribe_with_options`;
@@ -667,6 +673,7 @@ The app installs its routers on `fava.routing()` after construction. A router th
   runs `Signer::sign` on the scope's signer; a scope without a signer fails with `NoSigner`
   ([fava-signer](signer.md)). `Scoped::account()` reads the account (its signer's public key) the
   handle signs and publishes with (A22).
+- Layering: `Scoped::scoped(scope)` applies a scope over a handle's own (A26).
 - Publication progress: scoped `publication(id)` reads the live state and
   `stop_publication(id)` cancels delivery ([fava-publications](publications.md), A21).
 - Context: fava holds the configured defaults. An app selects a handle with an explicit scope or

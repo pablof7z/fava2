@@ -904,6 +904,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-feed"
+version = "0.1.0"
+dependencies = [
+ "fava",
+ "fava-event-builder",
+ "fava-event-store",
+ "fava-event-store-memory",
+ "fava-live",
+ "fava-primitives",
+ "fava-publications",
+ "fava-relay",
+ "fava-test-support",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "fava-follows"
 version = "0.1.0"
 dependencies = [
@@ -1045,6 +1062,7 @@ dependencies = [
  "fava-event-store",
  "fava-event-store-memory",
  "fava-event-store-sqlite",
+ "fava-feed",
  "fava-follows",
  "fava-live",
  "fava-nip19",
