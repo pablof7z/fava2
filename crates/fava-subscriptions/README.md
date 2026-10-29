@@ -27,7 +27,8 @@ account; `Pending` progress with `connected()` false is a REQ waiting for the re
 the filters actually sent
 there (which can be narrower than the subscription's own filters — see Routing below) and that
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
-what EOSE means there).
+what EOSE means there). `progress.oldest_created_at` is the oldest `created_at` among the events
+that relay sent on this REQ, which `fava-feed` pages from.
 
 ## `eose()`
 
