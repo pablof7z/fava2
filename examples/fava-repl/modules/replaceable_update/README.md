@@ -22,11 +22,6 @@ Alice's list came from another client: relays in the content, a petname for Bob,
 can read, and rows another app wrote. The screen shows it with a subscription:
 
 ```text
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use fava_follows::{follow, unfollow}
-
 $relay = $env.FAVA_E2E_RELAY_URL
 $fava.apply(Scope::new().with_on_relays([$relay]))
 $following = $fava.default().subscribe({"kinds": [3], "authors": [$alice]})
@@ -38,7 +33,7 @@ Dave's row is added, Bob is followed already, and every other row and the conten
 were. Signing stamps it now, so it replaces the list it edits:
 
 ```text
-$edit = follow($following.events.0, [$bob, $dave])
+$edit = fava_follows::follow($following.events.0, [$bob, $dave])
 assert_eq!($edit.tags.0.3, "bob")
 assert_eq!($edit.tags.4.1, $dave.pubkey)
 $update = $as_alice.sign($edit)

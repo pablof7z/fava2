@@ -87,9 +87,6 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     let relay = OrdinaryRelay::start(launcher, relay);
     let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
     terminal.wait_for("fava>");
-    enter(&mut terminal, "use fava::Scope");
-    enter(&mut terminal, "use fava_signer_local::LocalSigner");
-    enter(&mut terminal, "use fava_event_builder::EventBuilder");
     enter(&mut terminal, "$k = LocalSigner::generate()");
 
     // Nothing is assigned: the subscription is dropped on the spot and the line says so. No chip

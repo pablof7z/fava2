@@ -2,10 +2,6 @@
 # refused and why, where the routers sent it, and a post she cancels. Run through the
 # publication-progress fixture profile: FAVA_E2E_ACCEPT_URL accepts events and FAVA_E2E_REFUSE_URL
 # refuses them. The session's routers start with no relay; the script gives the fallback both.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use routing::{outbox, fallback}
 
 $accept = $env.FAVA_E2E_ACCEPT_URL
 $refuse = $env.FAVA_E2E_REFUSE_URL

@@ -3051,6 +3051,20 @@ fava-scope).
   This changes "example apps go under `examples/e2e`, one per thing an application does"
   (2026-09-03) and the separate e2e app per vertical: what is one per thing an application does
   is now a showcase of one REPL, not a separate app (e2e-apps A87).
+- Mounted modules are in scope without `use` (2026-10-29, Claude Code session; exact UTC message
+  times unavailable), in order:
+
+  > can the `use` stuff be auto-loaded? like if I do $fava.scoped could that auto-load the appropriate module?
+
+  > or perhaps all modules should be auto-loaded immediately instead?
+
+  An agent proposed that every mounted module's items are in scope from the first line, that `use`
+  is deleted because full paths already disambiguate, and that a name exported by two mounted
+  modules fails only when used. The user answered:
+
+  > yeah
+
+  This changes the `use` of "the object-shaped REPL" (2026-10-28, above) and e2e-apps A72.
 
 ## Verification
 

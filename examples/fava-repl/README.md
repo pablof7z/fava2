@@ -42,10 +42,6 @@ A session, with what it prints (a script prints each result as one JSON value on
 terminal indents and colours it):
 
 ```text
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 # {"npub":"npub1…","pubkey":"3bf0…"}
@@ -61,7 +57,7 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
 
 ## The language
 
-- **Statements.** `use`, a macro call `name!(..)`, or `[ $name = ] expression`. `#` starts a comment; a blank
+- **Statements.** A macro call `name!(..)`, or `[ $name = ] expression`. `#` starts a comment; a blank
   line does nothing. A `winnow` parser reads each statement; nothing after parsing re-reads text.
 - **Expressions.** `Path::function(args)`, `$value.method(args)`, `$value.field`, `$value.0`,
   `$list.count`, and JSON literals whose members may be expressions (`[$alice, $bob]`,
@@ -82,7 +78,7 @@ The design is `docs/specs/e2e-apps.md` (A11, A13, A14, A48 to A52, A60, A66 to A
   while the statement is unfinished. A chain broken over lines continues only inside an open
   bracket or after a `\`. An error points at the line the statement starts on.
 - **`$fava`** is the session's `Fava`, the one name a session starts with. `$env.NAME` reads an
-  environment variable. `drop($x)` is the one function in scope without `use`.
+  environment variable. `drop($x)` ends a value.
 - **Printing.** A statement that is an expression prints its value. A call that returns `Ok(x)`
   gives `x`, `Err(e)` fails the line, `Some(x)` gives `x`, `None` and `()` give `null`.
 
@@ -143,7 +139,7 @@ one by its Rust name and type (`kind: impl Into<Kind>`), and fails in a script.
 
 `name!(..)` is the REPL's own, as Rust's `assert_eq!` and `println!` are Rust's. A macro takes its
 arguments as unevaluated expressions and decides itself which to evaluate, and when. The macros are
-always available, with no `use`. A macro is a statement of its own: it is not bound (`$x = assert!(..)`
+always available. A macro is a statement of its own: it is not bound (`$x = assert!(..)`
 fails), chained or passed, and a `!` call is never a fava method (`$x.assert!(..)` fails). No fava
 operation is a macro, and no statement starts with `/`.
 
@@ -307,11 +303,12 @@ per type. A value of a type the module defines is an `AppObject`, whose methods 
 A module is the bindings of one crate's public items, named by the crate's Rust name. A binding is
 Rust that calls the item: one forward per function or method, converting the arguments and
 rendering the result, so a change to fava's API breaks the forward when it compiles. No fava crate
-knows the REPL. Every module is mounted; `use module::Item` or `use module::{A, B}` brings items
-into scope and `module::Item::f()` works without `use`. Either fails for a module no one has:
-``no module is named `fava_groups`; `help!()` lists the modules``. `Scope::new()` without a `use` fails naming the path that
-brings it in: `` `use fava::Scope` first ``. A value's methods are callable whatever crate its type
-is from, so `$fava.scoped(..)` works without a `use`.
+knows the REPL. Every module is mounted, and every mounted module's types and functions are in scope
+by their bare name from the first line: `Scope::new()`, `outbox()`. `module::Item::f()` also works. A
+name two modules export fails only where it is used, naming both: ``follow is in account and
+fava_follows; write the full path``. A module no one has is unreachable: ``no module or item is named
+`fava_groups`; `help!()` lists the modules``. A value's methods are callable whatever crate its type
+is from.
 
 | Module | Bound |
 | --- | --- |
@@ -331,8 +328,8 @@ is from, so `$fava.scoped(..)` works without a `use`.
 | `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |
 | `fixture` | `seed`, `occurrences` |
 
-Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and, after `use ` and
-`Path::`, the mounted modules and their items. The prompt shows the current account (shortened
+Tab completes macro names at the start of a statement, `$` names, the methods and fields of `$x.` and the mounted modules and their items,
+bare or after `Path::`. The prompt shows the current account (shortened
 hexadecimal public key) or `fava`.
 
 ## Running

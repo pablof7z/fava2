@@ -320,22 +320,39 @@ impl Registry {
         self.mounted.get(name)
     }
 
-    /// Why `name`, the first name of a path, reaches nothing: a mounted module has an item of
-    /// that name that `use` would bring in, or no module of that name is mounted.
-    pub(crate) fn not_mounted(&self, name: &str) -> String {
-        let owner = self.mounted.values().find(|module| {
-            module.types.iter().any(|binding| binding.name == name)
-                || module
-                    .functions
-                    .iter()
-                    .any(|function| function.name == name)
-        });
-        match owner {
-            Some(module) => format!(
-                "{name} is not in scope; `use {}::{name}` first, or write `{}::{name}::..`",
-                module.name, module.name
-            ),
-            None => format!("no module or item is named `{name}`; `help!()` lists the modules"),
+    /// The path with its module written out. A path starting with a mounted module's name is
+    /// already full; any other first name is an item (type or function) of exactly one mounted
+    /// module (A72).
+    pub(crate) fn resolve(&self, path: &[String]) -> Result<Vec<String>, String> {
+        let Some(first) = path.first() else {
+            return Err("an empty path".to_owned());
+        };
+        if self.mounted.contains_key(first.as_str()) {
+            return Ok(path.to_vec());
+        }
+        let owners: Vec<&str> = self
+            .mounted
+            .values()
+            .filter(|module| {
+                module.types.iter().any(|binding| binding.name == first)
+                    || module
+                        .functions
+                        .iter()
+                        .any(|function| function.name == first)
+            })
+            .map(|module| module.name)
+            .collect();
+        match owners.as_slice() {
+            [] => Err(format!(
+                "no module or item is named `{first}`; `help!()` lists the modules"
+            )),
+            [owner] => Ok(std::iter::once((*owner).to_owned())
+                .chain(path.iter().cloned())
+                .collect()),
+            [rest @ .., last] => Err(format!(
+                "{first} is in {} and {last}; write the full path",
+                rest.join(", ")
+            )),
         }
     }
 
@@ -353,17 +370,12 @@ impl Registry {
 
     /// The associated or free function a path names, in a mounted module.
     pub(crate) fn function(&self, path: &[String]) -> Result<&Function, String> {
-        let (module, rest) = match path {
-            [function] => {
-                return Err(format!(
-                    "`{function}` is not in scope; call it by its path, or `use` it first"
-                ));
-            }
-            [module, rest @ ..] => (module, rest),
-            [] => return Err("an empty path".to_owned()),
+        let full = self.resolve(path)?;
+        let [module, rest @ ..] = full.as_slice() else {
+            return Err("an empty path".to_owned());
         };
         let Some(found) = self.mounted.get(module.as_str()) else {
-            return Err(self.not_mounted(module));
+            return Err(format!("no module is named `{module}`"));
         };
         match rest {
             [function] => found

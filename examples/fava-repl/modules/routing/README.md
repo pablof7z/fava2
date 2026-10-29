@@ -18,7 +18,6 @@ lists are looked up) and `_FALLBACK_URL` (the fallback router's relay).
 ## Give the routers relays
 
 ```text
-use routing::{outbox, fallback}
 outbox().add($env.FAVA_E2E_INDEXER_URL)
 fallback().add($env.FAVA_E2E_FALLBACK_URL)
 outbox().relays()

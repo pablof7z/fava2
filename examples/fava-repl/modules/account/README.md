@@ -29,10 +29,6 @@ Before anyone signs in, the client signs nothing. A new user gets a fresh key; t
 its `nsec` to keep, and that backup restores the same account on another device:
 
 ```text
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-
 $post = EventBuilder::new().kind(1).content("Hello Nostr, I'm new here")
 $e = $fava.default().sign($post)
 assert_eq!($e.message, "NoSigner")
@@ -101,8 +97,7 @@ of Alice's, and the project's `$announcement` published to `$relay`, and Alice s
 column shows hers; when she switches to the project account, the same read shows the project's:
 
 ```text
-use account::follow
-$mine = follow(1, $relay)
+$mine = account::follow(1, $relay)
 wait!($mine.events == [$hers])
 $fava.apply(Scope::new().with_signer($project_signer))
 wait!($mine.events == [$announcement])

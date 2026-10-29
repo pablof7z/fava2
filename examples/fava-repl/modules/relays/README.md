@@ -50,7 +50,6 @@ that relay into `$relay_HOST` with its own chip, NIP-11 document and REQs
 
 ```text
 tools/cargow run -p fava-repl
-use fava::Scope
 $pool = $fava.relays().relays()
 $sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5})
 $damus = $fava.relays().relay("wss://relay.damus.io", null)

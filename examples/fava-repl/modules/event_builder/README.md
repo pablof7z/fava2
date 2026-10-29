@@ -20,10 +20,6 @@ Every script starts by giving each person a key and a scope that signs as them (
 where she appears, are the same):
 
 ```text
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob_signer = LocalSigner::generate()

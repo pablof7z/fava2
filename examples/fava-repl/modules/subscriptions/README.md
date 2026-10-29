@@ -23,9 +23,6 @@ A scope names relays and an account; a subscription is a live `Scoped::subscribe
 `events`, `event_count` and `eose()` are current each time you read them:
 
 ```text
-use fava::Scope
-use fixture::seed
-
 $on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
 $on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
 $sub = $fava.scoped($on_a).subscribe({"authors": [$author], "kinds": [1]})
@@ -83,9 +80,6 @@ authors are a fixed key, a key the script changes, and the keys a viewer's kind-
 names. A replacing follow list retracts one author's note and admits another's:
 
 ```text
-use subscriptions::query
-use fixture::occurrences
-
 $echo = $fava.scoped($on_relay).subscribe({"ids": [$hello.id]})
 wait!($echo.eose() == "Received")
 assert_eq!(occurrences($hello.id), [$relay])

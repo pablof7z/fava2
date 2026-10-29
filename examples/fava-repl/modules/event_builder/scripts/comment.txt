@@ -1,8 +1,5 @@
 # Comments under an article: EventBuilder::reply on anything but a kind 1 note makes a kind 1111
 # NIP-22 comment, the root scope in uppercase tags and the parent in lowercase tags.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()

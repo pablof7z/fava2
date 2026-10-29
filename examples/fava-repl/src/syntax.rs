@@ -1,4 +1,4 @@
-//! The object-shaped input grammar (`docs/specs/e2e-apps.md`, A11): `use`, `name!(..)` macros,
+//! The object-shaped input grammar (`docs/specs/e2e-apps.md`, A11): `name!(..)` macros,
 //! calls, struct literals, methods, fields and JSON literals whose members may be expressions.
 //!
 //! A `winnow` parser reads a statement into an [`Expr`] tree. Nothing after parsing re-reads
@@ -125,11 +125,6 @@ pub(crate) struct Statement {
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Kind {
-    /// `use fava::Scope` or `use fava::{Scope, Fava}`.
-    Use {
-        path: Vec<String>,
-        items: Vec<String>,
-    },
     /// `name!(args)`.
     Macro(Macro),
     /// `[ $name = ] expr`.
@@ -337,7 +332,7 @@ fn statement(input: &mut Input<'_>) -> ModalResult<Option<Kind>> {
         *input = "";
         return Ok(None);
     }
-    let kind = alt((macro_call, use_statement, expression_statement)).parse_next(input)?;
+    let kind = alt((macro_call, expression_statement)).parse_next(input)?;
     gap(input)?;
     terminated_by_end(input, "the end of the statement")?;
     Ok(Some(kind))
@@ -358,27 +353,6 @@ fn binding(input: &mut Input<'_>) -> ModalResult<String> {
     }
     gap(input)?;
     Ok(bound.to_owned())
-}
-
-/// `use = "use" ws path [ "::" "{" name { "," name } [ "," ] "}" ]`
-fn use_statement(input: &mut Input<'_>) -> ModalResult<Kind> {
-    ("use", peek(one_of([' ', '\t', '\\'])), gap).parse_next(input)?;
-    let first = require(name(input), "a module path")?;
-    let rest: Vec<&str> =
-        repeat(0.., preceded(("::", not('{')), name_after_colons)).parse_next(input)?;
-    let items = opt(preceded(("::", '{'), |input: &mut Input<'_>| {
-        list(input, '}', "`,` or `}`", |input| {
-            require(name(input), "a name").map(str::to_owned)
-        })
-    }))
-    .parse_next(input)?;
-    Ok(Kind::Use {
-        path: std::iter::once(first)
-            .chain(rest)
-            .map(str::to_owned)
-            .collect(),
-        items: items.unwrap_or_default(),
-    })
 }
 
 /// `macro = name "!" "(" [ marg { "," marg } [ "," ] ] ")"`. The name says what the macro is and
@@ -897,26 +871,6 @@ mod tests {
         ] {
             assert!(parse(input).is_err(), "{input}");
         }
-    }
-
-    #[test]
-    fn use_names_a_path_or_a_set() {
-        assert_eq!(
-            kind("use fava::Scope"),
-            Kind::Use {
-                path: vec!["fava".into(), "Scope".into()],
-                items: vec![]
-            }
-        );
-        assert_eq!(
-            kind("use fava::{Scope, Fava,}"),
-            Kind::Use {
-                path: vec!["fava".into()],
-                items: vec!["Scope".into(), "Fava".into()]
-            }
-        );
-        assert!(unfinished("use fava::{Scope,"));
-        assert!(matches!(expression("user_name_call()"), Expr::Call { .. }));
     }
 
     #[test]

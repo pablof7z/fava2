@@ -793,7 +793,7 @@ Rust-style macros: `assert_eq!($sub.event_count, 2)`, `assert_ne!($me.pubkey, $b
 > what do you recommend?
 
 The agent recommended macros, with the shape above: `name!(..)` takes its arguments as
-unevaluated expressions, the macros are always available without `use` as Rust's standard macros
+unevaluated expressions, the macros are always available as Rust's standard macros
 are, `assert_eq!`, `assert_ne!` and `assert!` follow Rust's names, `wait!` and `help!` are
 REPL-only, a `!` call is never a fava method, and the slash built-ins are removed from the new
 language entirely.
@@ -1074,9 +1074,8 @@ A11.
   line break; `ws` marks the one place where one is required.
 
   ```text
-  statement  = comment / macro / use / [ binding ] expr
+  statement  = comment / macro / [ binding ] expr
   comment    = "#" { any character up to the end of the line }
-  use        = "use" ws path [ "::" "{" name { "," name } [ "," ] "}" ]
   macro      = name "!" "(" [ marg { "," marg } [ "," ] ] ")"   ; name and arguments per macro, A71
   marg       = path ( "," / ")" lookahead ) / expr [ ( "==" / "!=" ) expr ]
   binding    = "$" name "="                            ; name is not "env" or "fava"
@@ -1112,7 +1111,7 @@ A11.
   user's "sure" under "NIP-19 REPL", Requested).
 
   A blank line does nothing. The three forms of A67 are the three alternatives: a `macro`
-  (`assert_eq!(..)`), a `call` of a `path` (`EventBuilder::new()`, or `new()` after a `use` of it),
+  (`assert_eq!(..)`), a `call` of a `path` (`EventBuilder::new()`, or `fava_event_builder::EventBuilder::new()`; a first name that is not a module is looked up among the mounted modules' items, A72),
   and a method `name(...)` after `.`; a `.` with no parentheses reads a `field` (A68). A `macro`
   takes its arguments as unevaluated expressions: the parser reads each as an `expr`, optionally
   compared with another (`assert!($a == $b)`, `wait!($sub.eose() == "Received")`), or as a bare
@@ -1166,7 +1165,7 @@ A11.
   and event ids as hex; Bech32 encodings named `npub` and `nsec`); errors print to standard error naming the fava2 error. At a
   terminal only, results are indented and coloured (keys, text, numbers, null), errors are red,
   Tab completes the macro names at the start of a statement, `$` names from the bound variables, after `$x.` the methods and fields of `$x`'s
-  value, after `use ` and `Path::` the mounted modules and their items (A72), and the prompt shows
+  value, the mounted modules and their items, bare or after `Path::` (A72), and the prompt shows
   the current account (shortened hexadecimal public key, or `fava` with none). The user approved a
   polished REPL with colours on 2026-08-28.
 - A15. A script checks results with `assert_eq!`, `assert_ne!` and `assert!` (A48); a must-fail command is captured by a binding
@@ -1273,14 +1272,14 @@ A11.
   functions live in a module named by the app's crate (`relay_query_routing_explorer::seed`), so
   no app can give a fava name, or another app's name, a meaning of its own. Not every app mounts
   every module.
-- A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides `use` (A72)
-  and `$x = ` binding, a statement is one of three forms:
+- A67. **Three forms (2026-10-28 design).** The user's words are under "The object-shaped REPL" (Requested). Besides a
+  `$x = ` binding, a statement is one of three forms:
   - `name!(...)` is the REPL's own: `assert_eq!`, `assert_ne!`, `assert!`, `wait!` and `help!`
     (A71). A `!` call is never a fava method or an app function, and no statement starts with `/`
     (a line that does is an instruction to the terminal, A85).
   - `Path::function(args)` calls an associated or free function of a mounted module (A72):
-    `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()` after
-    `use fava_event_builder::EventBuilder`.
+    `fava_event_builder::EventBuilder::new()`, or `EventBuilder::new()`, which looks the name up
+    among the mounted modules (A72).
   - `$value.method(args)` calls a public method of the value's Rust type, with fava's name, fava's
     parameters in fava's order, and fava's result.
 
@@ -1288,7 +1287,7 @@ A11.
   an expression prints its value. A call that waits (an `async fn`, or a returned `Future`) blocks
   its line until done, within the 30 s deadline (A16); there is no `.await`. `$fava` is the one
   name a session starts with: the app's `Fava` after `configure`. `$env` reads the environment
-  (A11); it holds no value. Rust's prelude `drop` is the one function in scope without `use`
+  (A11); it holds no value. Rust's prelude `drop` is the one function in scope that no module defines
   (A69). When a line needs something fava lacks, it is a fava gap (A75), never a REPL operation;
   the one exception is argument conversion (A70), which the user approved and which hides gaps 1
   and 6 of A75.
@@ -1365,7 +1364,7 @@ A11.
   macros, "ok, cool" (Requested). A macro `name!(args)` takes its arguments as unevaluated
   expressions and decides which to evaluate and when; that is why a plain function cannot do the
   job (`wait!` evaluates its condition again on every change, `assert_eq!` sees both sides). The
-  macros are always available without `use`, as Rust's standard macros are, and are a statement of
+  macros are always available, as Rust's standard macros are, and are a statement of
   their own (A11). They are the REPL's own and no fava operation: `assert_eq!`, `assert_ne!` and
   `assert!` take Rust's names, `wait!` and `help!` exist only here. The slash built-ins are not in
   this language; the terminal's `/show` and `/hide` are not statements (A85).
@@ -1385,7 +1384,7 @@ A11.
     expression a printed value.
   - `help!()` lists the forms and the mounted modules; `help!(Path)` and `help!($x)` list an
     item's or a value's functions and methods with their Rust signatures and doc lines (A72).
-    `help!(EventBuilder)` reaches an item `use` brought in.
+    `help!(EventBuilder)` reaches an item by its bare name.
 
   A macro never captures under `$e =`: it is not an expression. A macro asks for nothing: an
   argument it lacks, or one of the wrong shape, is a parse error naming the macro's form (the
@@ -1394,7 +1393,7 @@ A11.
   `assert!($e.verify().is_ok())`, the user-agreed shape, has no `is_ok()` to call: a `Result` is
   not a value (A68), so a script reads `$e.verify()` as `null` for valid and `assert_eq!($e.verify(), null)`
   (or `$v = $e.verify()` and `assert_eq!($v.message, "Id")`) for the failure.
-- A72. **Modules and `use` (2026-10-28 design).** The user: "we could have like "modules" that
+- A72. **Modules (2026-10-28 design).** The user: "we could have like "modules" that
   make dsl available in the repl … use fava_event_builder::EventBuilder".
   - A module is the bindings of one crate's public items, named by the crate's Rust name
     (`fava_event_builder`). The bindings of fava's crates live in `e2e-repl`; no fava crate knows
@@ -1406,11 +1405,14 @@ A11.
     binding cannot drift from fava.
   - An app lists the modules it mounts, beside its `event_cache` and `configure`; that list
     replaces its clap command enum. An app's module function reaches the session without a
-    global (A80). `use module::Item` or `use module::{A, B}` brings items into
-    the session's scope; `module::Item::f()` works without `use`. Either fails when the module is
-    not mounted: `fava_router_outbox is not mounted in this app`. A script starts with only
-    `$fava`, `$env`, `drop` and the macros (A71).
-  - Mounting decides only which paths `use` and `Path::` reach. A value's methods are callable
+    global (A80). Every mounted module's types and functions are in scope by their bare name from the
+    first line, and `module::Item::f()` also works (2026-10-29: `use` is deleted; the user's words are
+    under "Mounted modules are in scope without `use`"). A name two mounted modules export fails
+    only when used, naming both: ``follow is in account and fava_follows; write the full path``.
+    A first name that is neither a mounted module nor a mounted item is
+    ``no module or item is named `X`; `help!()` lists the modules``. A script starts with `$fava`,
+    `$env`, `drop`, the macros (A71) and every mounted item.
+  - Mounting decides only which names resolve. A value's methods are callable
     whatever crate its type is from, as inherent methods are in Rust, so `$fava.scoped(..)` works
     in every app.
   - Help and completion come from the bindings (A14, A71).
@@ -1528,8 +1530,8 @@ A11.
       unpredictable, and the REPL has no list-membership operation (fava has none to bind).
   (Item 14, the id serialization, is closed by publications A42, A83. Item 15, writing
   `Nprofile`, `Nevent` and `Naddr` from fields, is closed by the grammar's struct literal, A11.)
-- A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines are
-  omitted; Design shows them. `R` is a relay URL, `K` a public key.
+- A76. **Migration (2026-10-28 design).** Each current line and its replacement. `use` lines of the 2026-10-28 design are
+  omitted. `R` is a relay URL, `K` a public key.
 
   | Current line | New line |
   | --- | --- |
@@ -1581,7 +1583,7 @@ A11.
 - A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
   and deletes what it replaces. Apps not yet converted keep running through their own entry
   point (A79).
-  1. The engine: grammar (A11), evaluation, values, ownership, conversion, `use` and modules
+  1. The engine: grammar (A11), evaluation, values, ownership, conversion and modules
      (A67 to A70, A72), `$fava`, the macros `assert_eq!`, `assert_ne!`, `assert!` and `help!`
      (A71; `wait!` came with step 2), completion from bindings; bindings for `fava` (`Fava`, `Scoped`, `Scope`),
      `fava_signer_local`, `fava_event_builder` and `Event`. `event-builder` converts whole, its
@@ -1633,8 +1635,8 @@ A11.
     `assert_eq!($event1.pubkey, $alice.pubkey)` holds.
   - A by-value argument or receiver is moved when the call returns `Ok` or `Err`, as in Rust. It
     is not moved when the REPL itself rejects the call (an argument that does not convert, A70).
-  - `Scope::new()` without `use fava::Scope` fails naming the path: ``Scope is not in scope;
-    `use fava::Scope` first``. ``no module or item is named `X`; `help!()` lists the modules`` is
+  - `Scope::new()` works with no `use` (2026-10-29, A72). ``no module or item is named `X`;
+    `help!()` lists the modules`` is
     for a name no module has (A87).
   - Text typed for a prompt the 30 s deadline abandoned is the next line the REPL reads, not
     lost.
@@ -1718,8 +1720,8 @@ A11.
   defines no function of its own: `Follows`, `PublicationOptions`, `EventCommand` and the clap
   enum are gone.
   - `fava_follows` is the new binding in `e2e-repl`: `follow(base, keys)` and
-    `unfollow(base, keys)` as free functions of the module (`use fava_follows::{follow,
-    unfollow}`). `follow`'s `base` is `null` for a new list.
+    `unfollow(base, keys)` as free functions of the module (`follow` is also `account::follow`, so it is
+    written `fava_follows::follow`). `follow`'s `base` is `null` for a new list.
   - `/follow winner K E` is `$list = $fava.default().subscribe({"kinds": [3], "authors": [K]})` and
     `wait!($list.events == [$e])`; the comparison replaces the old command's "exactly this one
     list, signed" check, and `wait!($list.events.0.id == E)` would fail on an empty list (A75 item
@@ -2021,11 +2023,9 @@ A11.
     `fava_follows` lives with `replaceable_update`, its only user, though the user named that
     showcase as one that needs no one-to-one crate.
   - **Every module is mounted.** `App::modules` is every module (A72's per-app list is gone), and
-    `use` of a name no module has still fails. With one REPL, "not mounted in this app" named an
+    a name no module has fails (2026-10-29: `use` is deleted, A72). With one REPL, "not mounted in this app" named an
     app that no longer exists, so the error says what is wrong and where to look:
-    ``no module is named `fava_groups`; `help!()` lists the modules`` for `use`, and
-    ``no module or item is named `Nope`; `help!()` lists the modules`` for the first name of a
-    path.
+    ``no module or item is named `fava_groups`; `help!()` lists the modules`` for the first name of a path.
   - **Startup.** The session installs fava-router-outbox then fava-router-fallback, both empty, as
     routing A29 has the REPL do; `routing::outbox()` and `routing::fallback()` hand them out (they
     were `relay_query_routing_explorer::{outbox, fallback}` and `publication_progress::fallback`).
@@ -2047,7 +2047,7 @@ A11.
     language and the crates. They are rewritten as stories (A7), and their scripts use the
     stories' lines and content so the scripts prove them; `publication_progress/scripts/progress.txt`
     gained the retry of a refused post.
-  - **Script changes.** Only `use` lines (`fixture::..`, `routing::..`), and one line in
+  - **Script changes.** Only `use` lines (deleted 2026-10-29) (`fixture::..`, `routing::..`), and one line in
     `publication_progress/scripts/progress.txt`: `outbox().add($env.FAVA_E2E_INDEXER_URL)` before
     the routed publication. With fava-router-outbox installed and no indexer, an author it knows
     no list for stays unresolved and the publication's routing never finishes (`Outbox::new`'s
@@ -2071,6 +2071,21 @@ A11.
     `e2e_repl::run::<App>()`, A80's "app's `configure`", A81's `account::follow`, A83 and A85's
     `publication_progress::fallback()` and `cargo run -p fava2-publication-progress` read as
     `fava-repl`, `routing::fallback()` and `account::follow` now; A75 item 5's `sent` is gone.
+- A88. **Mounted modules are in scope; `use` is deleted (2026-10-29).** The user's words are
+  under "Mounted modules are in scope without `use`" (Requested).
+  - Every mounted module's types and functions are in scope by their bare name from the first line:
+    `Scope::new()`, `outbox()`. `module::Item::f()` still works and is how a name two modules
+    export is written. The grammar has no `use` statement, and no `use ` completion; Tab completes
+    the mounted items' bare names beside the module names.
+  - A path whose first name is a mounted module is already full. Any other first name is looked up
+    among the items of every mounted module. One owner resolves it; none is
+    ``no module or item is named `X`; `help!()` lists the modules``; two or more fail only where
+    the name is used: ``follow is in account and fava_follows; write the full path``.
+  - Collisions today (search: every `Module::new` item listed by `help!(<module>)` for each of
+    the 16 mounted modules of `bindings::Repl`, compared for equal names): `follow` (`account` and
+    `fava_follows`). The showcases write `account::follow(..)` and `fava_follows::follow(..)`.
+    No other item name is exported by two modules.
+  - Modules that are not mounted stay unreachable.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
   substitute names from a map into finished text. Used here, one would re-read a string after
@@ -2174,10 +2189,6 @@ writes: `name!(..)` macros are the REPL's own, everything else is a fava call. A
 what it prints:
 
 ```text
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 # {"npub":"npub1…","pubkey":"3bf0…"}
@@ -2201,10 +2212,10 @@ assert_eq!($sub.events.0.id, $note.id)
 $reply = EventBuilder::reply($note).content("hi back")
 drop($sub)
 $sub.eose()
-# error: $sub was moved on line 21
+# error: $sub was moved on line 18
 ```
 
-The grammar (A11) adds Rust's calls, paths and `use` to JSON literals and `${name.field}`
+The grammar (A11) adds Rust's calls and paths to JSON literals and `${name.field}`
 interpolation; an unclosed string, bracket or parenthesis, or a trailing `\`, continues the
 statement. The engine owns parsing, evaluation, prompting, JSON output and the macros; the
 bindings of fava's crates forward each call to fava (A72). Every module is mounted (A87).

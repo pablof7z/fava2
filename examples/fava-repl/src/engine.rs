@@ -85,8 +85,6 @@ pub(crate) struct Engine {
     session: Arc<Session>,
     registry: Arc<Registry>,
     bindings: Bindings,
-    /// Names `use` brought in, with the full path each stands for.
-    imports: BTreeMap<String, Vec<String>>,
     passwords: Option<Console>,
     /// What the running `wait!` last found, which the deadline error shows.
     last_wait: Arc<Mutex<Option<String>>>,
@@ -104,7 +102,6 @@ impl Engine {
             session,
             registry,
             bindings,
-            imports: BTreeMap::new(),
             passwords: None,
             last_wait: Arc::default(),
             widgets: BTreeMap::new(),
@@ -242,10 +239,7 @@ impl Engine {
                     if path.as_slice() == ["drop"] {
                         return self.drop_variable(args, env);
                     }
-                    let function = self
-                        .registry
-                        .function(&self.expand(path))
-                        .map_err(Failure::repl)?;
+                    let function = self.registry.function(path).map_err(Failure::repl)?;
                     if function.record {
                         return Err(Failure::repl(format!(
                             "`{}` is a struct, written `{}`",
@@ -257,10 +251,7 @@ impl Engine {
                     self.invoke(function, None, args, env).await
                 }
                 Expr::Struct { path, fields } => {
-                    let function = self
-                        .registry
-                        .function(&self.expand(path))
-                        .map_err(Failure::repl)?;
+                    let function = self.registry.function(path).map_err(Failure::repl)?;
                     if !function.record {
                         return Err(Failure::repl(format!(
                             "`{}` is a function, called `{}`",
@@ -337,17 +328,6 @@ impl Engine {
         Ok(Evaluated::of(Value::Null))
     }
 
-    /// A call path with its first name replaced by what `use` brought in.
-    fn expand(&self, path: &[String]) -> Vec<String> {
-        match path.split_first() {
-            Some((first, rest)) => match self.imports.get(first) {
-                Some(full) => full.iter().chain(rest).cloned().collect(),
-                None => path.to_vec(),
-            },
-            None => Vec::new(),
-        }
-    }
-
     /// Calls a function with its arguments, asking at a terminal for any the line left out
     /// (A13), and moves the variables Rust would move (A69).
     async fn invoke(
@@ -420,49 +400,6 @@ impl Engine {
             .await
             .map(|evaluated| evaluated.value)
             .map_err(|failure| CommandError::new(failure.message()))
-    }
-
-    /// `use module::Item` and `use module::{A, B}`: the module must be mounted and hold the item.
-    fn import(&mut self, path: &[String], items: &[String]) -> Result<(), CommandError> {
-        let fulls: Vec<Vec<String>> = if items.is_empty() {
-            vec![path.to_vec()]
-        } else {
-            items
-                .iter()
-                .map(|item| path.iter().cloned().chain([item.clone()]).collect())
-                .collect()
-        };
-        for full in fulls {
-            if full.len() < 2 {
-                return Err(CommandError::new(
-                    "`use` names an item of a module, such as `use fava::Scope`",
-                ));
-            }
-            let module = &full[0];
-            let Some(found) = self.registry.module(module) else {
-                return Err(CommandError::new(format!(
-                    "no module is named `{module}`; `help!()` lists the modules"
-                )));
-            };
-            let name = &full[1];
-            let known = match full.len() {
-                2 => {
-                    found.types.iter().any(|binding| binding.name == name)
-                        || found.functions.iter().any(|function| function.name == name)
-                }
-                _ => self.registry.function(&full).is_ok(),
-            };
-            if !known {
-                return Err(CommandError::new(format!(
-                    "`{}` has no item `{}`",
-                    module,
-                    full[1..].join("::")
-                )));
-            }
-            let last = full.last().expect("a path has a name").clone();
-            self.imports.insert(last, full);
-        }
-        Ok(())
     }
 
     fn comparison_text(value: &Value) -> String {
@@ -597,7 +534,7 @@ impl Engine {
                 let value = self.value_of(expr, line, reader).await?;
                 self.value_help(&value)
             }
-            Some(HelpTarget::Path(path)) => self.path_help(&self.expand(path))?,
+            Some(HelpTarget::Path(path)) => self.path_help(path)?,
         };
         Ok(Reply::Help(text))
     }
@@ -605,8 +542,7 @@ impl Engine {
     fn general_help(&self) -> String {
         let mut text = String::from(
             "Forms:
-  use module::Item, use module::{A, B}   brings items of a mounted module into scope
-  $x = Path::function(args)              calls a function; chains: Type::new().method(args)
+  $x = Type::function(args)              calls a function; chains: Type::new().method(args)
   $x = $y.method(args)                   calls a method; `self` methods return a new value
   $x, $x.field.0, $x.list.count          prints a value
   $e = <call>                            binds { error, message } if the call returns Err
@@ -617,6 +553,8 @@ impl Engine {
   wait!(a == b)                          waits for the comparison, evaluating it again on each change
                                          of a live value it read; fails at the 30 s deadline
   help!([path | $x])                     lists modules, an item's functions or a value's methods
+  Every mounted module's types and functions are in scope by their bare name; a name two modules
+  export is written `module::Item`.
   A macro takes its arguments unevaluated and is always available; it is a statement of its own.
   An open string, bracket or parenthesis, or a trailing `\\`, continues on the next line.
 
@@ -655,8 +593,13 @@ Modules:",
     }
 
     fn path_help(&self, path: &[String]) -> Result<String, CommandError> {
+        let full = self.registry.resolve(path).map_err(CommandError::new)?;
+        let path = full.as_slice();
         let Some(module) = self.registry.module(&path[0]) else {
-            return Err(CommandError::new(self.registry.not_mounted(&path[0])));
+            return Err(CommandError::new(format!(
+                "no module is named `{}`",
+                path[0]
+            )));
         };
         match path {
             [_] => {
@@ -913,10 +856,6 @@ Modules:",
             Parsed::Statement(statement) => statement,
         };
         match statement.kind {
-            Kind::Use { path, items } => {
-                self.import(&path, &items)?;
-                Ok(Reply::Silent)
-            }
             Kind::Macro(call) => self.macro_call(call, number, reader).await,
             Kind::Expr { binding, expr } => {
                 self.expression(binding, expr, &statement.source, number, reader)

@@ -22,7 +22,7 @@ use crate::{screen, syntax};
 
 /// What a session mounts and how its `Fava` is completed.
 pub trait App: 'static {
-    /// The modules whose items `use` and `Path::` reach. Every module's types keep their methods
+    /// The modules whose items are in scope by their bare name and by `Path::`. Every module's types keep their methods
     /// callable whether it is mounted or not.
     fn modules() -> Vec<Module>;
 
@@ -264,7 +264,6 @@ pub(crate) mod tests {
         let outcome = script(&[
             "# a comment",
             "",
-            "use fava_event_builder::EventBuilder",
             "$d = EventBuilder::new().kind(1).content(\"hi\")",
             "assert_eq!($d.kind, 1)",
         ])
@@ -272,8 +271,7 @@ pub(crate) mod tests {
         assert!(outcome.passed, "{}", outcome.err);
         assert_eq!(
             outcome.out,
-            "> use fava_event_builder::EventBuilder\n\
-             > $d = EventBuilder::new().kind(1).content(\"hi\")\n\
+            "> $d = EventBuilder::new().kind(1).content(\"hi\")\n\
              {\"content\":\"hi\",\"created_at\":null,\"id\":null,\"kind\":1,\"pubkey\":null,\"sig\":null,\"tags\":[]}\n\
              > assert_eq!($d.kind, 1)\n1\n"
         );
@@ -282,7 +280,6 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_by_value_method_prints_the_new_value_and_leaves_the_variable() {
         let outcome = script(&[
-            "use fava_event_builder::EventBuilder",
             "$d = EventBuilder::new()",
             "$d.kind(1)",
             "assert_eq!($d.kind, null)",
@@ -302,13 +299,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_module_that_is_not_mounted_fails_the_use() {
-        let outcome = script(&["use fava_router_outbox::Outbox"]).await;
+    async fn a_module_that_is_not_mounted_is_unreachable() {
+        let outcome = script(&["$x = fava_nope::Outbox::new()"]).await;
         assert!(!outcome.passed);
         assert!(
             outcome
                 .err
-                .contains("no module is named `fava_router_outbox`; `help!()` lists the modules"),
+                .contains("no module or item is named `fava_nope`; `help!()` lists the modules"),
             "{}",
             outcome.err
         );
@@ -323,21 +320,13 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn only_fava_env_and_drop_are_in_scope_at_the_start() {
-        let outcome = script(&["EventBuilder::new()"]).await;
-        assert!(
-            outcome
-                .err
-                .contains("`use fava_event_builder::EventBuilder` first"),
-            "{}",
-            outcome.err
-        );
-        let outcome = script(&["help!(Scope)"]).await;
-        assert!(
-            outcome.err.contains("`use fava::Scope` first"),
-            "{}",
-            outcome.err
-        );
+    async fn every_mounted_modules_items_are_in_scope_from_the_first_line() {
+        let outcome = script(&["EventBuilder::new()", "help!(Scope)"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["fava_event_builder::EventBuilder::new()"]).await;
+        assert!(outcome.passed, "{}", outcome.err);
+        let outcome = script(&["use fava::Scope"]).await;
+        assert!(!outcome.passed);
         let outcome = script(&["$fava", "$env.PATH"]).await;
         assert!(outcome.passed, "{}", outcome.err);
         let outcome = script(&["$env.NOT_SET_E2E_X"]).await;
@@ -354,18 +343,12 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_returned_err_is_captured_by_a_binding_and_the_repl_s_own_errors_are_not() {
-        let outcome = script(&[
-            "use fava_event_builder::EventBuilder",
-            "$e = EventBuilder::new().finalize(\"00\")",
-        ])
-        .await;
+        let outcome = script(&["$e = EventBuilder::new().finalize(\"00\")"]).await;
         assert!(
             !outcome.passed,
             "a conversion failure is the REPL's own error"
         );
         let outcome = script(&[
-            "use fava_event_builder::EventBuilder",
-            "use fava_signer_local::LocalSigner",
             "$k = LocalSigner::generate().public_key()",
             "$e = EventBuilder::new().finalize($k)",
             "assert_eq!($e.error, true)",
@@ -376,7 +359,7 @@ pub(crate) mod tests {
         ])
         .await;
         assert!(!outcome.passed);
-        assert!(outcome.err.starts_with("line 9:"), "{}", outcome.err);
+        assert!(outcome.err.starts_with("line 7:"), "{}", outcome.err);
     }
 
     #[tokio::test]
@@ -420,7 +403,6 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_cloned_value_survives_being_passed() {
         let outcome = script(&[
-            "use fava_event_builder::EventBuilder",
             "$d = EventBuilder::new()",
             "$a = $d",
             "$b = $d.kind(2)",
@@ -431,7 +413,7 @@ pub(crate) mod tests {
         ])
         .await;
         assert!(
-            outcome.err.contains("$d was moved on line 7"),
+            outcome.err.contains("$d was moved on line 6"),
             "{}",
             outcome.err
         );
@@ -567,24 +549,11 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_person_is_asked_for_a_missing_argument_and_a_script_fails() {
-        let outcome = play(
-            true,
-            &[
-                "use fava_event_builder::EventBuilder",
-                "$d = EventBuilder::new().kind()",
-            ],
-            &["1"],
-            &[],
-        )
-        .await;
+        let outcome = play(true, &["$d = EventBuilder::new().kind()"], &["1"], &[]).await;
         assert!(outcome.passed, "{}", outcome.err);
         assert_eq!(outcome.asked, ["kind: impl Into<Kind>"]);
         assert!(outcome.out.contains("\"kind\":1"), "{}", outcome.out);
-        let outcome = script(&[
-            "use fava_event_builder::EventBuilder",
-            "EventBuilder::new().kind()",
-        ])
-        .await;
+        let outcome = script(&["EventBuilder::new().kind()"]).await;
         assert!(
             outcome
                 .err
@@ -601,7 +570,6 @@ pub(crate) mod tests {
             "help!()",
             "help!(fava::Scope)",
             "help!($fava)",
-            "use fava::Scope",
             "help!(Scope)",
         ])
         .await;
@@ -779,7 +747,6 @@ pub(crate) mod tests {
             Bindings::default(),
             false,
             &[
-                "use counting::counter",
                 "$c = counter()",
                 "assert_eq!($c.count, 0)",
                 "$c.bump(2)",
@@ -802,7 +769,7 @@ pub(crate) mod tests {
         let outcome = play_in::<Counting>(
             Bindings::default(),
             false,
-            &["use counting::counter", "$c = counter()", "$c.nope()"],
+            &["$c = counter()", "$c.nope()"],
             &[],
             &[],
         )
@@ -812,6 +779,46 @@ pub(crate) mod tests {
             "{}",
             outcome.err
         );
+    }
+
+    struct Twins;
+
+    impl App for Twins {
+        fn modules() -> Vec<Module> {
+            use crate::bindings::params;
+            use crate::module::Function;
+            use crate::value::Value;
+            ["fava_one", "fava_two", "fava_three"]
+                .into_iter()
+                .map(|name| {
+                    Module::new(name).function(Function::sync(
+                        "twin",
+                        None,
+                        params![],
+                        "pub fn twin()",
+                        "Exists in every module.",
+                        |_| Ok(Value::Null),
+                    ))
+                })
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_name_two_modules_export_fails_only_when_used() {
+        let outcome =
+            play_in::<Twins>(Bindings::default(), false, &["$fava", "twin()"], &[], &[]).await;
+        assert!(!outcome.passed);
+        assert!(
+            outcome
+                .err
+                .contains("twin is in fava_one, fava_three and fava_two; write the full path"),
+            "{}",
+            outcome.err
+        );
+        let outcome =
+            play_in::<Twins>(Bindings::default(), false, &["fava_two::twin()"], &[], &[]).await;
+        assert!(outcome.passed, "{}", outcome.err);
     }
 
     struct Greeting(&'static str);
@@ -1049,7 +1056,6 @@ pub(crate) mod tests {
         let outcome = play(
             true,
             &[
-                "use fava_signer_local::LocalSigner",
                 &import_ncryptsec("pw"),
                 &format!("assert_eq!($s.public_key, \"{}\")", secret_hex()),
             ],
@@ -1066,11 +1072,7 @@ pub(crate) mod tests {
         let line = import_ncryptsec("pw").replacen("$s =", "$e =", 1);
         let outcome = play(
             true,
-            &[
-                "use fava_signer_local::LocalSigner",
-                &line,
-                "assert_eq!($e.error, true)",
-            ],
+            &[&line, "assert_eq!($e.error, true)"],
             &[],
             &["not pw"],
         )
@@ -1090,7 +1092,6 @@ pub(crate) mod tests {
         let line = import_ncryptsec("pw").replacen("$s =", "$e =", 1);
         // A script cannot ask.
         let outcome = script(&[
-            "use fava_signer_local::LocalSigner",
             &line,
             "assert_eq!($e.message, \"a password is needed but this input cannot ask for one\")",
         ])
@@ -1098,13 +1099,7 @@ pub(crate) mod tests {
         assert!(outcome.passed, "{}", outcome.err);
         assert!(outcome.asked.is_empty());
         // A person who cancels the entry.
-        let outcome = play(
-            true,
-            &["use fava_signer_local::LocalSigner", &line],
-            &[],
-            &[],
-        )
-        .await;
+        let outcome = play(true, &[&line], &[], &[]).await;
         assert!(outcome.passed, "{}", outcome.err);
         assert!(
             outcome.out.contains("password entry cancelled"),
@@ -1112,11 +1107,7 @@ pub(crate) mod tests {
             outcome.out
         );
         // An argument that is not any private key is the REPL's own error.
-        let outcome = script(&[
-            "use fava_signer_local::LocalSigner",
-            "$e = LocalSigner::try_from(\"abc\")",
-        ])
-        .await;
+        let outcome = script(&["$e = LocalSigner::try_from(\"abc\")"]).await;
         assert!(!outcome.passed);
         assert!(
             outcome.err.contains("argument `bytes: [u8; 32]`"),
@@ -1128,8 +1119,6 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn signers_and_scopes_work_through_every_binding() {
         let outcome = script(&[
-            "use fava::Scope",
-            "use fava_signer_local::LocalSigner",
             // LocalSigner
             "$signer = LocalSigner::generate()",
             "$pk = $signer.public_key()",
@@ -1169,8 +1158,6 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_field_read_of_an_event_gives_the_public_key_it_holds() {
         let outcome = script(&[
-            "use fava_event_builder::EventBuilder",
-            "use fava_signer_local::LocalSigner",
             "$pk = LocalSigner::generate().public_key()",
             "$e = EventBuilder::new().kind(1).finalize($pk)",
             "assert_eq!($e.pubkey, $pk)",
@@ -1188,8 +1175,7 @@ pub(crate) mod tests {
     }
 
     /// Lines that make a live publication on a relay nothing listens on, bound to `$p`.
-    const PUBLICATION: [&str; 5] = [
-        "use fava_event_builder::EventBuilder",
+    const PUBLICATION: [&str; 4] = [
         "$k = fava_signer_local::LocalSigner::generate()",
         "$s = $fava.scoped(fava::Scope::new().with_signer($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
         "$id = $s.publish(EventBuilder::new().kind(1).content(\"hi\").finalize($k.public_key()))",
@@ -1225,7 +1211,7 @@ pub(crate) mod tests {
             let outcome = script(&lines).await;
             assert!(!outcome.passed, "{line}");
             assert!(
-                outcome.err.starts_with("line 6: "),
+                outcome.err.starts_with("line 5: "),
                 "{line}: {}",
                 outcome.err
             );

@@ -1,10 +1,6 @@
 # A "Following" screen: Alice follows Dave from the list the client shows, and Carol's unfollow,
 # built before her phone replaced her list, does not overwrite the newer list. Run through the
 # ordinary fixture profile: FAVA_E2E_RELAY_URL is the relay. Each list is one author's kind-3 event.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use fava_follows::{follow, unfollow}
 
 $relay = $env.FAVA_E2E_RELAY_URL
 $fava.apply(Scope::new().with_on_relays([$relay]))
@@ -24,7 +20,7 @@ $following = $fava.default().subscribe({"kinds": [3], "authors": [$alice]})
 wait!($following.events == [$base])
 
 # She taps Follow on Dave (and on Bob, whom she follows already): only Dave's row is added.
-$edit = follow($following.events.0, [$bob, $dave])
+$edit = fava_follows::follow($following.events.0, [$bob, $dave])
 assert_eq!($edit.content, "{\"wss://nos.lol\":{\"read\":true,\"write\":true}}")
 assert_eq!($edit.tags.0.1, $bob.pubkey)
 assert_eq!($edit.tags.0.3, "bob")

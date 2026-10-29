@@ -365,58 +365,57 @@ pub fn help_shows_the_forms_and_the_bindings(binary: &Path) {
 
 /// A failing line ends a script, names its number and exits nonzero; no later line runs.
 pub fn a_failing_script_reports_its_line(binary: &Path) {
-    let prelude = "use fava::Scope\nuse fava_signer_local::LocalSigner\nuse fava_event_builder::EventBuilder\n\
-                   $a = LocalSigner::generate().public_key()\n";
+    let prelude = "$a = LocalSigner::generate().public_key()\n";
     for (script, line, message) in [
         // fava's own errors end a script unless a binding captures them.
         (
             "$e = EventBuilder::new()\n$e.finalize($a)\n$fava\n",
-            "line 6:",
+            "line 3:",
             "MissingKind",
         ),
         (
             "$d = EventBuilder::new().kind(1)\n$fava.default().sign($d)\n$fava\n",
-            "line 6:",
+            "line 3:",
             "NoSigner",
         ),
         (
             "$e = EventBuilder::new().kind(1).finalize($a)\n$e.verify()\n$fava\n",
-            "line 6:",
+            "line 3:",
             "Unsigned",
         ),
         // The REPL's own errors end a script even under a binding.
-        ("$x = $nobody\n$fava\n", "line 5:", "`$nobody` is not bound"),
+        ("$x = $nobody\n$fava\n", "line 2:", "`$nobody` is not bound"),
         (
             "$x = EventBuilder::new().kind(\"one\")\n$fava\n",
-            "line 5:",
+            "line 2:",
             "argument `kind: impl Into<Kind>`",
         ),
         (
             "$x = EventBuilder::new().finalize(\"nope\")\n$fava\n",
-            "line 5:",
+            "line 2:",
             "argument `pubkey: PublicKey`",
         ),
         (
             "$d = EventBuilder::new()\n$x = EventBuilder::reply($d)\n$fava\n",
-            "line 6:",
+            "line 3:",
             "expected Event, got EventBuilder",
         ),
         (
             "$d = EventBuilder::new().nope()\n$fava\n",
-            "line 5:",
+            "line 2:",
             "has no method `nope`",
         ),
-        ("$d.kind = 1\n$fava\n", "line 5:", "expected"),
-        ("$d = EventBuilder::new(\n", "line 5:", "never closed"),
+        ("$d.kind = 1\n$fava\n", "line 2:", "expected"),
+        ("$d = EventBuilder::new(\n", "line 2:", "never closed"),
         (
-            "use fava_groups::Group\n$fava\n",
-            "line 5:",
-            "no module is named `fava_groups`",
+            "$x = fava_groups::Group::new()\n$fava\n",
+            "line 2:",
+            "no module or item is named `fava_groups`",
         ),
-        ("assert_eq!(1, 2)\n$fava\n", "line 5:", "expected 2, got 1"),
+        ("assert_eq!(1, 2)\n$fava\n", "line 2:", "expected 2, got 1"),
         (
             "assert!($a.nope() == 1)\n$fava\n",
-            "line 5:",
+            "line 2:",
             "has no method `nope`",
         ),
     ] {

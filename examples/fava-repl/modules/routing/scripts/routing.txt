@@ -2,10 +2,6 @@
 # relay lists come from the indexer, then fava-router-fallback. Run through the default fixture
 # profile: FAVA_E2E_RELAY_URL is the ordinary relay, _INDEXER_URL holds relay lists,
 # _FALLBACK_URL is the fallback.
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use routing::{outbox, fallback}
-use fixture::{seed, occurrences}
 
 # The routers start empty. Give fava-router-outbox its indexer and fava-router-fallback its relay.
 assert_eq!(outbox().relays(), [])

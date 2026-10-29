@@ -1,9 +1,5 @@
 # Scopes and subscriptions as values. Run through the default fixture profile:
 # FAVA_E2E_RELAY_URL is the ordinary relay (A) and FAVA_E2E_FALLBACK_URL another relay (B).
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-use fixture::seed
 
 $author_signer = LocalSigner::generate()
 $author = $author_signer.public_key()

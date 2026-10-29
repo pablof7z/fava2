@@ -1,8 +1,5 @@
 # Signing is separate from publication: Alice signs a post, a scope with no signer publishes that
 # exact event, and a read on the relay returns it.
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
 
 $relay = $env.FAVA_E2E_RELAY_URL
 $alice_signer = LocalSigner::generate()

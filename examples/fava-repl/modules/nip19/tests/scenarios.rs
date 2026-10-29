@@ -216,41 +216,41 @@ pub fn help_shows_the_bindings(binary: &Path) {
 
 /// A call the REPL cannot convert ends the script and names the parameter.
 pub fn a_failing_script_reports_its_line(binary: &Path) {
-    let prelude = "use fava_nip19::{Nip19, encode, decode}\n";
+    let prelude = "";
     for (script, line, message) in [
         (
             "$x = Nip19::Npub(\"nope\")\n",
-            "line 2:",
+            "line 1:",
             "argument `public_key: PublicKey`",
         ),
         (
             "$x = encode(\"npub1\")\n",
-            "line 2:",
+            "line 1:",
             "argument `value: &Nip19`: expected Nip19",
         ),
         (
             "$x = Nip19::Nprofile(\"k\", [])\n",
-            "line 2:",
+            "line 1:",
             "`Nip19::Nprofile` is a struct, written `Nprofile { public_key: PublicKey, relays: Vec<String> }`",
         ),
         (
             "$x = Nip19::Npub { public_key: \"k\" }\n",
-            "line 2:",
+            "line 1:",
             "`Nip19::Npub` is a function, called `Npub(public_key: PublicKey)`",
         ),
         (
             "$x = Nip19::Nprofile { public_key: \"k\", relay: [] }\n",
-            "line 2:",
+            "line 1:",
             "`Nip19::Nprofile` has no field `relay`",
         ),
         (
             "$x = Nip19::Nprofile { relays: [] }\n",
-            "line 2:",
+            "line 1:",
             "`Nip19::Nprofile` is missing field(s) public_key",
         ),
         (
             "$x = Nip19::Nprofile { public_key: \"k\", relays: [] }\n",
-            "line 2:",
+            "line 1:",
             "argument `public_key: PublicKey`",
         ),
     ] {

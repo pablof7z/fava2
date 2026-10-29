@@ -22,10 +22,6 @@ FAVA_E2E_PROFILE=publication-progress python3 examples/crates/e2e-support/live/r
 straight away. Signing and delivery go on; the state is current each time it is read:
 
 ```text
-use fava::Scope
-use fava_signer_local::LocalSigner
-use fava_event_builder::EventBuilder
-
 $accept = $env.FAVA_E2E_ACCEPT_URL
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
@@ -66,7 +62,6 @@ fava-router-outbox looks Alice's relay list up on the indexer, finds none, and
 fava-router-fallback's two relays are the targets. The post is done once both have answered:
 
 ```text
-use routing::{outbox, fallback}
 fallback().add($accept)
 fallback().add($refuse)
 outbox().add($env.FAVA_E2E_INDEXER_URL)
