@@ -645,7 +645,7 @@ mod tests {
     use fava_primitives::Timestamp;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
-        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use fava_routing::Routers;
@@ -686,10 +686,10 @@ mod tests {
         }
     }
 
-    struct Writer(mpsc::UnboundedSender<OutboundFrame>);
+    struct Writer(mpsc::UnboundedSender<ClientMessage>);
     impl TransportWriter for Writer {
-        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(frame).is_ok();
+        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(message).is_ok();
             Box::pin(async move {
                 sent.then_some(())
                     .ok_or_else(|| TransportError::new("test writer dropped"))
@@ -809,7 +809,7 @@ mod tests {
         );
         let request = written.recv().await.expect("relay-list REQ");
         let subscription_id = match request {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id,
                 filters,
             } => {
@@ -826,7 +826,7 @@ mod tests {
             other => panic!("expected REQ, got {other:?}"),
         };
         incoming
-            .send(Ok(InboundFrame::Event {
+            .send(Ok(RelayMessage::Event {
                 subscription_id,
                 event: relay_list(&author, &["one", "two", "three"]).await,
             }))
@@ -924,7 +924,7 @@ mod tests {
                 })
                 .is_ok()
         );
-        let OutboundFrame::Req {
+        let ClientMessage::Req {
             subscription_id, ..
         } = written.recv().await.expect("relay-list REQ")
         else {
@@ -932,7 +932,7 @@ mod tests {
         };
         assert!(!route.snapshot().finished());
         incoming
-            .send(Ok(InboundFrame::Closed {
+            .send(Ok(RelayMessage::Closed {
                 subscription_id,
                 message: "restricted".to_owned(),
             }))

@@ -9,9 +9,9 @@ everything above the wire and this crate carries it.
 ## What it does
 
 - `connect(relay)` opens one WebSocket to `relay` and gives back a `fava_relay::TransportSession`
-  whose `writer` encodes each `OutboundFrame` with `fava_relay::encode` and sends it as a text
-  frame, and whose `incoming` is fed one `Result<InboundFrame, TransportError>` for each inbound
-  text message `fava_relay::decode` turns into a frame. An `encode` failure (as unlikely as it is for a well-formed frame) is itself treated as a write
+  whose `writer` encodes each `ClientMessage` with `fava_relay::encode` and sends it as a text
+  frame, and whose `incoming` is fed one `Result<RelayMessage, TransportError>` for each inbound
+  text frame `fava_relay::decode` turns into a `RelayMessage`. An `encode` failure (as unlikely as it is for a well-formed message) is itself treated as a write
   failure: `write()` resolves `Err` with it, the same as an actual socket send error.
 - `document(relay)` fetches the relay's NIP-11 document over HTTP(S) — the same host and port, with
   `ws(s)://` rewritten to `http(s)://` — sending `Accept: application/nostr+json`, with a 20 second
@@ -54,15 +54,15 @@ impl fava_relay::Transport for WebSocketTransport {
 ```
 
 `fava-transport-websocket` re-exports nothing; `Transport`, `TransportSession`, `TransportError`,
-`BoxFuture`, `OutboundFrame`, `InboundFrame`, `encode` and `decode` are `fava-relay`'s, named here
+`BoxFuture`, `ClientMessage`, `RelayMessage`, `encode` and `decode` are `fava-relay`'s, named here
 from that crate's own dependency.
 
 ## Using it
 
-### Connect and exchange frames with a real WebSocket peer
+### Connect and exchange messages with a real WebSocket peer
 
 ```rust
-use fava_relay::{InboundFrame, OutboundFrame, Transport};
+use fava_relay::{RelayMessage, ClientMessage, Transport};
 use fava_transport_websocket::WebSocketTransport;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
@@ -96,14 +96,14 @@ async fn main() {
         .unwrap();
     session
         .writer
-        .write(OutboundFrame::Close {
+        .write(ClientMessage::Close {
             subscription_id: "records".into(),
         })
         .await
         .unwrap();
     assert_eq!(
         session.incoming.recv().await.unwrap().unwrap(),
-        InboundFrame::Eose {
+        RelayMessage::Eose {
             subscription_id: "records".into()
         }
     );
@@ -195,7 +195,7 @@ async fn main() {
             settled: Arc::new(|task| task()),
         },
     );
-    // The REQ crosses the socket and the answer comes back as an inbound frame.
+    // The REQ crosses the socket and the answer comes back as an inbound message.
     let req = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
     let mut progress = req.progress();
     loop {

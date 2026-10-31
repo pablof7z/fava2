@@ -3,12 +3,12 @@ use std::fmt;
 use fava_primitives::{Event, EventId, Filter};
 use serde_json::{Value as JsonValue, json, value::RawValue};
 
-/// A Nostr frame written to a relay.
+/// A NIP-01 message we send to a relay.
 ///
 /// `fava_relay::Relay` builds these for its own wire traffic; see
 /// [`encode`]'s example, which encodes one directly.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OutboundFrame {
+pub enum ClientMessage {
     /// A signed event to publish, written as NIP-01 `["EVENT", <event>]`.
     Event(Event),
     /// Opens or replaces one subscription's filters, written as NIP-01
@@ -26,11 +26,11 @@ pub enum OutboundFrame {
     },
 }
 
-/// A Nostr frame received from a relay.
+/// A NIP-01 message a relay sends us.
 ///
-/// See [`decode`]'s example, which decodes an `Ok` frame from relay text.
+/// See [`decode`]'s example, which decodes an `Ok` message from relay text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InboundFrame {
+pub enum RelayMessage {
     /// One matching event for an open subscription.
     Event {
         /// The subscription id this event matched.
@@ -90,7 +90,7 @@ impl fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
-/// Serializes one Nostr relay frame as the JSON text a relay connection
+/// Serializes one client message as the JSON text a relay connection
 /// writes on the wire.
 ///
 /// # Examples
@@ -98,19 +98,19 @@ impl std::error::Error for WireError {}
 /// ```
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
-/// use fava_relay::{InboundFrame, OutboundFrame, decode, encode};
+/// use fava_relay::{RelayMessage, ClientMessage, decode, encode};
 /// use fava_test_support::TestAccount;
 /// use fava_primitives::EventId;
 ///
 /// let event = TestAccount::new("alice").note("hello", 1).await;
-/// let frame = encode(&OutboundFrame::Event(event.clone())).unwrap();
-/// assert!(frame.starts_with("[\"EVENT\","));
-/// assert!(frame.contains(&event.id.to_string()));
+/// let text = encode(&ClientMessage::Event(event.clone())).unwrap();
+/// assert!(text.starts_with("[\"EVENT\","));
+/// assert!(text.contains(&event.id.to_string()));
 ///
 /// assert_eq!(
 ///     decode(r#"["OK","0000000000000000000000000000000000000000000000000000000000000000",true,"stored"]"#)
 ///         .unwrap(),
-///     Some(InboundFrame::Ok {
+///     Some(RelayMessage::Ok {
 ///         event_id: EventId::from_byte_array([0; 32]),
 ///         accepted: true,
 ///         message: Some("stored".into()),
@@ -118,57 +118,57 @@ impl std::error::Error for WireError {}
 /// );
 /// # }
 /// ```
-pub fn encode(frame: &OutboundFrame) -> Result<String, WireError> {
-    let value = match frame {
-        OutboundFrame::Event(event) => json!(["EVENT", event]),
-        OutboundFrame::Req {
+pub fn encode(message: &ClientMessage) -> Result<String, WireError> {
+    let value = match message {
+        ClientMessage::Event(event) => json!(["EVENT", event]),
+        ClientMessage::Req {
             subscription_id,
             filters,
         } => {
-            let mut frame = vec![
+            let mut array = vec![
                 JsonValue::String("REQ".into()),
                 JsonValue::String(subscription_id.clone()),
             ];
-            frame.extend(
+            array.extend(
                 filters
                     .iter()
                     .map(|filter| serde_json::to_value(filter).expect("filter serializes")),
             );
-            JsonValue::Array(frame)
+            JsonValue::Array(array)
         }
-        OutboundFrame::Close { subscription_id } => json!(["CLOSE", subscription_id]),
+        ClientMessage::Close { subscription_id } => json!(["CLOSE", subscription_id]),
     };
     serde_json::to_string(&value).map_err(|error| WireError::new(error.to_string()))
 }
 
-/// Decodes one relay message. A well-formed frame of a kind this crate does
+/// Decodes one relay message. A well-formed message of a kind this crate does
 /// not handle (such as NIP-42 `AUTH`) decodes to `Ok(None)`: recognized JSON,
 /// nothing to report. Text that is not even a JSON array is a decoding
-/// failure, not a missing frame.
+/// failure, not a missing message.
 ///
 /// # Examples
 ///
 /// ```
-/// use fava_relay::{InboundFrame, decode};
+/// use fava_relay::{RelayMessage, decode};
 /// use fava_primitives::EventId;
 ///
 /// assert_eq!(
 ///     decode(r#"["OK","0000000000000000000000000000000000000000000000000000000000000000",true,"stored"]"#)
 ///         .unwrap(),
-///     Some(InboundFrame::Ok {
+///     Some(RelayMessage::Ok {
 ///         event_id: EventId::from_byte_array([0; 32]),
 ///         accepted: true,
 ///         message: Some("stored".into()),
 ///     })
 /// );
 ///
-/// // A well-formed frame of an unhandled kind decodes to `Ok(None)`.
+/// // A well-formed message of an unhandled kind decodes to `Ok(None)`.
 /// assert_eq!(decode(r#"["AUTH","challenge-string"]"#).unwrap(), None);
 ///
 /// // Text that isn't even a JSON array is a decoding failure.
 /// assert!(decode("not json").is_err());
 /// ```
-pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
+pub fn decode(text: &str) -> Result<Option<RelayMessage>, WireError> {
     let values: Vec<&RawValue> =
         serde_json::from_str(text).map_err(|error| WireError::new(error.to_string()))?;
     let kind: String = values
@@ -185,8 +185,8 @@ pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
                 })
             })
     };
-    let frame = match kind.as_str() {
-        "EVENT" => InboundFrame::Event {
+    let message = match kind.as_str() {
+        "EVENT" => RelayMessage::Event {
             subscription_id: string(1)?,
             event: serde_json::from_str(
                 values
@@ -196,14 +196,14 @@ pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
             )
             .map_err(|error| WireError::new(error.to_string()))?,
         },
-        "EOSE" => InboundFrame::Eose {
+        "EOSE" => RelayMessage::Eose {
             subscription_id: string(1)?,
         },
-        "CLOSED" => InboundFrame::Closed {
+        "CLOSED" => RelayMessage::Closed {
             subscription_id: string(1)?,
             message: string(2)?,
         },
-        "OK" => InboundFrame::Ok {
+        "OK" => RelayMessage::Ok {
             event_id: serde_json::from_str(
                 values
                     .get(1)
@@ -220,12 +220,12 @@ pub fn decode(text: &str) -> Result<Option<InboundFrame>, WireError> {
             .map_err(|_| WireError::new("OK accepted field is not a bool"))?,
             message: Some(string(3)?),
         },
-        "NOTICE" => InboundFrame::Notice {
+        "NOTICE" => RelayMessage::Notice {
             message: string(1)?,
         },
         _ => return Ok(None),
     };
-    Ok(Some(frame))
+    Ok(Some(message))
 }
 
 #[cfg(test)]
@@ -236,12 +236,12 @@ mod tests {
     #[tokio::test]
     async fn round_trips_event_send_and_decodes_relay_answers() {
         let event = TestAccount::new("alice").note("hello", 1).await;
-        let encoded = encode(&OutboundFrame::Event(event.clone())).unwrap();
+        let encoded = encode(&ClientMessage::Event(event.clone())).unwrap();
         assert!(encoded.starts_with("[\"EVENT\","));
         assert!(encoded.contains(&event.id.to_string()));
         assert_eq!(
             decode(r#"["OK","0000000000000000000000000000000000000000000000000000000000000000",true,"saved"]"#).unwrap(),
-            Some(InboundFrame::Ok { event_id: EventId::from_byte_array([0; 32]), accepted: true, message: Some("saved".into()) })
+            Some(RelayMessage::Ok { event_id: EventId::from_byte_array([0; 32]), accepted: true, message: Some("saved".into()) })
         );
     }
 

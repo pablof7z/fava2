@@ -887,7 +887,7 @@ The user decided these; master does not do them.
 2026-10-20, Codex session `01a152e2-dbce-7a73-b146-84c23b51e04f`; exact UTC time
 unavailable. Adjacent (fava-events): document its nonblocking handoff in the assembly. fava-relay still
 invokes its ordinary record callback inline; the target callback hands work to the fava-events owner
-instead of running cache reads and observation processing on fava-relay's frame loop. This does not
+instead of running cache reads and observation processing on fava-relay's message loop. This does not
 promise that an arbitrary user-supplied callback is nonblocking or change fava-relay's input checks.
 
 ### Inspecting the pool
@@ -963,7 +963,7 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
 
 - A1. `fava-relay` is one relay: its connection while it is
   needed, its REQs, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
-  frames and their codec, and the `Transport` contract. `fava-transport-websocket` does the
+  messages and their codec, and the `Transport` contract. `fava-transport-websocket` does the
   socket I/O and the NIP-11 HTTP fetch. `FavaRelayPools::relay(url, required_account)` keeps exactly one
   `Relay` per `(URL, required account)` pair, where the account is only the one a relay's AUTH
   must be answered as. The registry never connects or disconnects anything and receives no demand:
@@ -992,7 +992,7 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   it or differs only in the values of one set field (`ids`, `authors`, `kinds`, or one
   single-letter tag); the values are unioned. A filter with `limit` joins only an equal filter.
   Anything else becomes another pending relay subscription. Each relay subscription is written as
-  its own `REQ` frame under its own id. Once written, a relay subscription is never
+  its own `REQ` message under its own id. Once written, a relay subscription is never
   merged, narrowed, widened or replaced.
 - A8. A new REQ's filter is compared with every relay subscription on that relay, sent or
   pending. One covers all of it when every field it constrains (`ids`, `authors`, `kinds`, each
@@ -1006,7 +1006,7 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   match the other filter we're comparing against, we determine that's not a match", 2026-08-15
   11:07, fava); a filter with `limit` is covered only by an equal filter. See A31.
 - A9. A relay subscription stays open while any REQ references it and is `CLOSE`d when the last
-  one drops. One never written is removed without a frame. Events a relay subscription delivered
+  one drops. One never written is removed without a message. Events a relay subscription delivered
   before a REQ referenced it are in the cache, which is [fava-subscriptions](subscriptions.md)' to
   read.
 - A10. The relay mints subscription ids: `fava-<n>`,
@@ -1030,7 +1030,7 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   ignored; events from it are still accepted. The number is not on `Relay`; the AUTH policy
   sees it as `AuthenticationChallenge::attempt`.
 - A14. Removed on 2026-10-22: a relay has no `count` and sends no NIP-45 `COUNT`.
-- A15. The reply timeout for sends is 30 s from the moment the frame is written; it is
+- A15. The reply timeout for sends is 30 s from the moment the message is written; it is
   a constant, not settable.
 - A16. `Relay::send(event)` resolves only on the relay's `OK`: `Some(SendOutcome::Accepted { message })`
   or `Some(SendOutcome::Refused { message })`, with the relay's message. It gives `None` only when a
@@ -1067,12 +1067,12 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
 - A21. Each text message from a relay is decoded once, by the transport, with `fava_relay::decode`;
   an `EVENT`'s event is parsed straight from its raw JSON. A message of a type fava does not
   handle decodes to nothing and is skipped. Text that fails decoding is also skipped; it does not
-  end the socket session or become a transport error. The relay routes each frame to what it
+  end the socket session or become a transport error. The relay routes each message to what it
   answers: by subscription id, by event id for `OK`, and by type for `AUTH` and `NOTICE`. A `CLOSED` or `OK`
   message asks for authentication when the text before its first `:` is exactly
   `auth-required`.
-- A22. A relay's own queues (frames to write, each subscription's pipeline, notices) are
-  unbounded. The WebSocket adapter passes frames through channels of 32 between the socket tasks
+- A22. A relay's own queues (messages to write, each subscription's pipeline, notices) are
+  unbounded. The WebSocket adapter passes messages through channels of 32 between the socket tasks
   and the relay, which slows a busy relay rather than dropping anything.
 - A23. `Transport` has `connect(url)`, giving a `TransportSession` whose writer resolves only
   after the socket write and whose `close` waits until the socket's tasks have ended, and
@@ -1144,8 +1144,8 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   by apps in the right order, yes"; agent design).** `fava-events` delivers on its own worker, so
   a relay's `EVENT`s and the `EOSE` after them take different routes and the `EOSE` could win. The
   rule: an app that reads a REQ's `eosed` (or `Closed`) has already received every event the
-  relay sent before that frame, delivered to its observers or rejected. `fava-relay` owns the
-  frame order, so it applies `EOSE` and `CLOSED` through `EventInput::settled`
+  relay sent before that message, delivered to its observers or rejected. `fava-relay` owns the
+  message order, so it applies `EOSE` and `CLOSED` through `EventInput::settled`
   (`fava_event_model`): `fava-events` runs the task on its worker after every arrival queued
   before it. `EventInput` pairs that callback with `record`, both from `FavaEvents::input()`, and
   `Relay::new` takes it as its one event argument (`FavaRelayPools::new` passes it on). A task that runs after the connection ended is dropped, as A13
@@ -1156,11 +1156,11 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
 - A44. **A REQ reports the oldest `created_at` it returned (2026-10-30 agent decision, pending the
   user's answer to question 18 in the `pads/questions` pad; implemented).**
   `ReqProgress::oldest_created_at: Option<Timestamp>` is the oldest `created_at` among the
-  `EVENT` frames the relay sent on that REQ before its `EOSE`. A timestamp only: events still reach
-  the store only through `EventInput::record` (A12, "a REQ yields no events"), and a frame
+  `EVENT` messages the relay sent on that REQ before its `EOSE`. A timestamp only: events still reach
+  the store only through `EventInput::record` (A12, "a REQ yields no events"), and a message
   `fava-events` later rejects still counts. It rides the pattern of `eose`: `fava-relay` notes it
-  when the frame arrives, which is before the `EOSE` that follows, and publishes it with the next
-  progress change. The `EOSE` frame ends it for that connection: an event after it is a live
+  when the message arrives, which is before the `EOSE` that follows, and publishes it with the next
+  progress change. The `EOSE` message ends it for that connection: an event after it is a live
   arrival, and a rebroadcast old note must not move a cursor that `fava-feed` pages from, so it
   does not lower the value. A reconnect keeps the value, since the rewritten `REQ` asks the same
   filters, and the events it replays before the new `EOSE` can lower it. Shared REQs share it like
@@ -1255,9 +1255,9 @@ ends when AUTH fails are [Authentication](authentication.md)'s.
 
 ### Wire and transport
 
-`fava-relay` owns `OutboundFrame`, `InboundFrame`, `encode`, `decode` and the `Transport`
+`fava-relay` owns `ClientMessage`, `RelayMessage`, `encode`, `decode` and the `Transport`
 contract (A23). Each relay message is decoded once and handed to what it answers (A21). Callers
-use the relay's verbs; nothing outside `fava-relay` builds a frame. `WebSocketTransport` is the
+use the relay's verbs; nothing outside `fava-relay` builds a `ClientMessage`. `WebSocketTransport` is the
 production transport. It skips unreadable text and unhandled message types within the same
 session, delivers decoded `NOTICE` messages, and reports actual socket termination as a
 transport error (A18, A21, A23). The relay owns reconnection and protocol execution.
