@@ -616,7 +616,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use fava_relay::{
-        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use fava_test_support::TestAccount;
@@ -669,11 +669,11 @@ mod tests {
         }
     }
 
-    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+    struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 
     impl TransportWriter for TestWriter {
-        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(frame);
+        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(message);
             Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
         }
     }
@@ -814,10 +814,10 @@ mod tests {
             .unwrap()
             .unwrap()
         {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected REQ, got {frame:?}"),
+            message => panic!("expected REQ, got {message:?}"),
         };
 
         let valid = TestAccount::new("author").note("verified", 1).await;
@@ -825,7 +825,7 @@ mod tests {
         invalid.content.push_str(" tampered");
         for event in [invalid, valid.clone()] {
             incoming
-                .send(Ok(InboundFrame::Event {
+                .send(Ok(RelayMessage::Event {
                     subscription_id: subscription_id.clone(),
                     event,
                 }))
@@ -892,13 +892,13 @@ mod tests {
             .unwrap()
             .unwrap()
         {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected REQ, got {frame:?}"),
+            message => panic!("expected REQ, got {message:?}"),
         };
         incoming
-            .send(Ok(InboundFrame::Closed {
+            .send(Ok(RelayMessage::Closed {
                 subscription_id,
                 message: "rejected".into(),
             }))

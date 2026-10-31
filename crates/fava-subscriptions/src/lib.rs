@@ -779,10 +779,13 @@ mod tests {
         }
     }
 
-    struct Writer(tokio::sync::mpsc::UnboundedSender<fava_relay::OutboundFrame>);
+    struct Writer(tokio::sync::mpsc::UnboundedSender<fava_relay::ClientMessage>);
     impl fava_relay::TransportWriter for Writer {
-        fn write(&self, frame: fava_relay::OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(frame);
+        fn write(
+            &self,
+            message: fava_relay::ClientMessage,
+        ) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(message);
             Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
         }
     }
@@ -794,7 +797,7 @@ mod tests {
     ) -> (
         RelayUrl,
         String,
-        tokio::sync::mpsc::Sender<Result<fava_relay::InboundFrame, TransportError>>,
+        tokio::sync::mpsc::Sender<Result<fava_relay::RelayMessage, TransportError>>,
     ) {
         let (relay, session) = connections.recv().await.unwrap();
         let (written, mut outbound) = tokio::sync::mpsc::unbounded_channel();
@@ -808,10 +811,10 @@ mod tests {
                 .is_ok()
         );
         match outbound.recv().await.unwrap() {
-            fava_relay::OutboundFrame::Req {
+            fava_relay::ClientMessage::Req {
                 subscription_id, ..
             } => (relay, subscription_id, replies),
-            frame => panic!("expected a REQ, got {frame:?}"),
+            message => panic!("expected a REQ, got {message:?}"),
         }
     }
 
@@ -851,7 +854,7 @@ mod tests {
         let one = accept(&mut connections).await;
         let other = accept(&mut connections).await;
         let eose_frame = |id: &String| {
-            Ok(fava_relay::InboundFrame::Eose {
+            Ok(fava_relay::RelayMessage::Eose {
                 subscription_id: id.clone(),
             })
         };
@@ -874,7 +877,7 @@ mod tests {
 
         other
             .2
-            .send(Ok(fava_relay::InboundFrame::Closed {
+            .send(Ok(fava_relay::RelayMessage::Closed {
                 subscription_id: other.1.clone(),
                 message: "rate-limited: slow down".into(),
             }))
@@ -914,7 +917,7 @@ mod tests {
         let eose = subscription.eose();
         let held = requests.snapshot()[0].clone();
 
-        // Accept the connection by hand to read the frames written after the REQ.
+        // Accept the connection by hand to read the messages written after the REQ.
         let (connected, session) = connections.recv().await.unwrap();
         assert_eq!(connected, relay);
         let (written, mut outbound) = tokio::sync::mpsc::unbounded_channel();
@@ -928,16 +931,16 @@ mod tests {
                 .is_ok()
         );
         let id = match outbound.recv().await.unwrap() {
-            fava_relay::OutboundFrame::Req {
+            fava_relay::ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected a REQ, got {frame:?}"),
+            message => panic!("expected a REQ, got {message:?}"),
         };
 
         subscription.close();
         match outbound.recv().await.unwrap() {
-            fava_relay::OutboundFrame::Close { subscription_id } => assert_eq!(subscription_id, id),
-            frame => panic!("expected a CLOSE, got {frame:?}"),
+            fava_relay::ClientMessage::Close { subscription_id } => assert_eq!(subscription_id, id),
+            message => panic!("expected a CLOSE, got {message:?}"),
         }
         assert!(requests.snapshot().is_empty());
         assert!(
@@ -1126,7 +1129,7 @@ mod tests {
         let second = owner.subscribe(profile.live(), scope.clone());
         let (_, id, replies) = accept(&mut connections).await;
         replies
-            .send(Ok(fava_relay::InboundFrame::Eose {
+            .send(Ok(fava_relay::RelayMessage::Eose {
                 subscription_id: id,
             }))
             .await

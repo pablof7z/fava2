@@ -29,8 +29,8 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
 - Pending sends are keyed by event id: two `send()` calls for the same `Event` share one tracked
   entry and one wire write, but each caller's own `SendHandle` keeps an independent `SendProgress`.
 - Retained REQs are keyed by their exact filter list: two `Req`s created with equal `Vec<Filter>`
-  share one relay subscription and its `REQ` frame; any difference — even in one field — gets its
-  own subscription id and its own frame. A subscription is written once per connection and is
+  share one relay subscription and its `REQ` message; any difference — even in one field — gets its
+  own subscription id and its own message. A subscription is written once per connection and is
   never replaced. Each `Req` keeps its own independent `Live<ReqProgress>` — sharers are not one
   value — but a `Req` that joins an existing subscription has its value brought up to that
   subscription's current `state`/`eose` facts immediately, and every demand's value is then kept
@@ -130,7 +130,7 @@ or the transport's error text.
 - **NIP-42 AUTH, observing `NOTICE`.** These belong to `Relay` — answering AUTH and surfacing
   `NOTICE` are part of what a relay connection does — but
   none is built yet: the wire codec and relay runtime carry no `AUTH` frame handling;
-  `InboundFrame::Notice` is decoded by `decode`, but the relay runtime's `receive()`
+  `RelayMessage::Notice` is decoded by `decode`, but the relay runtime's `receive()`
   has no match arm for it, so nothing surfaces it publicly yet. Which account authenticates a
   connection, and what happens when AUTH fails, is [Authentication](../../docs/specs/authentication.md)'s
   to decide; answering AUTH on the connection itself is still `fava-relay`'s unfinished work.
@@ -150,11 +150,11 @@ fn document(&self, relay: RelayUrl) -> BoxFuture<Result<Option<JsonValue>, Trans
 
 `connect` resolves to one `TransportSession { writer, incoming }`:
 
-- `writer: Arc<dyn TransportWriter>` — `write(&self, frame: OutboundFrame) -> BoxFuture<Result<(),
-  TransportError>>`. The relay calls this to write every `EVENT`/`REQ`/`CLOSE` frame for this
+- `writer: Arc<dyn TransportWriter>` — `write(&self, message: ClientMessage) -> BoxFuture<Result<(),
+  TransportError>>`. The relay calls this to write every `EVENT`/`REQ`/`CLOSE` message for this
   session; a call that resolves `Err` tells the relay this session is unusable and it moves on to
   reconnecting.
-- `incoming: mpsc::Receiver<Result<InboundFrame, TransportError>>` — the implementor decodes each
+- `incoming: mpsc::Receiver<Result<RelayMessage, TransportError>>` — the implementor decodes each
   message it reads (`fava_relay::decode`) and sends the result here; an `Err` or a closed channel
   ends the session the same way a write failure does. A message `decode` cannot parse, or one of a
   kind `fava-relay` does not handle, should be skipped rather than sent — it must not end the
@@ -211,20 +211,20 @@ trait Transport: std::marker::Send + Sync + 'static {
 }
 struct TransportSession {
     writer: Arc<dyn TransportWriter>,
-    incoming: tokio::sync::mpsc::Receiver<Result<InboundFrame, TransportError>>,
+    incoming: tokio::sync::mpsc::Receiver<Result<RelayMessage, TransportError>>,
 }
 trait TransportWriter: std::marker::Send + Sync + 'static {
-    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>>;
+    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>>;
 }
 struct TransportError(String);            // new(impl Into<String>), Display, Error
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + std::marker::Send + 'static>>;
 
-enum OutboundFrame {
+enum ClientMessage {
     Event(fava_primitives::Event),
     Req { subscription_id: String, filters: Vec<Filter> },
     Close { subscription_id: String },
 }
-enum InboundFrame {
+enum RelayMessage {
     Event { subscription_id: String, event: fava_primitives::Event },
     Eose { subscription_id: String },
     Closed { subscription_id: String, message: String },
@@ -232,8 +232,8 @@ enum InboundFrame {
     Notice { message: String },
 }
 struct WireError(String);                 // Display, Error
-fn encode(frame: &OutboundFrame) -> Result<String, WireError>
-fn decode(text: &str) -> Result<Option<InboundFrame>, WireError>
+fn encode(message: &ClientMessage) -> Result<String, WireError>
+fn decode(text: &str) -> Result<Option<RelayMessage>, WireError>
 ```
 
 `fava-relay` re-exports nothing from its dependencies; the examples below name `fava_primitives::Event`,
@@ -252,7 +252,7 @@ same `Transport` interface a network implementation supplies.
 use std::sync::Arc;
 use fava_event_model::EventWithRelays;
 use fava_relay::{
-    BoxFuture, InboundFrame, OutboundFrame, Relay, SendOutcome, Transport, TransportError,
+    BoxFuture, RelayMessage, ClientMessage, Relay, SendOutcome, Transport, TransportError,
     TransportSession, TransportWriter,
 };
 use fava_test_support::TestAccount;
@@ -267,11 +267,11 @@ struct TestTransport {
     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
 }
 
-struct RecordingWriter(mpsc::UnboundedSender<OutboundFrame>);
+struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
 
 impl TransportWriter for RecordingWriter {
-    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-        let sent = self.0.send(frame);
+    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+        let sent = self.0.send(message);
         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
     }
 }
@@ -328,7 +328,7 @@ async fn main() {
     );
 
     let sent_id = match written.recv().await.unwrap() {
-        OutboundFrame::Event(written) => written.id,
+        ClientMessage::Event(written) => written.id,
         other => panic!("expected EVENT, got {other:?}"),
     };
     connected.changed().await.unwrap();
@@ -337,7 +337,7 @@ async fn main() {
     // The transport decodes the relay's answer and hands it to `incoming`;
     // here the test plays the relay's part directly.
     incoming_tx
-        .send(Ok(InboundFrame::Ok {
+        .send(Ok(RelayMessage::Ok {
             event_id: sent_id,
             accepted: true,
             message: Some("stored".into()),
@@ -363,17 +363,17 @@ async fn main() {
 
 ```rust
 use std::sync::Arc;
-use fava_relay::{OutboundFrame, Relay, ReqState};
+use fava_relay::{ClientMessage, Relay, ReqState};
 use fava_primitives::{Filter, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
-# use fava_relay::{BoxFuture, InboundFrame, Transport, TransportError, TransportSession, TransportWriter};
+# use fava_relay::{BoxFuture, RelayMessage, Transport, TransportError, TransportSession, TransportWriter};
 # use serde_json::Value as JsonValue;
 # #[derive(Clone)]
 # struct TestTransport { connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>> }
-# struct RecordingWriter(mpsc::UnboundedSender<OutboundFrame>);
+# struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
 # impl TransportWriter for RecordingWriter {
-#     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(frame);
+#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+#         let sent = self.0.send(message);
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
 #     }
 # }
@@ -418,7 +418,7 @@ async fn main() {
             .is_ok()
     );
     let subscription_id = match written.recv().await.unwrap() {
-        OutboundFrame::Req { subscription_id, .. } => subscription_id,
+        ClientMessage::Req { subscription_id, .. } => subscription_id,
         other => panic!("expected REQ, got {other:?}"),
     };
     assert_eq!(first.progress().snapshot().state, ReqState::Active);
@@ -427,14 +427,14 @@ async fn main() {
     // on the wire: no new REQ is written for it, and the joining demand's own
     // `Live` is caught up to the subscription's current facts at once. `written`
     // is an ordered queue with nothing else expected on it yet, so the very
-    // next frame this example reads — the refiltered REQ below — proves that:
+    // next message this example reads — the refiltered REQ below — proves that:
     // a spurious second REQ for this join would arrive first and fail that
     // match instead.
     let second = relay.request(notes.clone());
     assert_eq!(second.progress().snapshot().state, ReqState::Active);
 
     incoming_tx
-        .send(Ok(InboundFrame::Eose {
+        .send(Ok(RelayMessage::Eose {
             subscription_id: subscription_id.clone(),
         }))
         .await
@@ -453,7 +453,7 @@ async fn main() {
     // alone still holds the old one, so it is not closed by this.
     first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
     let new_subscription_id = match written.recv().await.unwrap() {
-        OutboundFrame::Req { subscription_id, filters } => {
+        ClientMessage::Req { subscription_id, filters } => {
             assert_eq!(filters, vec![Filter::new().kind(Kind::METADATA)]);
             subscription_id
         }
@@ -472,7 +472,7 @@ async fn main() {
     // pass and show up here instead of the `REQ` this asserts on.
     let third = relay.request(vec![Filter::new().kind(Kind::from(7))]);
     let third_subscription_id = match written.recv().await.unwrap() {
-        OutboundFrame::Req { subscription_id, filters } => {
+        ClientMessage::Req { subscription_id, filters } => {
             assert_eq!(filters, vec![Filter::new().kind(Kind::from(7))]);
             subscription_id
         }
@@ -484,19 +484,19 @@ async fn main() {
     drop(second);
     assert!(matches!(
         written.recv().await,
-        Some(OutboundFrame::Close { subscription_id: closed }) if closed == subscription_id
+        Some(ClientMessage::Close { subscription_id: closed }) if closed == subscription_id
     ));
     // `first` was the refiltered subscription's only holder; dropping it closes that one.
     drop(first);
     assert!(matches!(
         written.recv().await,
-        Some(OutboundFrame::Close { subscription_id: closed }) if closed == new_subscription_id
+        Some(ClientMessage::Close { subscription_id: closed }) if closed == new_subscription_id
     ));
     // `third` was the reaction subscription's only holder; dropping it closes that one.
     drop(third);
     assert!(matches!(
         written.recv().await,
-        Some(OutboundFrame::Close { subscription_id: closed }) if closed == third_subscription_id
+        Some(ClientMessage::Close { subscription_id: closed }) if closed == third_subscription_id
     ));
 
     // Nothing else is retained now; the queue holds no further frames once
@@ -513,14 +513,14 @@ use fava_relay::{Relay, SendOutcome};
 use fava_test_support::TestAccount;
 use fava_primitives::{Filter, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
-# use fava_relay::{BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession, TransportWriter};
+# use fava_relay::{BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession, TransportWriter};
 # use serde_json::Value as JsonValue;
 # #[derive(Clone)]
 # struct TestTransport { connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>> }
-# struct RecordingWriter(mpsc::UnboundedSender<OutboundFrame>);
+# struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
 # impl TransportWriter for RecordingWriter {
-#     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(frame);
+#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+#         let sent = self.0.send(message);
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
 #     }
 # }
@@ -567,7 +567,7 @@ async fn main() {
             })
             .is_ok()
     );
-    assert!(matches!(written.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id));
+    assert!(matches!(written.recv().await, Some(ClientMessage::Event(written)) if written.id == event.id));
     assert_eq!(send.progress().snapshot().attempts, 1);
 
     // Ending this connection (closing its `incoming`) leaves the `Req`'s
@@ -585,7 +585,7 @@ async fn main() {
             })
             .is_ok()
     );
-    assert!(matches!(written.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id));
+    assert!(matches!(written.recv().await, Some(ClientMessage::Event(written)) if written.id == event.id));
     assert_eq!(send.progress().snapshot().attempts, 2);
 
     // Releasing stops further rewrites of this handle's demand, but `_kept_open`
@@ -593,7 +593,7 @@ async fn main() {
     // still arrives.
     let reply = send.release();
     incoming_tx
-        .send(Ok(InboundFrame::Ok {
+        .send(Ok(RelayMessage::Ok {
             event_id: event.id,
             accepted: true,
             message: Some("stored".into()),
@@ -692,36 +692,36 @@ async fn main() {
 }
 ```
 
-### Encode and decode NIP-01 frames
+### Encode and decode NIP-01 messages
 
 ```rust
 # #[tokio::main(flavor = "current_thread")]
 # async fn main() {
-use fava_relay::{InboundFrame, OutboundFrame, decode, encode};
+use fava_relay::{RelayMessage, ClientMessage, decode, encode};
 use fava_test_support::TestAccount;
 use fava_primitives::EventId;
 
 let event = TestAccount::new("alice").note("hello", 1).await;
-let frame = encode(&OutboundFrame::Event(event.clone())).unwrap();
-assert!(frame.starts_with("[\"EVENT\","));
-assert!(frame.contains(&event.id.to_string()));
+let text = encode(&ClientMessage::Event(event.clone())).unwrap();
+assert!(text.starts_with("[\"EVENT\","));
+assert!(text.contains(&event.id.to_string()));
 
 assert_eq!(
     decode(r#"["OK","0000000000000000000000000000000000000000000000000000000000000000",true,"stored"]"#)
         .unwrap(),
-    Some(InboundFrame::Ok {
+    Some(RelayMessage::Ok {
         event_id: EventId::from_byte_array([0; 32]),
         accepted: true,
         message: Some("stored".into()),
     })
 );
 
-// A well-formed frame of a kind this crate does not handle (NIP-42 `AUTH`,
+// A well-formed message of a kind this crate does not handle (NIP-42 `AUTH`,
 // unimplemented — see Scope) decodes to `Ok(None)`: recognized JSON, nothing
 // to report.
 assert_eq!(decode(r#"["AUTH","challenge-string"]"#).unwrap(), None);
 
-// Text that isn't even a JSON array is a decoding failure, not a missing frame.
+// Text that isn't even a JSON array is a decoding failure, not a missing message.
 assert!(decode("not json").is_err());
 # }
 ```

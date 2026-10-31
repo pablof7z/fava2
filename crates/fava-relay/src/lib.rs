@@ -10,4 +10,4 @@ pub use relay::{
     SendProgress, SendReply,
 };
 pub use transport::{BoxFuture, Transport, TransportError, TransportSession, TransportWriter};
-pub use wire::{InboundFrame, OutboundFrame, WireError, decode, encode};
+pub use wire::{ClientMessage, RelayMessage, WireError, decode, encode};

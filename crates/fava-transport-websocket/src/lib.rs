@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fava_relay::{
-    BoxFuture, OutboundFrame, Transport, TransportError, TransportSession, TransportWriter, decode,
+    BoxFuture, ClientMessage, Transport, TransportError, TransportSession, TransportWriter, decode,
     encode,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -16,7 +16,7 @@ const DOCUMENT_DEADLINE: Duration = Duration::from_secs(20);
 
 enum Command {
     Write {
-        frame: OutboundFrame,
+        message: ClientMessage,
         completed: oneshot::Sender<Result<(), TransportError>>,
     },
 }
@@ -43,14 +43,14 @@ impl Drop for Writer {
 }
 
 impl TransportWriter for Writer {
-    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
         let commands = self.commands.clone();
         let mut stopped = self.session.stopped.subscribe();
         Box::pin(async move {
             let (completed, result) = oneshot::channel();
             tokio::select! {
                 _ = stopped.changed() => return Err(TransportError::new("WebSocket connection is closed")),
-                sent = commands.send(Command::Write { frame, completed }) => {
+                sent = commands.send(Command::Write { message, completed }) => {
                     sent.map_err(|_| TransportError::new("WebSocket connection is closed"))?;
                 }
             }
@@ -97,7 +97,7 @@ impl Transport for WebSocketTransport {
                         _ = writer_stopped.changed() => break,
                         command = command_rx.recv() => command,
                     };
-                    let Some(Command::Write { frame, completed }) = command else {
+                    let Some(Command::Write { message, completed }) = command else {
                         break;
                     };
                     let result = tokio::select! {
@@ -106,7 +106,7 @@ impl Transport for WebSocketTransport {
                             break 'writer;
                         }
                         result = async {
-                            match encode(&frame) {
+                            match encode(&message) {
                                 Ok(text) => sink.send(Message::Text(text.into()))
                                     .await
                                     .map_err(|error| TransportError::new(error.to_string())),
@@ -131,7 +131,7 @@ impl Transport for WebSocketTransport {
                         _ = reader_stopped.changed() => break,
                         message = stream.next() => match message {
                             Some(Ok(Message::Text(text))) => match decode(text.as_str()) {
-                                Ok(Some(frame)) => Some(Ok(frame)),
+                                Ok(Some(relay_message)) => Some(Ok(relay_message)),
                                 Ok(None) | Err(_) => None,
                             },
                             Some(Ok(Message::Close(frame))) => Some(Err(TransportError::new(
@@ -199,7 +199,7 @@ impl Transport for WebSocketTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_relay::InboundFrame;
+    use fava_relay::RelayMessage;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio_tungstenite::accept_async;
@@ -227,14 +227,14 @@ mod tests {
             .unwrap();
         session
             .writer
-            .write(OutboundFrame::Close {
+            .write(ClientMessage::Close {
                 subscription_id: "records".into(),
             })
             .await
             .unwrap();
         assert_eq!(
             session.incoming.recv().await.unwrap().unwrap(),
-            InboundFrame::Eose {
+            RelayMessage::Eose {
                 subscription_id: "records".into()
             }
         );

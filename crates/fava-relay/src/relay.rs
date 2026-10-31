@@ -11,10 +11,10 @@ use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl, Timestamp};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
-use crate::{InboundFrame, OutboundFrame, Transport, TransportError, TransportSession};
+use crate::{ClientMessage, RelayMessage, Transport, TransportError, TransportSession};
 
 /// The relay's own answer to one published event, carried in its `OK`
-/// frame.
+/// message.
 ///
 /// See [`Relay::new`]'s example, which awaits a [`SendHandle`] to this value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,7 +106,7 @@ pub enum ReqState {
 /// through [`Relay::subscriptions`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelaySubscription {
-    /// The subscription id written in the `REQ` frame.
+    /// The subscription id written in the `REQ` message.
     pub id: String,
     /// The filters this REQ asks for.
     pub filters: Vec<Filter>,
@@ -198,10 +198,10 @@ impl SendHandle {
     /// struct TestTransport {
     ///     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
     /// }
-    /// struct RecordingWriter(mpsc::UnboundedSender<fava_relay::OutboundFrame>);
+    /// struct RecordingWriter(mpsc::UnboundedSender<fava_relay::ClientMessage>);
     /// impl TransportWriter for RecordingWriter {
-    ///     fn write(&self, frame: fava_relay::OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-    ///         let sent = self.0.send(frame);
+    ///     fn write(&self, message: fava_relay::ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+    ///         let sent = self.0.send(message);
     ///         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
     ///     }
     /// }
@@ -240,7 +240,7 @@ impl SendHandle {
     /// let (writes, mut written) = mpsc::unbounded_channel();
     /// let (incoming_tx, incoming_rx) = mpsc::channel(8);
     /// assert!(first.send(TransportSession { writer: Arc::new(RecordingWriter(writes)), incoming: incoming_rx }).is_ok());
-    /// assert!(matches!(written.recv().await, Some(fava_relay::OutboundFrame::Event(written)) if written.id == event.id));
+    /// assert!(matches!(written.recv().await, Some(fava_relay::ClientMessage::Event(written)) if written.id == event.id));
     /// assert_eq!(send.progress().snapshot().attempts, 1);
     ///
     /// // Ending this connection leaves the `Req`'s demand in place, so the
@@ -250,14 +250,14 @@ impl SendHandle {
     /// let (writes, mut written) = mpsc::unbounded_channel();
     /// let (incoming_tx, incoming_rx) = mpsc::channel(8);
     /// assert!(second.send(TransportSession { writer: Arc::new(RecordingWriter(writes)), incoming: incoming_rx }).is_ok());
-    /// assert!(matches!(written.recv().await, Some(fava_relay::OutboundFrame::Event(written)) if written.id == event.id));
+    /// assert!(matches!(written.recv().await, Some(fava_relay::ClientMessage::Event(written)) if written.id == event.id));
     /// assert_eq!(send.progress().snapshot().attempts, 2);
     ///
     /// // Releasing stops further rewrites of this handle's demand, but
     /// // `_kept_open` keeps this connection alive, so the in-flight answer
     /// // still arrives.
     /// let reply = send.release();
-    /// incoming_tx.send(Ok(fava_relay::InboundFrame::Ok {
+    /// incoming_tx.send(Ok(fava_relay::RelayMessage::Ok {
     ///     event_id: event.id,
     ///     accepted: true,
     ///     message: Some("stored".into()),
@@ -379,7 +379,7 @@ struct Request {
     /// The oldest `created_at` among the events received on this subscription; copied into
     /// `progress` by `set_progress`.
     oldest: Option<Timestamp>,
-    /// The relay's `EOSE` frame has arrived on the current connection: later events are live
+    /// The relay's `EOSE` message has arrived on the current connection: later events are live
     /// arrivals, not history, and do not lower `oldest`.
     history_ended: bool,
     demands: BTreeMap<u64, Value<ReqProgress>>,
@@ -453,10 +453,10 @@ impl Relay {
     /// struct TestTransport {
     ///     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
     /// }
-    /// struct RecordingWriter(mpsc::UnboundedSender<fava_relay::OutboundFrame>);
+    /// struct RecordingWriter(mpsc::UnboundedSender<fava_relay::ClientMessage>);
     /// impl TransportWriter for RecordingWriter {
-    ///     fn write(&self, frame: fava_relay::OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-    ///         let sent = self.0.send(frame);
+    ///     fn write(&self, message: fava_relay::ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+    ///         let sent = self.0.send(message);
     ///         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
     ///     }
     /// }
@@ -500,7 +500,7 @@ impl Relay {
     /// assert!(accept.send(TransportSession { writer: Arc::new(RecordingWriter(writes)), incoming: incoming_rx }).is_ok());
     ///
     /// let sent_id = match written.recv().await.unwrap() {
-    ///     fava_relay::OutboundFrame::Event(written) => written.id,
+    ///     fava_relay::ClientMessage::Event(written) => written.id,
     ///     other => panic!("expected EVENT, got {other:?}"),
     /// };
     /// connected.changed().await.unwrap();
@@ -509,7 +509,7 @@ impl Relay {
     ///
     /// // The transport decodes the relay's answer and hands it to `incoming`;
     /// // here the test plays the relay's part directly.
-    /// incoming_tx.send(Ok(fava_relay::InboundFrame::Ok {
+    /// incoming_tx.send(Ok(fava_relay::RelayMessage::Ok {
     ///     event_id: sent_id,
     ///     accepted: true,
     ///     message: Some("stored".into()),
@@ -607,7 +607,7 @@ impl Relay {
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
     /// use std::sync::Arc;
-    /// use fava_relay::{BoxFuture, OutboundFrame, Relay, ReqState, Transport, TransportError, TransportSession, TransportWriter};
+    /// use fava_relay::{BoxFuture, ClientMessage, Relay, ReqState, Transport, TransportError, TransportSession, TransportWriter};
     /// use fava_primitives::{Filter, Kind, RelayUrl};
     /// use tokio::sync::{mpsc, oneshot};
     ///
@@ -615,10 +615,10 @@ impl Relay {
     /// struct TestTransport {
     ///     connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
     /// }
-    /// struct RecordingWriter(mpsc::UnboundedSender<OutboundFrame>);
+    /// struct RecordingWriter(mpsc::UnboundedSender<ClientMessage>);
     /// impl TransportWriter for RecordingWriter {
-    ///     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-    ///         let sent = self.0.send(frame);
+    ///     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+    ///         let sent = self.0.send(message);
     ///         Box::pin(async move { sent.map_err(|_| TransportError::new("connection closed")) })
     ///     }
     /// }
@@ -655,7 +655,7 @@ impl Relay {
     /// let (incoming_tx, incoming_rx) = mpsc::channel(8);
     /// assert!(accept.send(TransportSession { writer: Arc::new(RecordingWriter(writes)), incoming: incoming_rx }).is_ok());
     /// let subscription_id = match written.recv().await.unwrap() {
-    ///     OutboundFrame::Req { subscription_id, .. } => subscription_id,
+    ///     ClientMessage::Req { subscription_id, .. } => subscription_id,
     ///     other => panic!("expected REQ, got {other:?}"),
     /// };
     /// assert_eq!(first.progress().snapshot().state, ReqState::Active);
@@ -665,7 +665,7 @@ impl Relay {
     /// let second = relay.request(notes.clone());
     /// assert_eq!(second.progress().snapshot().state, ReqState::Active);
     ///
-    /// incoming_tx.send(Ok(fava_relay::InboundFrame::Eose { subscription_id: subscription_id.clone() })).await.unwrap();
+    /// incoming_tx.send(Ok(fava_relay::RelayMessage::Eose { subscription_id: subscription_id.clone() })).await.unwrap();
     /// let mut first_progress = first.progress();
     /// while !first_progress.snapshot().eose {
     ///     first_progress.changed().await.unwrap();
@@ -675,7 +675,7 @@ impl Relay {
     /// // `second` alone still holds the old one, so it is not closed by this.
     /// first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
     /// let new_subscription_id = match written.recv().await.unwrap() {
-    ///     OutboundFrame::Req { subscription_id, filters } => {
+    ///     ClientMessage::Req { subscription_id, filters } => {
     ///         assert_eq!(filters, vec![Filter::new().kind(Kind::METADATA)]);
     ///         subscription_id
     ///     }
@@ -687,13 +687,13 @@ impl Relay {
     /// drop(second);
     /// assert!(matches!(
     ///     written.recv().await,
-    ///     Some(OutboundFrame::Close { subscription_id: closed }) if closed == subscription_id
+    ///     Some(ClientMessage::Close { subscription_id: closed }) if closed == subscription_id
     /// ));
     /// // `first` was the refiltered subscription's only holder: dropping it closes that one.
     /// drop(first);
     /// assert!(matches!(
     ///     written.recv().await,
-    ///     Some(OutboundFrame::Close { subscription_id: closed }) if closed == new_subscription_id
+    ///     Some(ClientMessage::Close { subscription_id: closed }) if closed == new_subscription_id
     /// ));
     /// # }
     /// ```
@@ -1029,8 +1029,8 @@ async fn run(inner: Weak<Inner>, wake: Arc<Wake>) {
                             break;
                         }
                     },
-                    frame = incoming.recv() => match frame {
-                        Some(Ok(frame)) => if !receive(&strong, frame, connection) { break; },
+                    received = incoming.recv() => match received {
+                        Some(Ok(message)) => if !receive(&strong, message, connection) { break; },
                         Some(Err(_)) | None => break,
                     }
                 }
@@ -1176,7 +1176,7 @@ async fn write_pending(
         .collect::<Vec<_>>();
     for (id, event) in events {
         writer
-            .write(OutboundFrame::Event(event))
+            .write(ClientMessage::Event(event))
             .await
             .map_err(|_| ())?;
         if let Some(pending) = inner
@@ -1209,16 +1209,16 @@ async fn write_pending(
     };
     for (subscription_id, filters) in requests {
         let closing = filters.is_none();
-        let frame = match filters {
-            Some(filters) => OutboundFrame::Req {
+        let message = match filters {
+            Some(filters) => ClientMessage::Req {
                 subscription_id: subscription_id.clone(),
                 filters,
             },
-            None => OutboundFrame::Close {
+            None => ClientMessage::Close {
                 subscription_id: subscription_id.clone(),
             },
         };
-        writer.write(frame).await.map_err(|_| ())?;
+        writer.write(message).await.map_err(|_| ())?;
         let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
         let Some(request) = requests.get_mut(&subscription_id) else {
             continue;
@@ -1275,7 +1275,7 @@ fn receive_progress(
 
 /// Remembers the oldest `created_at` the relay sent on a subscription before its `EOSE`. It is
 /// published with the next progress change, the `EOSE` that follows the events. Events after the
-/// `EOSE` frame are live arrivals (a rebroadcast old note among them) and do not count.
+/// `EOSE` message are live arrivals (a rebroadcast old note among them) and do not count.
 fn note_oldest(inner: &Inner, subscription_id: &str, created_at: Timestamp, connection: u64) {
     let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
     let Some(request) = requests.get_mut(subscription_id) else {
@@ -1290,7 +1290,7 @@ fn note_oldest(inner: &Inner, subscription_id: &str, created_at: Timestamp, conn
     request.oldest = Some(created_at);
 }
 
-/// Marks the end of the history the relay sends on a subscription: its `EOSE` frame arrived.
+/// Marks the end of the history the relay sends on a subscription: its `EOSE` message arrived.
 fn end_history(inner: &Inner, subscription_id: &str, connection: u64) {
     let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
     if let Some(request) = requests.get_mut(subscription_id)
@@ -1300,16 +1300,16 @@ fn end_history(inner: &Inner, subscription_id: &str, connection: u64) {
     }
 }
 
-fn receive(inner: &Arc<Inner>, frame: InboundFrame, connection: u64) -> bool {
-    match frame {
-        InboundFrame::Event {
+fn receive(inner: &Arc<Inner>, received: RelayMessage, connection: u64) -> bool {
+    match received {
+        RelayMessage::Event {
             subscription_id,
             event,
         } => {
             note_oldest(inner, &subscription_id, event.created_at, connection);
             emit(inner, event);
         }
-        InboundFrame::Eose { subscription_id } => {
+        RelayMessage::Eose { subscription_id } => {
             end_history(inner, &subscription_id, connection);
             receive_progress(
                 inner,
@@ -1322,7 +1322,7 @@ fn receive(inner: &Arc<Inner>, frame: InboundFrame, connection: u64) -> bool {
                 connection,
             );
         }
-        InboundFrame::Closed {
+        RelayMessage::Closed {
             subscription_id,
             message,
         } => receive_progress(
@@ -1335,7 +1335,7 @@ fn receive(inner: &Arc<Inner>, frame: InboundFrame, connection: u64) -> bool {
             },
             connection,
         ),
-        InboundFrame::Ok {
+        RelayMessage::Ok {
             event_id,
             accepted,
             message,
@@ -1389,10 +1389,10 @@ mod tests {
         connects: mpsc::UnboundedSender<oneshot::Sender<TransportSession>>,
     }
 
-    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+    struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 
     struct GateWriter {
-        writes: mpsc::UnboundedSender<OutboundFrame>,
+        writes: mpsc::UnboundedSender<ClientMessage>,
         permits: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<()>>>,
     }
 
@@ -1414,19 +1414,19 @@ mod tests {
     }
 
     impl TransportWriter for TestWriter {
-        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(frame);
+        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(message);
             Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
         }
     }
 
     impl TransportWriter for GateWriter {
-        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
             let writes = self.writes.clone();
             let permits = Arc::clone(&self.permits);
             Box::pin(async move {
                 writes
-                    .send(frame)
+                    .send(message)
                     .map_err(|_| TransportError::new("test connection closed"))?;
                 permits
                     .lock()
@@ -1631,7 +1631,7 @@ mod tests {
         );
         assert!(matches!(
             written.recv().await,
-            Some(OutboundFrame::Req { subscription_id, .. }) if subscription_id == id
+            Some(ClientMessage::Req { subscription_id, .. }) if subscription_id == id
         ));
         let listed = subscriptions_until(&mut subscriptions, |all| {
             all[0].progress.state == ReqState::Active
@@ -1640,7 +1640,7 @@ mod tests {
         assert!(!listed[0].progress.eose);
 
         incoming
-            .send(Ok(InboundFrame::Eose {
+            .send(Ok(RelayMessage::Eose {
                 subscription_id: id.clone(),
             }))
             .await
@@ -1672,8 +1672,8 @@ mod tests {
     }
 
     fn session() -> (
-        mpsc::UnboundedReceiver<OutboundFrame>,
-        mpsc::Sender<Result<InboundFrame, TransportError>>,
+        mpsc::UnboundedReceiver<ClientMessage>,
+        mpsc::Sender<Result<RelayMessage, TransportError>>,
         TransportSession,
     ) {
         let (writes, written) = mpsc::unbounded_channel();
@@ -1689,9 +1689,9 @@ mod tests {
     }
 
     type GatedSession = (
-        mpsc::UnboundedReceiver<OutboundFrame>,
+        mpsc::UnboundedReceiver<ClientMessage>,
         mpsc::UnboundedSender<()>,
-        mpsc::Sender<Result<InboundFrame, TransportError>>,
+        mpsc::Sender<Result<RelayMessage, TransportError>>,
         TransportSession,
     );
 
@@ -1778,11 +1778,11 @@ mod tests {
         let (mut writes, incoming, first_session) = session();
         assert!(request.send(first_session).is_ok());
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == first.id)
+            matches!(writes.recv().await, Some(ClientMessage::Event(written)) if written.id == first.id)
         );
 
         incoming
-            .send(Ok(InboundFrame::Event {
+            .send(Ok(RelayMessage::Event {
                 subscription_id: "read".into(),
                 event: first.clone(),
             }))
@@ -1795,7 +1795,7 @@ mod tests {
         let second = event("second").await;
         let second_send = relay.send(second.clone());
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == second.id)
+            matches!(writes.recv().await, Some(ClientMessage::Event(written)) if written.id == second.id)
         );
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv())
@@ -1812,8 +1812,8 @@ mod tests {
         assert!(request.send(second_session).is_ok());
         let resent = [writes.recv().await.unwrap(), writes.recv().await.unwrap()]
             .into_iter()
-            .map(|frame| match frame {
-                OutboundFrame::Event(event) => event.id,
+            .map(|message| match message {
+                ClientMessage::Event(event) => event.id,
                 _ => panic!("relay wrote a non-event"),
             })
             .collect::<std::collections::BTreeSet<_>>();
@@ -1824,7 +1824,7 @@ mod tests {
 
         for event in [&first, &second] {
             incoming
-                .send(Ok(InboundFrame::Ok {
+                .send(Ok(RelayMessage::Ok {
                     event_id: event.id,
                     accepted: true,
                     message: Some("stored".into()),
@@ -1880,12 +1880,12 @@ mod tests {
         let (mut writes, incoming, session) = session();
         assert!(request.send(session).is_ok());
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id)
+            matches!(writes.recv().await, Some(ClientMessage::Event(written)) if written.id == event.id)
         );
 
         drop(send);
         incoming
-            .send(Ok(InboundFrame::Ok {
+            .send(Ok(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: true,
                 message: Some("stored".into()),
@@ -1916,7 +1916,7 @@ mod tests {
         let (mut writes, incoming, first_session) = session();
         assert!(connect.send(first_session).is_ok());
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id)
+            matches!(writes.recv().await, Some(ClientMessage::Event(written)) if written.id == event.id)
         );
 
         let other = relay.send(event.clone());
@@ -1927,10 +1927,10 @@ mod tests {
         let (mut writes, incoming, second_session) = session();
         assert!(reconnect.send(second_session).is_ok());
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Event(written)) if written.id == event.id)
+            matches!(writes.recv().await, Some(ClientMessage::Event(written)) if written.id == event.id)
         );
         incoming
-            .send(Ok(InboundFrame::Ok {
+            .send(Ok(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: true,
                 message: Some("stored".into()),
@@ -1965,14 +1965,14 @@ mod tests {
         let (mut writes, incoming, session) = session();
         assert!(connect.send(session).is_ok());
         let subscription_id = match writes.recv().await.unwrap() {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected REQ, got {frame:?}"),
+            message => panic!("expected REQ, got {message:?}"),
         };
         assert_eq!(request.progress().snapshot().state, ReqState::Active);
         incoming
-            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .send(Ok(RelayMessage::Eose { subscription_id }))
             .await
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -2021,8 +2021,8 @@ mod tests {
         held: Held,
         log: Log,
         subscription_id: String,
-        incoming: mpsc::Sender<Result<InboundFrame, TransportError>>,
-        writes: mpsc::UnboundedReceiver<OutboundFrame>,
+        incoming: mpsc::Sender<Result<RelayMessage, TransportError>>,
+        writes: mpsc::UnboundedReceiver<ClientMessage>,
     }
 
     async fn held_session() -> HeldSession {
@@ -2037,7 +2037,7 @@ mod tests {
         let connect = requested.recv().await.unwrap();
         let (mut writes, incoming, session) = session();
         assert!(connect.send(session).is_ok());
-        let OutboundFrame::Req {
+        let ClientMessage::Req {
             subscription_id, ..
         } = writes.recv().await.unwrap()
         else {
@@ -2055,7 +2055,7 @@ mod tests {
     }
 
     async fn held_task(held: &Held) -> Box<dyn FnOnce() + Send> {
-        // The frame has been read once its settle task is held.
+        // The message has been read once its settle task is held.
         while held.lock().unwrap().is_empty() {
             tokio::task::yield_now().await;
         }
@@ -2070,7 +2070,7 @@ mod tests {
         for _ in 0..2 {
             session
                 .incoming
-                .send(Ok(InboundFrame::Event {
+                .send(Ok(RelayMessage::Event {
                     subscription_id: id.clone(),
                     event: event("before eose").await,
                 }))
@@ -2079,7 +2079,7 @@ mod tests {
         }
         session
             .incoming
-            .send(Ok(InboundFrame::Eose {
+            .send(Ok(RelayMessage::Eose {
                 subscription_id: id,
             }))
             .await
@@ -2101,7 +2101,7 @@ mod tests {
         for at in [300, 100, 200] {
             session
                 .incoming
-                .send(Ok(InboundFrame::Event {
+                .send(Ok(RelayMessage::Event {
                     subscription_id: id.clone(),
                     event: account.note("page", at).await,
                 }))
@@ -2111,7 +2111,7 @@ mod tests {
         // An event on another subscription does not count.
         session
             .incoming
-            .send(Ok(InboundFrame::Event {
+            .send(Ok(RelayMessage::Event {
                 subscription_id: "other".into(),
                 event: account.note("elsewhere", 1).await,
             }))
@@ -2119,7 +2119,7 @@ mod tests {
             .unwrap();
         session
             .incoming
-            .send(Ok(InboundFrame::Eose {
+            .send(Ok(RelayMessage::Eose {
                 subscription_id: id.clone(),
             }))
             .await
@@ -2139,23 +2139,23 @@ mod tests {
         let progress = session.request.progress();
         let id = session.subscription_id.clone();
         let account = TestAccount::new("relay-tests");
-        for frame in [
-            InboundFrame::Event {
+        for message in [
+            RelayMessage::Event {
                 subscription_id: id.clone(),
                 event: account.note("page", 100).await,
             },
-            InboundFrame::Eose {
+            RelayMessage::Eose {
                 subscription_id: id.clone(),
             },
         ] {
-            session.incoming.send(Ok(frame)).await.unwrap();
+            session.incoming.send(Ok(message)).await.unwrap();
         }
         let task = held_task(&session.held).await;
         task();
         // A rebroadcast old note.
         session
             .incoming
-            .send(Ok(InboundFrame::Event {
+            .send(Ok(RelayMessage::Event {
                 subscription_id: id,
                 event: account.note("rebroadcast", 50).await,
             }))
@@ -2175,7 +2175,7 @@ mod tests {
         let id = session.subscription_id.clone();
         session
             .incoming
-            .send(Ok(InboundFrame::Event {
+            .send(Ok(RelayMessage::Event {
                 subscription_id: id.clone(),
                 event: event("before closed").await,
             }))
@@ -2183,7 +2183,7 @@ mod tests {
             .unwrap();
         session
             .incoming
-            .send(Ok(InboundFrame::Closed {
+            .send(Ok(RelayMessage::Closed {
                 subscription_id: id,
                 message: "auth-required".into(),
             }))
@@ -2204,7 +2204,7 @@ mod tests {
         let session = held_session().await;
         session
             .incoming
-            .send(Ok(InboundFrame::Eose {
+            .send(Ok(RelayMessage::Eose {
                 subscription_id: session.subscription_id.clone(),
             }))
             .await
@@ -2231,7 +2231,7 @@ mod tests {
         let mut session = held_session().await;
         session
             .incoming
-            .send(Ok(InboundFrame::Eose {
+            .send(Ok(RelayMessage::Eose {
                 subscription_id: session.subscription_id.clone(),
             }))
             .await
@@ -2245,14 +2245,14 @@ mod tests {
         let mut closed = false;
         let new_id = loop {
             match session.writes.recv().await.unwrap() {
-                OutboundFrame::Close { subscription_id } => {
+                ClientMessage::Close { subscription_id } => {
                     assert_eq!(subscription_id, session.subscription_id);
                     closed = true;
                 }
-                OutboundFrame::Req {
+                ClientMessage::Req {
                     subscription_id, ..
                 } => break subscription_id,
-                frame => panic!("unexpected {frame:?}"),
+                message => panic!("unexpected {message:?}"),
             }
         };
         assert!(closed);
@@ -2285,10 +2285,10 @@ mod tests {
         let (mut writes, _incoming, session) = session();
         assert!(connect.send(session).is_ok());
         let old_id = match writes.recv().await.unwrap() {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected REQ, got {frame:?}"),
+            message => panic!("expected REQ, got {message:?}"),
         };
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv())
@@ -2299,7 +2299,7 @@ mod tests {
         first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
 
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::METADATA)])
+            matches!(writes.recv().await, Some(ClientMessage::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::METADATA)])
         );
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv())
@@ -2308,7 +2308,7 @@ mod tests {
         );
         drop(second);
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id }) if subscription_id == old_id)
+            matches!(writes.recv().await, Some(ClientMessage::Close { subscription_id }) if subscription_id == old_id)
         );
     }
 
@@ -2327,13 +2327,13 @@ mod tests {
         let (mut writes, incoming, session) = session();
         assert!(connect.send(session).is_ok());
         let subscription_id = match writes.recv().await.unwrap() {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected REQ, got {frame:?}"),
+            message => panic!("expected REQ, got {message:?}"),
         };
         incoming
-            .send(Ok(InboundFrame::Closed {
+            .send(Ok(RelayMessage::Closed {
                 subscription_id,
                 message: "closed".into(),
             }))
@@ -2346,7 +2346,7 @@ mod tests {
         ));
 
         let sent = relay.send(event("other work").await);
-        assert!(matches!(writes.recv().await, Some(OutboundFrame::Event(_))));
+        assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv())
                 .await
@@ -2370,16 +2370,16 @@ mod tests {
         let (mut writes, _incoming, session) = session();
         assert!(connect.send(session).is_ok());
         let subscription_id = match writes.recv().await.unwrap() {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected REQ, got {frame:?}"),
+            message => panic!("expected REQ, got {message:?}"),
         };
         let send = relay.send(event("keeps socket open").await);
-        assert!(matches!(writes.recv().await, Some(OutboundFrame::Event(_))));
+        assert!(matches!(writes.recv().await, Some(ClientMessage::Event(_))));
         drop(request);
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id: closed }) if closed == subscription_id)
+            matches!(writes.recv().await, Some(ClientMessage::Close { subscription_id: closed }) if closed == subscription_id)
         );
         drop(send);
     }
@@ -2399,19 +2399,19 @@ mod tests {
         let (mut writes, permits, _incoming, session) = gated_session();
         assert!(connect.send(session).is_ok());
         let old_id = match writes.recv().await.unwrap() {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected REQ, got {frame:?}"),
+            message => panic!("expected REQ, got {message:?}"),
         };
         request.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
         permits.send(()).unwrap();
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Close { subscription_id }) if subscription_id == old_id)
+            matches!(writes.recv().await, Some(ClientMessage::Close { subscription_id }) if subscription_id == old_id)
         );
         permits.send(()).unwrap();
         assert!(
-            matches!(writes.recv().await, Some(OutboundFrame::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::METADATA)])
+            matches!(writes.recv().await, Some(ClientMessage::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::METADATA)])
         );
         permits.send(()).unwrap();
     }
@@ -2431,13 +2431,13 @@ mod tests {
         let (mut writes, incoming, session) = session();
         assert!(connect.send(session).is_ok());
         let subscription_id = match writes.recv().await.unwrap() {
-            OutboundFrame::Req {
+            ClientMessage::Req {
                 subscription_id, ..
             } => subscription_id,
-            frame => panic!("expected REQ, got {frame:?}"),
+            message => panic!("expected REQ, got {message:?}"),
         };
         incoming
-            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .send(Ok(RelayMessage::Eose { subscription_id }))
             .await
             .unwrap();
         tokio::task::yield_now().await;

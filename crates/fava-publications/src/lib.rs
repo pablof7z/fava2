@@ -1049,7 +1049,7 @@ mod tests {
     use fava_primitives::Event;
     use fava_primitives::{Filter, Kind};
     use fava_relay::{
-        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use fava_routing::{Destination, Router, RouterObservation, RouterWork, Routers};
@@ -1414,11 +1414,11 @@ mod tests {
     #[derive(Clone)]
     struct TestTransport(mpsc::UnboundedSender<oneshot::Sender<TransportSession>>);
 
-    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+    struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 
     impl TransportWriter for TestWriter {
-        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(frame);
+        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(message);
             Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
         }
     }
@@ -1908,7 +1908,7 @@ mod tests {
                 .is_ok()
         );
         let event = match written.recv().await.unwrap() {
-            OutboundFrame::Event(event) => event,
+            ClientMessage::Event(event) => event,
             _ => panic!("publication wrote a non-event"),
         };
         assert_eq!(event.id, signed.id);
@@ -1918,7 +1918,7 @@ mod tests {
         assert_eq!(event.tags, signed.tags);
         assert_eq!(event.content, signed.content);
         incoming
-            .send(Ok(InboundFrame::Ok {
+            .send(Ok(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: true,
                 message: Some("stored".into()),
@@ -2252,11 +2252,11 @@ mod tests {
                 .is_ok()
         );
         let event = match written.recv().await.unwrap() {
-            OutboundFrame::Event(event) => event,
-            frame => panic!("expected EVENT, got {frame:?}"),
+            ClientMessage::Event(event) => event,
+            message => panic!("expected EVENT, got {message:?}"),
         };
         incoming
-            .send(Ok(InboundFrame::Ok {
+            .send(Ok(RelayMessage::Ok {
                 event_id: event.id,
                 accepted: true,
                 message: Some("stored".into()),
@@ -2416,7 +2416,7 @@ mod tests {
             );
             let mut sent_event = None;
             for _ in 0..2 {
-                if let OutboundFrame::Event(event) = written.recv().await.unwrap() {
+                if let ClientMessage::Event(event) = written.recv().await.unwrap() {
                     sent_event = Some(event);
                 }
             }
@@ -2452,11 +2452,11 @@ mod tests {
                     .is_ok()
             );
             let accepted_event = match written.recv().await.unwrap() {
-                OutboundFrame::Event(event) => event,
-                frame => panic!("expected EVENT, got {frame:?}"),
+                ClientMessage::Event(event) => event,
+                message => panic!("expected EVENT, got {message:?}"),
             };
             incoming
-                .send(Ok(InboundFrame::Ok {
+                .send(Ok(RelayMessage::Ok {
                     event_id: accepted_event.id,
                     accepted: true,
                     message: Some("stored".into()),
@@ -2486,10 +2486,10 @@ mod tests {
 
             assert!(!matches!(
                 tokio::time::timeout(std::time::Duration::from_millis(50), written.recv()).await,
-                Ok(Some(OutboundFrame::Event(_)))
+                Ok(Some(ClientMessage::Event(_)))
             ));
             late_incoming
-                .send(Ok(InboundFrame::Ok {
+                .send(Ok(RelayMessage::Ok {
                     event_id: event.id,
                     accepted: true,
                     message: Some("late stored".into()),

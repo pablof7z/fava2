@@ -118,7 +118,7 @@ mod tests {
     use e2e_support::MemoryPublicationStore;
     use fava::Fava;
     use fava_relay::{
-        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use tokio::sync::mpsc;
@@ -148,19 +148,19 @@ mod tests {
     }
 
     struct AcceptingWriter {
-        incoming: mpsc::Sender<Result<InboundFrame, TransportError>>,
+        incoming: mpsc::Sender<Result<RelayMessage, TransportError>>,
         accepted: Arc<AtomicUsize>,
     }
 
     impl TransportWriter for AcceptingWriter {
-        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
             let incoming = self.incoming.clone();
             let accepted = Arc::clone(&self.accepted);
             Box::pin(async move {
-                if let OutboundFrame::Event(event) = frame {
+                if let ClientMessage::Event(event) = message {
                     accepted.fetch_add(1, Ordering::SeqCst);
                     incoming
-                        .send(Ok(InboundFrame::Ok {
+                        .send(Ok(RelayMessage::Ok {
                             event_id: event.id,
                             accepted: true,
                             message: None,

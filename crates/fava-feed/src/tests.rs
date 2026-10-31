@@ -10,7 +10,7 @@ use fava_event_builder::EventBuilder;
 use fava_primitives::{Event, EventId, Filter, Kind, RelayUrl, Tag, Timestamp, matches_filter};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{
-    BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+    BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
     TransportWriter,
 };
 use fava_test_support::TestAccount;
@@ -54,7 +54,7 @@ enum Sent {
 struct FakeRelay {
     stored: Mutex<Vec<Event>>,
     open: Mutex<BTreeMap<String, Vec<Filter>>>,
-    incoming: Mutex<Option<mpsc::Sender<Result<InboundFrame, TransportError>>>>,
+    incoming: Mutex<Option<mpsc::Sender<Result<RelayMessage, TransportError>>>>,
     /// The REQs a silent world received and has not answered.
     held: Mutex<Vec<(String, Vec<Filter>)>>,
     /// The most events the relay returns per filter, whatever the limit asked; 0 for no cap.
@@ -85,7 +85,7 @@ impl FakeRelay {
         }
         for event in answer.into_values() {
             incoming
-                .send(Ok(InboundFrame::Event {
+                .send(Ok(RelayMessage::Event {
                     subscription_id: subscription_id.clone(),
                     event,
                 }))
@@ -93,7 +93,7 @@ impl FakeRelay {
                 .unwrap();
         }
         incoming
-            .send(Ok(InboundFrame::Eose { subscription_id }))
+            .send(Ok(RelayMessage::Eose { subscription_id }))
             .await
             .unwrap();
     }
@@ -125,7 +125,7 @@ impl FakeRelay {
         let incoming = self.incoming.lock().unwrap().clone().expect("connected");
         for subscription_id in matching {
             incoming
-                .send(Ok(InboundFrame::Event {
+                .send(Ok(RelayMessage::Event {
                     subscription_id,
                     event: event.clone(),
                 }))
@@ -208,14 +208,14 @@ struct WorldWriter {
 }
 
 impl TransportWriter for WorldWriter {
-    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
+    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
         let relay = self.world.relay(&self.url);
         let world = Arc::clone(&self.world);
         let url = self.url.clone();
         Box::pin(async move {
             let incoming = relay.incoming.lock().unwrap().clone().expect("connected");
-            match frame {
-                OutboundFrame::Req {
+            match message {
+                ClientMessage::Req {
                     subscription_id,
                     filters,
                 } => {
@@ -235,7 +235,7 @@ impl TransportWriter for WorldWriter {
                     }
                     if world.refuse.load(Ordering::Acquire) {
                         incoming
-                            .send(Ok(InboundFrame::Closed {
+                            .send(Ok(RelayMessage::Closed {
                                 subscription_id,
                                 message: "rate-limited: slow down".to_owned(),
                             }))
@@ -245,14 +245,14 @@ impl TransportWriter for WorldWriter {
                     }
                     relay.answer(subscription_id, &filters).await;
                 }
-                OutboundFrame::Close { subscription_id } => {
+                ClientMessage::Close { subscription_id } => {
                     relay.open.lock().unwrap().remove(&subscription_id);
                     world.sent.lock().unwrap().push(Sent::Close {
                         relay: url,
                         id: subscription_id,
                     });
                 }
-                OutboundFrame::Event(_) => {}
+                ClientMessage::Event(_) => {}
             }
             Ok(())
         })

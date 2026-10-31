@@ -202,7 +202,7 @@ mod tests {
     use fava_primitives::{RelayUrl, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
-        BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+        BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
         TransportWriter,
     };
     use fava_test_support::TestAccount;
@@ -251,11 +251,11 @@ mod tests {
         }
     }
 
-    struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+    struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 
     impl TransportWriter for TestWriter {
-        fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-            let sent = self.0.send(frame);
+        fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+            let sent = self.0.send(message);
             Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
         }
     }
@@ -316,11 +316,11 @@ mod tests {
                 .unwrap()
                 .unwrap()
             {
-                OutboundFrame::Req {
+                ClientMessage::Req {
                     subscription_id,
                     filters,
                 } => (subscription_id, filters),
-                frame => panic!("expected contact-list request, got {frame:?}"),
+                message => panic!("expected contact-list request, got {message:?}"),
             };
         assert_eq!(
             filters,
@@ -332,7 +332,7 @@ mod tests {
         );
 
         incoming
-            .send(Ok(InboundFrame::Event {
+            .send(Ok(RelayMessage::Event {
                 subscription_id: first_subscription_id.clone(),
                 event: list(&first_viewer, 1, &[first_follow]).await,
             }))
@@ -353,10 +353,10 @@ mod tests {
             .unwrap();
         assert!(following.snapshot().is_empty());
 
-        // Relay frame lifecycle (CLOSE of the superseded REQ) is fava-relay's; only the filters
+        // Relay message lifecycle (CLOSE of the superseded REQ) is fava-relay's; only the filters
         // `follows` hands over are asserted.
         let second_subscription_id = loop {
-            if let OutboundFrame::Req {
+            if let ClientMessage::Req {
                 subscription_id,
                 filters,
             } = tokio::time::timeout(Duration::from_secs(1), outbound.recv())
@@ -377,7 +377,7 @@ mod tests {
         };
 
         incoming
-            .send(Ok(InboundFrame::Event {
+            .send(Ok(RelayMessage::Event {
                 subscription_id: second_subscription_id.clone(),
                 event: list(&second_viewer, 2, &[second_follow]).await,
             }))
@@ -397,10 +397,10 @@ mod tests {
         assert!(following.snapshot().is_empty());
         // An empty author set requests zero filters: no REQ goes out for it.
         tokio::task::yield_now().await;
-        while let Ok(frame) = outbound.try_recv() {
+        while let Ok(message) = outbound.try_recv() {
             assert!(
-                !matches!(frame, OutboundFrame::Req { .. }),
-                "an empty author set sent {frame:?}"
+                !matches!(message, ClientMessage::Req { .. }),
+                "an empty author set sent {message:?}"
             );
         }
     }

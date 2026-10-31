@@ -135,7 +135,7 @@ route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 # use fava::Fava;
 # use fava_publications_store_json::JsonPublicationStore;
 # use fava_relay::{
-#     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+#     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
 #     TransportWriter,
 # };
 # use fava_routing::{RouteRequest, Routers};
@@ -156,10 +156,10 @@ route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 #         Box::pin(async { Err(TransportError::new("no document")) })
 #     }
 # }
-# struct Writer(mpsc::UnboundedSender<OutboundFrame>);
+# struct Writer(mpsc::UnboundedSender<ClientMessage>);
 # impl TransportWriter for Writer {
-#     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(frame).is_ok();
+#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+#         let sent = self.0.send(message).is_ok();
 #         Box::pin(async move { sent.then_some(()).ok_or_else(|| TransportError::new("dropped")) })
 #     }
 # }
@@ -193,7 +193,7 @@ assert!(
         .send(TransportSession { writer: Arc::new(Writer(writes)), incoming: receiver })
         .is_ok()
 );
-let OutboundFrame::Req { subscription_id, .. } = written.recv().await.unwrap() else {
+let ClientMessage::Req { subscription_id, .. } = written.recv().await.unwrap() else {
     panic!("expected a REQ for the author's relay list")
 };
 let list = EventBuilder::new().kind(Kind::RELAY_LIST)
@@ -201,7 +201,7 @@ let list = EventBuilder::new().kind(Kind::RELAY_LIST)
     .created_at(Timestamp::from_secs(1))
     .finalize(author.public_key()).unwrap();
 let list = author.sign(list).await;
-incoming.send(Ok(InboundFrame::Event { subscription_id, event: list })).await.unwrap();
+incoming.send(Ok(RelayMessage::Event { subscription_id, event: list })).await.unwrap();
 
 let mut live = route.live();
 while live.snapshot().destinations().is_empty() {

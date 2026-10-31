@@ -11,7 +11,7 @@ use fava_primitives::{
 };
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
-    BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+    BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
     TransportWriter,
 };
 use fava_test_support::TestAccount;
@@ -140,11 +140,11 @@ impl Transport for TestTransport {
     }
 }
 
-struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 
 impl TransportWriter for TestWriter {
-    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-        let sent = self.0.send(frame);
+    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+        let sent = self.0.send(message);
         Box::pin(async move { sent.map_err(|_| TransportError::new("test connection closed")) })
     }
 }
@@ -233,15 +233,15 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
             .unwrap()
             .unwrap()
         {
-            OutboundFrame::Req { .. } => requested = true,
-            OutboundFrame::Event(event) => sent = Some(event),
-            frame => panic!("scoped relay wrote {frame:?}"),
+            ClientMessage::Req { .. } => requested = true,
+            ClientMessage::Event(event) => sent = Some(event),
+            message => panic!("scoped relay wrote {message:?}"),
         }
     }
     let sent = sent.unwrap();
     assert_eq!(sent, signed);
     incoming
-        .send(Ok(InboundFrame::Ok {
+        .send(Ok(RelayMessage::Ok {
             event_id: signed.id,
             accepted: true,
             message: Some("accepted".into()),
@@ -384,8 +384,8 @@ fn persisted_app(
 async fn connect(
     sessions: &mut AwaitingSession,
 ) -> (
-    mpsc::Sender<Result<InboundFrame, TransportError>>,
-    mpsc::UnboundedReceiver<OutboundFrame>,
+    mpsc::Sender<Result<RelayMessage, TransportError>>,
+    mpsc::UnboundedReceiver<ClientMessage>,
 ) {
     let session = tokio::time::timeout(Duration::from_secs(3), sessions.recv())
         .await
@@ -453,13 +453,13 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         let publication = fava.default().publish(Arc::new(a.clone())).unwrap();
         let (incoming, mut outbound) = connect(&mut sessions).await;
         loop {
-            if let OutboundFrame::Event(event) = outbound.recv().await.unwrap() {
+            if let ClientMessage::Event(event) = outbound.recv().await.unwrap() {
                 assert_eq!(event.id, a.id);
                 break;
             }
         }
         incoming
-            .send(Ok(InboundFrame::Ok {
+            .send(Ok(RelayMessage::Ok {
                 event_id: a.id,
                 accepted: true,
                 message: Some("accepted A".into()),
@@ -549,7 +549,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         );
         let (incoming, mut outbound) = connect(&mut sessions).await;
         loop {
-            if let OutboundFrame::Event(event) =
+            if let ClientMessage::Event(event) =
                 tokio::time::timeout(Duration::from_secs(3), outbound.recv())
                     .await
                     .unwrap()
@@ -560,7 +560,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
             }
         }
         incoming
-            .send(Ok(InboundFrame::Ok {
+            .send(Ok(RelayMessage::Ok {
                 event_id: c.id,
                 accepted: true,
                 message: Some("accepted C".into()),
@@ -774,7 +774,7 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
             })
             .is_ok()
     );
-    let OutboundFrame::Req {
+    let ClientMessage::Req {
         subscription_id, ..
     } = outbound.recv().await.unwrap()
     else {
@@ -792,7 +792,7 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
             )
             .await;
         incoming
-            .send(Ok(InboundFrame::Event {
+            .send(Ok(RelayMessage::Event {
                 subscription_id: subscription_id.clone(),
                 event,
             }))
@@ -800,7 +800,7 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
             .unwrap();
     }
     incoming
-        .send(Ok(InboundFrame::Eose { subscription_id }))
+        .send(Ok(RelayMessage::Eose { subscription_id }))
         .await
         .unwrap();
 

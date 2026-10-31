@@ -32,7 +32,7 @@ use fava_follows::follows;
 use fava_live::Value;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{
-    BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+    BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
     TransportWriter,
 };
 use fava_event_builder::EventBuilder;
@@ -68,10 +68,10 @@ use tokio::sync::{mpsc, oneshot};
 #         Box::pin(async { Ok(None) })
 #     }
 # }
-# struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+# struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 # impl TransportWriter for TestWriter {
-#     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(frame);
+#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+#         let sent = self.0.send(message);
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
 #     }
 # }
@@ -108,8 +108,8 @@ assert!(
         .is_ok()
 );
 let subscription_id = match outbound.recv().await.unwrap() {
-    OutboundFrame::Req { subscription_id, .. } => subscription_id,
-    frame => panic!("expected a contact-list REQ, got {frame:?}"),
+    ClientMessage::Req { subscription_id, .. } => subscription_id,
+    message => panic!("expected a contact-list REQ, got {message:?}"),
 };
 
 // Still alive with no handle but `following` itself: the event below reaches it.
@@ -119,7 +119,7 @@ let list = EventBuilder::new().kind(Kind::CONTACT_LIST)
     .finalize(viewer.public_key()).unwrap();
 let list = viewer.sign(list).await;
 incoming
-    .send(Ok(InboundFrame::Event { subscription_id, event: list }))
+    .send(Ok(RelayMessage::Event { subscription_id, event: list }))
     .await
     .unwrap();
 changed.changed().await.unwrap();
@@ -136,7 +136,7 @@ refilters whenever the followed set changes:
 # use fava::{Fava, Scope};
 # use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 # use fava_relay::{
-#     BoxFuture, InboundFrame, OutboundFrame, Transport, TransportError, TransportSession,
+#     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
 #     TransportWriter,
 # };
 # use fava_event_builder::EventBuilder;
@@ -169,10 +169,10 @@ refilters whenever the followed set changes:
 #         Box::pin(async { Ok(None) })
 #     }
 # }
-# struct TestWriter(mpsc::UnboundedSender<OutboundFrame>);
+# struct TestWriter(mpsc::UnboundedSender<ClientMessage>);
 # impl TransportWriter for TestWriter {
-#     fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>> {
-#         let sent = self.0.send(frame);
+#     fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>> {
+#         let sent = self.0.send(message);
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
 #     }
 # }
@@ -231,14 +231,14 @@ assert!(
 // Only the contact-list REQ goes out: with no followed keys yet, the notes
 // subscription's filters are empty, so it holds zero relay demand.
 let contact_list_subscription_id = match outbound.recv().await.unwrap() {
-    OutboundFrame::Req { subscription_id, filters } => {
+    ClientMessage::Req { subscription_id, filters } => {
         assert_eq!(
             filters,
             vec![Filter::new().kind(Kind::CONTACT_LIST).author(viewer.public_key())]
         );
         subscription_id
     }
-    frame => panic!("expected the contact-list REQ, got {frame:?}"),
+    message => panic!("expected the contact-list REQ, got {message:?}"),
 };
 
 // Deliver a real contact list naming one followed key.
@@ -249,7 +249,7 @@ let list = EventBuilder::new().kind(Kind::CONTACT_LIST)
     .finalize(viewer.public_key()).unwrap();
 let list = viewer.sign(list).await;
 incoming
-    .send(Ok(InboundFrame::Event {
+    .send(Ok(RelayMessage::Event {
         subscription_id: contact_list_subscription_id,
         event: list,
     }))

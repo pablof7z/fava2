@@ -6,7 +6,7 @@ use fava_primitives::RelayUrl;
 use serde_json::Value as JsonValue;
 use tokio::sync::mpsc;
 
-use crate::{InboundFrame, OutboundFrame};
+use crate::{ClientMessage, RelayMessage};
 
 /// The boxed, pinned future every [`Transport`] and [`TransportWriter`]
 /// method returns, so the trait stays object-safe across an `async fn`-free
@@ -57,22 +57,22 @@ impl std::error::Error for TransportError {}
 /// implementation's `connect`; see
 /// [`Relay::new`](crate::Relay::new)'s example, which builds one.
 pub struct TransportSession {
-    /// Writes every `EVENT`/`REQ`/`CLOSE` frame the relay sends on this
+    /// Writes every `EVENT`/`REQ`/`CLOSE` message the relay sends on this
     /// session.
     pub writer: Arc<dyn TransportWriter>,
-    /// The decoded frames this session reads from the relay; an `Err` or a
+    /// The decoded messages this session reads from the relay; an `Err` or a
     /// closed channel ends the session the same way a failed write does.
-    pub incoming: mpsc::Receiver<Result<InboundFrame, TransportError>>,
+    pub incoming: mpsc::Receiver<Result<RelayMessage, TransportError>>,
 }
 
 /// The write half of one [`TransportSession`].
 ///
 /// See [`Relay::new`](crate::Relay::new)'s example, which implements this
-/// trait and has its `write` called for every outbound frame.
+/// trait and has its `write` called for every outbound message.
 pub trait TransportWriter: Send + Sync + 'static {
-    /// Writes `frame` on this session. Resolving `Err` tells the relay this
+    /// Writes `message` on this session. Resolving `Err` tells the relay this
     /// session is unusable; it moves on to reconnecting.
-    fn write(&self, frame: OutboundFrame) -> BoxFuture<Result<(), TransportError>>;
+    fn write(&self, message: ClientMessage) -> BoxFuture<Result<(), TransportError>>;
 }
 
 /// The network contract a `fava_relay::Relay` drives: opening a connection
