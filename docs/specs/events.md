@@ -1050,6 +1050,14 @@ Claude Code session; exact date and session identifier unavailable. Recorded as 
 the 2026-09-14 "only verify a new event" ruling quoted above: knowing an id no longer lets the
 arrival's own body through.
 
+### Batching the worker's work
+
+> would it make sense to turn the work the worker does on fava-events' accept into batches? instead of one-by-one into loading everything that is currently waiting to be processed
+
+2026-11 (exact date and session unavailable). A question, not a request to build. Answered
+by A55 and A56 with measurements. It is read together with the 2026-10-19 ruling above that
+SQLite's preference for grouped writes cannot justify fava-events' processing shape.
+
 ### Signature comparison
 
 > "Signature comparison" => we can just compare the string of the validated event, right?
@@ -1483,6 +1491,39 @@ signed copy stands in only for an arrival with an equal signature; any other cop
   order, after every arrival queued before it has been delivered through `on_change` or rejected,
   so both share one worker. Producers use it to order their own
   facts after the events they sent ([relays](relays.md) A43).
+- A55. **`accept` stays one arrival at a time: no batching, no read-ahead of cache lookups
+  (2026-11, agent decision answering the user's question in Requested, "Batching the worker's
+  work").** Measured after the read-path change of
+  [fava-event-store](event-store.md) A50 (commits `f39df20a`, `467da3bc`), per operation, this
+  machine, before the change in parentheses:
+
+  | operation | after | before |
+  |---|---|---|
+  | worker, new event | 37.5 µs | 466 µs |
+  | cache lookup by id | 10.9 µs | 419 µs |
+  | new-relay repeat, unheld | 27 µs | 224 µs |
+  | repeat, held (equal signature) | 3.5 µs | 190 µs |
+  | `latest` | 5.1 µs | 176 µs |
+
+  The per-arrival cache cost fell by one to two orders of magnitude, so the cost that made the
+  user call one-by-one reads "pretty crazy" (Requested, A50) is gone. Reading ahead to cover
+  everything queued would add a second path beside the per-arrival lookup (one door per thing)
+  for a saving of a few microseconds an arrival. The ruling that SQLite's preference cannot
+  justify batching (Requested, 2026-10-19; checked unchanged in this file) is untouched: this
+  decision rests on the measurements, not on any adapter. Limits: the burst harness did not
+  saturate the writer (about 420 writes/s), so these figures say nothing about behaviour at
+  saturation; delivery to observers is not in them; all numbers are from one machine.
+  **Revisit** when a capture or harness drives arrivals faster than the worker drains them (the
+  channel backlog grows without bound for the length of the burst) and profiling shows the
+  per-arrival lookups, not the writer, as the cause.
+- A56. **No event LRU in front of the cache (2026-11, agent decision).** The hit rate of such
+  an LRU was never measured. A hit could save at most about 24 µs of an unheld repeat (27 µs
+  against the 3.5 µs held path of A55), and a repeat of an id the cache holds is already 3.5 µs.
+  Two copies of event state (LRU and cache) would need their own invalidation against
+  replacement, deletion and expiry. This closes the "not ruled out" in
+  [fava-event-store](event-store.md) A50. **Revisit** when a real relay capture, replayed through
+  `accept`, shows a repeated-id share high enough that the unheld-repeat path (27 µs) is the
+  largest per-arrival cost in the worker profile.
 - A28. **First-core implementation decision (2026-10-13), replaced by A37.** The former
   shared read-only source contract is removed. Shared event values remain in `fava-event-model`.
 

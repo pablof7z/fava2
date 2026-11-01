@@ -868,8 +868,17 @@ A50.
     consulted. Filters that do not name ids keep the previous path.
   - A read by id is a `query` on `ids`; `has_event_id` and a store `save` are not built (A2, A6
     below). [fava-events](events.md) A54 requires the event for an id, not a boolean. A memory
-    LRU of events is not ruled out; the user decides it once the cost of a hit is measured.
+    LRU of events was left open here; [fava-events](events.md) A56 decides against it.
   This replaces A17 and A19 below for the current store and retires A2 and A6.
+- A51. **No grouped store writes (2026-11, agent decision).** The writer keeps one commit per
+  save. Measured after A50, this machine: first write of a burst 87 µs (was 535 µs); write for
+  an event already held from a new relay 13.2 µs (was 253 µs). Grouping saves into one
+  transaction belongs to the SQLite adapter (the user's 2026-10-19 ruling, quoted in
+  [fava-events](events.md)), and at these costs it saves little. Limits: the burst harness did
+  not saturate the writer (about 420 writes/s), so nothing here shows behaviour at saturation;
+  delivery to observers is not measured; one machine. **Revisit** when a harness or capture
+  drives saves faster than the writer commits them (pending state grows through the burst) and
+  commit time dominates the profile.
 
 - A49. **The cache's query limits, admits relays and drops expired events (2026-10-28, user
   rulings quoted above), implemented.** `EventCache::query(filters, admitted_relays)` takes
