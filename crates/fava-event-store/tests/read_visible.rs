@@ -241,6 +241,56 @@ async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_i
 }
 
 #[tokio::test]
+async fn unflushed_versions_answer_id_filters_alone_and_beside_a_filter_that_names_no_id() {
+    let (_backend, store, started, permit, done) = gated(4);
+    let author = TestAccount::new("author");
+    let (v1, v2) = (
+        signed(&author, Kind::METADATA, 1, vec![]).await,
+        signed(&author, Kind::METADATA, 2, vec![]).await,
+    );
+    let other = signed(&TestAccount::new("other"), Kind::TEXT_NOTE, 3, vec![]).await;
+    store.write(&change(&v1));
+    store.write(&change(&v2));
+    store.write(&change(&other));
+    started.recv().unwrap();
+    // Ids alone: the exact versions, an unknown id adds nothing.
+    let unknown = signed(&author, Kind::TEXT_NOTE, 9, vec![]).await;
+    assert_eq!(
+        store.query(
+            &[
+                Filter::new().id(v1.id()),
+                Filter::new().id(unknown.id()).id(other.id())
+            ],
+            None
+        ),
+        vec![other.clone(), v1.clone()]
+    );
+    // An id filter beside a kind filter: the named old version and the coordinate's current one.
+    assert_eq!(
+        store.query(
+            &[
+                Filter::new().id(v1.id()),
+                Filter::new().kind(Kind::METADATA)
+            ],
+            None
+        ),
+        vec![v2.clone(), v1.clone()]
+    );
+    // An unflushed removal hides the id.
+    store.write(&EventChange {
+        deletes: vec![v1.id()],
+        ..Default::default()
+    });
+    assert!(store.query(&[Filter::new().id(v1.id())], None).is_empty());
+    for _ in 0..4 {
+        permit.send(()).unwrap();
+    }
+    for _ in 0..4 {
+        done.recv().unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
     let author = TestAccount::new("author");
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());

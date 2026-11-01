@@ -277,6 +277,11 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
     }
 }
 
+/// Whether every filter names IDs (and there is at least one filter).
+fn names_ids(filters: &[Filter]) -> bool {
+    !filters.is_empty() && filters.iter().all(|filter| filter.ids.is_some())
+}
+
 impl<B: Clone> Clone for EventStore<B> {
     fn clone(&self) -> Self {
         Self {
@@ -291,15 +296,28 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
     /// The backend's limited read of every filter, unflushed writes included. A filter without
     /// a limit reads every match.
     fn stored(&self, filters: &[Filter]) -> Option<BTreeMap<EventId, EventWithRelays>> {
-        let pending = self
-            .pending
-            .lock()
-            .expect("cache pending lock poisoned")
-            .records
-            .clone();
+        // Snapshot before the backend read: a write absent from pending is committed, so the
+        // read sees it.
+        let pending: Vec<_> = {
+            let pending = self.pending.lock().expect("cache pending lock poisoned");
+            if names_ids(filters) {
+                filters
+                    .iter()
+                    .filter_map(|filter| filter.ids.as_ref())
+                    .flatten()
+                    .filter_map(|id| pending.records.get(id).map(|(_, record)| (*id, record.clone())))
+                    .collect()
+            } else {
+                pending
+                    .records
+                    .iter()
+                    .map(|(id, (_, record))| (*id, record.clone()))
+                    .collect()
+            }
+        };
         let stored = self.backend.read(filters).ok()?;
         let mut records: BTreeMap<_, _> = stored.into_iter().map(|r| (r.id(), r)).collect();
-        for (id, (_, record)) in pending {
+        for (id, record) in pending {
             match record {
                 Some(record)
                     if filters
@@ -361,18 +379,22 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
         // Version selection: a filter naming an ID gets that exact version; any other filter
         // gets only the coordinate's current version, and never one at or before the
         // coordinate's deletion cutoff.
+        // When every filter names IDs, each match is its exact version and no coordinate state
+        // is read.
         let mut current = BTreeMap::<Coordinate, CoordinateState>::new();
-        for record in records.values() {
-            let Some(coordinate) = record.event.coordinate() else {
-                continue;
-            };
-            if current.contains_key(&coordinate) {
-                continue;
+        if !names_ids(&filters) {
+            for record in records.values() {
+                let Some(coordinate) = record.event.coordinate() else {
+                    continue;
+                };
+                if current.contains_key(&coordinate) {
+                    continue;
+                }
+                let Some(state) = self.latest(&coordinate) else {
+                    return Vec::new();
+                };
+                current.insert(coordinate, state);
             }
-            let Some(state) = self.latest(&coordinate) else {
-                return Vec::new();
-            };
-            current.insert(coordinate, state);
         }
         let mut records: Vec<_> = records.into_values().collect();
         records.sort_by(|left, right| {

@@ -862,7 +862,14 @@ A50.
   - `EventStore::stored` and `latest` still snapshot the pending state before the backend read,
     and `complete` still runs after the commit and after the deletion-index update, so a write
     absent from pending is visible to every later read.
-  This replaces A17 and A19 below for the current store.
+  - When every filter names `ids`, `stored` answers pending with one lookup per named id
+    instead of cloning and walking the whole pending map, and `query` makes no `latest` call:
+    a filter naming an id gets that exact version (A46), so the coordinate state is not
+    consulted. Filters that do not name ids keep the previous path.
+  - A read by id is a `query` on `ids`; `has_event_id` and a store `save` are not built (A2, A6
+    below). [fava-events](events.md) A54 requires the event for an id, not a boolean. A memory
+    LRU of events is not ruled out; the user decides it once the cost of a hit is measured.
+  This replaces A17 and A19 below for the current store and retires A2 and A6.
 
 - A49. **The cache's query limits, admits relays and drops expired events (2026-10-28, user
   rulings quoted above), implemented.** `EventCache::query(filters, admitted_relays)` takes
@@ -1028,7 +1035,8 @@ A50.
 
 - A1. SQLite is the only engine, pinned as `rusqlite` 0.40.2 with its bundled SQLite 3.53.2. The
   user asked for "the latest"; the exact pin is the agent's.
-- A2. The trait may declare `has_event_id`, `save` and `query`; there is no `get` (a read by
+- A2. **Replaced by A50 (2026-11-01).** A read by id is a `query` on `ids`; `has_event_id` and
+  `save` are not built. Earlier text: the trait may declare `has_event_id`, `save` and `query`; there is no `get` (a read by
   id is a query on `ids`) and no `count` (removed on the user's instruction, 2026-10-22). The user
   asked for `has_event_id` and spoke of `store.put(event)`; the exact set and the names `save` and
   `query` are the agent's.
@@ -1044,7 +1052,8 @@ A50.
 - A5. No `VerifiedEvent` or equivalent validation-status type crosses the store boundary. The exact
   ordinary event value in `save` is an API choice, but it must not turn the store or fava-events into an
   input validator. The source that accepted an input decides checks before it reaches either owner.
-- A6. `has_event_id` is exact. It answers from a least-recently-used set of the 4,096 ids most
+- A6. **Replaced by A50 (2026-11-01).** No `has_event_id`; [fava-events](events.md) A54 requires
+  the event, which a `query` on `ids` returns. Earlier text: `has_event_id` is exact. It answers from a least-recently-used set of the 4,096 ids most
   recently saved or checked, and on a miss looks the id up in the database. It answers `false`
   for an id that was replaced, deleted, expired or never saved.
 - A7. A replaceable or addressable coordinate holds one winner: newest `created_at`, and on a
