@@ -839,7 +839,30 @@ cache result envelope and reconcile current documentation with the implemented t
 this spec's A49; the observation side is [fava-observations](observations.md)
 A13–A15.
 
+On the cost of reading the cache once per arriving event, the user said:
+
+> this machinery checking the event cache one by one for each one of them seems pretty crazy
+
+and, of what relays send:
+
+> relays sending in hundreds of events within less than a second
+
+2026-11-01, Claude Code session `467915fe-4232-47ca-a9ab-07130e65d4b1`. Recorded as this spec's
+A50.
+
 ## Assumptions
+
+- A50. **A cheap by-id cache read (2026-11-01, user's words quoted above), implemented.** The
+  user's request is the outcome, a cheap by-id read per arriving event with unchanged answers;
+  the mechanisms are the agent's.
+  - `SqliteStoreBackend` runs WAL with `synchronous = NORMAL` and holds one writer connection
+    and one read-only connection, used by `read` and `latest`. It reads the result of
+    `PRAGMA journal_mode`; when the journal is not WAL (an in-memory database), the reader is
+    the writer connection. A read waits only for other reads, not for a write in progress.
+  - `EventStore::stored` and `latest` still snapshot the pending state before the backend read,
+    and `complete` still runs after the commit and after the deletion-index update, so a write
+    absent from pending is visible to every later read.
+  This replaces A17 and A19 below for the current store.
 
 - A49. **The cache's query limits, admits relays and drops expired events (2026-10-28, user
   rulings quoted above), implemented.** `EventCache::query(filters, admitted_relays)` takes
@@ -1053,14 +1076,15 @@ A13–A15.
   NMP's store (2026-07-12, 2026-08-17) and asked on 2026-09-15 whether SQLite stores JSON;
   whether fava2's store should keep a binary form instead is undecided.
 - A16. Removed on 2026-10-22: the store has no `count`.
-- A17. Durability: WAL journal, `synchronous = NORMAL`. The database stays structurally sound
-  after a crash; the most recent saves may be lost. The store is a rebuildable cache.
+- A17. Durability: WAL journal, `synchronous = NORMAL`, set by `SqliteStoreBackend::open` when the
+  database accepts WAL (A50). The database stays structurally sound after a crash; the most
+  recent writes may be lost. The store is a rebuildable cache.
 - A18. `SqliteEventStore::create` makes or opens the file with the one current layout. There is
   no separate `open`, no schema check, no layout version and no migration.
-- A19. One writer connection behind a mutex serializes saves; reads use a pool of read-only
-  connections, each read inside one transaction, so a read sees one committed state. Every
-  connection waits up to five seconds on a busy database. This lock is the store's own; there is
-  no lock in `fava-events` around it.
+- A19. One writer connection behind a mutex serializes writes; one read-only connection behind
+  its own mutex serves `read` and `latest`, each read inside one transaction, so a read sees one
+  committed state. When the journal is not WAL, the reader is the writer connection (A50). This
+  lock is the store's own; there is no lock in `fava-events` around it.
 - A20. Every trait method reports `EventStoreError`, which can be cloned and keeps the backend's
   error as its source. fava-event-store-sqlite's own error is `SqliteEventStoreError` (`Sqlite`, `Json`,
   `InvalidDatabase`, `LockPoisoned`). The store has no recovery machinery: a failure goes to the

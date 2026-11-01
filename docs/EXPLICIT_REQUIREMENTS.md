@@ -3722,3 +3722,14 @@ as directions on how agents work with the user.
 
   2026-10-18 15:16 UTC, Pi session `01a11608-2203-76b7-adb6-4872f2b835b2`. The fix is a sweep of
   every section for the same pattern, not a point patch on the sentence quoted.
+
+- The user objected to the cost of reading the event cache for each arriving event (2026-11-01,
+  Claude Code session `467915fe-4232-47ca-a9ab-07130e65d4b1`):
+
+  > this machinery checking the event cache one by one for each one of them seems pretty crazy
+
+  and, of what relays send:
+
+  > relays sending in hundreds of events within less than a second
+
+  Recorded as A50 in [event-store](specs/event-store.md).

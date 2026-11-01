@@ -726,12 +726,6 @@ mod tests {
         ));
         let backend = SqliteStoreBackend::open(&path).unwrap();
         // WAL permits the fixture's second connection to commit while this read holds a snapshot.
-        backend
-            .connection
-            .lock()
-            .unwrap()
-            .execute_batch("PRAGMA journal_mode = WAL;")
-            .unwrap();
         let original = event(
             &TestAccount::new("author"),
             Kind::TEXT_NOTE,
@@ -763,7 +757,7 @@ mod tests {
         });
         READ_HANDOFF.with(|handoff| *handoff.borrow_mut() = Some((ready, done)));
         backend
-            .connection
+            .reader
             .lock()
             .unwrap()
             .trace_v2(

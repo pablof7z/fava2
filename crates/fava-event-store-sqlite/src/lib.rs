@@ -10,7 +10,7 @@ use fava_event_model::{
 };
 use fava_event_store::StoreBackend;
 use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
@@ -84,14 +84,25 @@ impl From<rusqlite::Error> for SqliteStoreError {
 
 #[derive(Clone)]
 pub struct SqliteStoreBackend {
+    // The one writer.
     connection: Arc<Mutex<Connection>>,
+    // Serves `read` and `latest`. A read-only connection when the journal is WAL, where reads do
+    // not wait for the writer; otherwise the writer itself.
+    reader: Arc<Mutex<Connection>>,
     // Exact compact marker keys, loaded once. Ordinary arrivals never read deletion events.
     deleted: Arc<RwLock<HashSet<(EventId, PublicKey)>>>,
 }
 
 impl SqliteStoreBackend {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SqliteStoreError> {
+        let path = path.as_ref();
         let connection = Connection::open(path)?;
+        let journal: String =
+            connection.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
+        let wal = journal.eq_ignore_ascii_case("wal");
+        if wal {
+            connection.pragma_update(None, "synchronous", "NORMAL")?;
+        }
         connection.execute_batch(SCHEMA)?;
         let mut deleted = HashSet::new();
         {
@@ -109,8 +120,19 @@ impl SqliteStoreBackend {
                 deleted.insert(row?);
             }
         }
+        let reader = if wal {
+            let reader = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            Some(Arc::new(Mutex::new(reader)))
+        } else {
+            None
+        };
+        let connection = Arc::new(Mutex::new(connection));
         Ok(Self {
-            connection: Arc::new(Mutex::new(connection)),
+            reader: reader.unwrap_or_else(|| Arc::clone(&connection)),
+            connection,
             deleted: Arc::new(RwLock::new(deleted)),
         })
     }
@@ -291,7 +313,7 @@ impl StoreBackend for SqliteStoreBackend {
 
     fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error> {
         let mut connection = self
-            .connection
+            .reader
             .lock()
             .expect("SQLite event store lock poisoned");
         let transaction = connection.transaction()?;
@@ -303,7 +325,7 @@ impl StoreBackend for SqliteStoreBackend {
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {
         coordinate_state(
             &self
-                .connection
+                .reader
                 .lock()
                 .expect("SQLite event store lock poisoned"),
             coordinate,
@@ -609,6 +631,47 @@ mod tests {
                 .is_deleted(&event.id(), &event.event.pubkey)
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn file_reads_run_on_their_own_connection_and_see_committed_writes() {
+        let path = std::env::temp_dir().join(format!(
+            "fava-reader-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let backend = SqliteStoreBackend::open(&path).unwrap();
+        let record = record(&TestAccount::new("author"), 1).await;
+        backend.write(&change(&record)).unwrap();
+        let _writer = backend.connection.lock().unwrap();
+        assert_eq!(
+            backend
+                .read(&[Filter::new().id(record.id())])
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            backend
+                .latest(&record.event.coordinate().unwrap())
+                .unwrap()
+                .latest
+                .is_some()
+        );
+        drop(_writer);
+        drop(backend);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_database_shares_the_writer_connection() {
+        let backend = SqliteStoreBackend::open(":memory:").unwrap();
+        assert!(Arc::ptr_eq(&backend.connection, &backend.reader));
     }
 
     #[tokio::test]
