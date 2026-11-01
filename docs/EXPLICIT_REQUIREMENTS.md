@@ -1587,7 +1587,7 @@ the per-item delivery of 2026-10-22 for replacement and for backfill.
   The held event stands in only for an arrival whose signature equals the held one (A54); the
   comparison is on the parsed signature.
 
-- Batching the worker's work (2026-11; exact date and session unavailable). The user asked:
+- Batching the worker's work (2026-11-01). The user asked:
 
   > would it make sense to turn the work the worker does on fava-events' accept into batches? instead of one-by-one into loading everything that is currently waiting to be processed
 

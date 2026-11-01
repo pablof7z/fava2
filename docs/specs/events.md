@@ -1054,7 +1054,7 @@ arrival's own body through.
 
 > would it make sense to turn the work the worker does on fava-events' accept into batches? instead of one-by-one into loading everything that is currently waiting to be processed
 
-2026-11 (exact date and session unavailable). A question, not a request to build. Answered
+2026-11-01. A question, not a request to build. Answered
 by A55 and A56 with measurements. It is read together with the 2026-10-19 ruling above that
 SQLite's preference for grouped writes cannot justify fava-events' processing shape.
 
