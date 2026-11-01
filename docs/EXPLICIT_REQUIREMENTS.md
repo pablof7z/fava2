@@ -1563,8 +1563,8 @@ the per-item delivery of 2026-10-22 for replacement and for backfill.
   (The 2026-08-30 "Yes, fold it in." in this ledger is about something else.) The same day the user
   also said what the cache keeps for relays (see fava-publications).
 
-- A known event id loads the held event (Claude Code session; exact date and session identifier
-  unavailable). Asked whether, when an event id arrives and is already known, the event should be
+- A known event id loads the held event (2026-11-01, Claude Code session
+  `467915fe-4232-47ca-a9ab-07130e65d4b1`; exact UTC time unavailable). Asked whether, when an event id arrives and is already known, the event should be
   loaded from the cache, the user said:
 
   > so when an event id comes in and we already know that event id we should instead load the event from the cache, right?
