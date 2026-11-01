@@ -201,16 +201,22 @@ impl Worker {
     }
 
     fn accept(&mut self, record: EventWithRelays) {
-        let known = || {
-            self.interner.get(&record.event.id).is_some()
-                || !self
-                    .cache
-                    .query(&[Filter::new().id(record.event.id)], None)
-                    .is_empty()
+        let held = || {
+            let id = record.event.id;
+            self.interner
+                .get(&id)
+                .filter(|held| held.sig.is_some())
+                .or_else(|| {
+                    self.cache
+                        .query(&[Filter::new().id(id)], None)
+                        .into_iter()
+                        .next()
+                        .map(|held| held.event)
+                })
         };
-        if verify::verify_event(&record.event, &record.relays, known).is_err() {
+        let Ok(record) = verify::verify_event(record.clone(), held) else {
             return;
-        }
+        };
         let record = self.interner.record(record);
         let change = {
             let event = &record.event;
@@ -685,28 +691,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn known_event_from_second_relay_is_not_verified_again() {
+    async fn held_event_from_second_relay_replaces_the_relay_body() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let good = record(&TestAccount::new("author"), 1, vec![]).await;
         events.accept(shown_by(&good, "wss://a.example"));
         changes.recv().unwrap();
-        // A copy with an invalid signature would be rejected if checked; it is accepted
-        // because the id is already known.
+        // The second relay's body has an invalid signature; the held copy is used instead.
         let mut copy = (*good.event).clone();
         copy.sig = Some(fava_primitives::Signature::from_byte_array([7; 64]));
-        let second = EventWithRelays {
+        events.accept(EventWithRelays {
             event: Arc::new(copy),
             relays: [RelayUrl::parse("wss://b.example").unwrap()].into(),
-        };
-        events.accept(second);
-        let change = changes.recv().unwrap();
+        });
+        let accepted = changes.recv().unwrap().event.unwrap();
+        assert!(Arc::ptr_eq(&accepted.event, &good.event));
         assert!(
-            change
-                .event
-                .unwrap()
+            accepted
                 .relays
                 .contains(&RelayUrl::parse("wss://b.example").unwrap())
         );
+    }
+
+    #[tokio::test]
+    async fn forged_body_under_a_cached_id_does_not_delete_the_victims_event() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let victim = TestAccount::new("victim");
+        let note = |content: &'static str| {
+            built(
+                &victim,
+                EventBuilder::new().kind(Kind::TEXT_NOTE).content(content),
+            )
+        };
+        let target = wrap(note("target").await);
+        let other = wrap(note("other").await);
+        events.accept(target.clone());
+        events.accept(other.clone());
+        changes.recv().unwrap();
+        changes.recv().unwrap();
+        // Nothing holds the cached copies in memory.
+        let (target_id, other_id) = (target.id(), other.id());
+        drop((target, other));
+        let mut forged = deletion_at(&victim, 3, vec![Tag::event(target_id)]).await;
+        forged.id = other_id;
+        events.accept(EventWithRelays {
+            event: Arc::new(forged),
+            relays: [RelayUrl::parse("wss://a.example").unwrap()].into(),
+        });
+        // Accepted after the forged one, so its arrival shows the forged one was handled.
+        let later = shown_by(&record(&victim, 4, vec![]).await, "wss://a.example");
+        events.accept(later);
+        while let Ok(change) = changes.recv_timeout(Duration::from_secs(1)) {
+            assert!(change.deletes.is_empty());
+        }
+        assert_eq!(events.query(&[Filter::new().id(target_id)], None).len(), 1);
     }
 
     #[tokio::test]

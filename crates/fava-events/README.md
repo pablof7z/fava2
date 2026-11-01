@@ -56,9 +56,10 @@ back. An event any relay has accepted or shown stays.
 the output callback. The relays are those that accepted the event (`OK` true) or returned it on a
 REQ; a relay it is merely intended for is not included.
 
-The worker checks the id and signature of an event shown by a relay whose id it has not seen,
-once; an event with no relay (the app's own) or already known is not checked. A failing event is
-dropped. The policy lives in the private `verify_event(event, source)`, which calls
+For an event shown by a relay, the worker uses the signed copy of that id it already holds
+(in memory, else in the cache) with the relay added; the relay's body plays no part. Otherwise it
+checks the id and signature. An event with no relay (the app's own) is not checked. A failing
+event is dropped. The policy lives in the private `verify_event(arrival, held)`, which calls
 `fava_primitives::Event::verify`.
 
 ```rust

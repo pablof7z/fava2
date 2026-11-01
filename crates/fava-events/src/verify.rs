@@ -1,29 +1,39 @@
 //! How `fava-events` decides whether to check an arriving event. Today's policy: an event
-//! shown by a relay that the cache has not seen before is checked once; an event with no relay
-//! source (the app's own) and an event already known by id are not.
+//! shown by a relay is replaced by the signed copy of its id already held, if any; otherwise it
+//! is checked once. An event with no relay source (the app's own) is not checked.
 
-use fava_primitives::{Event, RelayUrl, VerifyError};
-use std::collections::BTreeSet;
+use fava_event_model::EventWithRelays;
+use fava_primitives::{Event, VerifyError};
+use std::sync::Arc;
 
-/// Checks `event` when the policy requires it. `source` is the relays that showed the event;
-/// `is_known` says whether its id is already held, and is asked only when the source needs it.
+/// The event `accept` continues with. `held` returns the copy of this id already held, in
+/// memory or in the cache, and is asked only for an arrival with a relay source. A held signed
+/// copy stands in for the arrival, whose body plays no part and keeps only its relays; any
+/// other arrival is checked.
 pub(crate) fn verify_event(
-    event: &Event,
-    source: &BTreeSet<RelayUrl>,
-    is_known: impl FnOnce() -> bool,
-) -> Result<(), VerifyError> {
-    if source.is_empty() || is_known() {
-        return Ok(());
+    arrival: EventWithRelays,
+    held: impl FnOnce() -> Option<Arc<Event>>,
+) -> Result<EventWithRelays, VerifyError> {
+    if arrival.relays.is_empty() {
+        return Ok(arrival);
     }
-    event.verify()
+    if let Some(held) = held().filter(|held| held.sig.is_some()) {
+        return Ok(EventWithRelays {
+            event: held,
+            relays: arrival.relays,
+        });
+    }
+    arrival.event.verify()?;
+    Ok(arrival)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fava_event_builder::EventBuilder;
-    use fava_primitives::{Kind, Signature};
+    use fava_primitives::{Kind, RelayUrl, Signature};
     use fava_test_support::TestAccount;
+    use std::collections::BTreeSet;
 
     async fn signed() -> Event {
         let account = TestAccount::new("verify");
@@ -37,35 +47,59 @@ mod tests {
             )
             .await
     }
-    fn relay(url: &str) -> BTreeSet<RelayUrl> {
-        BTreeSet::from([RelayUrl::parse(url).unwrap()])
+    fn shown(event: Event, url: &str) -> EventWithRelays {
+        EventWithRelays {
+            event: Arc::new(event),
+            relays: BTreeSet::from([RelayUrl::parse(url).unwrap()]),
+        }
     }
 
     #[tokio::test]
-    async fn unseen_relay_event_is_checked() {
+    async fn unheld_relay_event_is_checked() {
         let mut event = signed().await;
-        assert_eq!(
-            verify_event(&event, &relay("wss://a.example"), || false),
-            Ok(())
-        );
+        assert!(verify_event(shown(event.clone(), "wss://a.example"), || None).is_ok());
         event.sig = Some(Signature::from_byte_array([7; 64]));
         assert_eq!(
-            verify_event(&event, &relay("wss://a.example"), || false),
-            Err(VerifyError::Signature)
+            verify_event(shown(event, "wss://a.example"), || None).unwrap_err(),
+            VerifyError::Signature
         );
     }
 
     #[tokio::test]
-    async fn known_or_local_event_is_not_checked() {
+    async fn held_signed_copy_replaces_the_arrival_body() {
+        let good = Arc::new(signed().await);
+        let mut forged = (*good).clone();
+        forged.content = "forged".into();
+        forged.sig = Some(Signature::from_byte_array([7; 64]));
+        let accepted =
+            verify_event(shown(forged, "wss://b.example"), || Some(Arc::clone(&good))).unwrap();
+        assert!(Arc::ptr_eq(&accepted.event, &good));
+        assert_eq!(accepted.relays.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn held_unsigned_copy_does_not_spare_the_check() {
+        let mut unsigned = signed().await;
+        unsigned.sig = None;
+        let mut forged = unsigned.clone();
+        forged.sig = Some(Signature::from_byte_array([7; 64]));
+        assert_eq!(
+            verify_event(shown(forged, "wss://b.example"), || Some(Arc::new(
+                unsigned
+            )))
+            .unwrap_err(),
+            VerifyError::Signature
+        );
+    }
+
+    #[tokio::test]
+    async fn local_event_is_neither_checked_nor_looked_up() {
         let mut event = signed().await;
         event.sig = Some(Signature::from_byte_array([7; 64]));
-        assert_eq!(
-            verify_event(&event, &relay("wss://b.example"), || true),
-            Ok(())
-        );
-        assert_eq!(
-            verify_event(&event, &BTreeSet::new(), || panic!("asked")),
-            Ok(())
-        );
+        let local = EventWithRelays {
+            event: Arc::new(event),
+            relays: BTreeSet::new(),
+        };
+        assert!(verify_event(local, || panic!("asked")).is_ok());
     }
 }

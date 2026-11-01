@@ -1040,6 +1040,16 @@ flag." Replaces the 2026-10-12
 [fava-event-store](event-store.md) A49; the observation side is [fava-observations](observations.md)
 A13–A15.
 
+### A known event id loads the held event
+
+> so when an event id comes in and we already know that event id we should instead load the event from the cache, right?
+
+> definitely when we check the event cache for "do you have event id x" it should load the actual event instead of dropping it
+
+Claude Code session; exact date and session identifier unavailable. Recorded as A54. It changes
+the 2026-09-14 "only verify a new event" ruling quoted above: knowing an id no longer lets the
+arrival's own body through.
+
 ## Assumptions
 
 - A51. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
@@ -1271,7 +1281,8 @@ A13–A15.
 
 - A28. `begin` authorizes the first event-core implementation slice, not every sketch method or a
   cache integration. It replaces A1 and A4-A27, which describe the removed one-store `accept` and
-  `Watch` design. A52 replaces A2 and A3: fava-events verifies relay-shown events. The current inputs are direct event records and the optional
+  `Watch` design. A52 replaces A2 and A3: fava-events verifies relay-shown events, and A54 has a
+  held signed copy of an id stand in for a relay's body. The current inputs are direct event records and the optional
   constructor cache (A37);
   they make one combined selection for `query` and `observe`.
 
@@ -1326,11 +1337,12 @@ A13–A15.
 - A1. `FavaEvents::new(store)` takes exactly one `EventStore`; there is no fava-events without a store.
 - A2. Replaced on 2026-10-26 (A52): fava-events checks the id and signature of events relays
   show; `fava-relay` does not. No admission type is added.
-- A52. `FavaEvents::accept` calls the crate's private `verify_event(event, source)`, which calls
+- A52. `FavaEvents::accept` calls the crate's private `verify_event(arrival, held)`, which calls
   `fava_primitives::Event::verify`. `verify_event` owns the policy of how to check; the policy
-  grows there and `accept` does not change. Today's policy: an event shown by a relay (`source`
-  is its relays) whose id the cache has not seen is checked once; an event with no relay source
-  (the app's own, including unsigned pending ones) and an event already known by id are not. An
+  grows there and `accept` does not change. Today's policy: an event shown by a relay (its
+  `relays`) whose id has no signed copy held is checked once; one whose id has a signed copy
+  held is replaced by that copy (A54); an event with no relay source
+  (the app's own, including unsigned pending ones) is not checked. An
   event that fails (`VerifyError::Id`, `Unsigned`, `Signature`) is dropped before anything is
   interned, written or emitted. `accept` queues and returns nothing, so the failure is not yet
   reported: the per-relay `invalid_events` total ([fava-relay](relays.md) A36) has no mechanism
@@ -1440,6 +1452,16 @@ A13–A15.
   event is useful (for example, not an older version of one already known). This keeps source
   handling implementation-neutral. It does not approve r33's two independent semantic reducers,
   a Feed framework, a delivery channel, or an API signature.
+- A54. **A held signed event replaces a relay's body for its id (implemented).** For an arrival
+  with a relay source, `accept` asks for the signed copy of that id already held: the interner
+  first, else the cache's query by id (the one read `accept` already did; it now supplies the
+  event). If one is held, `accept` continues with that event and the arrival's relays; the
+  relay's body plays no part, so a relay that knows one cached id cannot send another body under
+  it (for example a kind 5 with a victim's pubkey that deletes the victim's event). If nothing is
+  held, or only an unsigned copy is, the arrival gets `Event::verify` as a new event does. An
+  arrival with no relay source does no read. `verify_event(arrival, held)` in `verify.rs` owns
+  this decision and returns the record `accept` continues with (A52). Whether to compare the
+  arrival's signature with the held one is undecided (A3).
 - A53. **Settled tasks (2026-10-30; implemented).** `FavaEvents::input()` returns an `EventInput`
   (`fava_event_model`): `record` is the event callback and `settled` runs a task on the worker, in
   order, after every arrival queued before it has been delivered through `on_change` or rejected,

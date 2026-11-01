@@ -1563,6 +1563,19 @@ the per-item delivery of 2026-10-22 for replacement and for backfill.
   (The 2026-08-30 "Yes, fold it in." in this ledger is about something else.) The same day the user
   also said what the cache keeps for relays (see fava-publications).
 
+- A known event id loads the held event (Claude Code session; exact date and session identifier
+  unavailable). Asked whether, when an event id arrives and is already known, the event should be
+  loaded from the cache, the user said:
+
+  > so when an event id comes in and we already know that event id we should instead load the event from the cache, right?
+
+  and, about the known-id check in `accept`:
+
+  > definitely when we check the event cache for "do you have event id x" it should load the actual event instead of dropping it
+
+  This changes the earlier "verify only a new event" ruling (2026-09-14): an arrival whose id is
+  held does not bypass checking by its own body; the held event stands in for it.
+
 ## fava-subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
