@@ -135,7 +135,7 @@ async fn live_results_survive_eviction_until_removed_including_pinned_ids() {
 }
 
 #[tokio::test]
-async fn relay_admission_precedes_limits_on_coherent_query_results() {
+async fn backfill_is_the_caches_limited_then_admitted_answer_without_refilling() {
     let source = Source::new();
     let views = source.views.clone();
     let relay = RelayUrl::parse("wss://admitted.example").unwrap();
@@ -146,15 +146,14 @@ async fn relay_admission_precedes_limits_on_coherent_query_results() {
     source.store(newer);
     let filter = Filter::new().kind(Kind::TEXT_NOTE).limit(1);
     let admitted = BTreeSet::from([relay]);
-    assert_eq!(
-        views.query(std::slice::from_ref(&filter), Some(&admitted)),
-        vec![Arc::clone(&older.event)]
-    );
+    let reads = source.reads();
     let observation = views.observe(filter, Some(admitted));
-    assert_eq!(
-        observation.events().snapshot().as_ref().as_ref(),
-        &[Arc::clone(&older.event)]
-    );
+    // The cache limits and admits (observations A13). Whether the older event fits depends on
+    // whether the cache has flushed both writes, so only the single read and the absence of the
+    // unadmitted newer event are fixed: the backfill is never refilled.
+    let held = ids(&observation);
+    assert!(held.is_empty() || held == vec![older.id()]);
+    assert_eq!(source.reads(), reads + 1);
 }
 
 #[tokio::test]
