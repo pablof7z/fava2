@@ -57,8 +57,10 @@ the output callback. The relays are those that accepted the event (`OK` true) or
 REQ; a relay it is merely intended for is not included.
 
 For an event shown by a relay, the worker uses the signed copy of that id it already holds
-(in memory, else in the cache) with the relay added; the relay's body plays no part. Otherwise it
-checks the id and signature. An event with no relay (the app's own) is not checked. A failing
+(in memory, else in the cache) with the relay added when the arrival's signature equals the held
+one; the relay's body plays no part. An arrival with a different or no signature is skipped: no
+relay is credited and nothing is delivered. With no signed copy held, it checks the id and
+signature. An event with no relay (the app's own) is not checked. A failing
 event is dropped. The policy lives in the private `verify_event(arrival, held)`, which calls
 `fava_primitives::Event::verify`.
 

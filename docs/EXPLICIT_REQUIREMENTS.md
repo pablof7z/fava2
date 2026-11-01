@@ -1576,6 +1576,17 @@ the per-item delivery of 2026-10-22 for replacement and for backfill.
   This changes the earlier "verify only a new event" ruling (2026-09-14): an arrival whose id is
   held does not bypass checking by its own body; the held event stands in for it.
 
+- Compare the signature of a known event id (2026-11-01, Claude Code session
+  `467915fe-4232-47ca-a9ab-07130e65d4b1`; exact UTC time unavailable). About "Signature
+  comparison", the user said:
+
+  > "Signature comparison" => we can just compare the string of the validated event, right?
+  >
+  > i.e. first time we see an event id we validate it's sig, second time we see the same event id we compare that the string matches
+
+  The held event stands in only for an arrival whose signature equals the held one (A54); the
+  comparison is on the parsed signature.
+
 ## fava-subscriptions
 
 - On 2026-10-17 11:26 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the

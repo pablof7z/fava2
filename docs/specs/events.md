@@ -1050,6 +1050,15 @@ Claude Code session; exact date and session identifier unavailable. Recorded as 
 the 2026-09-14 "only verify a new event" ruling quoted above: knowing an id no longer lets the
 arrival's own body through.
 
+### Signature comparison
+
+> "Signature comparison" => we can just compare the string of the validated event, right?
+>
+> i.e. first time we see an event id we validate it's sig, second time we see the same event id we compare that the string matches
+
+2026-11-01, Claude Code session `467915fe-4232-47ca-a9ab-07130e65d4b1`. Recorded in A54: a held
+signed copy stands in only for an arrival with an equal signature; any other copy is skipped.
+
 ## Assumptions
 
 - A51. **`CacheWrite` is folded into `EventChange`; the cache keeps only relays that accepted or
@@ -1282,7 +1291,7 @@ arrival's own body through.
 - A28. `begin` authorizes the first event-core implementation slice, not every sketch method or a
   cache integration. It replaces A1 and A4-A27, which describe the removed one-store `accept` and
   `Watch` design. A52 replaces A2 and A3: fava-events verifies relay-shown events, and A54 has a
-  held signed copy of an id stand in for a relay's body. The current inputs are direct event records and the optional
+  held signed copy of an id stand in for a relay's body when the signatures are equal. The current inputs are direct event records and the optional
   constructor cache (A37);
   they make one combined selection for `query` and `observe`.
 
@@ -1341,7 +1350,8 @@ arrival's own body through.
   `fava_primitives::Event::verify`. `verify_event` owns the policy of how to check; the policy
   grows there and `accept` does not change. Today's policy: an event shown by a relay (its
   `relays`) whose id has no signed copy held is checked once; one whose id has a signed copy
-  held is replaced by that copy (A54); an event with no relay source
+  held is replaced by that copy when its signature equals the held one and skipped otherwise
+  (A54); an event with no relay source
   (the app's own, including unsigned pending ones) is not checked. An
   event that fails (`VerifyError::Id`, `Unsigned`, `Signature`) is dropped before anything is
   interned, written or emitted. `accept` queues and returns nothing, so the failure is not yet
@@ -1354,8 +1364,8 @@ arrival's own body through.
   fava-events' verify_event(event, source) -> fava-primitives' Event::verify". This supersedes the
   2026-10-10 ruling's placement of checks at a relay-facing edge.
 - A3. At the initial input edge, an external signed candidate may be recognized as a duplicate by
-  consulting prior validation, even when its scope has `cache: false`. (Replaced by A52 for the
-  Schnorr check; the signature-byte comparison below is not built.) That edge may compare the
+  consulting prior validation, even when its scope has `cache: false`. (Replaced by A52 and A54:
+  fava-events does the Schnorr check and the signature comparison below, at `accept`.) That edge may compare the
   candidate's signature bytes with the actual held event instead of running Schnorr again: equal
   signatures establish that relay's good copy; different signatures mean skip that copy. It need
   not look an id up, and an id result alone neither establishes validity nor proves signatures equal. This narrow check is the input edge's decision; fava-events receives only the ordinary admitted
@@ -1460,8 +1470,14 @@ arrival's own body through.
   it (for example a kind 5 with a victim's pubkey that deletes the victim's event). If nothing is
   held, or only an unsigned copy is, the arrival gets `Event::verify` as a new event does. An
   arrival with no relay source does no read. `verify_event(arrival, held)` in `verify.rs` owns
-  this decision and returns the record `accept` continues with (A52). Whether to compare the
-  arrival's signature with the held one is undecided (A3).
+  this decision and returns the record `accept` continues with (A52).
+
+  The held copy stands in only when the arrival's `sig` equals the held copy's. A different
+  signature, or none, skips that copy: `accept` does nothing for it, so no relay is credited and
+  nothing is delivered. The comparison is on the parsed signature, not raw JSON text, which is
+  not kept and which relays may key-order differently. An author's re-signed copy of the same id
+  therefore gets no relay credit. An equal signature on a fake body is harmless, because the
+  held body is what is used. Quote, 2026-11-01: see Requested ("Signature comparison").
 - A53. **Settled tasks (2026-10-30; implemented).** `FavaEvents::input()` returns an `EventInput`
   (`fava_event_model`): `record` is the event callback and `settled` runs a task on the worker, in
   order, after every arrival queued before it has been delivered through `on_change` or rejected,

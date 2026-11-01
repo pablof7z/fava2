@@ -691,14 +691,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn held_event_from_second_relay_replaces_the_relay_body() {
+    async fn held_event_from_second_relay_with_equal_signature_adds_the_relay() {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let good = record(&TestAccount::new("author"), 1, vec![]).await;
         events.accept(shown_by(&good, "wss://a.example"));
         changes.recv().unwrap();
-        // The second relay's body has an invalid signature; the held copy is used instead.
+        // The second relay's body differs but carries the held signature; the held copy is used.
         let mut copy = (*good.event).clone();
-        copy.sig = Some(fava_primitives::Signature::from_byte_array([7; 64]));
+        copy.content = "other".into();
         events.accept(EventWithRelays {
             event: Arc::new(copy),
             relays: [RelayUrl::parse("wss://b.example").unwrap()].into(),
@@ -707,6 +707,34 @@ mod tests {
         assert!(Arc::ptr_eq(&accepted.event, &good.event));
         assert!(
             accepted
+                .relays
+                .contains(&RelayUrl::parse("wss://b.example").unwrap())
+        );
+    }
+
+    #[tokio::test]
+    async fn held_event_from_second_relay_with_a_different_signature_is_skipped() {
+        let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
+        let good = record(&TestAccount::new("author"), 1, vec![]).await;
+        events.accept(shown_by(&good, "wss://a.example"));
+        changes.recv().unwrap();
+        let mut copy = (*good.event).clone();
+        copy.sig = Some(fava_primitives::Signature::from_byte_array([7; 64]));
+        events.accept(EventWithRelays {
+            event: Arc::new(copy),
+            relays: [RelayUrl::parse("wss://b.example").unwrap()].into(),
+        });
+        // Accepted after the mismatching copy, so its arrival shows that copy changed nothing.
+        let later = shown_by(
+            &record(&TestAccount::new("author"), 2, vec![]).await,
+            "wss://a.example",
+        );
+        events.accept(later.clone());
+        assert_eq!(changes.recv().unwrap().event, Some(later));
+        let held = events.query(&[Filter::new().id(good.id())], None);
+        assert_eq!(held.len(), 1);
+        assert!(
+            !held[0]
                 .relays
                 .contains(&RelayUrl::parse("wss://b.example").unwrap())
         );
