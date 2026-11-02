@@ -47,7 +47,7 @@ Each hook gets the subscription's handle and the relay's URL, which this crate a
 `fava-relay` reports; it keeps no record of what it heard.
 
 - `on_event_seen`: an `EVENT` frame arrived on one of the subscription's requests, repeats
-  included, unverified, after the event was handled.
+  included, whether or not the event is valid, after the event was handled.
 - `on_eose`: a relay's `EOSE` on one of its requests, after the events sent before it were handled.
   A request that joins one that already had its `EOSE` hears it at once and only the frames after.
 - `on_closed`: a relay closed one of its requests, with its message.

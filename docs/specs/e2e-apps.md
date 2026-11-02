@@ -1464,8 +1464,8 @@ A11.
   - `$scoped.subscribe(<filters>)` returns the `SubscribeBuilder` (A91), and its `.start()` takes
     no callbacks: the REPL has no closures, and `start` attaches the REPL's collector
     (`collect_events`). It is the one binding whose behavior differs from fava's
-    (fava A20 keeps event collections with their consumers). Its value is the `Subscription` with
-    the events collected: `requests()` is fava's; the fields `events` (the held
+    (fava A20 keeps event collections with their consumers). `start()` returns the `Subscription`
+    with the events collected: `requests()` is fava's; the fields `events` (the held
     `Event` values, newest first, so `$sub.events.0` passes where an `Event` is expected),
     `event_count` read the collection's `Live`, and `heard` reads what the subscription's
     callbacks heard (A66). It prints
@@ -2129,14 +2129,11 @@ A11.
   not justified, as it masks things that shouldn't be masked"; replaces the 2026-10-28
   `Subscription::eose()`).** Under "The REPL as a model of fava's API" (Requested), a subscription
   reports a relay's `EOSE`, `CLOSED` and skip through callbacks ([fava](fava.md) A23,
-  [fava-subscriptions](subscriptions.md) A35, A45). Shared `e2e-repl` and the REPL's `collect`
-  record what the callbacks hear, per relay, in a shared `Conversation`; `Subscription` values
+  [fava-subscriptions](subscriptions.md) A35, A45). The REPL's `collect` records what the
+  callbacks hear, per relay, in a `Conversation`; `Subscription` values
   print and expose it as `heard`: `eose` (relays that sent `EOSE`; a reconnect does not clear
   it), `closed` (relay to its `CLOSED` message), `skipped` (relays a recent check covers)
-  and `events_seen` (frames seen, repeats included, valid or not). `wait_for_events` waits on the
-  event predicate and fails with `<relay> closed the query: <message>` when a relay closed;
-  it stays for the app-module functions that wait in Rust (`query`, `follow`, A75 item 4). Under
-  A74 a script reads it as the REPL gives it, `wait!($sub.heard.eose == [$relay])`. With no relay
+  and `events_seen` (frames seen, repeats included, valid or not). Under A74 a script reads it as the REPL gives it, `wait!($sub.heard.eose == [$relay])`. With no relay
   request (a scope with no relay work, or routers that chose no relay) `heard` stays empty.
   `subscribe(filters)` is the REPL's `SubscribeBuilder` (A91); Rust closures do not exist in the
   REPL, so `.start()` passes the collector's callbacks. Per-relay displays (`$sub.requests()`, `event-samples`' per-relay outcome)

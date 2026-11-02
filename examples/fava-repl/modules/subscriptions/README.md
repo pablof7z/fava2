@@ -34,7 +34,7 @@ assert_eq!($sub_b.event_count, 0)
 ```
 
 `heard` is what the subscription's relays said, per relay, as its callbacks heard it: `eose` lists
-the relays that sent EOSE on their current connection, `closed` maps a relay to its `CLOSED`
+the relays that sent EOSE (a reconnect does not clear it), `closed` maps a relay to its `CLOSED`
 message, `skipped` lists relays not asked, and `events_seen` counts the EVENT frames seen, repeats
 included, whether or not the event is valid. Each relay is its own entry: nothing rolls them into one
 verdict. `wait!` evaluates its comparison again each time a live value it read

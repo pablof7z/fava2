@@ -1065,7 +1065,7 @@ rule: no splitting, a mixed filter is sent whole.
   answer reached the observation's `on_change`. `fava-relay` records no answers
   ([fava-relay and fava-relay-pools](relays.md) A44, A45), `fava-events` learns nothing about
   requests, and this crate keeps no record: it adds the relay URL and the handle and calls the
-  hook. `on_event_seen` is unverified and repeats included; it is the frame the relay sent, not
+  hook. `on_event_seen` hears valid and invalid events, repeats included; it is the frame the relay sent, not
   an admitted event. `FavaSubscriptions::new` takes the `settled` callback of the same
   `FavaEvents::input()` the relays got.
 - A44. **Per-request conversation instead of a rolled-up fact (2026-11-02, the user's quotes

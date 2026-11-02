@@ -2362,9 +2362,35 @@ mod tests {
 
     #[tokio::test]
     async fn eose_and_closed_reach_their_hooks_after_the_progress_is_set() {
-        let (heard, hooks) = listening();
+        let (heard, mut hooks) = listening();
+        // Each hook records the progress it reads when it runs.
+        let read: Arc<Mutex<Option<Live<ReqProgress>>>> = Arc::default();
+        let (at_eose, eose_heard) = (Arc::clone(&read), Arc::clone(&heard));
+        hooks.on_eose = Some(Arc::new(move || {
+            let eose = at_eose.lock().unwrap().as_ref().unwrap().snapshot().eose;
+            eose_heard
+                .lock()
+                .unwrap()
+                .push(format!("eose, reads eose {eose}"));
+        }));
+        let (at_closed, closed_heard) = (Arc::clone(&read), Arc::clone(&heard));
+        hooks.on_closed = Some(Arc::new(move |message| {
+            let state = at_closed
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .state
+                .clone();
+            closed_heard
+                .lock()
+                .unwrap()
+                .push(format!("closed {message}, reads {state:?}"));
+        }));
         let session = held_session_with(hooks).await;
         let progress = session.request.progress();
+        *read.lock().unwrap() = Some(progress.clone());
         let id = session.subscription_id.clone();
         send_message(
             &session,
@@ -2376,8 +2402,7 @@ mod tests {
         let task = held_task(&session.held).await;
         assert!(heard.lock().unwrap().is_empty());
         task();
-        assert!(progress.snapshot().eose);
-        assert_eq!(*heard.lock().unwrap(), ["eose"]);
+        assert_eq!(*heard.lock().unwrap(), ["eose, reads eose true"]);
 
         send_message(
             &session,
@@ -2388,7 +2413,13 @@ mod tests {
         )
         .await;
         run_next(&session.held).await;
-        assert_eq!(*heard.lock().unwrap(), ["eose", "closed auth-required"]);
+        assert_eq!(
+            *heard.lock().unwrap(),
+            [
+                "eose, reads eose true",
+                "closed auth-required, reads Closed(\"auth-required\")"
+            ]
+        );
     }
 
     #[tokio::test]
@@ -2594,7 +2625,7 @@ mod tests {
         };
         assert_ne!(own, session.subscription_id);
         // An ordinary equal request joins the first subscription, not the exclusive one.
-        let joined = session.relay.request(notes, Default::default());
+        let joined = session.relay.request(notes.clone(), Default::default());
         let listed = session.relay.subscriptions().snapshot();
         let holders = |id: &str| listed.iter().find(|s| s.id == id).map(|s| s.holders);
         assert_eq!(holders(&session.subscription_id), Some(2));
@@ -2603,14 +2634,61 @@ mod tests {
         alone.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
         alone.set_filters(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let listed = session.relay.subscriptions().snapshot();
-        assert_eq!(
-            listed
-                .iter()
-                .find(|s| s.holders == 1 && s.filters == vec![Filter::new().kind(Kind::TEXT_NOTE)])
-                .map(|s| s.id != session.subscription_id),
-            Some(true)
-        );
+        let exclusive = listed
+            .iter()
+            .find(|s| s.holders == 1 && s.filters == notes)
+            .map(|s| s.id.clone())
+            .unwrap();
+        assert_ne!(exclusive, session.subscription_id);
+        // With the exclusive subscription the only equal one open, a new request still does not
+        // join it.
         drop(joined);
+        drop(session.request);
+        let third = session.relay.request(notes, Default::default());
+        let listed = session.relay.subscriptions().snapshot();
+        assert_eq!(
+            listed.iter().find(|s| s.id == exclusive).map(|s| s.holders),
+            Some(1)
+        );
+        drop((alone, third));
+    }
+
+    #[tokio::test]
+    async fn a_request_that_is_not_groupable_is_not_merged_on_reconnect() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let filters = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+        let shared = relay.request(filters.clone(), Default::default());
+        let alone = relay.request(
+            filters,
+            ReqOptions {
+                groupable: false,
+                ..ReqOptions::default()
+            },
+        );
+        let connect = requested.recv().await.unwrap();
+        let (_writes, incoming, first_session) = session();
+        assert!(connect.send(first_session).is_ok());
+        drop(incoming);
+        let reconnect = requested.recv().await.unwrap();
+        let (mut writes, _incoming, second_session) = session();
+        assert!(reconnect.send(second_session).is_ok());
+        for _ in 0..2 {
+            let written =
+                tokio::time::timeout(std::time::Duration::from_secs(1), writes.recv()).await;
+            assert!(
+                matches!(written, Ok(Some(ClientMessage::Req { .. }))),
+                "a REQ per request after the reconnect"
+            );
+        }
+        let listed = relay.subscriptions().snapshot();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|s| s.holders == 1));
+        drop((shared, alone));
     }
 
     #[tokio::test]
