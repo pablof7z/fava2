@@ -1,6 +1,6 @@
 //! `fava_event_builder`: `EventBuilder`.
 
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 
 use super::{native, params, this};
 use crate::convert;
@@ -45,7 +45,7 @@ pub fn fava_event_builder() -> Module {
                     "id",
                     Some(Receiver::Value),
                     params![("id", "EventId")],
-                    "pub fn id(self, id: EventId) -> Self",
+                    "fn id(self, id: EventId) -> Self",
                     "Sets the id; finalization keeps it instead of computing the hash of the fields.",
                     |call| {
                         let id = call.convert(0, convert::event_id)?;
@@ -56,7 +56,7 @@ pub fn fava_event_builder() -> Module {
                     "pubkey",
                     Some(Receiver::Value),
                     params![("pubkey", "PublicKey")],
-                    "pub fn pubkey(self, pubkey: PublicKey) -> Self",
+                    "fn pubkey(self, pubkey: PublicKey) -> Self",
                     "Sets the author; finalization keeps it instead of the public key it is given.",
                     |call| {
                         let key = call.public_key(0)?;
@@ -67,7 +67,7 @@ pub fn fava_event_builder() -> Module {
                     "sig",
                     Some(Receiver::Value),
                     params![("sig", "Signature")],
-                    "pub fn sig(self, sig: Signature) -> Self",
+                    "fn sig(self, sig: Signature) -> Self",
                     "Sets the signature; finalization keeps it as it is and never checks it.",
                     |call| {
                         let sig = call.convert(0, convert::signature)?;
@@ -86,7 +86,7 @@ pub fn fava_event_builder() -> Module {
                     "kind",
                     Some(Receiver::Value),
                     params![("kind", "impl Into<Kind>")],
-                    "pub fn kind(self, kind: impl Into<Kind>) -> Self",
+                    "fn kind(self, kind: impl Into<Kind>) -> Self",
                     "Sets the event kind.",
                     |call| {
                         let kind = call.convert(0, convert::kind)?;
@@ -94,16 +94,16 @@ pub fn fava_event_builder() -> Module {
                     },
                 ),
                 Function::sync(
-                    "content",
+                    "set_content",
                     Some(Receiver::Value),
                     params![("content", "impl Into<Content>")],
-                    "pub fn content(self, content: impl Into<Content>) -> Self",
+                    "fn set_content(self, content: impl Into<Content>) -> Self",
                     "Sets the content text.",
                     |call| {
                         let content = call.convert(0, convert::content)?;
                         Ok(native!(
                             Builder,
-                            this!(call, Builder).clone().content(content)
+                            this!(call, Builder).clone().set_content(content)
                         ))
                     },
                 ),
@@ -111,7 +111,7 @@ pub fn fava_event_builder() -> Module {
                     "tag",
                     Some(Receiver::Value),
                     params![("tag", "Tag")],
-                    "pub fn tag(self, tag: Tag) -> Self",
+                    "fn tag(self, tag: Tag) -> Self",
                     "Appends one tag.",
                     |call| {
                         let tag = call.convert(0, convert::tag)?;
@@ -119,21 +119,24 @@ pub fn fava_event_builder() -> Module {
                     },
                 ),
                 Function::sync(
-                    "tags",
+                    "add_tags",
                     Some(Receiver::Value),
                     params![("tags", "impl IntoIterator<Item = Tag>")],
-                    "pub fn tags(self, tags: impl IntoIterator<Item = Tag>) -> Self",
+                    "fn add_tags(self, tags: impl IntoIterator<Item = Tag>) -> Self",
                     "Appends tags in order.",
                     |call| {
                         let tags = call.convert(0, |value| convert::list(value, convert::tag))?;
-                        Ok(native!(Builder, this!(call, Builder).clone().tags(tags)))
+                        Ok(native!(
+                            Builder,
+                            this!(call, Builder).clone().add_tags(tags)
+                        ))
                     },
                 ),
                 Function::sync(
                     "tag_pubkey",
                     Some(Receiver::Value),
                     params![("pubkey", "PublicKey")],
-                    "pub fn tag_pubkey(self, pubkey: PublicKey) -> Self",
+                    "fn tag_pubkey(self, pubkey: PublicKey) -> Self",
                     "Appends [\"p\", <hex>] unless the draft already has a p row for that key.",
                     |call| {
                         let key = call.public_key(0)?;
@@ -147,7 +150,7 @@ pub fn fava_event_builder() -> Module {
                     "tag_event",
                     Some(Receiver::Value),
                     params![("event", "&Event")],
-                    "pub fn tag_event(self, event: &Event) -> Self",
+                    "fn tag_event(self, event: &Event) -> Self",
                     "Tags another event: its coordinate when replaceable or addressable, an e row, and a p row for its author.",
                     |call| {
                         let event = call.event(0)?;
@@ -161,7 +164,7 @@ pub fn fava_event_builder() -> Module {
                     "created_at",
                     Some(Receiver::Value),
                     params![("created_at", "Timestamp")],
-                    "pub fn created_at(self, created_at: Timestamp) -> Self",
+                    "fn created_at(self, created_at: Timestamp) -> Self",
                     "Sets the creation time; finalization uses the current time otherwise.",
                     |call| {
                         let created_at = call.convert(0, convert::timestamp)?;

@@ -1,6 +1,6 @@
 use super::support::{CollectedObservation, Source, TestCache, observations, observed};
 use crate::*;
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::CoordinateState;
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
@@ -23,7 +23,7 @@ fn shown_by(event: &Arc<Event>, relay: &RelayUrl) -> EventWithRelays {
 async fn record(keys: &TestAccount, kind: Kind, at: u64, tag: Option<&str>) -> EventWithRelays {
     let mut builder = EventBuilder::new()
         .kind(kind)
-        .content(at.to_string())
+        .set_content(at.to_string())
         .created_at(Timestamp::from_secs(at));
     if let Some(tag) = tag {
         builder = builder.tag(Tag::parse(["t", tag]).unwrap());
@@ -280,8 +280,8 @@ async fn alternatives_are_indexed_once_and_residual_constraints_still_apply() {
     let tags = views.observe(Filter::new().hashtags(["rust", "nostr"]), None);
     let event = EventBuilder::new()
         .kind(Kind::METADATA)
-        .content("both tags")
-        .tags([
+        .set_content("both tags")
+        .add_tags([
             Tag::hashtag("nostr"),
             Tag::hashtag("rust"),
             Tag::hashtag("nostr"),

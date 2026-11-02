@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::{Fava, Scope};
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{
     Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
@@ -348,8 +348,8 @@ pub fn sign_events(options: &SignOptions) -> Result<SignReport, DynError> {
         let author = signer.public_key();
         let mut event = EventBuilder::new()
             .kind(kind)
-            .content(content)
-            .tags(tags)
+            .set_content(content)
+            .add_tags(tags)
             .created_at(Timestamp::from(start + offset))
             .finalize(author)
             .unwrap();

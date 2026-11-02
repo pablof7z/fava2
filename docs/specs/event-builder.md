@@ -344,7 +344,7 @@ the setters and named the readers `get_tags()`/`get_content()`. A23.
   - **Errors.** `fava_nip19::Error` is returned as the codec reports it (for example an `naddr`
     whose `d` value exceeds 255 bytes). There is no fallback to `nevent` and no mention is
     dropped. The draft is untouched because the error comes before `content` runs. In
-    `builder.content(content!(…)?)` the `?` returns from the caller's function with the builder,
+    `builder.set_content(content!(…)?)` the `?` returns from the caller's function with the builder,
     so a caller that keeps the draft binds the `Content` first.
 - A16. **A draft carries every event field (2026-10-28).** The user: "make it possible for event
   builder to set any field, including id, sig, etc". The draft holds `id: Option<EventId>`,
@@ -393,7 +393,7 @@ the setters and named the readers `get_tags()`/`get_content()`. A23.
   stands and refuses an event of another author ([fava-signer](signer.md)). So a preset
   signature survives only on an event that is not signed afterwards, and a preset wrong id still
   fails with `Id` after signing, because `verify` checks the id first. Nothing in signing changes.
-- A22. **Designed 2026-11-02, not built: the `Draft` trait, reads and removal.** Every setter of
+- A22. **The `Draft` trait, reads and removal.** Every setter of
   A2 and A10–A11 (`kind`, `set_content`, `tag`, `add_tags`, `tag_pubkey`, `tag_event`, `created_at`,
   `id`, `pubkey`, `sig`; the renames are A23) moves into `pub trait Draft: Sized` as a provided method over its one
   required method, `fn draft(&mut self) -> &mut EventBuilder`, and returns `Self`. `EventBuilder`
@@ -435,7 +435,7 @@ references; raw `tag`, `tags`, `try_from` and `from(&Event)` keep every row as w
 A14).
 
 The setters are written once, in the `Draft` trait, so a type that wraps a builder, such as a
-list, takes all of them by handing out its builder (A22, designed and not built).
+list, takes all of them by handing out its builder (A22).
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.

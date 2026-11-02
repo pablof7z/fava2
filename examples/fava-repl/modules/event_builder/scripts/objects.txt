@@ -8,11 +8,11 @@ $bob = $bob_signer.public_key()
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
-$draft = EventBuilder::new().kind(1).content("Trying fava2 this weekend with Bob #nostr").tag(["t", "nostr"]).tag_pubkey($bob)
+$draft = EventBuilder::new().kind(1).set_content("Trying fava2 this weekend with Bob #nostr").tag(["t", "nostr"]).tag_pubkey($bob)
 $note = $as_alice.sign($draft)
 $note.verify()
 
-$bobs_note = $as_bob.sign(EventBuilder::new().kind(1).content("Count me in"))
+$bobs_note = $as_bob.sign(EventBuilder::new().kind(1).set_content("Count me in"))
 $bobs_note.verify()
 
 # The default scope has no account in this session, so it signs nothing.

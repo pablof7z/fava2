@@ -83,7 +83,7 @@ pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Pa
         enter(
             &mut terminal,
             &format!(
-                "seed($k, \"{}\", EventBuilder::new().kind(1).content(\"{content}\").created_at({}))",
+                "seed($k, \"{}\", EventBuilder::new().kind(1).set_content(\"{content}\").created_at({}))",
                 relay.url,
                 1_700_000_000 + at
             ),
@@ -159,7 +159,7 @@ pub fn a_card_lists_its_relays_and_holds_new_arrivals_back(
     enter(
         &mut terminal,
         &format!(
-            "seed($k, \"{}\", EventBuilder::new().kind(1).content(\"first note\").created_at(1700000001))",
+            "seed($k, \"{}\", EventBuilder::new().kind(1).set_content(\"first note\").created_at(1700000001))",
             relay.url
         ),
     );
@@ -193,7 +193,7 @@ pub fn a_card_lists_its_relays_and_holds_new_arrivals_back(
     enter(
         &mut terminal,
         &format!(
-            "seed($k, \"{}\", EventBuilder::new().kind(1).content(\"second note\").created_at(1700000002))",
+            "seed($k, \"{}\", EventBuilder::new().kind(1).set_content(\"second note\").created_at(1700000002))",
             relay.url
         ),
     );

@@ -16,7 +16,7 @@ assert_eq!($on_a.use_relays(), null)
 
 # An event published before the subscription, by a client that shares no cache with this session,
 # so the only way for the subscription to hold it is the relay's backfill.
-$early = seed($author_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("published before").created_at(1700000001))
+$early = seed($author_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("published before").created_at(1700000001))
 
 # The subscription backfills it. It holds exactly one event once relay A has sent EOSE: `heard.eose`
 # lists the relays that did, and `heard.events_seen` counts the EVENT frames it saw.
@@ -31,7 +31,7 @@ assert_eq!($sub.events.0.content, "published before")
 
 # A live arrival: published to relay A by the other client after the subscription opened, so only
 # the relay's push can bring it. Events read newest first.
-$live = seed($author_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("arrived live").created_at(1700000002))
+$live = seed($author_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("arrived live").created_at(1700000002))
 wait!($sub.event_count == 2)
 assert_eq!($sub.events.0.id, $live.id)
 assert_eq!($sub.events.1.id, $early.id)
@@ -45,7 +45,7 @@ assert_eq!($sub_b.event_count, 0)
 
 # An event only on relay B arrives live in the subscription exclusive to B, and the one exclusive
 # to A, which had its EOSE long before, does not take it in.
-$only_b = seed($author_signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).content("only on B").created_at(1700000003))
+$only_b = seed($author_signer, $env.FAVA_E2E_FALLBACK_URL, EventBuilder::new().kind(1).set_content("only on B").created_at(1700000003))
 wait!($sub_b.event_count == 1)
 assert_eq!($sub_b.events.0.id, $only_b.id)
 assert_eq!($sub.event_count, 2)
@@ -66,7 +66,7 @@ $held = $sub.requests()
 assert_eq!($held.count, 1)
 $sub.close()
 assert_eq!($held, [])
-$after_close = $as_author.sign(EventBuilder::new().kind(1).content("after close").finalize($author))
+$after_close = $as_author.sign(EventBuilder::new().kind(1).set_content("after close").finalize($author))
 $closed_pub = $as_author.publish($after_close)
 wait!($as_author.publication($closed_pub).snapshot().record.is_terminal() == true)
 wait!($sub.event_count == 2)
@@ -75,7 +75,7 @@ assert_eq!($sub.events.0.id, $after_close.id)
 # `stop()` ends delivery too: a later matching event published through this session does not
 # reach `$sub`. The publication is terminal, so the session has taken the event in by then.
 $sub.stop()
-$after_stop = $as_author.sign(EventBuilder::new().kind(1).content("after stop").finalize($author))
+$after_stop = $as_author.sign(EventBuilder::new().kind(1).set_content("after stop").finalize($author))
 $stopped_pub = $as_author.publish($after_stop)
 wait!($as_author.publication($stopped_pub).snapshot().record.is_terminal() == true)
 assert_eq!($sub.event_count, 2)
@@ -91,13 +91,13 @@ drop($sub_b)
 # a later live note is added beyond the limit.
 $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
-$first = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("first").created_at(1700000011))
-$second = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("second").created_at(1700000012))
+$first = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("first").created_at(1700000011))
+$second = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("second").created_at(1700000012))
 $limited = $fava.scoped($on_a).subscribe({"authors": [$writer], "kinds": [1], "limit": 1}).start()
 wait!($limited.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 wait!($limited.event_count == 1)
 assert_eq!($limited.events.0.id, $second.id)
-$third = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).content("third").created_at(1700000013))
+$third = seed($writer_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind(1).set_content("third").created_at(1700000013))
 wait!($limited.event_count == 2)
 assert_eq!($limited.events.0.id, $third.id)
 assert_eq!($limited.events.1.id, $second.id)
@@ -115,7 +115,7 @@ $fava.apply($on_a.with_signer($writer_signer))
 $by_default = $fava.subscribe({"authors": [$writer], "kinds": [1]}).start()
 wait!($by_default.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 wait!($by_default.event_count == 3)
-$default_note = $fava.default().sign(EventBuilder::new().kind(1).content("by default").finalize($writer))
+$default_note = $fava.default().sign(EventBuilder::new().kind(1).set_content("by default").finalize($writer))
 $default_pub = $fava.publish($default_note)
 wait!($fava.default().publication($default_pub).snapshot().record.is_terminal() == true)
 wait!($by_default.event_count == 4)

@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn a_path_call_chains_methods_and_fields() {
         assert_eq!(
-            expression("EventBuilder::new().kind(1).content(\"hi\")"),
+            expression("EventBuilder::new().kind(1).set_content(\"hi\")"),
             Expr::Method {
                 receiver: Box::new(Expr::Method {
                     receiver: Box::new(Expr::Call {
@@ -782,7 +782,7 @@ mod tests {
                     name: "kind".into(),
                     args: vec![Expr::Number(1.into())]
                 }),
-                name: "content".into(),
+                name: "set_content".into(),
                 args: vec![Expr::String(text("hi"))]
             }
         );

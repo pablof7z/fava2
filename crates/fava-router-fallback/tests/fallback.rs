@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Changes, Value};
 use fava_primitives::{Filter, Kind, PublicKey, RelayUrl, Tag, Tags};
 use fava_router_fallback::Fallback;
@@ -159,8 +159,8 @@ async fn publications_go_to_fallback_only_while_author_or_recipient_is_uncovered
     let recipient = TestAccount::new("recipient").public_key();
     let event = EventBuilder::new()
         .kind(Kind::TEXT_NOTE)
-        .content("hello")
-        .tags(Tags::from_list(vec![
+        .set_content("hello")
+        .add_tags(Tags::from_list(vec![
             Tag::parse(["p", recipient.to_hex().as_str()]).unwrap(),
         ]))
         .finalize(author)

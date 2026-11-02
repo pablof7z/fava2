@@ -139,7 +139,7 @@ route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 #     TransportWriter,
 # };
 # use fava_routing::{RouteRequest, Routers};
-# use fava_event_builder::EventBuilder;
+# use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
 # use fava_primitives::{Filter, Kind, RelayUrl, Tag, Timestamp};
 # use std::sync::Arc;

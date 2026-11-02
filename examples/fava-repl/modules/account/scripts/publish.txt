@@ -4,7 +4,7 @@
 $relay = $env.FAVA_E2E_RELAY_URL
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).content("Morning walk, 6 km"))
+$walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 assert_eq!($walk.verify(), null)
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
 $id = $on_relay.publish($walk)

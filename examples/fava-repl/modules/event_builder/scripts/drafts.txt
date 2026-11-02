@@ -23,26 +23,26 @@ assert_eq!($draft.kind, null)
 $draft.kind(7)
 assert_eq!($draft.kind, null)
 $before = $draft
-$draft = $draft.kind(1).content("Notes from the meetup, part 1")
+$draft = $draft.kind(1).set_content("Notes from the meetup, part 1")
 assert_eq!($before.content, "Notes from the meetup")
 assert_eq!($draft.content, "Notes from the meetup, part 1")
 assert_eq!($draft.kind, 1)
 
 # Tags append in order, one row or many.
-$draft = $draft.tag(["a", "1"]).tags([["b", "2", "x"], ["c"]])
+$draft = $draft.tag(["a", "1"]).add_tags([["b", "2", "x"], ["c"]])
 assert_eq!($draft.tags.count, 4)
 assert_eq!($draft.tags.1.0, "a")
 assert_eq!($draft.tags.2.2, "x")
 
 # A string is text, `${name.field}` interpolates, `\$` is a literal `$`, and a string may break
 # lines.
-$draft = $draft.content("$alice")
+$draft = $draft.set_content("$alice")
 assert_eq!($draft.content, "$alice")
-$draft = $draft.content("kind ${draft.kind}, first row ${draft.tags.0}")
+$draft = $draft.set_content("kind ${draft.kind}, first row ${draft.tags.0}")
 assert_eq!($draft.content, "kind 1, first row [\"t\",\"meetup\"]")
-$draft = $draft.content("\${draft.kind}")
+$draft = $draft.set_content("\${draft.kind}")
 assert_eq!($draft.content, "\${draft.kind}")
-$draft = $draft.content("first
+$draft = $draft.set_content("first
 second")
 assert_eq!($draft.content, "first\nsecond")
 

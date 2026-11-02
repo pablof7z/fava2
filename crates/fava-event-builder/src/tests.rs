@@ -1,7 +1,7 @@
 use fava_primitives::{EventId, Kind, PublicKey, Signature, Tag, Timestamp, VerifyError};
 use serde_json::json;
 
-use crate::{BuildError, EventBuilder};
+use crate::{BuildError, Draft, EventBuilder};
 
 fn author() -> PublicKey {
     PublicKey::from_hex("79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798").unwrap()
@@ -68,7 +68,7 @@ fn preset_author_wins_over_the_finalize_argument() {
 fn an_event_json_round_trips_to_the_same_event() {
     let event = EventBuilder::new()
         .kind(1)
-        .content("hello")
+        .set_content("hello")
         .sig(Signature::from_byte_array([7; 64]))
         .finalize(author())
         .unwrap();
@@ -80,7 +80,7 @@ fn an_event_json_round_trips_to_the_same_event() {
 fn a_draft_from_an_event_keeps_kind_tags_and_content_only() {
     let original = EventBuilder::new()
         .kind(30023)
-        .content("article")
+        .set_content("article")
         .tag(Tag::identifier("intro"))
         .created_at(Timestamp::from_secs(10000))
         .sig(Signature::from_byte_array([7; 64]))
@@ -143,9 +143,9 @@ fn dsl_finalization_uses_the_current_time_when_none_was_supplied() {
 fn dsl_finalization_preserves_explicit_time_and_ordered_tags() {
     let event = EventBuilder::new()
         .kind(1000)
-        .content("hello world")
+        .set_content("hello world")
         .tag(Tag::custom("hello", [] as [&str; 0]))
-        .tags([Tag::hashtag("nostr"), Tag::identifier("first")])
+        .add_tags([Tag::hashtag("nostr"), Tag::identifier("first")])
         .created_at(Timestamp::from_secs(10000))
         .finalize(author())
         .unwrap();
@@ -170,7 +170,7 @@ fn an_empty_draft_serializes_every_event_field_with_nulls() {
 fn a_populated_draft_serializes_and_reloads_to_the_same_event() {
     let builder = EventBuilder::new()
         .kind(1)
-        .content("hello world")
+        .set_content("hello world")
         .tag(Tag::hashtag("nostr"))
         .created_at(Timestamp::from_secs(10000));
     let value = serde_json::to_value(&builder).unwrap();
@@ -189,5 +189,19 @@ fn a_populated_draft_serializes_and_reloads_to_the_same_event() {
     assert_eq!(
         EventBuilder::try_from(value).unwrap().finalize(author()),
         builder.finalize(author())
+    );
+}
+
+#[test]
+fn readers_show_the_draft_and_retain_tags_removes_rejected_rows() {
+    let draft = EventBuilder::new()
+        .kind(1)
+        .set_content("hello")
+        .add_tags([Tag::hashtag("a"), Tag::hashtag("b"), Tag::identifier("c")])
+        .retain_tags(|tag| tag.content() != Some("a"));
+    assert_eq!(draft.content(), "hello");
+    assert_eq!(
+        draft.tags(),
+        [Tag::hashtag("b"), Tag::identifier("c")].as_slice()
     );
 }

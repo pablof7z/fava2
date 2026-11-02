@@ -112,6 +112,7 @@ fn occurrences_of(cache: &Arc<dyn EventCache>, id: EventId) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use fava_event_builder::Draft;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
@@ -183,7 +184,7 @@ mod tests {
             [],
         )
         .unwrap();
-        let draft = EventBuilder::new().kind(20001).content("ephemeral");
+        let draft = EventBuilder::new().kind(20001).set_content("ephemeral");
         let event = tokio::time::timeout(
             Duration::from_secs(1),
             seed(

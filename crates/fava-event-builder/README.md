@@ -10,7 +10,7 @@ draft carries a signature. Drafts can be edited between finalizations and shown 
 ```rust,ignore
 let event = EventBuilder::new()
     .kind(1000)
-    .content("hello world")
+    .set_content("hello world")
     .tag(Tag::hashtag("nostr"))
     .finalize(author)?;
 
@@ -18,8 +18,13 @@ println!("{} by {}", event.id, event.pubkey);
 ```
 
 `new()` starts with empty content and no tags. `kind` takes a number or a `Kind`.
-`content` sets the content from text or from a `content!` value ([below](#mention-keys-and-events-in-content)), `tag` appends one tag, `tags` appends several in order, and
-`created_at(Timestamp)` sets an explicit creation time. All return the builder for chaining.
+`set_content` sets the content from text or from a `content!` value ([below](#mention-keys-and-events-in-content)), `tag` appends one tag, `add_tags` appends several in order,
+`retain_tags(|tag| …)` removes the tags it rejects, and `created_at(Timestamp)` sets an explicit
+creation time. All return the builder for chaining. `tags()` and `content()` read the draft.
+
+The setters belong to the `Draft` trait: `use fava_event_builder::Draft;` (or `fava::Draft`) to call
+them. A type that wraps an `EventBuilder` implements `Draft` by handing out its builder and gets
+every setter, each returning the wrapper.
 
 `finalize(&self, author)` borrows the draft and returns `Result<Event, BuildError>`. The event
 carries the given author, the explicit `created_at` or else the current time, and the id of the
@@ -59,7 +64,7 @@ author, creation time and signature are unset, so `finalize` makes a new event f
 author at the current time. `EventBuilder::from(event)` does the same for an owned `Event`.
 
 ```rust,ignore
-let original = EventBuilder::new().kind(1).content("hello").finalize(alice)?;
+let original = EventBuilder::new().kind(1).set_content("hello").finalize(alice)?;
 let copy = EventBuilder::from(&original)
     .tag(Tag::hashtag("new-tag"))
     .finalize(bob)?;
@@ -67,7 +72,7 @@ assert_eq!(copy.content, "hello");
 assert_eq!(copy.pubkey, bob);
 ```
 
-The tags are copied as written, like `tag` and `tags`.
+The tags are copied as written, like `tag` and `add_tags`.
 
 ## Tag a public key
 
@@ -84,7 +89,7 @@ let event = EventBuilder::new()
 assert_eq!(event.tags.len(), 1);
 ```
 
-`tag`, `tags`, `EventBuilder::try_from` and `EventBuilder::from` append the rows they are given as
+`tag`, `add_tags`, `EventBuilder::try_from` and `EventBuilder::from` append the rows they are given as
 written, repeated rows included: a caller that writes a tag twice gets it twice.
 
 ## Tag an event
@@ -103,7 +108,7 @@ let article = EventBuilder::new()
     .finalize(alice)?;
 let reaction = EventBuilder::new()
     .kind(7)
-    .content("+")
+    .set_content("+")
     .tag_event(&article) // a, e and alice's p
     .tag_event(&article) // nothing new
     .finalize(bob)?;
@@ -119,10 +124,10 @@ to a note, use `reply`.
 `parent` (any other kind: [below](#reply-to-any-other-event)). Content and creation time stay unset, so set the content and finalize as usual.
 
 ```rust,ignore
-let root = EventBuilder::new().kind(1).content("hello").finalize(alice)?;
-let first = EventBuilder::reply(&root).content("hi alice").finalize(bob)?;
+let root = EventBuilder::new().kind(1).set_content("hello").finalize(alice)?;
+let first = EventBuilder::reply(&root).set_content("hi alice").finalize(bob)?;
 // ["e", root.id, "", "root", alice], ["p", alice]
-let second = EventBuilder::reply(&first).content("hi both").finalize(carol)?;
+let second = EventBuilder::reply(&first).set_content("hi both").finalize(carol)?;
 // ["e", root.id, "", "root", alice], ["e", first.id, "", "reply", bob],
 // ["p", bob], ["p", alice]
 assert_eq!(second.tags.len(), 4);
@@ -152,12 +157,12 @@ let article = EventBuilder::new()
     .kind(30023)
     .tag(Tag::identifier("my-article"))
     .finalize(alice)?;
-let comment = EventBuilder::reply(&article).content("nice").finalize(bob)?;
+let comment = EventBuilder::reply(&article).set_content("nice").finalize(bob)?;
 // ["A", "30023:<alice>:my-article"], ["K", "30023"], ["P", alice],
 // ["a", "30023:<alice>:my-article"], ["e", article.id, "", alice], ["k", "30023"], ["p", alice]
 assert_eq!(comment.kind.as_u16(), 1111);
 assert_eq!(comment.tags.len(), 7);
-let answer = EventBuilder::reply(&comment).content("agreed").finalize(carol)?;
+let answer = EventBuilder::reply(&comment).set_content("agreed").finalize(carol)?;
 // ["A", ...], ["K", "30023"], ["P", alice] as the comment wrote them,
 // then ["e", comment.id, "", bob], ["k", "1111"], ["p", bob]
 assert_eq!(answer.tags.len(), 6);
@@ -178,7 +183,7 @@ root.
 ## Mention keys and events in content
 
 `content!` takes a template literal with a `{}` for each mention and returns
-`Result<Content, fava_nip19::Error>`. `EventBuilder::content` takes the `Content` and sets the text
+`Result<Content, fava_nip19::Error>`. `set_content` takes the `Content` and sets the text
 with every mention written as a `nostr:` URI, then adds the tags the mentions need, each unless the
 draft already has a tag with the same name and first value:
 
@@ -191,7 +196,7 @@ draft already has a tag with the same name and first value:
 ```rust,ignore
 let post = EventBuilder::new()
     .kind(1)
-    .content(content!("hello {}, read {} and {}", alice, &article, &event)?)
+    .set_content(content!("hello {}, read {} and {}", alice, &article, &event)?)
     .finalize(bob)?;
 assert!(post.content.starts_with("hello nostr:nprofile1"));
 // ["p", alice], ["q", "30023:<bob>:intro"], ["p", bob], ["q", event.id, "", carol], ["p", carol]
@@ -205,7 +210,7 @@ first argument first. Placeholders are positional: `{}` or `{0}`.
 
 Encoding can fail: an addressable event whose `d` value is over 255 bytes cannot be written as an
 `naddr`, and `content!` returns the `fava_nip19::Error`. The `?`
-in `builder.content(content!(…)?)` returns from the caller's function and takes the draft with
+in `builder.set_content(content!(…)?)` returns from the caller's function and takes the draft with
 it; bind the result first, `let content = content!(…)?;`, to keep the draft.
 
 ## Start from a JSON object
@@ -219,7 +224,7 @@ let draft = EventBuilder::try_from(serde_json::json!({
     "content": "hello world",
     "tags": [["t", "nostr"]]
 }))?
-.content("edited");
+.set_content("edited");
 
 let event = draft.finalize(author)?;
 assert_eq!(event.content, "edited");
@@ -241,7 +246,7 @@ Passing that value to `EventBuilder::try_from` rebuilds the same draft, so a dra
 JSON, edited, and loaded back.
 
 ```rust,ignore
-let shown = serde_json::to_value(EventBuilder::new().content("hello world"))?;
+let shown = serde_json::to_value(EventBuilder::new().set_content("hello world"))?;
 // { "id": null, "pubkey": null, "created_at": null, "kind": null, "tags": [],
 //   "content": "hello world", "sig": null }
 let draft = EventBuilder::try_from(shown)?;

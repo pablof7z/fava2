@@ -62,11 +62,12 @@ the `Signer::sign` contract of `fava-signer`. The scope alone chooses the signer
 `with_account` scopes included, fails with `SignError::NoSigner`.
 `Scoped::account()` returns the account (`None` for a scope without one). `Scoped::signer()`
 returns the scope's signer (`None` for a read-only scope); its `nip04()` and `nip44()` are the
-encryption parts.
+encryption parts. `fava::Draft` is the event builder's setter trait: import it to call `kind`,
+`set_content`, `tag` and the other setters.
 
 ```rust,ignore
 let scoped = fava.scoped(Scope::new().with_signer(signer));
-let event = scoped.sign(EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello")).await?;
+let event = scoped.sign(EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")).await?;
 println!("{} signed {}", event.pubkey, event.id);
 ```
 

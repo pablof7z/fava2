@@ -1,6 +1,6 @@
 use crate::routing::Routing;
 use crate::selection::Generation;
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{EventId, Filter, Kind, PreparedEvent, SingleLetterTag, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
@@ -12,8 +12,8 @@ async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields(
     let other = TestAccount::new("k2");
     let event = EventBuilder::new()
         .kind(Kind::TEXT_NOTE)
-        .content("matching")
-        .tags([Tag::hashtag("rust"), Tag::hashtag("nostr")])
+        .set_content("matching")
+        .add_tags([Tag::hashtag("rust"), Tag::hashtag("nostr")])
         .created_at(Timestamp::from_secs(10))
         .finalize(keys.public_key())
         .unwrap();

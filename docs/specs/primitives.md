@@ -167,12 +167,12 @@ type, and no crate converts between representations (A1, A2).
 An app builds an event, finalizes it for an author and asks `Fava` to sign it:
 
 ```rust
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 
 let event = EventBuilder::new()
     .kind(1)
-    .content("hello")
-    .tags([])
+    .set_content("hello")
+    .add_tags([])
     .created_at(Timestamp::from_secs(1_700_000_000))
     .finalize(author)?;              // sig == None
 let signed = fava.scoped(Scope::new().with_signer(signer))

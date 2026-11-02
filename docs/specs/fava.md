@@ -533,7 +533,7 @@ converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
   fava-subscriptions never reads it (searched `.account()` and `.signer()` in its `src`: no hit),
   and fava-relay does not answer `AUTH` (wire.rs decodes it to `None`).
 
-- A28. **`fava` re-exports `Draft` (2026-11-02, agent decision; designed, not built).** The
+- A28. **`fava` re-exports `Draft` (2026-11-02, agent decision).** The
   event-builder setters live in the `Draft` trait, so an app imports it to build events; `pub use
   fava_event_builder::Draft` lets it write `use fava::Draft;` ([fava-event-builder](event-builder.md)
   A24).

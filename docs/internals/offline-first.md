@@ -67,7 +67,7 @@ is reachable.
 ```rust
 let event = fava_event_builder::EventBuilder::new()
     .kind(Kind::TEXT_NOTE)
-    .content("gm")
+    .set_content("gm")
     .finalize(me)?; // sig is None: no signer needed to accept it
 let id = fava.default().publish(Arc::new(event))?;
 

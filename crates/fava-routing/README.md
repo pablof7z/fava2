@@ -16,7 +16,7 @@ Two audiences use this crate differently:
 
 ```rust
 use fava_routing::RouteRequest;
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_test_support::TestAccount;
 use fava_primitives::{Filter, Kind, Tag};
 
@@ -28,7 +28,7 @@ assert!(read.as_publication().is_none());
 // A publication: the retained event snapshot at route-open time, including before signing.
 let author = TestAccount::new("author").public_key();
 let recipient = TestAccount::new("recipient").public_key();
-let unsigned = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hi")
+let unsigned = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hi")
     .tag(Tag::parse(["p", &recipient.to_hex()]).unwrap())
     .finalize(author).unwrap();
 let publication = RouteRequest::publication(unsigned.clone());

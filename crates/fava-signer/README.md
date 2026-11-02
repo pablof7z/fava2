@@ -7,7 +7,7 @@ the trait to put a remote, hardware or in-process key behind the same calls.
 ## Sign an event
 
 ```rust,ignore
-let note = signer.sign(EventBuilder::new().kind(1).content("hello")).await?;
+let note = signer.sign(EventBuilder::new().kind(1).set_content("hello")).await?;
 let again = signer.sign(&note).await?; // finalized and signed afresh from note's kind, tags, content
 println!("{} signed by {}", note.id, note.pubkey);
 ```

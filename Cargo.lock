@@ -1000,6 +1000,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fava-nip51"
+version = "0.1.0"
+dependencies = [
+ "fava-event-builder",
+ "fava-primitives",
+ "fava-signer",
+ "fava-signer-local",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "fava-observations"
 version = "0.1.0"
 dependencies = [

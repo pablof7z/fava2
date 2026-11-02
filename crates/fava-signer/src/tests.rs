@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fava_event_builder::BuildError;
+use fava_event_builder::{BuildError, Draft};
 use fava_primitives::{Kind, Tag, Timestamp};
 
 use super::*;
@@ -58,7 +58,7 @@ fn a_builders_explicit_fields_are_kept_and_the_signer_authors_and_signs() {
     let signer = Stub::new(1);
     let draft = EventBuilder::new()
         .kind(1)
-        .content("hello")
+        .set_content("hello")
         .created_at(Timestamp::from_secs(5));
     let finalized = draft.finalize(signer.public_key()).unwrap();
 
@@ -76,7 +76,7 @@ fn an_event_becomes_a_fresh_draft_by_reference_or_owned() {
     let signer = Stub::new(1);
     let original = EventBuilder::new()
         .kind(7)
-        .content("+")
+        .set_content("+")
         .tag(Tag::custom("t", ["nostr"]))
         .created_at(Timestamp::from_secs(1))
         .finalize(PublicKey::from_byte_array([2; 32]))

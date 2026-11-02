@@ -15,7 +15,7 @@ $to_refuse = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive
 $routed_scope = $fava.scoped(Scope::new().with_signer($alice_signer))
 
 # Alice taps Post. Publishing returns at once with the unsigned event; signing and delivery go on.
-$post = EventBuilder::new().kind(1).content("Sunset over the harbour tonight").finalize($alice)
+$post = EventBuilder::new().kind(1).set_content("Sunset over the harbour tonight").finalize($alice)
 $id = $to_accept.publish($post)
 $sending = $to_accept.publication($id)
 assert_eq!($sending.signing_error, null)
@@ -31,7 +31,7 @@ assert_eq!($sending.record.answers.count, 1)
 assert_eq!($sending.record.answers, {"${accept}": {"Accepted": {"message": ""}}})
 
 # A relay that refuses says why, in its own words.
-$second = EventBuilder::new().kind(1).content("Same sunset, better photo").finalize($alice)
+$second = EventBuilder::new().kind(1).set_content("Same sunset, better photo").finalize($alice)
 $second_id = $to_refuse.publish($second)
 $refused = $to_refuse.publication($second_id)
 assert_eq!($refused.record.targets, [$refuse])
@@ -53,7 +53,7 @@ assert_ne!($retry.record.id, $refused.record.id)
 # indexer and finds none, so fava-router-fallback's two relays are the targets; the post is over
 # once both have answered.
 outbox().add($env.FAVA_E2E_INDEXER_URL)
-$routed_post = EventBuilder::new().kind(1).content("Heading home").finalize($alice)
+$routed_post = EventBuilder::new().kind(1).set_content("Heading home").finalize($alice)
 $routed_id = $routed_scope.publish($routed_post)
 $routed = $routed_scope.publication($routed_id)
 wait!($routed.record.is_terminal() == true)
@@ -64,7 +64,7 @@ assert_eq!($routed.record.answers.count, 2)
 assert_eq!($routed.record.accepted_relays(), [$accept])
 
 # Alice cancels a post; it stops, and its record stays readable.
-$regret = EventBuilder::new().kind(1).content("Typo in the last post, ignore").finalize($alice)
+$regret = EventBuilder::new().kind(1).set_content("Typo in the last post, ignore").finalize($alice)
 $regret_id = $to_accept.publish($regret)
 $fava.default().stop_publication($regret_id)
 $cancelled = $to_accept.publication($regret_id)

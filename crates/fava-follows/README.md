@@ -35,7 +35,7 @@ use fava_relay::{
     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
     TransportWriter,
 };
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_test_support::TestAccount;
 use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
 use tokio::sync::{mpsc, oneshot};
@@ -139,7 +139,7 @@ refilters whenever the followed set changes:
 #     BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession,
 #     TransportWriter,
 # };
-# use fava_event_builder::EventBuilder;
+# use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
 # use fava_primitives::{RelayUrl, Tag, Timestamp};
 # use tokio::sync::{mpsc, oneshot};
@@ -277,7 +277,7 @@ into the union.
 ```rust
 use fava_primitives::Event;
 use fava_follows::followed_keys;
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_test_support::TestAccount;
 use fava_primitives::{Kind, Tag};
 
@@ -291,7 +291,7 @@ let list: Event = EventBuilder::new().kind(Kind::CONTACT_LIST)
     .finalize(author).unwrap();
 assert_eq!(followed_keys(&list), vec![alice, bob, alice]);
 
-let note: Event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello")
+let note: Event = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")
     .tag(Tag::public_key(alice))
     .finalize(author).unwrap();
 assert!(followed_keys(&note).is_empty()); // wrong kind: no contact-list rows to read

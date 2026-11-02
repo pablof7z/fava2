@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, Scope, Scoped};
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{Event, EventId, Filter, Kind, RelayUrl, Tag, Timestamp, matches_filter};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{

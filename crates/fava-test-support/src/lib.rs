@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{Event, Kind, PublicKey, Timestamp};
 use fava_signer::Signer;
 use fava_signer_local::LocalSigner;
@@ -42,7 +42,7 @@ impl TestAccount {
         self.sign(
             EventBuilder::new()
                 .kind(Kind::TEXT_NOTE)
-                .content(content)
+                .set_content(content)
                 .created_at(Timestamp::from_secs(created_at))
                 .finalize(self.public_key)
                 .unwrap(),

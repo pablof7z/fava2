@@ -344,7 +344,7 @@ impl StoreBackend for SqliteStoreBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::EventBuilder;
+    use fava_event_builder::{Draft, EventBuilder};
     use fava_primitives::{Kind, RelayUrl, Tag, Timestamp};
     use fava_test_support::TestAccount;
 
@@ -353,7 +353,7 @@ mod tests {
             .sign(
                 EventBuilder::new()
                     .kind(Kind::METADATA)
-                    .content("profile")
+                    .set_content("profile")
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key())
                     .unwrap(),
@@ -370,7 +370,7 @@ mod tests {
             .sign(
                 EventBuilder::new()
                     .kind(Kind::EVENT_DELETION)
-                    .tags(tags)
+                    .add_tags(tags)
                     .created_at(Timestamp::from_secs(at))
                     .finalize(account.public_key())
                     .unwrap(),
@@ -453,7 +453,7 @@ mod tests {
                     .sign(
                         EventBuilder::new()
                             .kind(Kind::TEXT_NOTE)
-                            .content("gm")
+                            .set_content("gm")
                             .finalize(author.public_key())
                             .unwrap(),
                     )

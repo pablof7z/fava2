@@ -35,7 +35,7 @@ pub(crate) fn verify_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::EventBuilder;
+    use fava_event_builder::{Draft, EventBuilder};
     use fava_primitives::{Kind, RelayUrl, Signature};
     use fava_test_support::TestAccount;
     use std::collections::BTreeSet;
@@ -46,7 +46,7 @@ mod tests {
             .sign(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
-                    .content("hi")
+                    .set_content("hi")
                     .finalize(account.public_key())
                     .unwrap(),
             )

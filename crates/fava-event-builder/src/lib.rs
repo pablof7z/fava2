@@ -13,16 +13,16 @@ use serde::Serialize;
 ///
 /// The template is a string literal whose `{}` placeholders take one [`Mention`] each, a
 /// `PublicKey` or an `&Event`, in order; `{{` and `}}` are literal braces. The result is a
-/// [`Content`] for [`EventBuilder::content`], or the [`fava_nip19::Error`] of an encoding that
+/// [`Content`] for [`Draft::set_content`], or the [`fava_nip19::Error`] of an encoding that
 /// failed. The tags follow the order of the arguments, not the order of the placeholders in the
 /// text, so with explicit indices (`"{1} then {0}"`) the text and the tags can differ in order.
 ///
 /// ```
-/// # use fava_event_builder::{EventBuilder, content};
+/// # use fava_event_builder::{Draft, EventBuilder, content};
 /// # use fava_primitives::PublicKey;
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// # let alice = PublicKey::from_byte_array([1; 32]);
-/// let draft = EventBuilder::new().kind(1).content(content!("hello {}", alice)?);
+/// let draft = EventBuilder::new().kind(1).set_content(content!("hello {}", alice)?);
 /// # Ok(())
 /// # }
 /// ```
@@ -52,7 +52,7 @@ macro_rules! content {
     }};
 }
 
-/// The value [`EventBuilder::content`] sets: text, and the tags its [`content!`] mentions add.
+/// The value [`Draft::set_content`] sets: text, and the tags its [`content!`] mentions add.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Content {
     text: String,
@@ -214,54 +214,14 @@ impl EventBuilder {
         Self::default()
     }
 
-    /// Sets the event kind.
-    pub fn kind(mut self, kind: impl Into<Kind>) -> Self {
-        self.kind = Some(kind.into());
-        self
+    /// The draft's tags, in order.
+    pub fn tags(&self) -> &[Tag] {
+        &self.tags
     }
 
-    /// Sets the content, and adds each tag its mentions need unless the draft references it.
-    /// Text sets the content string and nothing else; a [`Content`] from [`content!`] also adds
-    /// its tags. A second call replaces the text and leaves earlier tags in place.
-    pub fn content(mut self, content: impl Into<Content>) -> Self {
-        let Content { text, tags } = content.into();
-        self.content = text;
-        tags.into_iter().fold(self, Self::tag_unless_referenced)
-    }
-
-    /// Appends one tag.
-    pub fn tag(mut self, tag: Tag) -> Self {
-        self.tags.push(tag);
-        self
-    }
-
-    /// Appends tags in order.
-    pub fn tags(mut self, tags: impl IntoIterator<Item = Tag>) -> Self {
-        self.tags.extend(tags);
-        self
-    }
-
-    /// Appends `["p", <hex>]` unless the draft already has a `p` row for that key, however the
-    /// existing row was added. Rows added with [`Self::tag`], [`Self::tags`], from JSON or from an
-    /// event are never deduplicated themselves.
-    pub fn tag_pubkey(self, pubkey: PublicKey) -> Self {
-        self.tag_unless_referenced(Tag::public_key(pubkey))
-    }
-
-    /// Tags another event, in this order and each row only if the draft does not reference it:
-    /// `["a", "<kind>:<pubkey>:<d>"]` when the event is replaceable or addressable,
-    /// `["e", "<id>", "", "<author>"]` and `["p", "<author>"]`. The empty third value is the
-    /// relay hint slot: the builder knows no relay, and NIP-01 puts the author after it.
-    pub fn tag_event(mut self, event: &Event) -> Self {
-        if let Some(coordinate) = event.coordinate() {
-            self = self.tag_unless_referenced(Tag::coordinate(&coordinate, None));
-        }
-        let event_tag = Tag::custom(
-            "e",
-            [event.id.to_hex(), String::new(), event.pubkey.to_hex()],
-        );
-        self.tag_unless_referenced(event_tag)
-            .tag_pubkey(event.pubkey)
+    /// The draft's content string.
+    pub fn content(&self) -> &str {
+        &self.content
     }
 
     /// A reply to `parent`, tagged for its kind. A kind 1 parent gets a kind 1 note with NIP-10
@@ -377,12 +337,11 @@ impl EventBuilder {
 
     /// Appends `tag` unless a row with the same name and first value is already in the draft.
     /// The existing row stays as it is.
-    fn tag_unless_referenced(self, tag: Tag) -> Self {
-        if self.references(&tag) {
-            self
-        } else {
-            self.tag(tag)
+    fn tag_unless_referenced(mut self, tag: Tag) -> Self {
+        if !self.references(&tag) {
+            self.tags.push(tag);
         }
+        self
     }
 
     /// Whether a row has the same name and first value as `tag` (NIP-01 indexes only the first
@@ -391,31 +350,6 @@ impl EventBuilder {
         self.tags
             .iter()
             .any(|row| row.kind() == tag.kind() && row.content() == tag.content())
-    }
-
-    /// Sets the creation time; finalization uses the current time otherwise.
-    pub fn created_at(mut self, created_at: Timestamp) -> Self {
-        self.created_at = Some(created_at);
-        self
-    }
-
-    /// Sets the id; finalization keeps it instead of computing the id of the fields, so an id that
-    /// is not their hash makes an event that fails [`Event::verify`] with `Id`.
-    pub fn id(mut self, id: EventId) -> Self {
-        self.id = Some(id);
-        self
-    }
-
-    /// Sets the author; finalization keeps it instead of the public key it is given.
-    pub fn pubkey(mut self, pubkey: PublicKey) -> Self {
-        self.pubkey = Some(pubkey);
-        self
-    }
-
-    /// Sets the signature; finalization keeps it as it is and never checks it.
-    pub fn sig(mut self, sig: Signature) -> Self {
-        self.sig = Some(sig);
-        self
     }
 
     /// Builds the event, leaving the draft available for further edits. Every field the draft
@@ -439,6 +373,123 @@ impl EventBuilder {
             content: self.content.clone(),
             sig: self.sig,
         })
+    }
+}
+
+/// Every setter of an event draft, written once over [`Draft::draft`], so [`EventBuilder`] and any
+/// type that wraps one (a list, say) share the same setters, each returning its own type.
+///
+/// Implement it by handing out the inner builder; import it to call the setters.
+/// `finalize` and the readers [`EventBuilder::tags`] and [`Draft::set_content`] belong to
+/// the types themselves.
+pub trait Draft: Sized {
+    /// The builder the setters edit. For implementing the trait, not for callers.
+    #[doc(hidden)]
+    fn draft(&mut self) -> &mut EventBuilder;
+
+    /// Sets the event kind.
+    fn kind(mut self, kind: impl Into<Kind>) -> Self {
+        self.draft().kind = Some(kind.into());
+        self
+    }
+
+    /// Sets the content, and adds each tag its mentions need unless the draft references it.
+    /// Text sets the content string and nothing else; a [`Content`] from [`content!`] also adds
+    /// its tags. A second call replaces the text and leaves earlier tags in place.
+    fn set_content(mut self, content: impl Into<Content>) -> Self {
+        let Content { text, tags } = content.into();
+        let draft = self.draft();
+        draft.content = text;
+        for tag in tags {
+            if !draft.references(&tag) {
+                draft.tags.push(tag);
+            }
+        }
+        self
+    }
+
+    /// Appends one tag.
+    fn tag(mut self, tag: Tag) -> Self {
+        self.draft().tags.push(tag);
+        self
+    }
+
+    /// Appends tags in order.
+    fn add_tags(mut self, tags: impl IntoIterator<Item = Tag>) -> Self {
+        self.draft().tags.extend(tags);
+        self
+    }
+
+    /// Removes every tag `keep` rejects, keeping the others in order.
+    fn retain_tags(mut self, keep: impl FnMut(&Tag) -> bool) -> Self {
+        self.draft().tags.retain(keep);
+        self
+    }
+
+    /// Appends `["p", <hex>]` unless the draft already has a `p` row for that key, however the
+    /// existing row was added. Rows added with [`Draft::tag`], [`Draft::add_tags`], from JSON or
+    /// from an event are never deduplicated themselves.
+    fn tag_pubkey(mut self, pubkey: PublicKey) -> Self {
+        let draft = self.draft();
+        let tag = Tag::public_key(pubkey);
+        if !draft.references(&tag) {
+            draft.tags.push(tag);
+        }
+        self
+    }
+
+    /// Tags another event, in this order and each row only if the draft does not reference it:
+    /// `["a", "<kind>:<pubkey>:<d>"]` when the event is replaceable or addressable,
+    /// `["e", "<id>", "", "<author>"]` and `["p", "<author>"]`. The empty third value is the
+    /// relay hint slot: the builder knows no relay, and NIP-01 puts the author after it.
+    fn tag_event(mut self, event: &Event) -> Self {
+        let draft = self.draft();
+        let mut rows = Vec::new();
+        if let Some(coordinate) = event.coordinate() {
+            rows.push(Tag::coordinate(&coordinate, None));
+        }
+        rows.push(Tag::custom(
+            "e",
+            [event.id.to_hex(), String::new(), event.pubkey.to_hex()],
+        ));
+        rows.push(Tag::public_key(event.pubkey));
+        for tag in rows {
+            if !draft.references(&tag) {
+                draft.tags.push(tag);
+            }
+        }
+        self
+    }
+
+    /// Sets the creation time; finalization uses the current time otherwise.
+    fn created_at(mut self, created_at: Timestamp) -> Self {
+        self.draft().created_at = Some(created_at);
+        self
+    }
+
+    /// Sets the id; finalization keeps it instead of computing the id of the fields, so an id that
+    /// is not their hash makes an event that fails [`Event::verify`] with `Id`.
+    fn id(mut self, id: EventId) -> Self {
+        self.draft().id = Some(id);
+        self
+    }
+
+    /// Sets the author; finalization keeps it instead of the public key it is given.
+    fn pubkey(mut self, pubkey: PublicKey) -> Self {
+        self.draft().pubkey = Some(pubkey);
+        self
+    }
+
+    /// Sets the signature; finalization keeps it as it is and never checks it.
+    fn sig(mut self, sig: Signature) -> Self {
+        self.draft().sig = Some(sig);
+        self
+    }
+}
+
+impl Draft for EventBuilder {
+    fn draft(&mut self) -> &mut EventBuilder {
+        self
     }
 }
 

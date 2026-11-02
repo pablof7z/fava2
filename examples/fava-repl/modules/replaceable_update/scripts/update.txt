@@ -12,7 +12,7 @@ $alice = $alice_signer.public_key()
 $bob = LocalSigner::generate().public_key()
 $dave = LocalSigner::generate().public_key()
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$relay]))
-$base = $as_alice.sign(EventBuilder::new().kind(3).content("{\"wss://nos.lol\":{\"read\":true,\"write\":true}}").created_at(1700000000).tags([["p", $bob.pubkey, "wss://nos.lol", "bob"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
+$base = $as_alice.sign(EventBuilder::new().kind(3).set_content("{\"wss://nos.lol\":{\"read\":true,\"write\":true}}").created_at(1700000000).add_tags([["p", $bob.pubkey, "wss://nos.lol", "bob"], ["p", "not-a-public-key", "unreadable"], ["x-app", "opaque", "keep"], ["x-app", "opaque", "keep"]]))
 $base_id = $as_alice.publish($base)
 
 # The screen shows her current list.
@@ -46,7 +46,7 @@ $carol = $carol_signer.public_key()
 $mallory = LocalSigner::generate().public_key()
 $erin = LocalSigner::generate().public_key()
 $as_carol = $fava.scoped(Scope::new().with_signer($carol_signer).with_exclusive_relays([$relay]))
-$carols_list = $as_carol.sign(EventBuilder::new().kind(3).content("").created_at(1700000000).tags([["p", $mallory.pubkey, "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))
+$carols_list = $as_carol.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000000).add_tags([["p", $mallory.pubkey, "wss://nos.lol"], ["p", "still-not-a-key", "keep"], ["client", "laptop-state"]]))
 $carols_list_id = $as_carol.publish($carols_list)
 $carols_following = $fava.default().subscribe({"kinds": [3], "authors": [$carol]}).start()
 wait!($carols_following.events == [$carols_list])
@@ -56,7 +56,7 @@ assert_eq!($unfollow.tags.1.0, "client")
 assert_eq!($unfollow.tags.count, 2)
 
 # Before the laptop publishes, her phone replaces the list with a newer one that follows Erin.
-$from_phone = $as_carol.sign(EventBuilder::new().kind(3).content("").created_at(1700000002).tags([["p", $erin.pubkey], ["client", "phone-state"]]))
+$from_phone = $as_carol.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", $erin.pubkey], ["client", "phone-state"]]))
 $from_phone_id = $as_carol.publish($from_phone)
 wait!($carols_following.events == [$from_phone])
 

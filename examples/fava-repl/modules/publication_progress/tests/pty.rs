@@ -62,7 +62,7 @@ fn publish(terminal: &mut Terminal, name: &str, scope: &str, content: &str) {
     enter(
         terminal,
         &format!(
-            "${name} = ${scope}.publication(${scope}.publish(EventBuilder::new().kind(1).content(\"{content}\").finalize($k.public_key())))"
+            "${name} = ${scope}.publication(${scope}.publish(EventBuilder::new().kind(1).set_content(\"{content}\").finalize($k.public_key())))"
         ),
     );
     wait_until(terminal, spinning);
@@ -248,7 +248,7 @@ pub fn a_live_publication_is_a_chip_that_follows_it(binary: &Path, relay_script:
     // An unbound publication has no widget: its JSON is printed and no chip appears.
     enter(
         &mut terminal,
-        "$two.publication($two.publish(EventBuilder::new().kind(1).content(\"unbound\").finalize($k.public_key())))",
+        "$two.publication($two.publish(EventBuilder::new().kind(1).set_content(\"unbound\").finalize($k.public_key())))",
     );
     terminal.wait_for("\"signing_error\"");
     terminal.settle(Duration::from_millis(300));
