@@ -700,6 +700,7 @@ The user decided these; master does not do them.
 
 2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Removes
 the store-read bypass while keeping explicitly requested relay work independent of cached matches.
+Superseded for reads on 2026-11-02: a subscription can `skip_cache()` ([fava-scope](scope.md) A28).
 
 > … It's the responsibility of the event cache to provide what it has been given, regardless of when/how often it writes to disk -- we want to avoid duplicating a "what events do you have that match this filter" in both the event cache implementation and also in fava-events; … The event cache implementation doesn't need to be bulletproof from the start, i.e. if we miss an event here and there because of a small race condition, that's completely ok, what we don't want is to have a lot of machinery added, and leaked outside of the event cache, just to try to avoid it. KISS. …
 

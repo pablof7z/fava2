@@ -251,6 +251,10 @@ proposed that `Fava` hold a default-valued handle privately with no `default_han
 user asked "what's default_handle() here? is it necessary?" (08:02) and went on to what the
 default scope carries ([fava-scope](scope.md)).
 
+Superseded for identity on 2026-11-02: "I am pushing back on the "only scoped()" for identity and
+all that, so don't keep resurfacing it..." ([fava-scope](scope.md#who-acts-and-how-relays-are-used)).
+Identity has its own door; the ruling still holds for relays.
+
 > instead of calling fava.publish() or fava.query(), etc etc apps will always call
 > fava.scoped(....).publish(). And we can have a fava.default() which returns the currently
 > configured scope so apps can do fava.default().publish(...) -- this is just to simplify things
@@ -462,7 +466,72 @@ requests left, EOSE reading closed.
 ([fava-subscriptions](subscriptions.md#reusing-recent-relay-checks), where the whole exchange is
 quoted). Answered by A25.
 
+### Who acts, and how relays are used
+
+> I have the feeling we've mixed on scope two separate things "who are we acting as (alice or bob)" and "how to interact with relays/cache" -- is that right?
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable, followed by "give me a proposed
+DSL". *Adjacent* ([fava-scope](scope.md), where both are quoted). Proposed answer: fava-scope A28,
+which changes how `Fava` keeps its defaults and how a handle resolves its account.
+
+### A live current account
+
+> follows = follows(&scope, scope.current_account) // scope.current_account is a live query such that if I change the currently logged-in account it would use that account
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable, after "that's a lot of
+boilerplate... I wish it were something more like". The full message is quoted in
+[Protocols](protocols.md#composing-protocol-values). Proposed answer: A28.
+
+### A filter the app changes later
+
+> let feed = Feed:new([fava.subscribe(filter)])
+>
+> and later do
+>
+> filter.kinds([1, 30023])
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable; the whole question is quoted in
+[fava-observations](observations.md#a-filter-the-app-changes-later). *Adjacent*: `subscribe`,
+`with_filters` and `query` take `impl Into<FilterInput>`, which a `Filter` handle or `&filter`
+converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
+([fava-observations](observations.md) A17).
+
 ## Assumptions
+
+- A29. **Replaced by [fava-scope](scope.md) A28's `Fava::current_pubkey()`, with no handles
+  left (2026-11-02, proposed).** The text below is the previous revision.
+  **The live current account is the handle's (proposed 2026-11-02, awaiting the user;
+  revised by [fava-scope](scope.md) A28).** `Scoped::account()` returns
+  `Live<Option<PublicKey>>`. A handle that names no account follows the logged-in one
+  (`log_in`/`log_out`); one made with `with_account` returns that account fixed. This is the user's own `follows(&scope, scope.current_account)`, so there is no
+  separate `Fava::current_account()`, and a protocol crate still has no current-account input of
+  its own (Protocols A2). An earlier draft put the live account on `Fava` and rejected it on
+  `Scoped`, because a `Scoped` was a snapshot; fava-scope A28 replaces that snapshot rule.
+  How it behaves, read from the code:
+  - `defaults` is one `Value<ResolvedScope>` per `Fava` (lib.rs:30). Only `apply` writes it, under
+    `apply_lock` (lib.rs:102–114).
+  - `apply` merges: each `Scope` setting is `Inherit`, `Set` or `Clear` (fava-scope
+    lib.rs:241–256), so `apply(Scope::new())` changes nothing.
+  - The account is one slot, `Setting<Account>`, where `Account` is a signer or a bare key
+    ([fava-scope](scope.md)). `with_signer` and `with_account` both write it, so the last call
+    wins and a scope never holds both. `ResolvedScope::account()` is the signer's public key or the
+    bare key (fava-scope lib.rs:271).
+  - On master, sign-out is `fava.apply(Scope::new().clear_account())` (under fava-scope A28 it
+    becomes `fava.log_out()`). `Scope::root()` also works and resets
+    relays too. A following handle's `account()` then reads `None`, `follows` gets no authors and
+    opens no REQ.
+  - It wakes on every `apply`, relay-only ones included: `Value::set` does not compare values, and
+    a derived view wakes whenever its input does (fava-live README). The cost stops at
+    `fava-observations`: a refilter with equal filters re-reads the cache once and leaves its
+    `filters` value unchanged (lib.rs:309), so `fava-subscriptions` sends nothing. Under the identity
+    split of fava-scope A28 the logged-in account is its own value, and relay-only changes no
+    longer wake it.
+  - Each `Fava` has its own defaults, and so its own current account.
+  A subscription keeps the scope it started with; on a switch, only its live filter moves. That
+  is all the user asked: "queries get automatically recompiled when the account switches if it's
+  using a $currentPubkey reactive in the filter". No read uses the scope's account today:
+  fava-subscriptions never reads it (searched `.account()` and `.signer()` in its `src`: no hit),
+  and fava-relay does not answer `AUTH` (wire.rs decodes it to `None`).
 
 - A28. **`fava` re-exports `Draft` (2026-11-02, agent decision).** The
   event-builder setters live in the `Draft` trait, so an app imports it to build events; `pub use
@@ -550,6 +619,11 @@ quoted). Answered by A25.
   opens, and the hooks receive a handle of it. `groupable(false)` is for a reader that needs its
   own answer per request, such as [fava-feed](feed.md) (A3 there).
 
+- A22 note (2026-11-02, proposed): under [fava-scope](scope.md) A28 a handle that names no account
+  reads it when each operation starts, so `account()` and a later `sign` can name different
+  accounts across a switch. Nothing signs as the wrong one: `sign` replaces the draft's author
+  with the signer's (lib.rs:194–203), and an unsigned publish whose author is the old account fails
+  with `SignerMismatch` (fava-publications lib.rs:482–490).
 - A22. **A handle reads its own account (2026-10-27 agent API choice).** `Scoped::account()`
   returns `Option<PublicKey>`, forwarding `ResolvedScope::account()` ([fava-scope](scope.md)) for
   the snapshot that handle signs and publishes with. An app that finalizes a draft for the
@@ -758,7 +832,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
   them live (A6).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
-subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `RelayRequest`, and
+subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `Filter` and `Values`
+(proposed, [fava-observations](observations.md) A17), `RelayRequest`, and
 `ReqState`, the state a `RelayRequest::progress` reports) used by normal scoped operations (A11,
 A25), so a reader of a subscription's requests, such as fava-feed, needs no `fava-relay`
 dependency. A `RelayRequest::relay` is the `Relay` connection holding that REQ

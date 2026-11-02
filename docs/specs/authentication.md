@@ -589,6 +589,14 @@ idea is that it remains as (relay, unauth) until the socket becomes authenticate
 This changes A11 to A13, the connection choice in 2026-09-01 15:50 and 2026-09-03 06:11 ("a new
 connection is made"), and the pool's key. NIP-42 itself stays unbuilt.
 
+### Who acts, and how relays are used
+
+> I have the feeling we've mixed on scope two separate things "who are we acting as (alice or bob)" and "how to interact with relays/cache" -- is that right?
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable. *Adjacent* ([fava-scope](scope.md)
+A28): AUTH is answered with the account the operation resolved when it started, the one its
+handle names or else the account logged in then. A held subscription keeps it after a switch.
+
 ## Assumptions
 
 - A1. One `AuthenticationPolicy` per `Fava`, given at construction with

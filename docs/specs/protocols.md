@@ -384,6 +384,23 @@ is one verb shared by publishing and subscribing (A13). The parenthesis changes 
 2026-09-10 21:02, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (live
 values): a follow set feeding another subscription follows every change.
 
+> that's a lot of boilerplate...
+>
+> I wish it were something more like
+>
+> follows = follows(&scope, scope.current_account) // scope.current_account is a live query such that if I change the currently logged-in account it would use that account
+>
+> feed = Feed::new(fava.subscribe({ kinds:[1], authors: follows))
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable. Said on seeing today's
+`follows(&scope, Live::fixed(BTreeSet::from([me])))`, the `map` to kind-1 filters and
+`Feed::new([scope.subscribe(FilterInput::live(filters))])`. A wish in pseudocode. *Adjacent*
+([fava](fava.md), [fava-observations](observations.md)). Proposed answer: A28.
+
+> What if alice follows someone outside of the app? We should react to outside follows too
+
+2026-11-02, same session. Answered by A29.
+
 ### Follows and list edits
 
 > so there's a few primitives that compose into reading/editing a 10009 event, which obviously shouldn't live in nip29 crate, nip29 crate should just be able to very easily construct them in whatever API it exposes.
@@ -923,7 +940,8 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
 - A13. Publishing to groups is two separate parts: `builder.tag_value(group)` adds the `h` tag, and
   `scope(groups)` gives a `Scope` the app publishes under. The builder carries no relays. The user's
   2026-08-28 and 2026-09-06 words put relays on the builder; his 2026-09-10 and 2026-09-17 07:59
-  words ("for now I want .scoped() to be the only way of doing this kind of thing") make `scoped` the
+  words ("for now I want .scoped() to be the only way of doing this kind of thing"; reversed for
+  identity on 2026-11-02, [fava-scope](scope.md) A28, still holding for relays) make `scoped` the
   one way to name relays for publishing and reading, so relays on the builder would be a second
   door. The 2026-08-28 goal holds: the app does not name the relays, the crate supplies them.
 - A14. `scope(groups)` sets `exclusive_relays` to the union of the groups' hosts, so network
@@ -967,6 +985,75 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   `authors: []` filter. Its returned `Live` retains that subscription.
 - A26. `fava-nip19` is the pure codec owner specified in [fava-nip19](nip19.md). It depends on
   `fava-primitives` and `bech32` and uses no subscription, publication or runtime owner.
+- A28. **A feed of the current account's follows (proposed 2026-11-02, awaiting the user).**
+  `follows` takes any live collection of keys:
+
+  ```rust
+  pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
+  ```
+
+  `Values` is the input trait of `Filter`'s setters ([fava-observations](observations.md)
+  A17), so `follows` takes what `.authors(..)` takes; its own kind-3 read becomes
+  `Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)`.
+
+  `Live<Option<PublicKey>>` from `Fava::current_pubkey()` ([fava-scope](scope.md) A28) goes in as it is;
+  so do a `Live<BTreeSet<PublicKey>>`, a plain `[alice, bob]` and a `Vec`. No account reads
+  as no authors: no filter, no REQ (A25), as the user agreed on 2026-09-06 that no selected account
+  means no matching authors. A2 holds: the account reaches the crate as an ordinary live value, and
+  the crate has no current-account input of its own. Only A25's signature changes.
+
+  The whole call site, today and proposed:
+
+  ```rust
+  // today: a fixed account, an empty-set branch the app must remember, a wrapper
+  let me = fava.default().account().expect("signed in");
+  let followed = follows(&scope, Live::fixed(BTreeSet::from([me])));
+  let filters = followed.map(|keys| {
+      if keys.is_empty() { vec![] }
+      else { vec![Filter::new().kind(Kind::TEXT_NOTE).authors(keys.iter().copied())] }
+  });
+  let feed = Feed::new([scope.subscribe(FilterInput::live(filters))]);
+
+  // proposed: follows an account switch and a new kind 3 from another device
+  let followed = follows(&fava, fava.current_pubkey()); // fava-scope A28: no handles
+  let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(followed);
+  let feed = Feed::new([fava.subscribe(&filter)]);
+  filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]); // later: the feed follows, pages kept
+  ```
+
+  `authors(followed)` is the filter-field marker of [fava-observations](observations.md) A17, and
+  the feed keeps what it loaded across the change ([fava-feed](feed.md) A20). No
+  empty-set branch: an empty set matches nothing ([fava-primitives](primitives.md) A19), so
+  `follows` loses its own `if authors.is_empty()` branch too. `Feed::new` keeps its list: a feed is
+  a union of subscriptions ([fava-feed](feed.md)). Deleted with this: the REPL's
+  `live_author_filters` (`examples/fava-repl/src/collect.rs`, callers in its `account` and
+  `subscriptions` modules) and the `account` module's `defaults().map(..)`.
+
+- A29. **Follows made outside the app (2026-11-02, the user's "We should react to outside follows
+  too").** `follows` already reacts: its kind-3 read is a held live subscription, and a newer list
+  that reaches the event cache replaces the older one, which `fava-observations` delivers as one
+  change removing the old id and adding the new event ([fava-observations](observations.md) A15),
+  and `follows`' `on_change` applies both (`fava-follows` lib.rs:43–58). No test publishes a newer
+  list for the same author (the crate's one live test switches viewers instead); one belongs with
+  this.
+  What decides whether another app's list arrives is which relays the read asks, which is the
+  scope's, as for any read:
+  - with the outbox router installed and no exclusive relays, a read by `authors` goes to those
+    authors' NIP-65 write relays (`fava-router-outbox` lib.rs:400–415, `Basis::Authors =>
+    list.write`), which is where a NIP-65 client publishes Alice's kind 3; an author whose relay
+    list is unknown stays unrouted until an indexer is added (lib.rs:42);
+  - the scope's `on_relays` are asked as well;
+  - with no routers installed, only `on_relays`; with exclusive relays, only those.
+  So an outside follow reaches the app when Alice's list is on a relay her scope reads, which with
+  outbox routing is the normal case. Nothing new is proposed for it.
+
+  A follow edit built from a stale list can drop a follow made elsewhere. `follow(base, keys)` and
+  `unfollow` build on the `base` the app passes and nothing rebases them (A5); if the newer list
+  has not reached the cache when the app builds the edit, the published list lacks the outside
+  follow. That is the user's own ruling: "construct the event change on top of the best-known
+  version at the time of publishing and hope for the best" (quoted under Follows and list edits).
+  An app that builds from `followed`'s current list gets the best-known version; nothing checks
+  that it did.
 - A27. A list concept's crate edits and reads its list through `fava-nip51`: it wraps
   `fava_nip51::List` in its own type, sets its kind and writes its rows as `add_item` and
   `remove_item` calls ([fava-nip51](nip51.md) A11). `fava-follows` is such a crate: `FollowList`
@@ -999,7 +1086,7 @@ it is a product question ([Product](product.md)).
 
 NIP-02 follow sets. The supported vertical is
 `follows(&scoped, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists under
-the caller's scope, ignores malformed and non-`p` rows, and can feed a live `Request` field (A25).
+the caller's scope, ignores malformed and non-`p` rows, and can feed a live `FilterInput` (A25, A28).
 
 `followed_keys` is a pure decoder on the ordinary `fava_primitives::Event` and shares its `p`-row
 decoder with `follows` (A4). `FollowList` edits a list (A5): `follow` and `unfollow` preserve the

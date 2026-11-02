@@ -863,6 +863,10 @@ and 11:43, under [signing before publishing](#signing-before-publishing).
 2026-09-17 07:59, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. *Adjacent*
 ([fava-scope](scope.md)). Changes the 2026-08-30 16:11 `.with_account()` answer and the 2026-09-03 06:11 message.
 
+Superseded for identity on 2026-11-02: "I am pushing back on the "only scoped()" for identity and
+all that, so don't keep resurfacing it..." ([fava-scope](scope.md#who-acts-and-how-relays-are-used)).
+Identity has its own door; the ruling still holds for relays.
+
 > … fava.scoped({ account: bob, sources: { relays: [relay1] } }.publish(...) -> publish as bob in relay1
 > fava.scoped({ account: bob, sources: { relays: [relay1], routing: true } }.publish(...) -> publish as bob in relay1 and in whatever else the routers say to publish to
 > fava.scoped({ account: bob }.publish(...) -> publish as bob in whatever the router say to publish to …

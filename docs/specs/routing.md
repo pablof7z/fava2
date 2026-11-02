@@ -779,6 +779,15 @@ is unchanged.
   exists ([Requested, not met by master](#requested-not-met-by-master)).
 - A11. `AppRelays` puts its relays in every routed read, with all its filters, and every routed
   publication. It covers no one and never changes.
+  2026-11-02, the user: "there should be no "app-wide" relay defaults; that's the job of routers,
+  particularly of app router that always returns the configured relays as the router to be used"
+  ([fava-scope](scope.md) A28). This makes `AppRelays` the home of an app's configured relays. Its
+  crate, `fava-router-app`, existed until the 2026-10-13 rewrite that removed the earlier event
+  consumers (commit `c11cde96`; 41 lines) and was not restored with the outbox and fallback
+  routers. It comes back as designed here: fixed at `AppRelays::new(relays)`. A route only grows
+  (A7, the user's "route only grows, yes, that's fine", 2026-09-10), so a router cannot take a
+  relay back from open routes. Changing the configured set at run time is not proposed until an
+  app needs it.
 - A12. `RelayHints` offers the relay hints in a read's `nevent` references, the relay hints in a
   publication's `e` and `a` tags, and the relays where the event cache saw the events named by
   a read's `ids`, `#e` or `#q` values or a publication's `e` tags. It takes no relays of its own:

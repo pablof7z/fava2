@@ -58,6 +58,13 @@ contract are in [fava-event-builder](event-builder.md).
 
 2026-10-27, current Codex conversation; exact session and UTC message time unavailable.
 
+> let filter = Filter::new().kinds(1).authors(current_account_follows)
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable; the full question, which
+changes the filter later, is quoted in [fava-observations](observations.md#a-filter-the-app-changes-later).
+*Adjacent*: the app's `Filter` becomes a handle, and this crate's one-instant filter is renamed
+(A20).
+
 ## Assumptions
 
 - A1. **Owner.** `fava-primitives` is the bottom of the dependency graph. It does no I/O, holds no
@@ -96,7 +103,38 @@ contract are in [fava-event-builder](event-builder.md).
   or empty marker is rejected, not read as unmarked, and an unparsable URL skips the tag.
   `Tags::identifier` reads the first `d` tag and is `None` when that tag has no value.
 - A12. **Filters.** `Filter` has no `search` field and no `Deserialize`. Matching is the existing
-  rule, moved from `fava-event-model`.
+  rule, moved from `fava-event-model`; A19 proposes changing its empty-set case, and A20 renaming
+  it `FilterSnapshot`.
+- A19. **An empty set matches nothing (proposed 2026-11-02, awaiting the user).** A `Filter`
+  whose `ids`, `authors` or `kinds` is present and empty matches no event, as an empty tag set
+  already does and as NIP-01 reads (the event's pubkey "must be one of these"). Today
+  `matches_fields` treats an empty set as no constraint (`authors.is_empty() || ..`) and
+  `fava-event-store-sqlite` drops the condition, so `Filter::new().kind(Kind::TEXT_NOTE).authors([])`,
+  which an app's `map` builds for a signed-out account or an empty follow list, reads every
+  author's notes, and fava-subscriptions sends `"authors":[]` to relays, which read it variously.
+  That breaks the user's 2026-09-06 agreement that no selected account means no matching authors,
+  never an unrestricted query (ledger, fava-signer). `matches_nothing()` reports such a
+  filter for fava-subscriptions (A48 there). The SQLite backend turns an empty set into a false
+  condition, and the store conformance case built from empty sets expects no events.
+  Proposed with [Protocols](protocols.md) A28 and [fava-observations](observations.md) A17, which
+  rely on it.
+- A20. **The one-instant filter is `FilterSnapshot` (proposed 2026-11-02; the name is open, for the
+  user).**
+  `fava-primitives`' `Filter` is renamed `FilterSnapshot`; its fields, setters, `Serialize`,
+  matching and A19 are unchanged. The name `Filter` goes to the app's handle in
+  `fava-observations` ([fava-observations](observations.md) A17), which the user wrote as
+  `Filter::new().kinds(1).authors(..)` and changes later. A snapshot is what a `Filter` reads at one
+  instant, which is how every reader uses it: `fava-relay` serializes it into a REQ and compares
+  equal REQs, matching here and the stores' queries read it, routing narrows it,
+  `fava-subscriptions` and `fava-observations` hold `Live<Vec<FilterSnapshot>>`, and
+  `RelayRequest::filters` and `Observation::filters()` report it. "Snapshot" is already what a
+  `Live` read is called (`Live::snapshot`). It stays here, with no `fava-live` dependency.
+  Rejected names: `ReqFilter`, because matching and store queries are not REQs; `NostrFilter`,
+  because both types are Nostr filters; `FilterValue`, because in `fava-live` a `Value` is the
+  writable side, the opposite of a snapshot; `RawFilter` and `FilterSpec`, which say nothing of how
+  it differs from `Filter`. Its by-value builder stays for owner crates' fixed reads and tests (a
+  `fava-feed` page bound, a store query); no app call takes a `FilterSnapshot`. Elsewhere in the
+  specs, `Filter` in text about these readers means `FilterSnapshot` once this lands.
 - A13. **Correctness oracle.** A small committed corpus of real events served by relays
   (`crates/fava-primitives/tests/corpus.jsonl`), each carrying its own `id`, whose ids the tests
   recompute and whose JSON they round-trip; unit tests for the tag and URL cases above and for

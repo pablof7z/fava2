@@ -1005,6 +1005,7 @@ coordinating session:
   This settles the backend and adapter choice. On the same day the user removed the store-read
   bypass: "weather reads may bypass reading from the event store -> we can remove that", while
   requiring a relay query for current data even when it is cached (10:53 UTC, same session).
+  Changed on 2026-11-02 for reads: "skip_cache()" (see fava-scope).
 - On 2026-10-17 12:43 UTC, the same session, the user assigned received-record visibility to
   the cache: "It's the responsibility of the event cache to provide what it has been given,
   regardless of when/how often it writes to disk". Avoid a second large filter matcher in
@@ -2426,7 +2427,8 @@ fava-scope).
 - On 2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
   user removed the store-read bypass while requiring a way to ask the relay for current data
   regardless of cached matches. This replaces earlier `cache: false` read semantics; disabling
-  relay demand remains a separate choice.
+  relay demand remains a separate choice. Changed on 2026-11-02 (below): a read can skip the
+  cache again, as `skip_cache()`.
 
 - A set of relays is a plain collection, not a type of its own: "a simple array should be used"
   (2026-08-17, earlier repository). Restated for fava2: "relays should just be relay urls always"
@@ -2449,7 +2451,8 @@ fava-scope).
   `fava.scoped({ .... }).query(....)` "because all combinations are valid", used for reads and for
   `publish`. On 2026-09-10 the user asked for "a single $cohesive verb" that every operation
   receives: `fava.scoped({ with_account, use_cache, use_relays, relays })`. The single `scoped` verb
-  holds now: on 2026-09-17 `.scoped()` became "the only way of doing this kind of thing"; its fields
+  holds now for relays: on 2026-09-17 `.scoped()` became "the only way of doing this kind of thing"
+  (reversed for identity on 2026-11-02, see Shorthands below); its fields
   were changed on 2026-09-17 (the shape below), and "all combinations are valid" was changed on
   2026-09-17, when invalid combinations were made to fail.
 - A scope carries: cache use, whether to hit relays, which relays to read and write, whether results
@@ -2514,7 +2517,55 @@ fava-scope).
   and the user asked for a proposal (2026-09-14); on 2026-09-15 the user said such shorthands are
   "just syntax sugar" equivalent to `fava.scoped({ only, account })`. Changed on 2026-09-17: "for
   now I want .scoped() to be the only way of doing this kind of thing. no only, via, account, etc".
-  Idea, not settled: "we might add the syntax sugar later".
+  Idea, not settled: "we might add the syntax sugar later". For identity, this is reversed on
+  2026-11-02 (below): who acts gets its own door; relays stay on `.scoped()`.
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable), after an agent leaned on
+  the 2026-09-17 ".scoped() to be the only way … no only, via, account" to keep the account inside
+  the scope, the user said:
+
+  > I am pushing back on the "only scoped()" for identity and all that, so don't keep resurfacing it...
+
+  This reverses the 2026-09-17 ruling for identity (who acts: a signer or a read-only key, logging
+  in and out, switching, several accounts). The ruling still holds for relays.
+- On 2026-11-02 (same session) the user proposed dropping scoped handles:
+
+  > wht if we get rid of scoped() stuff and move the relay/cache settings stuff to be chained like
+  >
+  > fava.subscribe(...).use_cache(false).on_relays([relay1,relay2]).start()
+  >
+  > fava.publish(...).only_on_relays([relay1])
+
+  An idea he floated as a question. `use_cache(false)` meets his 2026-10-17 removal of the
+  cache-read choice (above); he has not said which holds.
+- Asked to choose between `with_account` and `with_session` for the identity door, the user said
+  (2026-11-02):
+
+  > I really dislike "accounts"
+
+- Asked whether `Fava::new` should stop taking signers, so logging in hands a signer to delivery
+  and restored publications resume then, the user said (2026-11-02):
+
+  > yes, fava::new should stop taking signers
+
+- On how fava-follows reads (2026-11-02):
+
+  > about fava-follows: follows shouldn't have its own relay settings
+
+- Asked what `use_cache(false)` meant against the 2026-10-17 removal (above), the user said
+  (2026-11-02):
+
+  > use_cache(false) means it bypasses the cache, as-in, it doesn't read from the cache at all. I guess we could call it skip_cache() instead.
+
+  This changes the 2026-10-17 removal for reads: a read may skip the cache.
+- Asked whether to keep app-wide relay defaults (his 2026-09-17 "fava.default.use_relays =
+  false" and `fava.apply(overrides)`, above), the user said (2026-11-02):
+
+  > huh? I dont undetstand; there should be no "app-wide" relay defaults; that's the job of routers, particularly of app router that always returns the configured relays as the router to be used
+
+  This changes the 2026-09-17 changeable defaults: there are none for relays.
+- Asked whether the identity type should be called `Session`, the user said (2026-11-02):
+
+  > Session, yeah, sue.
 - One code path per operation, scoped or not. The user first said `FavaHandle` methods may only wrap
   `fava.subscribe`, `fava.publish` and the like, which carry the logic: "there CANNOT be ANY logic
   in FavaHandle::{subscribe,publish} that is NOT in fava.subscribe" (2026-09-15). On 2026-09-17 the
@@ -2527,7 +2578,8 @@ fava-scope).
 - Naming: an agent proposed a cloneable scoped handle called "View" and said the name was open; the
   user rejected "View" as "such a generic name", the agent recommended `FavaHandle`, and the user
   chose it (2026-09-14). The account in a scope names an account by its public key (see fava-signer).
-- Changeable defaults: the user proposed treating the handle as "current configuration" the app can
+- Changeable defaults (changed on 2026-11-02 for relays: "there should be no "app-wide" relay
+  defaults", under fava-scope below): the user proposed treating the handle as "current configuration" the app can
   change (`fava.default.use_relays = false`, 2026-09-17), then asked whether it could be
   `fava.scoped({ .... }).apply()` or `fava.apply(fava.scoped(...))`. An agent recommended
   `fava.apply(overrides)` for future defaults and `fava.scoped(overrides)` for an independent
@@ -2605,6 +2657,14 @@ fava-scope).
 
   > yes, switch interfaces to whatever is rust-idiomatic
 
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable) the user asked:
+
+  > I have the feeling we've mixed on scope two separate things "who are we acting as (alice or bob)" and "how to interact with relays/cache" -- is that right?
+
+  An agent answered yes. The user then said:
+
+  > give me a proposed DSL
+
 ## fava
 
 - On 2026-10-17, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the user chose
@@ -2665,6 +2725,9 @@ fava-scope).
 - An agent called the `Fava::log_in` passthrough "a second door" beside fava-accounts and dropped the e2e
   REPL's log-in command that would use it; the user answered "remove the seocnd door, fine"
   (2026-09-24). The user did not say whether this also removes `Fava`'s other account passthroughs.
+- On 2026-11-02 the user wished for a live current account that follows a switch of the logged-in
+  account ("scope.current_account is a live query such that if I change the currently logged-in
+  account it would use that account"); the full words are under Protocols.
 
 ## fava-feed
 
@@ -2688,6 +2751,27 @@ fava-scope).
   design that used the relay's oldest `created_at`:
 
   > fava-feed doen't need to look up each event to gets its time; only the last event before eose (relays respond in chronological order), then it should just query by its id which should be very fast (O(1), right?)
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable) an agent asked whether a
+  change of a feed's filter should reset the feed. The user answered:
+
+  > I dont understand the question; you mean empty it? no, it should remove what no longer applies and add what does apply I guess
+
+  A filter change does not empty the feed: what no longer applies leaves and what applies is added.
+  Earlier, on 2026-06-19 (see wanted capabilities), the user said "perspective changes should reset
+  the window (i.e. if I block someone events from that person should immediately be removed from my
+  feed)".
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable), after an agent proposed
+  re-paging each changed relay to its old depth after a filter change, the user said:
+
+  > let's not worry about how these changes affect pagination on fava-feed -- I don't care about that part so much
+
+- Asked whether a feed's loaded pages should reset when the user follows someone (the code today
+  ends the head, drops its pages and loads afresh), the user said (2026-11-02):
+
+  > no
+
+  The 2026-06-19 "perspective changes should reset the window (i.e. if I block someone events from
+  that person should immediately be removed from my feed)" still stands for blocks.
 
 ## Protocols
 
@@ -2769,6 +2853,49 @@ fava-scope).
   pseudocode), reactive follows of several people (2026-09-07). The user asked whether following
   someone new re-subscribes a subscription fed by the follow set (2026-09-10). Mapping one live
   query's output into another is an idea in fava-live.
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable) the user was shown what an
+  app writes today for a feed of the people the signed-in account follows:
+  `follows(&scope, Live::fixed(BTreeSet::from([me])))`, then
+  `followed.map(|keys| vec![Filter::new().kind(1).authors(keys)...])`, then
+  `Feed::new([scope.subscribe(FilterInput::live(filters))])`. The user said:
+
+  > that's a lot of boilerplate...
+  >
+  > I wish it were something more like
+  >
+  > follows = follows(&scope, scope.current_account) // scope.current_account is a live query such that if I change the currently logged-in account it would use that account
+  >
+  > feed = Feed::new(fava.subscribe({ kinds:[1], authors: follows))
+
+  The words bear on fava and fava-observations as well. An agent then proposed a live-filter type
+  whose `authors` and `kinds` alone could be live; the user asked, the same day:
+
+  > live authors and kinds fields? why isn't the whole filter live?
+
+  The agent revised it so every field took either a fixed value or a live one; the user asked:
+
+  > why either a fixed value or a live value? why not always a live value only? is there a cost to supporting the ability to change filter live that I'm not understanding?
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable), about the follows of the
+  current account, the user said:
+
+  > What if alice follows someone outside of the app? We should react to outside follows too
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable) the user asked about a
+  filter the app keeps and changes later:
+
+  > can't I just do something like
+  >
+  > let current_accounts_follows = follows(....)
+  > let filter = Filter::new().kinds(1).authors(current_account_follows)
+  > let feed = Feed:new([fava.subscribe(filter)])
+  >
+  > and later do
+  >
+  > filter.kinds([1, 30023])
+  >
+  > and feed automatically becomes correct?
+
+  A question in pseudocode; it bears on fava-observations and fava-feed as well. How a feed takes
+  such a change is under fava-feed.
 - An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
   apps can compose the underlying live query; that asking for the groups some people saved
   authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed

@@ -52,6 +52,30 @@ feed keeps its own cursor (A4).
 2026-11-02, same session. A1; `Source` is deleted. The same day the user asked for each relay's
 paging state to be readable (A17) and shown in the REPL ([End-to-end apps](e2e-apps.md) A92).
 
+> let filter = Filter::new().kinds(1).authors(current_account_follows)
+> let feed = Feed:new([fava.subscribe(filter)])
+>
+> and later do
+>
+> filter.kinds([1, 30023])
+>
+> and feed automatically becomes correct?
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable. Part of a question quoted whole
+in [fava-observations](observations.md#a-filter-the-app-changes-later). *Adjacent*: the filter is a
+handle the app changes later (fava-observations A17); the feed follows it (A20).
+
+> I dont understand the question; you mean empty it? no, it should remove what no longer applies and add what does apply I guess
+
+2026-11-02, same session. An agent asked whether a filter change should reset the feed. This
+changes A3 and A9, under which a changed filter ended its head and its pages. A20.
+
+> let's not worry about how these changes affect pagination on fava-feed -- I don't care about that part so much
+
+2026-11-02, same session, on a proposal that re-paged each changed relay to its old depth after a
+filter change. A20 keeps only the head following the filter and pages dropping what no longer
+matches.
+
 ### Earlier statements that bear on the feed
 
 > ah what we can do is aggregate two queries into a single feed I guess?
@@ -70,6 +94,13 @@ request above.
 
 2026-06-03 11:08, Claude Code session `7f143c67-6e46-424a-90a8-5bf844947fee`. A feed is a layer
 above the kernel, not part of it ([Boundaries](boundaries.md)).
+
+> I think perspective changes should reset the window (i.e. if I block someone events from that person should immediately be removed from my feed)
+
+2026-06-19 21:40, Codex session `019ee178-1236-7913-a1e2-b49605f895a5` (quoted in
+[wanted capabilities](../notes/wanted-capabilities.md)). The parenthesis says what "reset" meant:
+what no longer applies leaves at once. The 2026-11-02 answer above says the same and rules out
+emptying the feed; the two agree (A20).
 
 > I don’t want REQ merging after they’ve been executed!!!! They only get into a single REQ when they are accumulating before they get executed (a few millisecond debounce) I think this is the 5th I say this. Why does this fucking shit keep coming up??! Once a subscription fucking executed IT IS NOT DUCKING REPLACED!!!! MAN YOU LOVE ADDING COMPLEXITY FOR NO REASON!!!!
 
@@ -142,9 +173,11 @@ boilerplate (the feed adds behavior: merging, order, paging).
   `groupable(false)` (A15) and a callback that feeds the list, so the head's request is its own and
   never joins another reader's, and a page is likewise `groupable(false)`. A head's `EOSE` is
   then always that request's, and the last frame before it is the last the relay sent for that
-  filter alone. A live `FilterInput` is followed: a filter that appears gets a head, a filter
-  that goes ends its head, its pages and the events only they selected. The feed has no other
-  read path and keeps, besides who selects which event, only what A4 needs.
+  filter alone. A head is one entry of the source's `FilterInput`, not one filter value: an entry
+  that appears (a computed list grew) gets a head, one that goes ends its head, its pages and the
+  events only they selected, and a filter that changes keeps its head (A20). Equal filters stay
+  one head, as today. The feed has no other read path and keeps, besides who selects which
+  event, only what A4 needs.
 - A4. `load_older(count)` runs per head and, in it, per relay of the head's current
   `Subscription::requests()`. A request's cursor is the `created_at` of the last event the relay
   sent on it before its `on_eose` (the user: "only the last event before eose"), taken from
@@ -210,21 +243,22 @@ boilerplate (the feed adds behavior: merging, order, paging).
   asks the same page again, from the oldest event the relay did return. If the previous page's
   events had not reached the feed's list yet, one `load_older` may skip the relay; the next asks
   it.
-- A9. When a head's `requests()` change, the feed compares each of that head's pages' relay and
-  the filters of the head's request it was built from with the new requests, and stops (`stop()`)
-  the pages whose relay left or whose filters differ; the events only they selected leave the list.
-  Other pages stay: the subscription sets `requests()` again on a route refresh whether or not
-  anything changed, and outbox routing changes one relay's request without touching the others. The
-  feed watches the requests, not the filters, because a page is built from the requests and they
-  follow the filters later. A `load_older` that read the requests before the change cannot add its
-  page afterwards, and a change a stopped page delivers late is ignored, so no page of old filters
-  stays and no event stays held by a page that is gone. A head's answer is tied to the filters of
-  its request: a request with other filters starts a new answer, and the cursor waits for that
-  answer's `on_eose`. The end of a dropped relay's history (A8) is forgotten with its pages, and
-  the next `load_older` starts again from what its new request shows.
+- A9. When a head's `requests()` change, the feed stops (`stop()`) the pages whose relay left the
+  head's requests; the events only they selected leave the list, and the relay's paging state (A4,
+  A8, A14) is forgotten with them. A relay still asked with other filters keeps its pages and its
+  paging state (A20).
+  Other relays are untouched: the subscription sets `requests()` again on a route refresh whether
+  or not anything changed, and outbox routing changes one relay's request without touching the
+  others. The feed watches the requests, not the filters, because a page is built from the
+  requests and they follow the filters later. A `load_older` that read the requests before the
+  change cannot add its page afterwards, and a change a stopped page delivers late is ignored. A
+  head's answer is tied to the filters of its request: a request with other filters starts a new
+  answer, and the cursor waits for that answer's `on_eose`.
 - A10. Dropping the last `Feed` clone and the last `events()` value stops every subscription the
   feed opened. The crate requires a Tokio runtime: it spawns a task per head watching its
-  requests and one per live source.
+  requests and one per source (it opens and ends heads
+  as positions come and go, A3). Each page's observation has the waiting task of a live input
+  ([fava-observations](observations.md) A17).
 - A11. Sorting other than by time is the app's. It derives a list from `Feed::events()` with
   `fava-live`'s `zip` and `map` and its own rank input; `Feed` takes no sort closure and has no
   `sorted_by`. The README shows the pattern.
@@ -245,6 +279,43 @@ boilerplate (the feed adds behavior: merging, order, paging).
   relay at the end of its history (A8) is not waited for. An in-flight page unblocks the relay
   only when it reached EOSE: a refused page (A8) does not trigger an immediate re-ask of the
   relay that refused it, and the app's next call does.
+- A20. **A filter change keeps the loaded window (2026-11-02, the user's "it should remove what no
+  longer applies and add what does apply", and "no" when asked whether a follow should reset the
+  pages; designed, not built).** Neither the head nor the pages
+  of a changed filter end, and nothing is emptied. How a change affects paging is not designed
+  further: the user said "let's not worry about how these changes affect pagination on
+  fava-feed".
+  1. *The head follows the filter.* A head's subscription reads its entry of the source's list
+     live (`FilterInput::live` over `FilterInput::filters()`, the entry read with `get`, empty when
+     the list has shrunk), so the change moves its observation and its REQs
+     ([fava-observations](observations.md) A17): events that no longer match leave, held events
+     that still match stay, the cache's new matches join, and every relay the head asks gets the
+     new filter as a new REQ, whose answer and later arrivals bring the relays' new matches.
+  2. *Pages drop what no longer applies.* A page's observation reads its relay's current request
+     filters from the head's `requests()`, each bounded by the page's `until` and `limit`
+     (`FilterInput::live`). When that request changes, the page refilters as the head does,
+     without asking its relay again (its REQ closed at its EOSE, A7). A page still waiting for its
+     answer is closed (`close()`) at once: its REQ asked the old filter. An unfollowed author's
+     events leave every page when the head's request moves: `fava-subscriptions` re-routes on the
+     filter change itself (lib.rs, `subscribe`'s task), so that is one task step after the head,
+     not a later periodic refresh.
+  3. *Nothing else changes.* Pages and each relay's paging state stay as they are (A9: the pages
+     a request change keeps are matched by relay only; the filters-equal check stays only where a
+     page is registered, A5), and the next `load_older` pages from the relay's existing cursor
+     with its new request's filter. Older events that match only the new filter, below what the
+     head's new request returns and above that cursor, are not fetched; a relay that had reached
+     `Ended` under the old filter stays ended. Both are gaps, left as the user's words above leave
+     paging.
+  4. A head whose filter still appears in the source's list keeps it; when the list changes shape,
+     the remaining heads pair with the remaining filters by position, so removing one entry of a
+     computed list does not move every other head.
+
+  Cost of one change, besides fava-observations A17's: one cache read per page of each relay
+  whose request moved.
+
+  The 2026-06-19 "perspective changes should reset the window" holds as its parenthesis reads:
+  what no longer applies leaves at once (1, 2). The literal reset the code does today (end the
+  head, drop its pages, backfill afresh) is what the 2026-11-02 answer rejects.
 
 ## Design
 

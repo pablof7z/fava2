@@ -1046,6 +1046,14 @@ rule: no splitting, a mixed filter is sent whole.
 
 ## Assumptions
 
+- A48. **A filter that matches nothing is not sent (proposed 2026-11-02, awaiting the user).** A
+  filter for which `FilterSnapshot::matches_nothing()` holds ([fava-primitives](primitives.md) A19: a
+  present, empty `ids`, `authors`, `kinds` or tag set) is left out of the routed and sent request;
+  a request left with no filters is the zero-filter request, with no route and no REQ. A28's
+  sentence on an explicitly empty `authors` field is replaced by this.
+  A9–A10 describe a `LiveFilter` and `Request` of this crate that master has not had since
+  2026-10-13; [fava-observations](observations.md) A17 replaces them with the app's `Filter`
+  handle, which feeds this crate the same `Live<Vec<FilterSnapshot>>` it takes today.
 - A47. **A callback that blocks (the user, 2026-11-02, quoted above).** This crate adds no guard,
   timeout or queue for hooks; a hook that never returns stalls the `fava-events` worker.
 - A46. **Hook lifetime (2026-11-02 agent decision; implemented).** The hooks live on the
@@ -1284,7 +1292,7 @@ rule: no splitting, a mixed filter is sent whole.
   its own progress result while a still-open route keeps discovering other relay demand.
   A zero-filter request is the owner's no-read representation: it selects no fava-events records and
   holds neither a route nor a relay REQ. A `Filter` whose `authors` field is explicitly empty keeps
-  its own meaning.
+  its own meaning (proposed to change: A48).
   This replaces the removed pre-event-core consumer state machine; no matcher or domain forwarding
   path is restored.
 
