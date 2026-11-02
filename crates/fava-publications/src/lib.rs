@@ -720,17 +720,41 @@ impl FavaPublications {
         let publications = self.clone();
         tokio::spawn(async move {
             publications.deliver(id, delivery, cancellation).await;
-            publications
-                .running
-                .lock()
-                .expect("publication runners lock poisoned")
-                .remove(&id);
-            publications
+            publications.finish_delivery(id);
+        });
+    }
+
+    /// Ends a delivery task's run. A signer bound while the task was still running found it
+    /// registered and did not start another, so a delivery that ended with
+    /// [`SignError::SignerUnavailable`] after that bind resumes here. The runner is released
+    /// before the signer is looked at, and the look and the drop of the signer happen under the
+    /// signers lock, so a bind landing later starts its own run and none is lost between.
+    fn finish_delivery(&self, id: PublicationId) {
+        self.running
+            .lock()
+            .expect("publication runners lock poisoned")
+            .remove(&id);
+        let unavailable = self.publication(id).is_some_and(|progress| {
+            let state = progress.snapshot();
+            state.record.event.sig.is_none()
+                && !state.record.stopped
+                && matches!(state.signing_error, Some(SignError::SignerUnavailable(_)))
+        });
+        let resume = {
+            let mut signers = self
                 .signers
                 .lock()
-                .expect("publication signers lock poisoned")
-                .remove(&id);
-        });
+                .expect("publication signers lock poisoned");
+            if unavailable && signers.contains_key(&id) {
+                true
+            } else {
+                signers.remove(&id);
+                false
+            }
+        };
+        if resume {
+            self.resume(id);
+        }
     }
 
     async fn deliver(
@@ -2064,6 +2088,72 @@ mod tests {
         .await
         .unwrap();
         assert!(progress.snapshot().signing_error.is_none());
+        publications.stop(id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_signer_bound_while_the_delivery_task_is_ending_unsigned_still_signs() {
+        let alice = TestAccount::new("alice");
+        let relay_url = RelayUrl::parse("wss://scope.example").unwrap();
+        let store = MemoryStore::default();
+        let saved = open(store.clone(), discarded()).unwrap();
+        let id = saved
+            .publish(
+                unsigned_by(alice.public_key()),
+                scope_with(Some(alice.signer())),
+            )
+            .unwrap();
+        drop(saved);
+        let (connects, _requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            relay_url,
+            Arc::new(TestTransport(connects)),
+            relay_input(discarded()),
+        );
+        let publications = open_with_delivery(
+            store.clone(),
+            FavaRouting::new(),
+            {
+                let relay = relay.clone();
+                move |_| relay.clone()
+            },
+            discarded(),
+        )
+        .unwrap();
+        let mut progress = publications.publication(id).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while progress.snapshot().signing_error.is_none() {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        // Let the first task finish, then replay its last moments: it has looked up its signer
+        // and found none (SignerUnavailable recorded) but is still registered as running.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while publications.running.lock().unwrap().contains_key(&id) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        publications
+            .running
+            .lock()
+            .unwrap()
+            .insert(id, CancellationToken::new());
+        // The bind lands in the window: it records the signer, and its resume finds a runner.
+        publications.bind_signer(alice.signer());
+        assert!(progress.snapshot().record.event.sig.is_none());
+        // The task then ends; it must pick the signer up rather than wait for another log in.
+        publications.finish_delivery(id);
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while progress.snapshot().record.event.sig.is_none() {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
         publications.stop(id).unwrap();
     }
 
