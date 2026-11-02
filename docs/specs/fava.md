@@ -500,7 +500,8 @@ boilerplate... I wish it were something more like". The full message is quoted i
     ([fava-scope](scope.md)). `with_signer` and `with_account` both write it, so the last call
     wins and a scope never holds both. `ResolvedScope::account()` is the signer's public key or the
     bare key (fava-scope lib.rs:271).
-  - Sign-out is `fava.apply(Scope::new().clear_account())`. `Scope::root()` also works and resets
+  - On master, sign-out is `fava.apply(Scope::new().clear_account())` (under fava-scope A28 it
+    becomes `fava.log_out()`). `Scope::root()` also works and resets
     relays too. A following handle's `account()` then reads `None`, `follows` gets no authors and
     opens no REQ.
   - It wakes on every `apply`, relay-only ones included: `Value::set` does not compare values, and

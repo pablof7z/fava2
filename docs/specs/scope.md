@@ -872,12 +872,21 @@ Proposed answer: A28.
     current logged in account", 2026-09-03, [Boundaries](boundaries.md)); "logged-in account" in
     his 2026-11-02 request ([fava](fava.md)); `.as(some-other-pubkey)` (2026-08-30,
     [Authentication](authentication.md)).
-  - "account" stays the word: the ledger leaves "account" or "session" undecided, and on
-    2026-09-17 he asked not to rename because of his own wording.
+  - The name is open for the user. The ledger leaves "account" or "session" undecided. On
+    2026-09-07 he said "Keys are NOT accounts", sketched `fava.sessions.login(..)` and
+    `withSession`, and called that "converging too" ([fava-signer](signer.md)); this split has that
+    shape. The spelling here uses the current word, `Account`; the alternative is `log_in` /
+    `with_session` / `Session`.
+  - `Fava::log_in` and the 2026-09-24 "remove the seocnd door, fine": that door stood beside
+    `FavaAccounts::log_in`, which was removed on 2026-10-28 with fava-accounts. Here `log_in`
+    is the only way to set the current identity, replacing `apply(Scope::new().with_signer(..))`.
+    `with_account` makes a handle and leaves the current identity alone, so it is a different
+    job, not a second door. For the user to confirm.
 
   ```rust
   pub enum Account { Signer(Arc<dyn Signer>), Key(PublicKey) } // fava-scope's, made public
-  // From<PublicKey> and From<Arc<S: Signer>>; the exact impls are checked when built
+  // impl From<PublicKey>, impl<S: Signer + 'static> From<Arc<S>>, impl From<Arc<dyn Signer>>:
+  // no overlap (compiled by the review against fava-signer's `impl Signer for Arc<S>`)
 
   impl Fava {
       pub fn log_in(&self, account: impl Into<Account>);
@@ -899,7 +908,9 @@ Proposed answer: A28.
   - A handle's relay settings: those its scopes set or clear are fixed; the rest come from the
     app's defaults.
   - Both are read when each operation starts (a subscription starting, `publish`, `sign`), and
-    the operation keeps them to the end. This keeps the fix from the previous revision: a handle
+    the operation keeps them to the end. A held subscription therefore keeps its starting account:
+    after a switch, the follows feed's filter moves to work's follows, but its REQs would still
+    answer AUTH as Alice. Nothing answers AUTH yet, so this has no effect today. This keeps the fix from the previous revision: a handle
     made at start-up no longer freezes the account or the relay defaults it inherited.
   - `Scoped::account()` is live. It follows `log_in` and `log_out` on a handle that names no
     account, and is fixed on one that does. A live follows feed follows logging in and switching
@@ -909,6 +920,14 @@ Proposed answer: A28.
     free, where the previous revision needed a second stored value for it.
   - `ResolvedScope`, what `fava-subscriptions` and `fava-publications` receive, keeps both parts,
     resolved at the start of the operation, so those crates do not change.
+
+  *Restored publications.* Unsigned publications restored at start-up get their signers only from
+  `Fava::new`'s `signers` (fava-publications lib.rs:426–428, 866–879; [fava](fava.md) A7). With
+  `log_in`, an app would hand the same signer over twice, and a `log_in` mid-run would not resume
+  Alice's restored publication until a restart. The smaller design drops `Fava::new`'s `signers`
+  and has `log_in` and `with_account` hand their signer to the delivery side, so there is one door
+  for signers. That is an option for the user: it changes `Fava::new` and fava-publications'
+  `start_delivery`, plus their tests, about 40 lines. Not folded in without his answer.
 
   *Kept from the previous revision.*
   - AUTH is answered with the account the operation resolved when it started.
@@ -973,26 +992,34 @@ Proposed answer: A28.
   - **`fava-scope`.**
     - `Account` becomes public with `From` conversions.
     - `Scope` loses its account setting, and `Setting<Account>` goes from `Scope`.
-    - `ResolvedScope` gains a constructor from an account and a resolved access.
+    - `ResolvedScope` gains an account setter beside `From<Scope>`.
   - **`fava`.**
     - `Inner` holds `account: Value<Option<Account>>` beside the relay defaults.
     - New: `log_in`, `log_out`, `with_account` on `Fava` and `Scoped`.
     - `Scoped` keeps a named account or none, plus its unresolved scope, and resolves both when an
       operation starts.
     - `account()` becomes live, and `signer()` returns an owned `Arc`.
-    - `defaults()` reads the relay defaults.
+    - `defaults()` is deleted: after the split its account would always be `None`, and its app
+      callers (the REPL's `account` module and engine) read the account, so they move to
+      `fava.default().account()`.
+    - A handle that resolves at start keeps the scopes layered on it and replays them with the
+      existing `ResolvedScope::apply`: no new fava-scope merge API.
     - About 150 lines.
   - **Call sites.** Mechanical but wide:
-    - `with_signer` (99 uses in 33 files on master) and `with_account` (23 in 8): an
+    - `.with_signer(` (91 uses in 32 `.rs` files on master) and `.with_account(` (13 in 8): an
       `apply(Scope::new().with_signer(s))` becomes `log_in(s)`, and a `scoped(Scope::new()
       .with_signer(s)...)` becomes `with_account(s).scoped(..)`.
-    - `clear_account` (11 in 7): becomes `log_out()`, or goes.
+    - `.clear_account(` (5 in 5): becomes `log_out()`, or goes.
+    - `ResolvedScope::from(Scope::new().with_signer(..))` in fava-publications' doc and tests
+      (lib.rs:355, 1867, 1959, 2136) and fava-publications-store-json (lib.rs:85, 103) moves to
+      the account setter. Their `src` logic is unchanged.
     - The REPL bindings and the e2e scripts change with them.
     - `fava-router-outbox` built its handles on `Scope::root()` to have no account. They now act
       as the current identity. Reads do not use the account today (searched `account()` and
       `signer()` in fava-subscriptions, fava-relay and fava-relay-pools `src`: no hit), so
       nothing changes until AUTH is built.
-  - **`fava-subscriptions`, `fava-publications`, `fava-feed`, `fava-follows`.** Unchanged.
+  - **`fava-subscriptions`, `fava-feed`, `fava-follows`.** Unchanged. `fava-publications` logic is
+    unchanged, apart from the restored-publications option above.
   - **Specs.**
     - A1, A2, A11, A26 and A27 here: the account leaves `Scope`.
     - [fava](fava.md) A6, A22 and A28: `log_in` replaces `apply(..with_signer)` as the way to set

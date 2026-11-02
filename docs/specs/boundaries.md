@@ -380,7 +380,9 @@ authenticator using the existing connection in [Authentication](authentication.m
 
 The user named a duplicate path ("one way", "two ways", "second path", "two doors") in at least 28
 messages between 2026-05-19 and 2026-09-03. The ledger keeps their latest answer: `Fava::log_in` is
-a second door (2026-09-24, see [fava](fava.md) and [fava-signer](signer.md)).
+a second door (2026-09-24, see [fava](fava.md) and [fava-signer](signer.md)). The first door was
+`FavaAccounts::log_in`, removed with fava-accounts on 2026-10-28; [fava-scope](scope.md) A28
+proposes `Fava::log_in` as the only door for the current identity, for the user to confirm.
 
 ### No invented abstractions, machinery or checks
 

@@ -594,8 +594,8 @@ connection is made"), and the pool's key. NIP-42 itself stays unbuilt.
 > I have the feeling we've mixed on scope two separate things "who are we acting as (alice or bob)" and "how to interact with relays/cache" -- is that right?
 
 2026-11-02, Claude Code session; exact id and UTC time unavailable. *Adjacent* ([fava-scope](scope.md)
-A28): AUTH is answered as the operation's account, the one its scope names or else the current
-account when the challenge arrives.
+A28): AUTH is answered with the account the operation resolved when it started, the one its
+handle names or else the account logged in then. A held subscription keeps it after a switch.
 
 ## Assumptions
 
