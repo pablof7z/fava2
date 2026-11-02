@@ -175,8 +175,8 @@ boilerplate (the feed adds behavior: merging, order, paging).
   then always that request's, and the last frame before it is the last the relay sent for that
   filter alone. A head is one entry of the source's `FilterInput`, not one filter value: an entry
   that appears (a computed list grew) gets a head, one that goes ends its head, its pages and the
-  events only they selected, and a filter that changes keeps its head (A20). Equal filters at two
-  entries are two heads. The feed has no other read path and keeps, besides who selects which
+  events only they selected, and a filter that changes keeps its head (A20). Equal filters stay
+  one head, as today. The feed has no other read path and keeps, besides who selects which
   event, only what A4 needs.
 - A4. `load_older(count)` runs per head and, in it, per relay of the head's current
   `Subscription::requests()`. A request's cursor is the `created_at` of the last event the relay
@@ -293,13 +293,21 @@ boilerplate (the feed adds behavior: merging, order, paging).
   2. *Pages drop what no longer applies.* A page's observation reads its relay's current request
      filters from the head's `requests()`, each bounded by the page's `until` and `limit`
      (`FilterInput::live`). When that request changes, the page refilters as the head does,
-     without asking its relay again (its REQ closed at its EOSE, A7). So an unfollowed author's
-     events leave every page as soon as the head's request moves, which with outbox routing is
-     the route refresh that follows the change.
-  3. *Nothing else changes.* Pages and each relay's paging state stay as they are (A9), and the
-     next `load_older` pages from the relay's existing cursor with its new request's filter. Older
-     events that match only the new filter, below what the head's new request returns and above
-     that cursor, are not fetched: a gap, left as the user's words above leave paging.
+     without asking its relay again (its REQ closed at its EOSE, A7). A page still waiting for its
+     answer is closed (`close()`) at once: its REQ asked the old filter. An unfollowed author's
+     events leave every page when the head's request moves: `fava-subscriptions` re-routes on the
+     filter change itself (lib.rs, `subscribe`'s task), so that is one task step after the head,
+     not a later periodic refresh.
+  3. *Nothing else changes.* Pages and each relay's paging state stay as they are (A9: the pages
+     a request change keeps are matched by relay only; the filters-equal check stays only where a
+     page is registered, A5), and the next `load_older` pages from the relay's existing cursor
+     with its new request's filter. Older events that match only the new filter, below what the
+     head's new request returns and above that cursor, are not fetched; a relay that had reached
+     `Ended` under the old filter stays ended. Both are gaps, left as the user's words above leave
+     paging.
+  4. A head whose filter still appears in the source's list keeps it; when the list changes shape,
+     the remaining heads pair with the remaining filters by position, so removing one entry of a
+     computed list does not move every other head.
 
   Cost of one change, besides fava-observations A17's: one cache read per page of each relay
   whose request moved.
