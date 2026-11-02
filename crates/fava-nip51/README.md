@@ -21,7 +21,7 @@ let event = List::new()
     .add_item(Tag::public_key(bob), true)    // in the encrypted content, applied by finalize
     .finalize(scope.signer())
     .await?;
-scope.publish(Arc::new(event))?;
+scope.publish(Arc::new(event)).start()?;
 ```
 
 `List::from(&event)` starts from an existing list; its author, creation time, id and signature are

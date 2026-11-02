@@ -273,6 +273,7 @@ mod tests {
                 "fava::Scoped::",
                 "fava::Scope::",
                 "fava::SubscribeBuilder::",
+                "fava::PublishBuilder::",
                 "fava::Subscription::"
             ]
         );

@@ -16,7 +16,7 @@ $routed_scope = $fava.scoped(Scope::new().with_session($alice_signer))
 
 # Alice taps Post. Publishing returns at once with the unsigned event; signing and delivery go on.
 $post = EventBuilder::new().kind(1).set_content("Sunset over the harbour tonight").finalize($alice)
-$id = $to_accept.publish($post)
+$id = $to_accept.publish($post).start()
 $sending = $to_accept.publication($id)
 assert_eq!($sending.signing_error, null)
 assert_eq!($sending.record.routing_finished, true)
@@ -32,7 +32,7 @@ assert_eq!($sending.record.answers, {"${accept}": {"Accepted": {"message": ""}}}
 
 # A relay that refuses says why, in its own words.
 $second = EventBuilder::new().kind(1).set_content("Same sunset, better photo").finalize($alice)
-$second_id = $to_refuse.publish($second)
+$second_id = $to_refuse.publish($second).start()
 $refused = $to_refuse.publication($second_id)
 assert_eq!($refused.record.targets, [$refuse])
 wait!($refused.record.is_terminal() == true)
@@ -44,7 +44,7 @@ assert_eq!($refused.record.answers, {"${refuse}": {"Refused": {"message": "refus
 
 # Retrying sends the same signed event again, to that relay only, as a new publication.
 $only_refuse = $fava.scoped(Scope::new().with_exclusive_relays([$refuse]))
-$retry = $only_refuse.publication($only_refuse.publish($refused.record.event))
+$retry = $only_refuse.publication($only_refuse.publish($refused.record.event).start())
 wait!($retry.record.is_terminal() == true)
 assert_eq!($retry.record.event.id, $refused.record.event.id)
 assert_ne!($retry.record.id, $refused.record.id)
@@ -54,7 +54,7 @@ assert_ne!($retry.record.id, $refused.record.id)
 # once both have answered.
 outbox().add($env.FAVA_E2E_INDEXER_URL)
 $routed_post = EventBuilder::new().kind(1).set_content("Heading home").finalize($alice)
-$routed_id = $routed_scope.publish($routed_post)
+$routed_id = $routed_scope.publish($routed_post).start()
 $routed = $routed_scope.publication($routed_id)
 wait!($routed.record.is_terminal() == true)
 assert_eq!($routed.record.routing_finished, true)
@@ -65,7 +65,7 @@ assert_eq!($routed.record.accepted_relays(), [$accept])
 
 # Alice cancels a post; it stops, and its record stays readable.
 $regret = EventBuilder::new().kind(1).set_content("Typo in the last post, ignore").finalize($alice)
-$regret_id = $to_accept.publish($regret)
+$regret_id = $to_accept.publish($regret).start()
 $fava.default().stop_publication($regret_id)
 $cancelled = $to_accept.publication($regret_id)
 assert_eq!($cancelled.record.stopped, true)

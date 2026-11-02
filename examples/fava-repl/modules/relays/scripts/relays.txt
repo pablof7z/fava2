@@ -12,7 +12,7 @@ assert_eq!($fava.relays().relays(), [])
 assert_eq!($fava.relays().relays(), [])
 
 $note = $as_writer.sign(EventBuilder::new().kind(1).set_content("pool inspection"))
-$published = $as_writer.publish($note)
+$published = $as_writer.publish($note).start()
 wait!($as_writer.publication($published).snapshot().record.is_terminal() == true)
 
 # The publish created the relay; it is idle and holds no REQ.

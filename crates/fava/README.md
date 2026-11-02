@@ -89,7 +89,8 @@ The future returns one result; dropping it abandons the request.
 
 ## Publish an event
 
-`publish(event)` admits an `Arc<Event>` and returns its `PublicationId`. An event with an absent
+`publish(event)` returns a `PublishBuilder`; nothing happens until its `.start()`, which admits the
+`Arc<Event>` and returns its `PublicationId`. An event with an absent
 signature is admitted when the scope's signer is its author (`PublishError::NoSigner` and
 `PublishError::SignerMismatch` otherwise); the event is retained and signed with that signer before
 relay delivery. Signing adds the signature; id, author, creation time,
@@ -97,7 +98,7 @@ kind, tags and content stay as published. A signed event is published as the sco
 whoever authored it, which is how you republish someone else's event.
 
 ```rust,ignore
-let publication = fava.default().publish(event)?;
+let publication = fava.default().publish(event).start()?;
 let progress = fava.default().publication(publication).expect("admitted publication");
 println!("targets: {:?}", progress.snapshot().record.targets);
 ```

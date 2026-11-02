@@ -183,7 +183,7 @@ the chip is focused:
 
 ```text
 $s = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays(["ws://127.0.0.1:9"]))
-$p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())))
+$p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())).start())
 $sub = $s.subscribe({"kinds": [1], "limit": 5}).start()
 $pool = $fava.relays().relays()
 ```

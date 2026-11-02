@@ -28,7 +28,7 @@ $alice = $alice_signer.public_key()
 $to_accept = $fava.scoped(Scope::new().with_session($alice_signer).with_exclusive_relays([$accept]))
 
 $post = EventBuilder::new().kind(1).set_content("Sunset over the harbour tonight").finalize($alice)
-$id = $to_accept.publish($post)
+$id = $to_accept.publish($post).start()
 $sending = $to_accept.publication($id)
 wait!($sending.record.is_terminal() == true)
 $sending.record.answers
@@ -44,14 +44,14 @@ Retrying sends the same signed event again, to that relay only, as a new publica
 $refuse = $env.FAVA_E2E_REFUSE_URL
 $to_refuse = $fava.scoped(Scope::new().with_session($alice_signer).with_exclusive_relays([$refuse]))
 $second = EventBuilder::new().kind(1).set_content("Same sunset, better photo").finalize($alice)
-$second_id = $to_refuse.publish($second)
+$second_id = $to_refuse.publish($second).start()
 $refused = $to_refuse.publication($second_id)
 wait!($refused.record.is_terminal() == true)
 $refused.record.answers
 # {"ws://127.0.0.1:…": {"Refused": {"message": "refused by owned fixture"}}}
 
 $only_refuse = $fava.scoped(Scope::new().with_exclusive_relays([$refuse]))
-$retry = $only_refuse.publication($only_refuse.publish($refused.record.event))
+$retry = $only_refuse.publication($only_refuse.publish($refused.record.event).start())
 assert_eq!($retry.record.event.id, $refused.record.event.id)
 ```
 
@@ -67,7 +67,7 @@ fallback().add($refuse)
 outbox().add($env.FAVA_E2E_INDEXER_URL)
 $routed_scope = $fava.scoped(Scope::new().with_session($alice_signer))
 $routed_post = EventBuilder::new().kind(1).set_content("Heading home").finalize($alice)
-$routed_id = $routed_scope.publish($routed_post)
+$routed_id = $routed_scope.publish($routed_post).start()
 $routed = $routed_scope.publication($routed_id)
 wait!($routed.record.is_terminal() == true)
 assert_eq!($routed.record.accepted_relays(), [$accept])
@@ -82,7 +82,7 @@ Alice cancels a post. Delivery stops, and the record stays readable, marked stop
 
 ```text
 $regret = EventBuilder::new().kind(1).set_content("Typo in the last post, ignore").finalize($alice)
-$regret_id = $to_accept.publish($regret)
+$regret_id = $to_accept.publish($regret).start()
 $fava.default().stop_publication($regret_id)
 $cancelled = $to_accept.publication($regret_id)
 assert_eq!($cancelled.record.stopped, true)
@@ -98,7 +98,7 @@ no environment and post to two relays that will not answer, so it stays up:
 ```text
 $k = LocalSigner::generate()
 $s = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays(["wss://relay.example", "ws://127.0.0.1:9"]))
-$p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())))
+$p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())).start())
 ```
 
 Option+Down moves into the bar and Up from the chip selects a row of the card: `s` cancels, and `r`

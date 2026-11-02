@@ -999,6 +999,12 @@ relay defaults, `Session`). Proposed answer: A28.
     and `session()` replace the account methods, and `Fava` gains `log_in`, `log_out` and
     `current_pubkey` (a snapshot there). The REPL's `account` module keeps its name.
 
+  *As built (build step 9, 2026-11-02).* `Fava::publish` and `Scoped::publish` return
+  `fava::PublishBuilder`; its `.start()` returns `Result<PublicationId, PublishError>` as the
+  direct call did. The builder holds the scope of the handle it came from, so it has no setters yet
+  (step 10). `FavaPublications::publish(event, scope)` is the owner crate's call and is unchanged.
+  The REPL has a `PublishBuilder` type with `.start()`; its scripts and READMEs call it.
+
   *`follows` reads with the defaults.* The user: "follows shouldn't have its own relay settings".
   It becomes `follows(&fava, authors)`. Its kind-3 read is `fava.subscribe(..).start()` with no
   setters, so routing decides; with the outbox router installed, that reaches the authors' write
@@ -1174,8 +1180,8 @@ relay defaults, `Session`). Proposed answer: A28.
      - The account part of `apply` goes, so `log_in` is the one door for the current session.
      - Touches: fava-scope, fava, fava-publications, fava-publications-store-json, tests, the REPL.
      - After 7.
-  9. **`publish(..)` builder.** `publish(event)` returns a builder ending in `.start()`, replacing
-     the direct call in place; the REPL and READMEs follow. No second door.
+  9. **`publish(..)` builder (built 2026-11-02).** `publish(event)` returns a builder ending in
+     `.start()`, replacing the direct call in place; the REPL and READMEs follow. No second door.
   10. **Chained settings, no handles.**
       - Adds the relay setters and `with_session` on both builders, and `query(..)
         .only_on_relays(..).get()`.

@@ -39,7 +39,7 @@ message, `skipped` lists relays not asked, and `events_seen` counts the verified
 included; a forged, deleted or expired event is not counted. Each relay is its own entry: nothing rolls them into one
 verdict. `wait!` evaluates its comparison again each time a live value it read
 changes, and fails at the 30 second deadline showing the last value it found. Events read newest
-first. `$fava.subscribe(..)` (and `$fava.publish($e)`) use the default scope, which `$fava.apply(..)` changes.
+first. `$fava.subscribe(..)` (and `$fava.publish($e).start()`) use the default scope, which `$fava.apply(..)` changes.
 
 `subscribe(filters)` is Rust's `subscribe(..)` builder: `.accepted_staleness(seconds)` and
 `.groupable(false)` set the same options, and `.start()` starts the subscription. `groupable(false)`
@@ -115,7 +115,7 @@ wait!($echo.heard.eose == [$relay])
 assert_eq!(occurrences($hello.id), [$relay])
 $q = query($relay, $direct, $direct, $viewer)
 wait!($q.event_count == 2)            # $viewer follows $old: $direct's note and $old's
-$as_viewer.publish($new_list)         # replaces the follow list
+$as_viewer.publish($new_list).start()         # replaces the follow list
 wait!($q.events.0.id == $new_note.id)
 $q.set_author($old)                   # the settable key
 wait!($q.event_count == 3)

@@ -17,7 +17,7 @@ Nothing has used a relay at the start, and reading the pool creates and connects
 
 ```text
 assert_eq!($fava.relays().relays(), [])
-$id = $as_writer.publish($note)        # the relay: idle, no REQ
+$id = $as_writer.publish($note).start()        # the relay: idle, no REQ
 $first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]}).start()
 wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
