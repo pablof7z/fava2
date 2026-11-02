@@ -8,7 +8,7 @@ use serde_json::json;
 use super::{SubscriptionCard, native, params, this};
 use crate::collect::{CollectOptions, Subscribing};
 use crate::convert;
-use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
+use crate::module::{Call, Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{Collected, LiveView, Value, request_json};
 
 pub fn fava() -> Module {
@@ -177,6 +177,22 @@ fn fava_type() -> TypeBinding {
                 |call| Ok(native!(Scoped, this!(call, Fava).default())),
             ),
             Function::sync(
+                "subscribe",
+                Some(Receiver::Ref),
+                params![("filter_input", "impl Into<FilterInput>")],
+                "pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder",
+                "`self.default().subscribe(filter_input)`: a SubscribeBuilder for the filters under the current defaults; `.start()` starts the live subscription. Nothing runs before `.start()`.",
+                |call| subscribe_on(&call, &this!(call, Fava).default()),
+            ),
+            Function::sync(
+                "publish",
+                Some(Receiver::Ref),
+                params![("event", "Arc<Event>")],
+                "pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError>",
+                "`self.default().publish(event)`: starts publishing the event to the current defaults' destinations; an unsigned event is signed by the default signer.",
+                |call| publish_on(&call, &this!(call, Fava).default()),
+            ),
+            Function::sync(
                 "relays",
                 Some(Receiver::Ref),
                 params![],
@@ -186,6 +202,28 @@ fn fava_type() -> TypeBinding {
             ),
         ],
     }
+}
+
+/// `subscribe` on a `Scoped`, shared by `Fava` (its default scope) and `Scoped`.
+fn subscribe_on(call: &Call, scoped: &fava::Scoped) -> Result<Value, Failure> {
+    let filters = call.convert(0, convert::filters)?;
+    Ok(native!(
+        SubscribeBuilder,
+        Box::new(Subscribing {
+            scoped: scoped.clone(),
+            filters,
+            options: CollectOptions::default(),
+        })
+    ))
+}
+
+/// `publish` on a `Scoped`, shared by `Fava` (its default scope) and `Scoped`.
+fn publish_on(call: &Call, scoped: &fava::Scoped) -> Result<Value, Failure> {
+    let event = call.event(0)?.clone();
+    scoped
+        .publish(Arc::new(event))
+        .map(|id| native!(PublicationId, id))
+        .map_err(|error| Failure::call(&error))
 }
 
 fn scoped_type() -> TypeBinding {
@@ -228,17 +266,7 @@ fn scoped_type() -> TypeBinding {
                 params![("filter_input", "impl Into<FilterInput>")],
                 "pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder",
                 "A SubscribeBuilder for the filters; `.start()` starts the live subscription. Nothing runs before `.start()`.",
-                |call| {
-                    let filters = call.convert(0, convert::filters)?;
-                    Ok(native!(
-                        SubscribeBuilder,
-                        Box::new(Subscribing {
-                            scoped: this!(call, Scoped).clone(),
-                            filters,
-                            options: CollectOptions::default(),
-                        })
-                    ))
-                },
+                |call| subscribe_on(&call, this!(call, Scoped)),
             ),
             Function::sync(
                 "publish",
@@ -246,13 +274,7 @@ fn scoped_type() -> TypeBinding {
                 params![("event", "Arc<Event>")],
                 "pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError>",
                 "Starts publishing the event to this scope's destinations; an unsigned event is signed by this scope's signer.",
-                |call| {
-                    let event = call.event(0)?.clone();
-                    this!(call, Scoped)
-                        .publish(Arc::new(event))
-                        .map(|id| native!(PublicationId, id))
-                        .map_err(|error| Failure::call(&error))
-                },
+                |call| publish_on(&call, this!(call, Scoped)),
             ),
             Function::sync(
                 "publication",

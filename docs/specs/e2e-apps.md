@@ -1566,7 +1566,7 @@ A11.
   | `/event validate $e`; `$v = /event validate $e` | `$e.verify()`; `$v = $e.verify()` |
   | `/scope apply --relay R` | `$fava.apply(Scope::new().with_on_relays([R]))` |
   | `$s = /scope new --exclusive-relay R --account K` | `$s = Scope::new().with_exclusive_relays([R]).with_signer($k_signer)` |
-  | `$sub = /subscribe --scope $s {..}`; without `--scope` | `$sub = $fava.scoped($s).subscribe({..}).start()`; `$fava.default().subscribe({..}).start()` |
+  | `$sub = /subscribe --scope $s {..}`; without `--scope` | `$sub = $fava.scoped($s).subscribe({..}).start()`; `$fava.subscribe({..}).start()` |
   | `/wait $sub` | `wait!($sub.heard.eose == [R])` |
   | `/wait $sub --event-count 2` | `wait!($sub.heard.eose == [R])`, then `wait!($sub.event_count == 2)` |
   | `/expect $sub.eose == true` | `assert_eq!($sub.heard.eose, [R])` |

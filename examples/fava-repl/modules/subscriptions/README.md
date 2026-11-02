@@ -39,7 +39,7 @@ message, `skipped` lists relays not asked, and `events_seen` counts the EVENT fr
 included, whether or not the event is valid. Each relay is its own entry: nothing rolls them into one
 verdict. `wait!` evaluates its comparison again each time a live value it read
 changes, and fails at the 30 second deadline showing the last value it found. Events read newest
-first. `$fava.default().subscribe(..)` uses the default scope, which `$fava.apply(..)` changes.
+first. `$fava.subscribe(..)` (and `$fava.publish($e)`) use the default scope, which `$fava.apply(..)` changes.
 
 `subscribe(filters)` is Rust's `subscribe(..)` builder: `.accepted_staleness(seconds)` and
 `.groupable(false)` set the same options, and `.start()` starts the subscription. `groupable(false)`

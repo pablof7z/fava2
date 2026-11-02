@@ -108,3 +108,15 @@ $alone = $fava.scoped($on_a).subscribe({"authors": [$writer], "kinds": [1]}).gro
 wait!($alone.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 assert_eq!($alone.requests().count, 1)
 wait!($alone.event_count == 3)
+
+# `$fava.subscribe(..)` and `$fava.publish($e)` are `$fava.default().subscribe(..)` and
+# `$fava.default().publish($e)`: they use the defaults `$fava.apply(..)` set.
+$fava.apply($on_a.with_signer($writer_signer))
+$by_default = $fava.subscribe({"authors": [$writer], "kinds": [1]}).start()
+wait!($by_default.heard.eose == [$env.FAVA_E2E_RELAY_URL])
+wait!($by_default.event_count == 3)
+$default_note = $fava.default().sign(EventBuilder::new().kind(1).content("by default").finalize($writer))
+$default_pub = $fava.publish($default_note)
+wait!($fava.default().publication($default_pub).snapshot().record.is_terminal() == true)
+wait!($by_default.event_count == 4)
+assert_eq!($by_default.events.0.id, $default_note.id)
