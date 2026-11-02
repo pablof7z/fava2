@@ -289,7 +289,6 @@ mod tests {
                 ),
             )),
             Arc::new(TestTransport { connects }),
-            [],
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -424,7 +423,6 @@ mod tests {
                 ),
             )),
             Arc::new(TestTransport { connects }),
-            [],
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();

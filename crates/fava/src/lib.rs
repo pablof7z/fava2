@@ -20,7 +20,7 @@ pub use fava_relay::ReqState;
 use fava_relay::Transport;
 use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
-pub use fava_scope::{ResolvedScope, Scope, Setting};
+pub use fava_scope::{ResolvedScope, Scope, Session, Setting};
 pub use fava_signer::{SignError, Signer, SignerError};
 pub use fava_subscriptions::RelayRequest;
 use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
@@ -29,8 +29,14 @@ struct Inner {
     observations: FavaObservations,
     routing: FavaRouting,
     relays: FavaRelayPools,
-    /// The default scope, including the default signer. Changes go through `apply_lock`.
+    /// The default scope's relay settings; its session is always none. Changes go through
+    /// `apply_lock`.
     defaults: Value<ResolvedScope>,
+    /// The logged-in session. Changes go through `apply_lock`.
+    session: Value<Option<Session>>,
+    /// The logged-in session's key. Set only when it changes, so it wakes only on log-in and
+    /// log-out of a different key.
+    current_pubkey: Value<Option<PublicKey>>,
     apply_lock: Mutex<()>,
 }
 
@@ -45,14 +51,12 @@ pub struct Fava {
 impl Fava {
     /// Assembles the owners behind scoped reads, signing and publication.
     ///
-    /// `signers` bind only the unsigned publications restored from `publication_store`, each by
-    /// its event's author; one without a signer here waits with `SignerUnavailable`. They do not
-    /// become the default signer (see [`apply`](Self::apply)).
+    /// Nobody is logged in: unsigned publications restored from `publication_store` wait with
+    /// `SignerUnavailable` until [`log_in`](Self::log_in) provides their author's signer.
     pub fn new(
         publication_store: impl PublicationStore,
         event_cache: Arc<dyn EventCache>,
         transport: Arc<dyn Transport>,
-        signers: impl IntoIterator<Item = Arc<dyn Signer>>,
     ) -> Result<Self, StoreFailure> {
         let publications = FavaPublications::open(publication_store)?;
         let events = FavaEvents::new(event_cache);
@@ -67,6 +71,8 @@ impl Fava {
             routing: FavaRouting::new(),
             relays: relays.clone(),
             defaults: Value::new(ResolvedScope::default()),
+            session: Value::new(None),
+            current_pubkey: Value::new(None),
             apply_lock: Mutex::new(()),
         });
         let relay_for = {
@@ -75,7 +81,7 @@ impl Fava {
         };
         let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for, settled);
         let relay_for = move |url| relays.relay(url);
-        publications.start_delivery(signers, inner.routing.clone(), relay_for);
+        publications.start_delivery(inner.routing.clone(), relay_for);
         Ok(Self {
             inner,
             subscriptions,
@@ -100,8 +106,8 @@ impl Fava {
         self.inner.relays.clone()
     }
     /// Changes the operation defaults every later `default()` and `scoped()` resolve against.
-    /// Omitted fields in `scope` keep their current default. `Scope::new().with_signer(..)` is the
-    /// one way to tell fava which signer to use by default.
+    /// Omitted fields in `scope` keep their current default. A session in `scope` is ignored:
+    /// [`log_in`](Self::log_in) is the one door for the current session.
     pub fn apply(&self, scope: Scope) {
         let _applying = self
             .inner
@@ -110,25 +116,88 @@ impl Fava {
             .expect("Fava defaults lock poisoned");
         let mut resolved = (*self.inner.defaults.snapshot()).clone();
         resolved.apply(&scope);
+        resolved.apply(&Scope::new().clear_session());
         self.inner
             .defaults
             .set(resolved)
             .expect("Fava defaults stay open while Fava exists");
     }
-    /// The current operation defaults, live: a switch of the default signer (or any other default)
-    /// reaches whoever follows it, for example a query that follows the current account.
+    /// Acts as `session` from now on: a signer, or a read-only key. Later operations, and
+    /// unsigned publications restored from the store, use it. A logged-in signer is bound to the
+    /// restored unsigned, unfinished publications by its key that have no signer yet, and
+    /// delivery of each resumes; repeating the call is harmless. Operations already started keep
+    /// the session they started with.
+    pub fn log_in(&self, session: impl Into<Session>) {
+        let session = session.into();
+        {
+            let _applying = self
+                .inner
+                .apply_lock
+                .lock()
+                .expect("Fava defaults lock poisoned");
+            self.set_session(Some(session.clone()));
+        }
+        if let Session::Signer(signer) = session {
+            self.publications.bind_signer(signer);
+        }
+    }
+    /// Logs out. Nothing is taken back: a publication already bound to a signer keeps it and
+    /// finishes.
+    pub fn log_out(&self) {
+        let _applying = self
+            .inner
+            .apply_lock
+            .lock()
+            .expect("Fava defaults lock poisoned");
+        self.set_session(None);
+    }
+    /// The logged-in key, live. It wakes only when a log-in or log-out changes the key.
+    pub fn current_pubkey(&self) -> Live<Option<PublicKey>> {
+        self.inner.current_pubkey.live()
+    }
+    /// The current relay defaults, live. Their session is always none: the session is
+    /// [`current_pubkey`](Self::current_pubkey).
     pub fn defaults(&self) -> Live<ResolvedScope> {
         self.inner.defaults.live()
     }
-    /// A handle whose operations use `scope` applied over the current defaults.
+    /// A handle whose operations use `scope` applied over the current defaults and the
+    /// logged-in session; a session in `scope` overrides the logged-in one for this handle.
     pub fn scoped(&self, scope: Scope) -> Scoped {
-        let mut resolved = (*self.inner.defaults.snapshot()).clone();
+        let mut resolved = self.logged_in_defaults();
         resolved.apply(&scope);
         self.with_resolved(resolved)
     }
-    /// A handle whose operations use the current defaults, with no override.
+    /// A handle whose operations use the current defaults and the logged-in session.
     pub fn default(&self) -> Scoped {
-        self.with_resolved((*self.inner.defaults.snapshot()).clone())
+        self.with_resolved(self.logged_in_defaults())
+    }
+
+    /// Callers hold `apply_lock`.
+    fn set_session(&self, session: Option<Session>) {
+        let key = session.as_ref().map(Session::public_key);
+        self.inner
+            .session
+            .set(session)
+            .expect("Fava session stays open while Fava exists");
+        if *self.inner.current_pubkey.snapshot() != key {
+            self.inner
+                .current_pubkey
+                .set(key)
+                .expect("Fava session stays open while Fava exists");
+        }
+    }
+
+    fn logged_in_defaults(&self) -> ResolvedScope {
+        let _reading = self
+            .inner
+            .apply_lock
+            .lock()
+            .expect("Fava defaults lock poisoned");
+        let mut resolved = (*self.inner.defaults.snapshot()).clone();
+        if let Some(session) = &*self.inner.session.snapshot() {
+            resolved.apply(&Scope::new().with_session(session.clone()));
+        }
+        resolved
     }
 
     /// `self.default().subscribe(filter_input)`.
@@ -175,8 +244,10 @@ impl Scoped {
     /// The known events matching any of `filters` now, under this scope's relay admission. A live
     /// filter is read once. Requests no relay work.
     pub fn query(&self, filters: impl Into<FilterInput>) -> Vec<Arc<Event>> {
-        self.observations
-            .query(&filters.into().filters().snapshot(), self.scope.exclusive_relays())
+        self.observations.query(
+            &filters.into().filters().snapshot(),
+            self.scope.exclusive_relays(),
+        )
     }
     /// Begins a live observation of `filter_input`, with relay demand on this scope's work relays
     /// (and routers' incremental destinations, unless an exclusive set was supplied). Nothing
@@ -207,20 +278,20 @@ impl Scoped {
         async move { signing.ok_or(SignError::NoSigner)?.await }
     }
     /// This handle's signer, `None` when the scope has none (a read-only scope). Its
-    /// `public_key()` is the account; its `nip04()` and `nip44()` are the encryption parts, when
-    /// it has them.
+    /// `public_key()` is the session's key; its `nip04()` and `nip44()` are the encryption parts,
+    /// when it has them.
     pub fn signer(&self) -> Option<&Arc<dyn Signer>> {
         self.scope.signer()
     }
-    /// This handle's account: who its operations run as, `None` when the scope has none. A
-    /// read-only scope has an account and no signer.
-    pub fn account(&self) -> Option<PublicKey> {
-        self.scope.account()
+    /// This handle's session: who its operations run as, `None` when the scope has none. A
+    /// read-only session has a key and no signer.
+    pub fn session(&self) -> Option<Session> {
+        self.scope.session().cloned()
     }
     /// Starts publishing `event` to this scope's destinations: the exclusive set when supplied,
     /// otherwise `on_relays` plus routers' incremental picks. An unsigned event is signed by this
     /// scope's signer, which must be its author's: otherwise `PublishError::NoSigner` or
-    /// `PublishError::SignerMismatch`. A signed event is published as this scope's account whoever
+    /// `PublishError::SignerMismatch`. A signed event is published as this scope's session whoever
     /// authored it.
     pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError> {
         self.publications.publish(event, self.scope.clone())
@@ -627,14 +698,13 @@ mod tests {
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
-            [],
         )
         .unwrap();
         let account = TestAccount::new("alice");
         let public_key = account.public_key();
 
         let event = fava
-            .scoped(Scope::new().with_signer(account.signer()))
+            .scoped(Scope::new().with_session(account.signer()))
             .sign(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
@@ -654,7 +724,6 @@ mod tests {
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
-            [],
         )
         .unwrap();
         let alice = TestAccount::new("alice").public_key();
@@ -668,58 +737,112 @@ mod tests {
     }
 
     #[test]
-    fn scoped_account_reads_the_resolved_signer() {
-        let fava = Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(UnavailableTransport),
-            [],
-        )
-        .unwrap();
+    fn handles_resolve_the_logged_in_session() {
+        let fava = quiet_fava();
         let alice = TestAccount::new("alice");
         let bob = TestAccount::new("bob");
-        assert_eq!(fava.default().account(), None);
+        let key = |scoped: Scoped| scoped.session().map(|session| session.public_key());
+        assert_eq!(key(fava.default()), None);
         assert!(fava.default().signer().is_none());
 
-        fava.apply(Scope::new().with_signer(alice.signer()));
-        assert_eq!(fava.default().account(), Some(alice.public_key()));
+        fava.log_in(alice.signer());
+        assert_eq!(key(fava.default()), Some(alice.public_key()));
         assert_eq!(
             fava.default().signer().map(|signer| signer.public_key()),
             Some(alice.public_key())
         );
-        assert_eq!(
-            fava.scoped(Scope::new()).account(),
-            Some(alice.public_key())
-        );
+        assert_eq!(key(fava.scoped(Scope::new())), Some(alice.public_key()));
 
-        let overridden = fava.scoped(Scope::new().with_signer(bob.signer()));
-        assert_eq!(overridden.account(), Some(bob.public_key()));
-        let cleared = fava.scoped(Scope::new().clear_account());
-        assert_eq!(cleared.account(), None);
-        assert_eq!(fava.default().account(), Some(alice.public_key()));
+        let overridden = fava.scoped(Scope::new().with_session(bob.signer()));
+        assert_eq!(key(overridden), Some(bob.public_key()));
+        let read_only = fava.scoped(Scope::new().with_session(bob.public_key()));
+        assert_eq!(key(read_only.clone()), Some(bob.public_key()));
+        assert!(read_only.signer().is_none());
+        assert_eq!(key(fava.scoped(Scope::new().clear_session())), None);
+        assert_eq!(key(fava.default()), Some(alice.public_key()));
+
+        fava.log_out();
+        assert_eq!(key(fava.default()), None);
+    }
+
+    #[test]
+    fn apply_ignores_a_session_so_log_in_is_the_one_door() {
+        let fava = quiet_fava();
+        let alice = TestAccount::new("alice");
+        fava.apply(Scope::new().with_session(alice.signer()));
+        assert!(fava.default().session().is_none());
+        assert!(fava.defaults().snapshot().session().is_none());
     }
 
     #[tokio::test]
-    async fn defaults_are_live_and_follow_a_switch_of_the_default_signer() {
-        let fava = Fava::new(
-            MemoryStore::default(),
-            cache(),
-            Arc::new(UnavailableTransport),
-            [],
-        )
-        .unwrap();
+    async fn current_pubkey_is_live_and_wakes_only_on_a_log_in_or_log_out_of_a_new_key() {
+        let fava = quiet_fava();
         let alice = TestAccount::new("alice");
         let bob = TestAccount::new("bob");
-        let mut defaults = fava.defaults();
-        assert_eq!(defaults.snapshot().account(), None);
+        let mut current = fava.current_pubkey();
+        assert_eq!(*current.snapshot(), None);
 
-        fava.apply(Scope::new().with_signer(alice.signer()));
-        defaults.changed().await.unwrap();
-        assert_eq!(defaults.snapshot().account(), Some(alice.public_key()));
+        fava.log_in(alice.signer());
+        current.changed().await.unwrap();
+        assert_eq!(*current.snapshot(), Some(alice.public_key()));
+        let revision = current.revision();
 
-        fava.apply(Scope::new().with_signer(bob.signer()));
-        defaults.changed().await.unwrap();
-        assert_eq!(defaults.snapshot().account(), Some(bob.public_key()));
+        // The same key again, as a signer or read-only, and relay defaults, wake nothing.
+        fava.log_in(alice.signer());
+        fava.log_in(alice.public_key());
+        fava.apply(Scope::new().with_use_relays(false));
+        assert_eq!(current.revision(), revision);
+
+        fava.log_in(bob.signer());
+        current.changed().await.unwrap();
+        assert_eq!(*current.snapshot(), Some(bob.public_key()));
+
+        fava.log_out();
+        current.changed().await.unwrap();
+        assert_eq!(*current.snapshot(), None);
+    }
+
+    #[tokio::test]
+    async fn log_in_signs_a_restored_unsigned_publication_and_log_out_takes_nothing_back() {
+        let alice = TestAccount::new("alice");
+        let store = MemoryStore::default();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let unsigned = Arc::new(
+            EventBuilder::new()
+                .kind(Kind::TEXT_NOTE)
+                .set_content("restored")
+                .finalize(alice.public_key())
+                .unwrap(),
+        );
+        let first = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
+        first.log_in(alice.signer());
+        let id = first
+            .scoped(Scope::new().with_exclusive_relays([relay]))
+            .publish(unsigned)
+            .unwrap();
+        drop(first);
+
+        let fava = Fava::new(store, cache(), Arc::new(UnavailableTransport)).unwrap();
+        let mut progress = fava.default().publication(id).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while progress.snapshot().signing_error.is_none() {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(progress.snapshot().record.event.sig.is_none());
+
+        fava.log_in(alice.signer());
+        fava.log_in(alice.signer());
+        fava.log_out();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while progress.snapshot().record.event.sig.is_none() {
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -728,7 +851,6 @@ mod tests {
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
-            [],
         )
         .unwrap();
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
@@ -763,7 +885,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_publish_uses_the_assembled_publications_owner() {
         let store = MemoryStore::default();
-        let fava = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport), []).unwrap();
+        let fava = Fava::new(store.clone(), cache(), Arc::new(UnavailableTransport)).unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let event = TestAccount::new("alice").note("hello", 1).await;
         let id = fava
@@ -799,7 +921,6 @@ mod tests {
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
-            [],
         )
         .unwrap()
     }
@@ -881,7 +1002,6 @@ mod tests {
             MemoryStore::default(),
             cache(),
             Arc::new(UnavailableTransport),
-            [],
         )
         .unwrap();
         let relay = RelayUrl::parse("wss://relay.example").unwrap();

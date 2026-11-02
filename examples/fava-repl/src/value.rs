@@ -315,7 +315,9 @@ impl Native {
     fn render_fava(&self, whole: bool) -> serde_json::Value {
         match self {
             Self::Fava(_) => json!("Fava"),
-            Self::Scoped(scoped) => json!({ "account": scoped.account().map(|key| key.to_hex()) }),
+            Self::Scoped(scoped) => {
+                json!({ "session": scoped.session().map(|session| session.public_key().to_hex()) })
+            }
             Self::Scope(scope) => render_scope(scope),
             Self::PublicKey(key) if whole => account_record(*key),
             Self::PublicKey(key) => json!(key.to_hex()),
@@ -459,7 +461,7 @@ fn render_scope(scope: &Scope) -> serde_json::Value {
             .into()
     };
     json!({
-        "account": setting(scope.account(), |key| json!(key.to_hex())),
+        "session": setting(scope.session(), |session| json!(session.public_key().to_hex())),
         "use_relays": scope.use_relays(),
         "on_relays": scope.on_relays().map(relays),
         "exclusive_relays": setting(scope.exclusive_relays(), relays),

@@ -24,8 +24,8 @@ $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
-$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
-$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
+$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
+$as_bob = $fava.scoped(Scope::new().with_session($bob_signer))
 ```
 
 Signing in and switching accounts are [`account`](../account/)'s story.

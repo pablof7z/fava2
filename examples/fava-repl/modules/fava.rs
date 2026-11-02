@@ -151,10 +151,43 @@ fn fava_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("scope", "Scope")],
                 "pub fn apply(&self, scope: Scope)",
-                "Changes the operation defaults every later default() and scoped() resolve against.",
+                "Changes the relay defaults every later default() and scoped() resolve against. A session in the scope is ignored: log_in is the one door.",
                 |call| {
                     this!(call, Fava).apply(call.convert(0, convert::scope)?.clone());
                     Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "log_in",
+                Some(Receiver::Ref),
+                params![("session", "impl Into<Session>")],
+                "pub fn log_in(&self, session: impl Into<Session>)",
+                "Acts as the session from now on: a signer, or a public key (read-only). A signer also signs the restored unsigned publications by its key.",
+                |call| {
+                    this!(call, Fava).log_in(call.convert(0, convert::session)?);
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "log_out",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn log_out(&self)",
+                "Logs out. A publication already bound to a signer keeps it.",
+                |call| {
+                    this!(call, Fava).log_out();
+                    Ok(Value::Null)
+                },
+            ),
+            Function::sync(
+                "current_pubkey",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn current_pubkey(&self) -> Live<Option<PublicKey>>",
+                "The logged-in key now, null when nobody is logged in.",
+                |call| {
+                    Ok((*this!(call, Fava).current_pubkey().snapshot())
+                        .map_or(Value::Null, |key| native!(PublicKey, key)))
                 },
             ),
             Function::sync(
@@ -162,7 +195,7 @@ fn fava_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("scope", "Scope")],
                 "pub fn scoped(&self, scope: Scope) -> Scoped",
-                "A handle whose operations use scope applied over the current defaults.",
+                "A handle whose operations use scope applied over the current defaults and the logged-in session.",
                 |call| {
                     let scope = call.convert(0, convert::scope)?.clone();
                     Ok(native!(Scoped, this!(call, Fava).scoped(scope)))
@@ -173,7 +206,7 @@ fn fava_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn default(&self) -> Scoped",
-                "A handle whose operations use the current defaults, with no override.",
+                "A handle whose operations use the current defaults and the logged-in session, with no override.",
                 |call| Ok(native!(Scoped, this!(call, Fava).default())),
             ),
             Function::sync(
@@ -232,15 +265,17 @@ fn scoped_type() -> TypeBinding {
         widget: None,
         functions: vec![
             Function::sync(
-                "account",
+                "session",
                 Some(Receiver::Ref),
                 params![],
-                "pub fn account(&self) -> Option<PublicKey>",
-                "This handle's account: its signer's public key, whose connections its operations use.",
+                "pub fn session(&self) -> Option<Session>",
+                "This handle's session, shown as its public key; null when it has none.",
                 |call| {
                     Ok(this!(call, Scoped)
-                        .account()
-                        .map_or(Value::Null, |key| native!(PublicKey, key)))
+                        .session()
+                        .map_or(Value::Null, |session| {
+                            native!(PublicKey, session.public_key())
+                        }))
                 },
             ),
             Function::sync(
@@ -382,40 +417,26 @@ fn scope_type() -> TypeBinding {
                 |_| Ok(native!(Scope, Scope::root())),
             ),
             Function::sync(
-                "with_signer",
+                "with_session",
                 Some(Receiver::Value),
-                params![("signer", "Arc<dyn Signer>")],
-                "pub fn with_signer(self, signer: Arc<dyn Signer>) -> Self",
-                "Sets the signer operations use; its public key is the account.",
+                params![("session", "impl Into<Session>")],
+                "pub fn with_session(self, session: impl Into<Session>) -> Self",
+                "Sets the session operations act as: a signer (it signs), or a public key (read-only).",
                 |call| {
-                    let signer = call.convert(0, convert::signer)?;
+                    let session = call.convert(0, convert::session)?;
                     Ok(native!(
                         Scope,
-                        this!(call, Scope).clone().with_signer(signer)
+                        this!(call, Scope).clone().with_session(session)
                     ))
                 },
             ),
             Function::sync(
-                "with_account",
-                Some(Receiver::Value),
-                params![("account", "PublicKey")],
-                "pub fn with_account(self, account: PublicKey) -> Self",
-                "Sets the account operations act as, without a signer (read-only).",
-                |call| {
-                    let account = call.public_key(0)?;
-                    Ok(native!(
-                        Scope,
-                        this!(call, Scope).clone().with_account(account)
-                    ))
-                },
-            ),
-            Function::sync(
-                "clear_account",
+                "clear_session",
                 Some(Receiver::Value),
                 params![],
-                "pub fn clear_account(self) -> Self",
-                "Removes the outer scope's account, leaving none.",
-                |call| Ok(native!(Scope, this!(call, Scope).clone().clear_account())),
+                "pub fn clear_session(self) -> Self",
+                "Removes the outer scope's session, leaving none.",
+                |call| Ok(native!(Scope, this!(call, Scope).clone().clear_session())),
             ),
             Function::sync(
                 "with_use_relays",
@@ -475,14 +496,14 @@ fn scope_type() -> TypeBinding {
                 },
             ),
             Function::sync(
-                "account",
+                "session",
                 Some(Receiver::Ref),
                 params![],
-                "pub fn account(&self) -> Setting<PublicKey>",
-                "The account this scope sets, inherits or clears, shown as its public key.",
+                "pub fn session(&self) -> Setting<&Session>",
+                "The session this scope sets, inherits or clears, shown as its public key.",
                 |call| {
-                    Ok(setting(this!(call, Scope).account(), |key| {
-                        json!(key.to_hex())
+                    Ok(setting(this!(call, Scope).session(), |session| {
+                        json!(session.public_key().to_hex())
                     }))
                 },
             ),

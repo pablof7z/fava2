@@ -50,12 +50,12 @@ Password: *****
 
 ## Sign in and post
 
-Signing in puts Alice's signer in the default scope. From then on the client signs as her, and the
+Logging in makes Alice's signer the session. From then on the client signs as her, and the
 prompt shows her key:
 
 ```text
-$fava.apply(Scope::new().with_signer($alice_signer))
-$fava.default().account()
+$fava.log_in($alice_signer)
+$fava.default().session()
 # {"npub":"npub1…","pubkey":"c00f…"}
 $first = $fava.default().sign($post)
 assert_eq!($first.pubkey, $alice.pubkey)
@@ -66,7 +66,7 @@ signer publishes it as it is (`scripts/publish.txt`):
 
 ```text
 $relay = $env.FAVA_E2E_RELAY_URL
-$walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
+$walk = $fava.scoped(Scope::new().with_session($alice_signer)).sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
 $id = $on_relay.publish($walk)
 $back = $on_relay.subscribe({"ids": [$walk.id]}).start()
@@ -76,56 +76,56 @@ wait!($back.event_count == 1)
 ## A second account
 
 Alice's project has its own key. A scope that names its signer posts as the project and leaves
-Alice signed in; applying it switches accounts:
+Alice logged in; logging in the project's signer switches sessions:
 
 ```text
 $project_signer = LocalSigner::generate()
 $project = $project_signer.public_key()
-$as_project = $fava.scoped(Scope::new().with_signer($project_signer))
+$as_project = $fava.scoped(Scope::new().with_session($project_signer))
 $announcement = $as_project.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
-assert_eq!($fava.default().account(), $alice)
-$fava.apply(Scope::new().with_signer($project_signer))
-assert_eq!($fava.default().account(), $project)
+assert_eq!($fava.default().session(), $alice)
+$fava.log_in($project_signer)
+assert_eq!($fava.default().session(), $project)
 ```
 
-fava keeps no list of accounts: the client holds its signers.
+fava keeps no list of sessions: the client holds its signers.
 
 ## Read-only
 
-A scope can name an account without a signer. Reads follow that account; signing and publishing
+A session can be a key without a signer. Reads follow that key; signing and publishing
 fail with `NoSigner`. An npub, nprofile or hex key works:
 
 ```text
-$as_project = $fava.scoped(Scope::new().with_account($project))
-assert_eq!($as_project.account(), $project)
+$as_project = $fava.scoped(Scope::new().with_session($project))
+assert_eq!($as_project.session(), $project)
 $e = $as_project.sign($post)
 assert_eq!($e.message, "NoSigner")
-$fava.apply(Scope::new().with_account($alice))
-assert_eq!($fava.default().account(), $alice)
+$fava.log_in($alice)
+assert_eq!($fava.default().session(), $alice)
 ```
 
-`clear_account()` removes an inherited account, signer or key.
+`clear_session()` removes an inherited session, signer or key.
 
-## A column that follows the signed-in account
+## A column that follows the logged-in key
 
-Alice's "my posts" column is one read whose author is whoever is signed in. With `$hers`, a note
-of Alice's, and the project's `$announcement` published to `$relay`, and Alice signed in, the
-column shows hers; when she switches to the project account, the same read shows the project's:
+Alice's "my posts" column is one read whose author is whoever is logged in. With `$hers`, a note
+of Alice's, and the project's `$announcement` published to `$relay`, and Alice logged in, the
+column shows hers; when she switches to the project session, the same read shows the project's:
 
 ```text
 $mine = account::follow(1, $relay)
 wait!($mine.events == [$hers])
-$fava.apply(Scope::new().with_signer($project_signer))
+$fava.log_in($project_signer)
 wait!($mine.events == [$announcement])
 ```
 
-`follow` is the REPL's, because its filter maps the signed-in account through a closure, which
+`follow` is the REPL's, because its filter maps the logged-in key through a closure, which
 no line can write. An app writes it as:
 
 ```rust
 let authors = fava
-    .defaults()
-    .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
+    .current_pubkey()
+    .map(|key| key.iter().copied().collect::<BTreeSet<_>>());
 let filter = Filter::new().kinds(kind).authors(authors);
 let mine = fava
     .scoped(Scope::new().with_exclusive_relays([relay]))

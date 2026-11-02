@@ -11,9 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fava::{Fava, Filter, Scope};
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{
-    Coordinate, Event, EventId, Kind, PublicKey, RelayUrl, Tag, Timestamp,
-};
+use fava_primitives::{Coordinate, Event, EventId, Kind, PublicKey, RelayUrl, Tag, Timestamp};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::Transport;
 use fava_signer::Signer;
@@ -503,7 +501,7 @@ pub async fn fetch_events(
             std::num::NonZeroUsize::new(1000).unwrap(),
         ),
     ));
-    let fava = Fava::new(NoPublications, cache, transport, [])?;
+    let fava = Fava::new(NoPublications, cache, transport)?;
     let (timed_out, outcomes) =
         fetch_until_done(&fava, &relays, filter, &appender, limit, timeout).await;
     let (total, counts) = appender.finish()?;

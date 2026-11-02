@@ -30,7 +30,10 @@ impl FilterInput {
         let lives: Vec<Live<FilterSnapshot>> = filters.into_iter().map(Filter::snapshot).collect();
         let inputs: Vec<Input> = lives.iter().map(Input::from).collect();
         Self::live(Live::derived(inputs, move || {
-            lives.iter().map(|live| (*live.snapshot()).clone()).collect()
+            lives
+                .iter()
+                .map(|live| (*live.snapshot()).clone())
+                .collect()
         }))
     }
 }

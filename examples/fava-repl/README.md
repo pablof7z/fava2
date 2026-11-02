@@ -46,7 +46,7 @@ terminal indents and colours it):
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
 # {"npub":"npub1…","pubkey":"3bf0…"}
-$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
+$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
 $draft = EventBuilder::new().kind(1).set_content("hello").tag_pubkey($alice)
 $note = $as_alice.sign($draft)
 $note.verify()
@@ -182,7 +182,7 @@ numbers that follows the value while you type other lines; the variable's name s
 the chip is focused:
 
 ```text
-$s = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays(["ws://127.0.0.1:9"]))
+$s = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays(["ws://127.0.0.1:9"]))
 $p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())))
 $sub = $s.subscribe({"kinds": [1], "limit": 5}).start()
 $pool = $fava.relays().relays()

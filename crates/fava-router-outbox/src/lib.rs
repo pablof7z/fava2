@@ -758,7 +758,6 @@ mod tests {
                 ),
             )),
             Arc::new(TestTransport(connections)),
-            [],
         )
         .unwrap();
         let routing = fava.routing();
@@ -849,7 +848,6 @@ mod tests {
                 ),
             )),
             Arc::new(TestTransport(connections)),
-            [],
         )
         .unwrap();
         let outbox = Outbox::new(&fava, OutboxConfig::default());
@@ -887,7 +885,6 @@ mod tests {
                 ),
             )),
             Arc::new(TestTransport(connections)),
-            [],
         )
         .unwrap();
         let outbox = Outbox::new(&fava, OutboxConfig::default());

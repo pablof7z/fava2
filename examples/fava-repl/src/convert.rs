@@ -162,6 +162,16 @@ pub(crate) fn signer(value: &Value) -> Converted<std::sync::Arc<dyn fava::Signer
     }
 }
 
+/// A session: a signer (it signs), or a public key (read-only).
+pub(crate) fn session(value: &Value) -> Converted<fava::Session> {
+    match value {
+        Value::Native(Native::Signer(_)) => signer(value).map(fava::Session::from),
+        other => public_key(other)
+            .map(fava::Session::from)
+            .or_else(|_| expected("a signer (LocalSigner) or a public key", other)),
+    }
+}
+
 pub(crate) fn local_signer(value: &Value) -> Converted<&fava_signer_local::LocalSigner> {
     match value {
         Value::Native(Native::Signer(signer)) => Ok(signer),

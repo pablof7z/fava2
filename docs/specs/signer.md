@@ -775,12 +775,12 @@ caller picks the NIP and recognizes which one an existing text uses (A14).
 
 ### Who signs
 
-The signer is data on the operation, never looked up. `Scope::with_signer(Arc<dyn Signer>)` tells a
-scope which signer to use ([fava-scope](scope.md)); `Fava::apply(Scope::new().with_signer(..))` tells
-fava which one to use by default, and `Fava::defaults()` is live, so values that depend on the
-current account follow a switch ([fava](fava.md)). A scope's account is its signer's public key, or
-the bare key of `Scope::with_account(PublicKey)` (read-only, [fava-scope](scope.md) A27), and
-is the account reads and publishes run as ([Authentication](authentication.md) A12).
+The signer is data on the operation, never looked up. `Scope::with_session(..)` tells a scope which
+session to use, a signer or a read-only key ([fava-scope](scope.md) A28, built 2026-11-02);
+`Fava::log_in(..)` tells fava which one to use by default, and `Fava::current_pubkey()` is live, so
+values that depend on the logged-in key follow a switch ([fava](fava.md)). A scope's session is its
+signer's public key, or a bare read-only key, and is who reads and publishes run as
+([Authentication](authentication.md) A12).
 
 `Scoped::sign(draft)` is `Signer::sign` on the scope's signer (A10), or fails with
 `SignError::NoSigner` when the scope has none (no account, or only a bare key). [fava-publications](publications.md) signs an

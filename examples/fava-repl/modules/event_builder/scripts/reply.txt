@@ -7,9 +7,9 @@ $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
 $carol_signer = LocalSigner::generate()
 $carol = $carol_signer.public_key()
-$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
-$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
-$as_carol = $fava.scoped(Scope::new().with_signer($carol_signer))
+$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
+$as_bob = $fava.scoped(Scope::new().with_session($bob_signer))
+$as_carol = $fava.scoped(Scope::new().with_session($carol_signer))
 
 $note = $as_alice.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
 

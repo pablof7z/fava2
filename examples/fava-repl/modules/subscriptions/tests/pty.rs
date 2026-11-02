@@ -140,7 +140,7 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     enter(
         &mut terminal,
         &format!(
-            "$s = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays([\"{}\"]))",
+            "$s = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays([\"{}\"]))",
             relay.url
         ),
     );

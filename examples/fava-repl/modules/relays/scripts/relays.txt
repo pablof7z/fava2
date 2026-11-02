@@ -5,7 +5,7 @@ $relay = $env.FAVA_E2E_RELAY_URL
 $on_relay = Scope::new().with_exclusive_relays([$relay])
 $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
-$as_writer = $fava.scoped($on_relay.with_signer($writer_signer))
+$as_writer = $fava.scoped($on_relay.with_session($writer_signer))
 
 # Nothing has used a relay yet, and reading the pool creates nothing.
 assert_eq!($fava.relays().relays(), [])

@@ -49,11 +49,11 @@ fn scope(terminal: &mut Terminal, name: &str, relays: &[&str]) {
     enter(
         terminal,
         &format!(
-            "${name} = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays([{}]))",
+            "${name} = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays([{}]))",
             relays.join(", ")
         ),
     );
-    terminal.wait_for("\"account\"");
+    terminal.wait_for("\"session\"");
 }
 
 /// Publishes `content` through scope `$scope` and binds `$name` to the live publication, whose

@@ -7,31 +7,41 @@ Operations run through `Fava` and its `Scoped` handles.
 
 `Fava` combines relay connections, routing, publication, event processing and subscriptions. Relay
 arrivals and publication updates enter one event input; queries and live subscriptions select from
-its results. An operation handle carries resolved defaults and overrides, including the signer.
+its results. An operation handle carries resolved defaults and overrides, including the session.
 
 ## Construct the SDK
 
-`Fava::new(publication_store, event_cache, transport, signers)` takes four application-supplied dependencies:
+`Fava::new(publication_store, event_cache, transport)` takes three application-supplied dependencies:
 
-- `PublicationStore` persists publication intent: event, publishing account, destinations and answers.
+- `PublicationStore` persists publication intent: event, publishing session, destinations and answers.
 - `Arc<dyn EventCache>` supplies stored events and accepts interpreted event changes.
 - `Arc<dyn Transport>` supplies relay connections and relay-information documents.
-- `signers` (`impl IntoIterator<Item = Arc<dyn Signer>>`) bind the unsigned publications restored
-  from the store, each by its event's author. The default signer comes from `Scope::with_signer`.
 
 ```rust,ignore
-let fava = Fava::new(store, cache, transport, signers)?;
+let fava = Fava::new(store, cache, transport)?;
 ```
 
 Construction loads retained publications silently, connects their event and stop callbacks, then
-resumes delivery. Stored events come from the supplied cache. The application restores its signers
-(an offline remote signer included, since a signer object always exists) and operation defaults
-on each launch, before constructing `Fava`. A restored unsigned publication whose author has no
-signer in `signers` waits, saved and unsigned, with `SignError::SignerUnavailable(pubkey)`, and
-signs on a later start that passes that signer.
+resumes delivery. Stored events come from the supplied cache. Nobody is logged in yet: a restored
+unsigned publication waits, saved and unsigned, with `SignError::SignerUnavailable(pubkey)`, until
+`log_in` provides its author's signer.
+
+## Log in and out
+
+A `Session` is a signer or a read-only key. `log_in(session)` makes it the session of every later
+operation; `log_out()` clears it. Logging in a signer also binds it to the restored unsigned,
+unfinished publications by its key that have no signer yet, and resumes their delivery. The call
+is safe to repeat. `log_out` takes nothing back: a publication already bound keeps its signer and
+finishes. An operation keeps the session it started with.
+
+```rust,ignore
+fava.log_in(signer);                       // or fava.log_in(public_key) for a read-only session
+let me = fava.current_pubkey();            // Live<Option<PublicKey>>, wakes only on log-in/out
+fava.log_out();
+```
 
 `routing()` and `relays()` return the shared `FavaRouting` and `FavaRelayPools` owners. Router
-installation and direct relay lookup go through those owners. Which accounts an app knows and
+installation and direct relay lookup go through those owners. Which sessions an app knows and
 offers is app state: the app holds its signers.
 
 ```rust,ignore
@@ -40,16 +50,18 @@ let relay = fava.relays().relay(url);
 
 ## Choose an operation scope
 
-`apply(scope)` updates defaults for later handles; `Scope::new().with_signer(signer)` tells fava
-which signer to use by default, and `Scope::new().with_account(public_key)` makes the app (or one
-handle) read as that pubkey with no signer. `defaults()` returns the defaults as a
-`Live<ResolvedScope>`, so something that follows the current account (a query on its own notes)
-sees a switch. `default()` captures those defaults; `scoped(scope)` applies overrides to them. `fava.subscribe(..)` and `fava.publish(..)` are `fava.default().subscribe(..)` and `fava.default().publish(..)`. A
-handle's scope stays fixed. The scope's account is its signer's public key, or the key `with_account` gave.
+`apply(scope)` updates the relay defaults for later handles; a session in it is ignored, because
+`log_in` is the one door for the current session. `Scope::new().with_session(signer_or_key)`
+overrides the session for one handle: a signer, or a public key for a read-only session.
+`defaults()` returns the relay defaults as a `Live<ResolvedScope>`; something that follows the
+logged-in key (a query on its own notes) follows `current_pubkey()`. `default()` captures the defaults and
+the logged-in session; `scoped(scope)` applies overrides to them. `fava.subscribe(..)` and
+`fava.publish(..)` are `fava.default().subscribe(..)` and `fava.default().publish(..)`. A
+handle's scope stays fixed. The scope's session is a signer or a read-only key.
 
 ```rust,ignore
-fava.apply(Scope::new().with_signer(signer.clone()));
-let scoped = fava.scoped(Scope::new().with_signer(signer).with_exclusive_relays([relay]));
+fava.log_in(signer.clone());
+let scoped = fava.scoped(Scope::new().with_session(signer).with_exclusive_relays([relay]));
 ```
 
 ## Sign an event
@@ -59,14 +71,14 @@ yielding the event finalized as the scope's signer and signed. What the draft ke
 the `Signer::sign` contract of `fava-signer`. The scope alone chooses the signer: an `Event` or
 `&Event` is re-signed as the scope's signer whoever authored it, and a builder with an explicit
 `pubkey` keeps it for the signer to accept or refuse. A scope without a signer, read-only
-`with_account` scopes included, fails with `SignError::NoSigner`.
-`Scoped::account()` returns the account (`None` for a scope without one). `Scoped::signer()`
+read-only sessions included, fails with `SignError::NoSigner`.
+`Scoped::session()` returns the session (`None` for a scope without one). `Scoped::signer()`
 returns the scope's signer (`None` for a read-only scope); its `nip04()` and `nip44()` are the
 encryption parts. `fava::Draft` is the event builder's setter trait: import it to call `kind`,
 `set_content`, `tag` and the other setters.
 
 ```rust,ignore
-let scoped = fava.scoped(Scope::new().with_signer(signer));
+let scoped = fava.scoped(Scope::new().with_session(signer));
 let event = scoped.sign(EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")).await?;
 println!("{} signed {}", event.pubkey, event.id);
 ```
@@ -81,7 +93,7 @@ The future returns one result; dropping it abandons the request.
 signature is admitted when the scope's signer is its author (`PublishError::NoSigner` and
 `PublishError::SignerMismatch` otherwise); the event is retained and signed with that signer before
 relay delivery. Signing adds the signature; id, author, creation time,
-kind, tags and content stay as published. A signed event is published as the scope's account
+kind, tags and content stay as published. A signed event is published as the scope's session
 whoever authored it, which is how you republish someone else's event.
 
 ```rust,ignore

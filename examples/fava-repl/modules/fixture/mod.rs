@@ -37,7 +37,6 @@ pub(super) fn fixture() -> Module {
                     MemoryPublicationStore::new(),
                     memory_cache(),
                     Arc::new(WebSocketTransport::new()),
-                    [],
                 )
                 .map_err(|error| Failure::call(&error))?;
                 seed(&seeder, signer, relay, draft)
@@ -74,7 +73,7 @@ async fn seed(
 ) -> Result<Event, String> {
     let scoped = seeder.scoped(
         Scope::new()
-            .with_signer(Arc::new(signer))
+            .with_session(Arc::new(signer))
             .with_exclusive_relays([relay.clone()]),
     );
     let event = scoped
@@ -181,7 +180,6 @@ mod tests {
             MemoryPublicationStore::new(),
             memory_cache(),
             Arc::new(AcceptingTransport(Arc::clone(&accepted))),
-            [],
         )
         .unwrap();
         let draft = EventBuilder::new().kind(20001).set_content("ephemeral");

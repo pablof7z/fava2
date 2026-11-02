@@ -978,6 +978,27 @@ relay defaults, `Session`). Proposed answer: A28.
   - `log_out` takes back nothing: a publication already bound keeps its signer and finishes.
     That matches today, where a publication keeps the signer of the scope it was published under.
 
+  *As built (build step 8, 2026-11-02).* The sessions, `log_in`/`log_out`/`current_pubkey`, the
+  `Fava::new` change and the bind-and-resume above are built; `with_session` per publish is the
+  existing `Scope::with_session` until step 10.
+  - `Session` is public in `fava-scope` with `public_key()` and `signer()`. `ResolvedScope::session()`
+    returns `Option<&Session>` and `Scope::session()` returns `Setting<&Session>`, not keys;
+    `Scoped::account()` became `Scoped::session()` returning `Option<Session>`. The rename on the
+    record is `PublicationRecord.session`.
+  - The logged-in session is a `Value<Option<Session>>` in `fava`, and `current_pubkey` a separate
+    `Value<Option<PublicKey>>` set only when the key changes. `default()` and `scoped(..)` add the
+    logged-in session to the relay defaults, then the scope's own. `Fava::apply` ignores a session
+    in its `Scope` (it applies the rest, then clears the session from the defaults), so `log_in` is
+    the one door; `defaults()` carries relay settings only.
+  - `FavaPublications::bind_signer(signer)` is the new public door; `start_delivery` and the
+    `Delivery` assembly lost their `signers`. A delivery task that has looked up its signer and
+    found none, but not yet recorded `SignerUnavailable`, can still miss a bind that lands in
+    between; the next `log_in` covers it. The spec's "covers tasks that have not yet recorded
+    `SignerUnavailable`" holds for tasks before the lookup.
+  - The REPL: `Scope.with_session` takes a signer or a key (`convert::session`), `clear_session`
+    and `session()` replace the account methods, and `Fava` gains `log_in`, `log_out` and
+    `current_pubkey` (a snapshot there). The REPL's `account` module keeps its name.
+
   *`follows` reads with the defaults.* The user: "follows shouldn't have its own relay settings".
   It becomes `follows(&fava, authors)`. Its kind-3 read is `fava.subscribe(..).start()` with no
   setters, so routing decides; with the outbox router installed, that reaches the authors' write
@@ -1144,7 +1165,7 @@ relay defaults, `Session`). Proposed answer: A28.
   7. **`follows` over `Values`** ([Protocols](protocols.md) A28).
      - Adds the outside-follow test (Protocols A29).
      - fava-follows. After 5.
-  8. **Sessions and log-in.**
+  8. **Sessions and log-in (built 2026-11-02).**
      - `Account` becomes `Session`, and `PublicationRecord.account` is renamed.
      - `Scope::with_signer`/`with_account`/`clear_account` become `Scope::with_session` and
        `clear_session`, kept for per-operation overrides until step 10.

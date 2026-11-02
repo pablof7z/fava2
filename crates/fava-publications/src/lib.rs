@@ -12,7 +12,7 @@ use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, PublicKey, RelayUrl};
 use fava_relay::{Relay, SendHandle, SendOutcome, SendReply};
 use fava_routing::{FavaRouting, RouteRequest};
-use fava_scope::ResolvedScope;
+use fava_scope::{ResolvedScope, Session};
 use fava_signer::{SignError, Signer};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -99,10 +99,10 @@ pub struct PublicationRecord {
     pub id: PublicationId,
     /// The event itself. Unsigned until a signer signs it during delivery.
     pub event: Arc<Event>,
-    /// The account that published this event: the publishing scope's signer key. It can differ
+    /// The session that published this event: the publishing scope's session key. It can differ
     /// from the event's author, because you can republish someone else's event. `None` when the
-    /// scope had no signer.
-    pub account: Option<PublicKey>,
+    /// scope had no session.
+    pub session: Option<PublicKey>,
     /// Every relay this publication is intended to reach, including relays discovered later by
     /// routing. This is the only place intended relays are kept: the event cache links an event
     /// only to relays that accepted or showed it. Never shrinks on its own.
@@ -220,7 +220,6 @@ pub trait PublicationStore: Send + Sync + 'static {
 /// The assembled producers that advance saved publication intents.
 #[derive(Clone)]
 struct Delivery {
-    signers: Vec<Arc<dyn Signer>>,
     routing: FavaRouting,
     relay_for: Arc<dyn Fn(RelayUrl) -> Relay + Send + Sync>,
 }
@@ -232,12 +231,10 @@ enum SendResult {
 
 impl Delivery {
     fn new(
-        signers: Vec<Arc<dyn Signer>>,
         routing: FavaRouting,
         relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
     ) -> Self {
         Self {
-            signers,
             routing,
             relay_for: Arc::new(relay_for),
         }
@@ -302,8 +299,7 @@ pub struct FavaPublications {
     delivery: Arc<Mutex<Option<Delivery>>>,
     running: Arc<Mutex<BTreeMap<PublicationId, CancellationToken>>>,
     /// The signer each unsigned publication was published with, in memory only. After a restart
-    /// a publication gets its signer from the signers given to
-    /// [`start_delivery`](FavaPublications::start_delivery).
+    /// a publication gets its signer from [`bind_signer`](FavaPublications::bind_signer).
     signers: Arc<Mutex<BTreeMap<PublicationId, Arc<dyn Signer>>>>,
 }
 
@@ -353,7 +349,7 @@ impl FavaPublications {
     /// let alice = TestAccount::new("alice");
     /// let event = Arc::new(EventBuilder::new().kind(Kind::METADATA).set_content("profile").finalize(alice.public_key()).unwrap());
     /// let scope = ResolvedScope::from(
-    ///     Scope::new().with_signer(alice.signer()).with_exclusive_relays([relay.clone()]),
+    ///     Scope::new().with_session(alice.signer()).with_exclusive_relays([relay.clone()]),
     /// );
     ///
     /// // `publish` admits the intent and returns its stable id.
@@ -423,9 +419,8 @@ impl FavaPublications {
     /// Installs automatic signing, routing and relay delivery, and resumes missing work
     /// for the loaded publications. Loading itself is not an event arrival.
     ///
-    /// `signers` sign the unsigned events of publications restored from the store, each matched
-    /// by its event's author; a restored unsigned publication whose author has no signer here
-    /// sits with [`SignError::SignerUnavailable`] and signs on a later start that provides it.
+    /// A restored unsigned publication sits with [`SignError::SignerUnavailable`] until
+    /// [`bind_signer`](Self::bind_signer) provides its author's signer.
     /// `routing` discovers relay targets
     /// for a non-exclusive scope, and `relay` is a factory called once per `(RelayUrl,
     /// Option<PublicKey>)` pair delivery needs to reach. Spawns a delivery task per record
@@ -434,18 +429,13 @@ impl FavaPublications {
     /// reopening after" section for a full worked example with a real (in-process) transport.
     pub fn start_delivery(
         &self,
-        signers: impl IntoIterator<Item = Arc<dyn Signer>>,
         routing: FavaRouting,
         relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
     ) {
         *self
             .delivery
             .lock()
-            .expect("publication delivery lock poisoned") = Some(Delivery::new(
-            signers.into_iter().collect(),
-            routing,
-            relay_for,
-        ));
+            .expect("publication delivery lock poisoned") = Some(Delivery::new(routing, relay_for));
         let restored = self
             .records
             .lock()
@@ -455,6 +445,50 @@ impl FavaPublications {
             .collect::<Vec<_>>();
         for id in restored {
             self.resume(id);
+        }
+    }
+
+    /// Binds `signer` to every unsigned, unfinished publication authored by its key that has no
+    /// signer of its own and has not been refused by one ([`SignError::Signer`]), then resumes
+    /// each so a delivery that ended with [`SignError::SignerUnavailable`] signs now. A
+    /// publication already bound keeps its signer, so repeating the call, or calling it with
+    /// another signer for the same key, changes nothing for work already bound. Nothing is ever
+    /// taken back. A delivery that is running and has not yet reached its signing step finds the
+    /// signer there.
+    pub fn bind_signer(&self, signer: Arc<dyn Signer>) {
+        let author = signer.public_key();
+        let candidates = self
+            .records
+            .lock()
+            .expect("publication records lock poisoned")
+            .iter()
+            .filter(|(_, state)| {
+                let state = state.snapshot();
+                let record = &state.record;
+                record.event.sig.is_none()
+                    && record.event.pubkey == author
+                    && !record.stopped
+                    && !matches!(state.signing_error, Some(SignError::Signer(_)))
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in candidates {
+            let bound = {
+                let mut signers = self
+                    .signers
+                    .lock()
+                    .expect("publication signers lock poisoned");
+                match signers.entry(id) {
+                    std::collections::btree_map::Entry::Occupied(_) => false,
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(Arc::clone(&signer));
+                        true
+                    }
+                }
+            };
+            if bound {
+                self.resume(id);
+            }
         }
     }
 
@@ -497,7 +531,7 @@ impl FavaPublications {
         let publication = PublicationRecord {
             id: PublicationId::allocate(),
             event,
-            account: scope.account(),
+            session: scope.session().map(Session::public_key),
             targets,
             answers: BTreeMap::new(),
             routing_finished,
@@ -735,7 +769,7 @@ impl FavaPublications {
                 Err(_) => return,
             }
         }
-        let signing = self.signed_event(id, &delivery, record);
+        let signing = self.signed_event(id, record);
         tokio::pin!(signing);
         let mut event = None;
         let mut sends = tokio::task::JoinSet::new();
@@ -852,12 +886,7 @@ impl FavaPublications {
         Ok(())
     }
 
-    async fn signed_event(
-        &self,
-        id: PublicationId,
-        delivery: &Delivery,
-        record: &PublicationRecord,
-    ) -> Option<Event> {
+    async fn signed_event(&self, id: PublicationId, record: &PublicationRecord) -> Option<Event> {
         if record.event.sig.is_some() {
             return Some(record.event.as_ref().clone());
         }
@@ -867,14 +896,7 @@ impl FavaPublications {
             .lock()
             .expect("publication signers lock poisoned")
             .get(&id)
-            .cloned()
-            .or_else(|| {
-                delivery
-                    .signers
-                    .iter()
-                    .find(|signer| signer.public_key() == author)
-                    .cloned()
-            });
+            .cloned();
         let error = match signer {
             None => SignError::SignerUnavailable(author),
             Some(signer) => match signer.signature(&record.event).await {
@@ -1013,18 +1035,13 @@ mod tests {
 
     fn open_with_delivery(
         store: impl PublicationStore,
-        signers: Vec<Arc<dyn Signer>>,
         routing: FavaRouting,
         relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
         on_record: EventCallback,
     ) -> Result<FavaPublications, StoreFailure> {
         let publications = open(store, on_record)?;
-        publications.start_delivery(signers, routing, relay_for);
+        publications.start_delivery(routing, relay_for);
         Ok(publications)
-    }
-
-    fn no_signers() -> Vec<Arc<dyn Signer>> {
-        Vec::new()
     }
 
     fn sink(records: mpsc::UnboundedSender<EventWithRelays>) -> EventCallback {
@@ -1196,7 +1213,6 @@ mod tests {
         );
         let publications = open_with_delivery(
             store.clone(),
-            no_signers(),
             FavaRouting::new(),
             move |_| relay.clone(),
             discarded(),
@@ -1207,7 +1223,7 @@ mod tests {
                 unsigned.clone(),
                 ResolvedScope::from(
                     Scope::new()
-                        .with_signer(Arc::new(RefusingSigner(author)))
+                        .with_session(Arc::new(RefusingSigner(author)))
                         .with_exclusive_relays([relay_url.clone()]),
                 ),
             )
@@ -1262,9 +1278,7 @@ mod tests {
     async fn existing_delivery_reassembly_clears_the_previous_attempt_error() {
         let author = TestAccount::new("alice").public_key();
         let publications = FavaPublications::open(MemoryStore::default()).unwrap();
-        publications.start_delivery(no_signers(), FavaRouting::new(), |_| {
-            panic!("unsigned event")
-        });
+        publications.start_delivery(FavaRouting::new(), |_| panic!("unsigned event"));
         let event = Arc::new(
             EventBuilder::new()
                 .kind(Kind::TEXT_NOTE)
@@ -1277,7 +1291,7 @@ mod tests {
                 event,
                 ResolvedScope::from(
                     Scope::new()
-                        .with_signer(Arc::new(RefusingSigner(author)))
+                        .with_session(Arc::new(RefusingSigner(author)))
                         .with_exclusive_relays([RelayUrl::parse("wss://retry.example").unwrap()]),
                 ),
             )
@@ -1293,14 +1307,13 @@ mod tests {
         // The current-thread delivery task exits in the same poll that reports the error.
         assert!(!publications.running.lock().unwrap().contains_key(&id));
         let failed = progress.snapshot();
-        // An offline signer neither signs nor errors: the new attempt starts clean and waits.
-        publications.start_delivery(
-            vec![Arc::new(PendingSigner(author)) as Arc<dyn Signer>],
-            FavaRouting::new(),
-            |_| panic!("unsigned event"),
-        );
+        // The new attempt starts clean; its own outcome replaces the refusal.
+        publications.start_delivery(FavaRouting::new(), |_| panic!("unsigned event"));
         tokio::time::timeout(Duration::from_secs(1), async {
-            while progress.snapshot().signing_error.is_some() {
+            while !matches!(
+                progress.snapshot().signing_error,
+                Some(SignError::SignerUnavailable(_))
+            ) {
                 progress.changed().await.unwrap();
             }
         })
@@ -1308,7 +1321,7 @@ mod tests {
         .unwrap();
         assert_eq!(progress.snapshot().record, failed.record);
         assert!(progress.snapshot().record.event.sig.is_none());
-        assert!(failed.signing_error.is_some());
+        assert!(matches!(failed.signing_error, Some(SignError::Signer(_))));
         publications.stop(id).unwrap();
     }
 
@@ -1737,7 +1750,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retains_the_publishing_account_not_the_author_and_the_intended_relay() {
+    async fn retains_the_publishing_session_not_the_author_and_the_intended_relay() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         // Alice republishes Bob's event.
         let event = TestAccount::new("bob").note("hello", 1).await;
@@ -1745,7 +1758,7 @@ mod tests {
         let publications = open(MemoryStore::default(), discarded()).unwrap();
         let scope = ResolvedScope::from(
             Scope::new()
-                .with_signer(alice.signer())
+                .with_session(alice.signer())
                 .with_on_relays([relay.clone()]),
         );
 
@@ -1757,8 +1770,8 @@ mod tests {
             .snapshot()
             .record
             .clone();
-        assert_eq!(publication.account, Some(alice.public_key()));
-        assert_ne!(publication.account, Some(publication.event.pubkey));
+        assert_eq!(publication.session, Some(alice.public_key()));
+        assert_ne!(publication.session, Some(publication.event.pubkey));
         assert!(publication.targets.contains(&relay));
         assert!(publication.answers.is_empty());
     }
@@ -1866,7 +1879,7 @@ mod tests {
         let relay_url = RelayUrl::parse("wss://relay.example").unwrap();
         let scope = ResolvedScope::from(
             Scope::new()
-                .with_signer(alice.signer())
+                .with_session(alice.signer())
                 .with_exclusive_relays([relay_url.clone()]),
         );
         let store = MemoryStore::default();
@@ -1874,19 +1887,19 @@ mod tests {
         let id = saved.publish(Arc::new(unsigned), scope).unwrap();
         drop(saved);
 
-        let signers: Vec<Arc<dyn Signer>> = vec![other.signer(), alice.signer()];
         let (connects, mut requested) = mpsc::unbounded_channel();
         let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
         let relay = Relay::new(relay_url.clone(), transport, relay_input(sink(records)));
         let publications = open_with_delivery(
             store,
-            signers,
             FavaRouting::new(),
             move |_| relay.clone(),
             discarded(),
         )
         .unwrap();
+        publications.bind_signer(other.signer());
+        publications.bind_signer(alice.signer());
 
         let request = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
             .await
@@ -1957,7 +1970,7 @@ mod tests {
         let scope =
             Scope::new().with_exclusive_relays([RelayUrl::parse("wss://scope.example").unwrap()]);
         ResolvedScope::from(match signer {
-            Some(signer) => scope.with_signer(signer),
+            Some(signer) => scope.with_session(signer),
             None => scope,
         })
     }
@@ -2015,7 +2028,6 @@ mod tests {
         );
         let publications = open_with_delivery(
             store.clone(),
-            vec![bob.signer()],
             FavaRouting::new(),
             {
                 let relay = relay.clone();
@@ -2024,6 +2036,7 @@ mod tests {
             discarded(),
         )
         .unwrap();
+        publications.bind_signer(bob.signer());
         let mut progress = publications.publication(id).unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
             while progress.snapshot().signing_error.is_none() {
@@ -2040,12 +2053,9 @@ mod tests {
         assert!(unsigned.record.event.sig.is_none());
         assert_eq!(store.load().unwrap()[0].event.sig, None);
 
-        // A later start that provides the author's signer signs it.
-        publications.start_delivery(
-            vec![alice.signer() as Arc<dyn Signer>],
-            FavaRouting::new(),
-            move |_| relay.clone(),
-        );
+        // Binding the author's signer signs it, and repeating the call is harmless.
+        publications.bind_signer(alice.signer());
+        publications.bind_signer(alice.signer());
         tokio::time::timeout(Duration::from_secs(1), async {
             while progress.snapshot().record.event.sig.is_none() {
                 progress.changed().await.unwrap();
@@ -2086,7 +2096,6 @@ mod tests {
         );
         let publications = open_with_delivery(
             store,
-            no_signers(),
             FavaRouting::new(),
             move |_| relay.clone(),
             discarded(),
@@ -2124,7 +2133,6 @@ mod tests {
         let first_runtime = runtime.clone();
         let publications = open_with_delivery(
             MemoryStore::default(),
-            no_signers(),
             routing.clone(),
             move |_| first_runtime.clone(),
             discarded(),
@@ -2133,7 +2141,7 @@ mod tests {
         let id = publications
             .publish(
                 Arc::new(unsigned),
-                ResolvedScope::from(Scope::new().with_signer(Arc::new(PendingSigner(alice)))),
+                ResolvedScope::from(Scope::new().with_session(Arc::new(PendingSigner(alice)))),
             )
             .unwrap();
 
@@ -2159,7 +2167,6 @@ mod tests {
         reopened_routing.install(Routers::new().with(CountingRouter(Arc::clone(&opens))));
         let _reopened = open_with_delivery(
             reopened_store,
-            no_signers(),
             reopened_routing,
             move |_| runtime.clone(),
             discarded(),
@@ -2212,20 +2219,14 @@ mod tests {
         let transport = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
         let runtime = Relay::new(direct.clone(), transport, relay_input(sink(records)));
-        let publications = open_with_delivery(
-            store,
-            no_signers(),
-            routing,
-            move |_| runtime.clone(),
-            discarded(),
-        )
-        .unwrap();
+        let publications =
+            open_with_delivery(store, routing, move |_| runtime.clone(), discarded()).unwrap();
         let id = publications
             .publish(
                 Arc::new(unsigned),
                 ResolvedScope::from(
                     Scope::new()
-                        .with_signer(alice.signer())
+                        .with_session(alice.signer())
                         .with_on_relays([direct.clone()]),
                 ),
             )
@@ -2296,7 +2297,6 @@ mod tests {
         let relays_for_delivery = Arc::clone(&relays);
         let publications = open_with_delivery(
             MemoryStore::default(),
-            no_signers(),
             routing.clone(),
             move |url| {
                 let mut relays = relays_for_delivery.lock().unwrap();
@@ -2365,7 +2365,6 @@ mod tests {
         let store = MemoryStore::default();
         let publications = open_with_delivery(
             store.clone(),
-            no_signers(),
             FavaRouting::new(),
             move |relay| {
                 if relay == accepted_for_delivery {
@@ -2533,7 +2532,6 @@ mod tests {
         let relay = Relay::new(relay_url.clone(), transport, relay_input(sink(records)));
         let publications = open_with_delivery(
             MemoryStore::default(),
-            no_signers(),
             FavaRouting::new(),
             move |_| relay.clone(),
             discarded(),
@@ -2544,7 +2542,7 @@ mod tests {
                 Arc::new(unsigned),
                 ResolvedScope::from(
                     Scope::new()
-                        .with_signer(Arc::new(PendingSigner(alice.public_key())))
+                        .with_session(Arc::new(PendingSigner(alice.public_key())))
                         .with_exclusive_relays([relay_url.clone()]),
                 ),
             )

@@ -499,7 +499,10 @@ converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
 ## Assumptions
 
 - A29. **Replaced by [fava-scope](scope.md) A28's `Fava::current_pubkey()`, with no handles
-  left (2026-11-02, proposed).** The text below is the previous revision.
+  left (2026-11-02, proposed; `current_pubkey()` built 2026-11-02 as fava-scope build step 8).**
+  It is a `Value<Option<PublicKey>>` beside the logged-in `Value<Option<Session>>`, both set under
+  `apply_lock` by `log_in`/`log_out`; the key is set only when it changes, so a repeated log-in of
+  the same key wakes nothing. The text below is the previous revision.
   **The live current account is the handle's (proposed 2026-11-02, awaiting the user;
   revised by [fava-scope](scope.md) A28).** `Scoped::account()` returns
   `Live<Option<PublicKey>>`. A handle that names no account follows the logged-in one
@@ -694,18 +697,21 @@ converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
   fixed `ResolvedScope` directly to fava-publications and fava-subscriptions, without relay-selection logic.
 - A5. `Fava` is `Clone`; every clone shares the same owners and the same defaults. `Fava` has no
   drop behaviour of its own.
-- A6. `Fava` holds no accounts and no registry of signers. Its default scope carries the default
-  signer: `fava.apply(Scope::new().with_signer(signer))` is the one way to tell fava which signer to
-  use by default, and switching it is the same call. `fava.apply(Scope::new().with_account(bob))`
-  makes the whole app read as Bob with no signer ([fava-scope](scope.md) A27). `Fava::defaults()` returns the default scope
-  as a `Live<ResolvedScope>`, so values that follow the current account (an author set mapped from
-  `defaults()`) see a switch. Which accounts the app knows and offers, and how it persists them, is
-  app state ([fava-signer](signer.md) A4).
-- A7. `Fava::new`'s `signers` (`impl IntoIterator<Item = Arc<dyn Signer>>`) bind only the unsigned
-  publications restored from the publication store, each to the signer whose key is its event's
-  author ([fava-publications](publications.md)). They do not become the default signer. The app
-  restores its signers, an offline remote signer included, before constructing `Fava`. A restored
-  publication with no signer here sits with `SignError::SignerUnavailable(pubkey)`.
+- A6. `Fava` holds no registry of signers. Changed and built 2026-11-02
+  ([fava-scope](scope.md) build step 8): the logged-in session is the default, and
+  `fava.log_in(signer)` is the one way to tell fava which signer to use by default; switching it is
+  the same call. `fava.log_in(bob_public_key)` makes the whole app read as Bob with no signer, and
+  `fava.log_out()` clears it. `apply(scope)` ignores a session in its scope. `Fava::current_pubkey()`
+  returns `Live<Option<PublicKey>>`, so values that follow the logged-in key (an author set mapped
+  from it) see a switch; `Fava::defaults()` keeps the relay settings, its session always none. Which
+  sessions the app knows and offers, and how it persists them, is app state
+  ([fava-signer](signer.md) A4).
+- A7. `Fava::new` takes no `signers` (changed and built 2026-11-02, fava-scope build step 8).
+  `log_in(Session::Signer(s))` binds `s` to the unsigned, unfinished publications restored from the
+  publication store whose author is `s.public_key()`, and resumes them
+  ([fava-publications](publications.md) A40). A restored publication with no signer bound sits with
+  `SignError::SignerUnavailable(pubkey)`. The app restores its signers, an offline remote signer
+  included, and logs one in.
 - A8. `Fava::subscribe(filter_input)` and `Fava::publish(event)` are `self.default().subscribe(..)`
   and `self.default().publish(..)` and only forward; the logic lives on the handle (2026-11-02).
   `Fava` exposes no direct `sign`, `query` or `watch`: an app performs those through a handle made

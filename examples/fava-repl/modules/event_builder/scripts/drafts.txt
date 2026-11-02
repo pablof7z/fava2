@@ -3,7 +3,7 @@
 
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
+$as_alice = $fava.scoped(Scope::new().with_session($alice_signer))
 
 # The saved draft has no kind yet: finalize reports it and the draft stays as it was.
 $draft = EventBuilder::try_from({

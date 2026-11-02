@@ -633,14 +633,10 @@ Modules:",
         }
     }
 
-    /// The shortened current account, or `fava`.
+    /// The shortened logged-in key, or `fava`.
     pub(crate) fn prompt_text(&self) -> String {
-        self.session
-            .fava
-            .defaults()
-            .snapshot()
-            .account()
-            .map(|account| account.to_hex())
+        (*self.session.fava.current_pubkey().snapshot())
+            .map(|key| key.to_hex())
             .map_or_else(
                 || "fava".to_owned(),
                 |public_key| format!("{}…", &public_key[..12]),

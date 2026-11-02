@@ -17,7 +17,7 @@ tools/cargow run -p fava-repl < examples/fava-repl/modules/nip19/scripts/events.
 ```text
 $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
-$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
+$as_bob = $fava.scoped(Scope::new().with_session($bob_signer))
 
 $npub = encode(Nip19::Npub($bob))
 $nprofile = Nip19::encode_pubkey($bob, ["wss://nos.lol", "wss://relay.damus.io"])

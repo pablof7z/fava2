@@ -3,7 +3,7 @@
 
 $bob_signer = LocalSigner::generate()
 $bob = $bob_signer.public_key()
-$as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
+$as_bob = $fava.scoped(Scope::new().with_session($bob_signer))
 
 # His profile: an npub alone, or an nprofile with the relays his notes are on.
 $npub = encode(Nip19::Npub($bob))

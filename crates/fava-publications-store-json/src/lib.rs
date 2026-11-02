@@ -82,7 +82,7 @@ mod tests {
 
     /// Alice's scope, which signs the unsigned events these tests only store.
     fn alices_scope() -> ResolvedScope {
-        ResolvedScope::from(Scope::new().with_signer(TestAccount::new("alice").signer()))
+        ResolvedScope::from(Scope::new().with_session(TestAccount::new("alice").signer()))
     }
 
     /// An event nobody has signed yet; these tests only store it.
@@ -95,14 +95,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reloads_the_full_record_and_connection_account() {
+    async fn reloads_the_full_record_and_connection_session() {
         let directory =
             std::env::temp_dir().join(format!("fava-publications-json-{}", std::process::id()));
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let alice = TestAccount::new("alice");
         let scope = ResolvedScope::from(
             Scope::new()
-                .with_signer(alice.signer())
+                .with_session(alice.signer())
                 .with_on_relays([relay.clone()]),
         );
         let event = alice.note("offline", 7).await;
@@ -114,7 +114,7 @@ mod tests {
         let reopened = FavaPublications::open(JsonPublicationStore::new(&directory)).unwrap();
         reopened.on_event(discarded());
         let publication = reopened.publication(id).unwrap().snapshot().record.clone();
-        assert_eq!(publication.account, Some(alice.public_key()));
+        assert_eq!(publication.session, Some(alice.public_key()));
         assert_eq!(publication.targets, BTreeSet::from([relay]));
 
         std::fs::remove_dir_all(directory).unwrap();

@@ -22,14 +22,14 @@ pub(super) fn account() -> Module {
         None,
         params![("kind", "Kind"), ("relay", "RelayUrl")],
         "pub fn follow(kind: Kind, relay: RelayUrl) -> Subscription",
-        "A subscription to one kind on one relay whose author is the default scope's current account; `$fava.apply(..)` with another signer changes the authors of the same subscription and its relay demand.",
+        "A subscription to one kind on one relay whose author is the logged-in key; `$fava.log_in(..)` with another signer changes the authors of the same subscription and its relay demand.",
         |call| {
             let kind: Kind = call.kind(0)?;
             let relay: RelayUrl = call.relay_url(1)?;
             let authors = call
                 .fava()
-                .defaults()
-                .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
+                .current_pubkey()
+                .map(|key| key.iter().copied().collect::<BTreeSet<_>>());
             let (subscription, events, conversation) = collect_events(
                 call.fava()
                     .scoped(Scope::new().with_exclusive_relays([relay]))

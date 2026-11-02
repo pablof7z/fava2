@@ -10,9 +10,9 @@ fallback().add($refuse)
 assert_eq!(fallback().relays().count, 2)
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$to_accept = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$accept]))
-$to_refuse = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$refuse]))
-$routed_scope = $fava.scoped(Scope::new().with_signer($alice_signer))
+$to_accept = $fava.scoped(Scope::new().with_session($alice_signer).with_exclusive_relays([$accept]))
+$to_refuse = $fava.scoped(Scope::new().with_session($alice_signer).with_exclusive_relays([$refuse]))
+$routed_scope = $fava.scoped(Scope::new().with_session($alice_signer))
 
 # Alice taps Post. Publishing returns at once with the unsigned event; signing and delivery go on.
 $post = EventBuilder::new().kind(1).set_content("Sunset over the harbour tonight").finalize($alice)

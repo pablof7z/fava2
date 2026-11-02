@@ -290,7 +290,6 @@ impl Harness {
                 ),
             )),
             Arc::new(WorldTransport(Arc::clone(&world))),
-            [],
         )
         .unwrap();
         Self {

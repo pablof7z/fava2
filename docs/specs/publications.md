@@ -1433,14 +1433,21 @@ signer to use is the signer of that key; a publication whose author has no signe
   anything is saved. A signed event needs no signer. A signer that refuses the event reports through
   the signing error; one that cannot answer yet leaves its sign request pending, and the
   publication waits on it with no timeout.
-- A40. **Signers after a restart (2026-10-28).** The signer of an unsigned publication lives in
-  memory beside the record: from `publish`, or after restart matched by `record.event.pubkey`
-  against the signers given to `start_delivery` (`Fava::new`'s `signers`). The app restores its
-  sessions' signer objects, offline remote ones included, before constructing `Fava`. With no
-  matching signer (account logged out) the record stays saved and unsigned and the state shows
-  `SignError::SignerUnavailable(pubkey)`; it signs on a later start that passes that signer.
-- A41. **The publishing account (2026-10-28).** `PublicationRecord.account: Option<PublicKey>` is
-  the publishing scope's account (its signer's key). It is persisted and names the account an AUTH
+- A40. **Signers after a restart (2026-10-28; changed and built 2026-11-02 as
+  [fava-scope](scope.md) build step 8).** The signer of an unsigned publication lives in
+  memory beside the record: from `publish`, or after restart from
+  `FavaPublications::bind_signer(signer)`, which `Fava::log_in(Session::Signer(..))` calls.
+  `start_delivery` and `Fava::new` take no signers. `bind_signer` binds the signer to every
+  unsigned, unfinished publication by `signer.public_key()` that has no signer of its own and no
+  `SignError::Signer(..)` refusal, then resumes each; `resume` returns early when a task is
+  running, so the call is safe to repeat. With no signer bound (nobody logged in) the record stays
+  saved and unsigned and the state shows `SignError::SignerUnavailable(pubkey)`. Nothing is taken
+  back: a publication already bound keeps its signer through `log_out`. A task that has already
+  looked up its signer and found none, but not yet recorded `SignerUnavailable`, is the one case
+  a bind can miss; the next `log_in` covers it.
+- A41. **The publishing session (2026-10-28; renamed from `account`, built 2026-11-02).**
+  `PublicationRecord.session: Option<PublicKey>` is
+  the publishing scope's session key. It is persisted and names the account an AUTH
   for the send answers as ([Authentication](authentication.md) A12); the relay lookup does not take
   it, since the pool keeps one relay per URL (2026-11-02). It can differ from the event's author:
   republishing someone else's signed event is done as your own account. The record stores nothing else of the
@@ -1540,7 +1547,7 @@ signer to use is the signer of that key; a publication whose author has no signe
 - A9. A publication owns its destinations and each destination's factual relay result: `Accepted`
   or `Refused` with the relay's exact message. These factual
   per-intent results remain separate from the full-event relay observations it
-  emits (A29). For each send, fava-publications supplies the record's `account` (A41) to the assembly's
+  emits (A29). For each send, fava-publications supplies the record's `session` (A41) to the assembly's
   relay factory, so delivery uses the same account-specific relay runtime as other scoped work.
 - A10. Destinations only grow. An exclusive publication's destinations are exactly its
   exclusive set, ignoring `on_relays`. Without exclusivity it starts from `on_relays` and adds every relay of each `Route` level it

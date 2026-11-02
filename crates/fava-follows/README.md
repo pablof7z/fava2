@@ -88,7 +88,6 @@ let fava = Fava::new(
     MemoryStore::default(),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
     Arc::new(TestTransport { connects }),
-    [],
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -205,7 +204,6 @@ let fava = Fava::new(
     MemoryStore::default(),
     Arc::new(fava_event_store::EventStore::new(fava_event_store_memory::MemoryStoreBackend::new(std::num::NonZeroUsize::new(1000).unwrap()))),
     Arc::new(TestTransport { connects }),
-    [],
 )
 .unwrap();
 let relay = RelayUrl::parse("wss://relay.example").unwrap();

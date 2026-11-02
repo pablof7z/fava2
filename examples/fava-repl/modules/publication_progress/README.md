@@ -25,7 +25,7 @@ straight away. Signing and delivery go on; the state is current each time it is 
 $accept = $env.FAVA_E2E_ACCEPT_URL
 $alice_signer = LocalSigner::generate()
 $alice = $alice_signer.public_key()
-$to_accept = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$accept]))
+$to_accept = $fava.scoped(Scope::new().with_session($alice_signer).with_exclusive_relays([$accept]))
 
 $post = EventBuilder::new().kind(1).set_content("Sunset over the harbour tonight").finalize($alice)
 $id = $to_accept.publish($post)
@@ -42,7 +42,7 @@ Retrying sends the same signed event again, to that relay only, as a new publica
 
 ```text
 $refuse = $env.FAVA_E2E_REFUSE_URL
-$to_refuse = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$refuse]))
+$to_refuse = $fava.scoped(Scope::new().with_session($alice_signer).with_exclusive_relays([$refuse]))
 $second = EventBuilder::new().kind(1).set_content("Same sunset, better photo").finalize($alice)
 $second_id = $to_refuse.publish($second)
 $refused = $to_refuse.publication($second_id)
@@ -65,7 +65,7 @@ fava-router-fallback's two relays are the targets. The post is done once both ha
 fallback().add($accept)
 fallback().add($refuse)
 outbox().add($env.FAVA_E2E_INDEXER_URL)
-$routed_scope = $fava.scoped(Scope::new().with_signer($alice_signer))
+$routed_scope = $fava.scoped(Scope::new().with_session($alice_signer))
 $routed_post = EventBuilder::new().kind(1).set_content("Heading home").finalize($alice)
 $routed_id = $routed_scope.publish($routed_post)
 $routed = $routed_scope.publication($routed_id)
@@ -97,7 +97,7 @@ no environment and post to two relays that will not answer, so it stays up:
 
 ```text
 $k = LocalSigner::generate()
-$s = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays(["wss://relay.example", "ws://127.0.0.1:9"]))
+$s = $fava.scoped(Scope::new().with_session($k).with_exclusive_relays(["wss://relay.example", "ws://127.0.0.1:9"]))
 $p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content("hello").finalize($k.public_key())))
 ```
 

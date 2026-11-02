@@ -18,9 +18,9 @@ mod selection;
 mod values;
 pub use filter::{Filter, FilterInput};
 pub use items::Items;
-pub use values::Values;
 use routing::Routing;
 use selection::{Generation, Selection};
+pub use values::Values;
 
 /// Everything one store step changed in an observation's selected events: an arriving event
 /// with what it replaces or deletes, a refilter, or the backfill. Never empty when delivered;

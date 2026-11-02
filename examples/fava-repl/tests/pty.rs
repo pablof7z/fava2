@@ -19,7 +19,7 @@ const CTRL_D: &str = "\x04";
 const ROWS: u16 = 14;
 // Wide enough that the longest line typed here, a password-protected key, never scrolls sideways.
 const COLUMNS: u16 = 260;
-const ACCOUNT: &str = "$fava.default().account()";
+const ACCOUNT: &str = "$fava.default().session()";
 
 fn public_key() -> String {
     LocalSigner::try_from(KEY).unwrap().public_key().to_hex()
@@ -172,12 +172,12 @@ pub fn a_second_line_shows_below_the_first_on_the_last_rows(binary: &Path) {
 pub fn a_window_resize_keeps_the_editor_working(binary: &Path) {
     let mut terminal = start(binary);
     fill_window(&mut terminal);
-    terminal.send("$fava.default().acc");
-    terminal.wait_for("fava> $fava.default().acc");
+    terminal.send("$fava.default().sess");
+    terminal.wait_for("fava> $fava.default().sess");
     terminal.resize(ROWS - 4, COLUMNS - 40);
     terminal.settle(Duration::from_millis(500));
-    terminal.send("ount()");
-    terminal.wait_for("fava> $fava.default().account()");
+    terminal.send("ion()");
+    terminal.wait_for("fava> $fava.default().session()");
     terminal.resize(ROWS + 4, COLUMNS);
     terminal.settle(Duration::from_millis(500));
     terminal.send("\r");

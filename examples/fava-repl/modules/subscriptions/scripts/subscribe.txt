@@ -10,7 +10,7 @@ $author = $author_signer.public_key()
 $on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
 $on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
 assert_eq!($on_a.exclusive_relays(), {"Set": [$env.FAVA_E2E_RELAY_URL]})
-assert_eq!($on_a.account(), "Inherit")
+assert_eq!($on_a.session(), "Inherit")
 assert_eq!($on_a.on_relays(), [])
 assert_eq!($on_a.use_relays(), null)
 
@@ -52,7 +52,7 @@ assert_eq!($sub.event_count, 2)
 
 # A NIP-09 deletion by the author, published through this session, removes the live event the
 # subscription holds.
-$as_author = $fava.scoped($on_a.with_signer($author_signer))
+$as_author = $fava.scoped($on_a.with_session($author_signer))
 $deletion = $as_author.sign(EventBuilder::new().kind(5).tag(["e", $live.id]))
 $published = $as_author.publish($deletion)
 wait!($as_author.publication($published).snapshot().record.is_terminal() == true)
@@ -110,8 +110,10 @@ assert_eq!($alone.requests().count, 1)
 wait!($alone.event_count == 3)
 
 # `$fava.subscribe(..)` and `$fava.publish($e)` are `$fava.default().subscribe(..)` and
-# `$fava.default().publish($e)`: they use the defaults `$fava.apply(..)` set.
-$fava.apply($on_a.with_signer($writer_signer))
+# `$fava.default().publish($e)`: they use the relay defaults `$fava.apply(..)` set and the
+# session `$fava.log_in(..)` set.
+$fava.apply($on_a)
+$fava.log_in($writer_signer)
 $by_default = $fava.subscribe({"authors": [$writer], "kinds": [1]}).start()
 wait!($by_default.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 wait!($by_default.event_count == 3)

@@ -791,8 +791,12 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
         Arc::new(move |change| {
             received.lock().unwrap().push(change.clone());
             assert!(!registry.query(&[FilterSnapshot::new()], None).is_empty());
-            let other =
-                registry.observe(FilterSnapshot::new().limit(0).input(), None, true, Arc::new(|_| {}));
+            let other = registry.observe(
+                FilterSnapshot::new().limit(0).input(),
+                None,
+                true,
+                Arc::new(|_| {}),
+            );
             other.close();
             filters
                 .set(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)])

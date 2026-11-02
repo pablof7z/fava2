@@ -181,18 +181,14 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         store.clone(),
         Arc::new(cache.clone()),
         Arc::new(TestTransport { connects }),
-        [],
     )
     .unwrap();
     let signer = TestAccount::new("alice");
     let account = signer.public_key();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
 
-    fava.apply(
-        Scope::new()
-            .with_signer(signer.signer())
-            .with_exclusive_relays([relay.clone()]),
-    );
+    fava.log_in(signer.signer());
+    fava.apply(Scope::new().with_exclusive_relays([relay.clone()]));
 
     let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(account);
     let cache_filter = Filter::new().kinds(Kind::METADATA);
@@ -328,7 +324,6 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         Arc::new(TestTransport {
             connects: mpsc::unbounded_channel().0,
         }),
-        [],
     )
     .unwrap();
     let reopened_publication = reopened
@@ -352,9 +347,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     .unwrap();
     assert_eq!(reopened_records, visible);
     assert_eq!(
-        reopened
-            .default()
-            .query(&cache_filter),
+        reopened.default().query(&cache_filter),
         vec![Arc::clone(&cached)]
     );
 }
@@ -392,14 +385,10 @@ fn persisted_app(
         fava_publications_store_json::JsonPublicationStore::new(root.join("publications")),
         Arc::new(EventStore::new(backend.clone())),
         Arc::new(TestTransport { connects }),
-        [Arc::clone(&signer)],
     )
     .unwrap();
-    fava.apply(
-        Scope::new()
-            .with_signer(signer)
-            .with_exclusive_relays([relay.clone()]),
-    );
+    fava.log_in(signer);
+    fava.apply(Scope::new().with_exclusive_relays([relay.clone()]));
     (fava, backend, sessions)
 }
 
@@ -514,10 +503,12 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         });
         let (fava, disk, _offline_sessions) = persisted_app(&root, gated, &relay);
         assert_eq!(
-            fava
-                .default()
-                .query(Filter::new().kinds(Kind::METADATA).authors(alice.public_key()))[0]
-                .id,
+            fava.default().query(
+                Filter::new()
+                    .kinds(Kind::METADATA)
+                    .authors(alice.public_key())
+            )[0]
+            .id,
             a.id
         );
         // The signer stays offline until the worker has reported the unsigned arrival.
@@ -618,7 +609,6 @@ fn app() -> Fava {
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
         Arc::new(TestTransport { connects }),
-        [],
     )
     .unwrap()
 }
@@ -685,10 +675,10 @@ async fn scoped_signing_uses_the_scope_signer_and_no_other() {
     };
     let (scope_signer, default_signer, author_signer) =
         (signer(scope_account), signer(default), signer(author));
-    fava.apply(Scope::new().with_signer(default_signer.clone()));
+    fava.log_in(default_signer.clone());
 
     let signed = fava
-        .scoped(Scope::new().with_signer(scope_signer.clone()))
+        .scoped(Scope::new().with_session(scope_signer.clone()))
         .sign(unsigned_note(author))
         .await
         .unwrap();
@@ -703,14 +693,17 @@ async fn scoped_signing_uses_the_scope_signer_and_no_other() {
 }
 
 #[tokio::test]
-async fn a_read_only_account_scope_reads_as_the_account_and_cannot_sign_or_publish() {
+async fn a_read_only_session_reads_as_its_key_and_cannot_sign_or_publish() {
     let fava = app();
     let alice = TestAccount::new("alice");
     let bob = TestAccount::new("bob");
-    fava.apply(Scope::new().with_signer(alice.signer()));
+    fava.log_in(alice.signer());
 
-    let as_bob = fava.scoped(Scope::new().with_account(bob.public_key()));
-    assert_eq!(as_bob.account(), Some(bob.public_key()));
+    let as_bob = fava.scoped(Scope::new().with_session(bob.public_key()));
+    assert_eq!(
+        as_bob.session().map(|session| session.public_key()),
+        Some(bob.public_key())
+    );
     assert_eq!(
         as_bob.sign(unsigned_note(bob.public_key())).await,
         Err(SignError::NoSigner)
@@ -720,18 +713,22 @@ async fn a_read_only_account_scope_reads_as_the_account_and_cannot_sign_or_publi
         Err(fava_publications::PublishError::NoSigner)
     ));
 
-    fava.apply(Scope::new().with_account(bob.public_key()));
-    assert_eq!(fava.default().account(), Some(bob.public_key()));
+    fava.log_in(bob.public_key());
+    assert_eq!(
+        fava.default().session().map(|session| session.public_key()),
+        Some(bob.public_key())
+    );
+    assert!(fava.default().signer().is_none());
 }
 
 #[tokio::test]
-async fn a_scope_without_a_signer_cannot_sign_even_with_a_default_signer() {
+async fn a_scope_without_a_signer_cannot_sign_even_when_logged_in() {
     let fava = app();
     let alice = TestAccount::new("alice");
-    fava.apply(Scope::new().with_signer(alice.signer()));
+    fava.log_in(alice.signer());
 
     let result = fava
-        .scoped(Scope::new().clear_account())
+        .scoped(Scope::new().clear_session())
         .sign(unsigned_note(alice.public_key()))
         .await;
 
@@ -739,7 +736,7 @@ async fn a_scope_without_a_signer_cannot_sign_even_with_a_default_signer() {
 }
 
 #[tokio::test]
-async fn a_restart_binds_unsigned_publications_to_the_signers_given_to_fava_new() {
+async fn a_restart_binds_unsigned_publications_to_the_signer_logged_in() {
     use fava_publications::FavaPublications;
     let alice = TestAccount::new("alice");
     let store = MemoryStore::default();
@@ -750,24 +747,23 @@ async fn a_restart_binds_unsigned_publications_to_the_signers_given_to_fava_new(
             Arc::new(unsigned_note(alice.public_key())),
             fava::ResolvedScope::from(
                 Scope::new()
-                    .with_signer(alice.signer())
+                    .with_session(alice.signer())
                     .with_exclusive_relays([relay]),
             ),
         )
         .unwrap();
     drop(saved);
-    let start = |signers: Vec<Arc<dyn Signer>>| {
+    let start = || {
         let (connects, _) = mpsc::unbounded_channel();
         Fava::new(
             store.clone(),
             Arc::new(EventStore::new(MemoryCache::default())),
             Arc::new(TestTransport { connects }),
-            signers,
         )
         .unwrap()
     };
 
-    let without = start(Vec::new());
+    let without = start();
     let state = wait_for(|| {
         let state = without.default().publication(id)?.snapshot();
         state.signing_error.is_some().then_some(state)
@@ -780,7 +776,8 @@ async fn a_restart_binds_unsigned_publications_to_the_signers_given_to_fava_new(
     assert!(state.record.event.sig.is_none());
     drop(without);
 
-    let with = start(vec![alice.signer()]);
+    let with = start();
+    with.log_in(alice.signer());
     wait_for(|| {
         let state = with.default().publication(id)?.snapshot();
         state.record.event.sig.is_some().then_some(())
@@ -818,7 +815,6 @@ async fn event_seen_cost_through_the_worker() {
                 MemoryStore::default(),
                 Arc::new(EventStore::new(MemoryCache::default())),
                 Arc::new(TestTransport { connects }),
-                [],
             )
             .unwrap();
             let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -894,7 +890,6 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
         Arc::new(TestTransport { connects }),
-        [],
     )
     .unwrap();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -983,7 +978,6 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
         MemoryStore::default(),
         Arc::new(EventStore::new(MemoryCache::default())),
         Arc::new(TestTransport { connects }),
-        [],
     )
     .unwrap();
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
@@ -1094,11 +1088,10 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
         MemoryStore::default(),
         Arc::new(EventStore::new(cache_backend.clone())),
         Arc::new(TestTransport { connects }),
-        [],
     )
     .unwrap();
     let alice = TestAccount::new("alice");
-    fava.apply(Scope::new().with_signer(alice.signer()));
+    fava.log_in(alice.signer());
     let sign = |content: &'static str| {
         let alice = &alice;
         async move {

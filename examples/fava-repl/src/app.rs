@@ -45,7 +45,6 @@ pub(crate) fn engine<A: App>(
         MemoryPublicationStore::new(),
         Arc::clone(&event_cache),
         Arc::new(WebSocketTransport::new()),
-        [],
     )?;
     let mut state = State::default();
     let fava = A::configure(fava, &mut state)?;
@@ -579,7 +578,7 @@ pub(crate) mod tests {
             "assert_eq!(a, b)",
             "help!([path | $x])",
             "fava_event_builder",
-            "pub fn with_signer(self, signer: Arc<dyn Signer>) -> Self",
+            "pub fn with_session(self, session: impl Into<Session>) -> Self",
             "pub fn scoped(&self, scope: Scope) -> Scoped",
         ] {
             assert!(outcome.out.contains(text), "{text}: {}", outcome.out);
@@ -1129,28 +1128,32 @@ pub(crate) mod tests {
             "assert_eq!($again.public_key, $pk)",
             "$nsec = LocalSigner::try_from($signer.nsec)",
             "assert_eq!($nsec.public_key, $pk)",
-            // Fava's default scope has no signer until one is told
-            "assert_eq!($fava.default().account(), null)",
+            // Fava has no session until one logs in
+            "assert_eq!($fava.default().session(), null)",
+            "assert_eq!($fava.current_pubkey(), null)",
             // Scope, Scoped and Fava
-            "assert_eq!(Scope::new().account(), \"Inherit\")",
+            "assert_eq!(Scope::new().session(), \"Inherit\")",
             "assert_eq!(Scope::new().use_relays(), null)",
             "assert_eq!(Scope::new().on_relays(), null)",
             "assert_eq!(Scope::new().exclusive_relays(), \"Inherit\")",
             "assert_eq!(Scope::new().with_on_relays([\"wss://a.example\"]).on_relays(), [\"wss://a.example\"])",
-            "$scope = Scope::new().with_signer($signer).with_use_relays(false).with_exclusive_relays([\"wss://b.example\"])",
-            "assert_eq!($scope.account(), {\"Set\": \"${pk}\"})",
+            "$scope = Scope::new().with_session($signer).with_use_relays(false).with_exclusive_relays([\"wss://b.example\"])",
+            "assert_eq!($scope.session(), {\"Set\": \"${pk}\"})",
             "assert_eq!($scope.use_relays(), false)",
             "assert_eq!($scope.exclusive_relays(), {\"Set\": [\"wss://b.example\"]})",
-            "$cleared = $scope.clear_account().clear_exclusive_relays()",
-            "assert_eq!($cleared.account(), \"Clear\")",
-            "assert_eq!(Scope::new().with_account($pk).account(), {\"Set\": \"${pk}\"})",
+            "$cleared = $scope.clear_session().clear_exclusive_relays()",
+            "assert_eq!($cleared.session(), \"Clear\")",
+            "assert_eq!(Scope::new().with_session($pk).session(), {\"Set\": \"${pk}\"})",
             "assert_eq!($cleared.exclusive_relays(), \"Clear\")",
             "assert_ne!(Scope::root().use_relays(), null)",
             "$scoped = $fava.scoped($scope)",
-            "assert_eq!($scoped.account(), $pk)",
+            "assert_eq!($scoped.session(), $pk)",
             "assert_eq!($scoped.query({\"kinds\": [1]}), [])",
-            "$fava.apply(Scope::new().with_signer($signer))",
-            "assert_eq!($fava.default().account(), $pk)",
+            "$fava.log_in($signer)",
+            "assert_eq!($fava.default().session(), $pk)",
+            "assert_eq!($fava.current_pubkey(), $pk)",
+            "$fava.log_out()",
+            "assert_eq!($fava.current_pubkey(), null)",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -1178,7 +1181,7 @@ pub(crate) mod tests {
     /// Lines that make a live publication on a relay nothing listens on, bound to `$p`.
     const PUBLICATION: [&str; 4] = [
         "$k = fava_signer_local::LocalSigner::generate()",
-        "$s = $fava.scoped(fava::Scope::new().with_signer($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
+        "$s = $fava.scoped(fava::Scope::new().with_session($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
         "$id = $s.publish(EventBuilder::new().kind(1).set_content(\"hi\").finalize($k.public_key()))",
         "$p = $s.publication($id)",
     ];

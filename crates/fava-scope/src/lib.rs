@@ -9,7 +9,7 @@ use fava_primitives::{PublicKey, RelayUrl};
 use fava_signer::Signer;
 
 /// Partial operation context. Each setting not given inherits the outer scope or the current
-/// defaults; `clear_account` and `clear_exclusive_relays` remove an inherited value. The
+/// defaults; `clear_session` and `clear_exclusive_relays` remove an inherited value. The
 /// getters read back what was set.
 ///
 /// ```rust
@@ -18,32 +18,87 @@ use fava_signer::Signer;
 /// # let bob = fava_test_support::TestAccount::new("bob").signer();
 ///
 /// let relay1: RelayUrl = "wss://relay1.example".parse().unwrap();
-/// let bob_on_relay1 = Scope::new().with_signer(bob).with_on_relays([relay1]);
-/// assert!(matches!(bob_on_relay1.account(), Setting::Set(_)));
+/// let bob_on_relay1 = Scope::new().with_session(bob).with_on_relays([relay1]);
+/// assert!(matches!(bob_on_relay1.session(), Setting::Set(_)));
 /// assert_eq!(bob_on_relay1.exclusive_relays(), Setting::Inherit);
 /// ```
 #[derive(Clone)]
 pub struct Scope {
-    account: Setting<Account>,
+    session: Setting<Session>,
     use_relays: Option<bool>,
     on_relays: Option<BTreeSet<RelayUrl>>,
     exclusive_relays: Setting<BTreeSet<RelayUrl>>,
 }
 
-/// The one identity setting: who reads and publishes act as. A signer also signs; a bare key
-/// reads only.
+/// Who reads and publishes act as. A signer also signs; a read-only key reads only. Two
+/// sessions are equal when they are the same signer object, or the same read-only key; a signer
+/// never equals a key.
 #[derive(Clone)]
-enum Account {
+pub enum Session {
+    /// Acts as the signer's key and signs with it.
     Signer(Arc<dyn Signer>),
-    Key(PublicKey),
+    /// Acts as this key and signs nothing: publishing fails with `NoSigner`.
+    ReadOnly(PublicKey),
 }
 
-impl Account {
-    fn public_key(&self) -> PublicKey {
+impl Session {
+    /// The key this session acts as.
+    pub fn public_key(&self) -> PublicKey {
         match self {
             Self::Signer(signer) => signer.public_key(),
-            Self::Key(key) => *key,
+            Self::ReadOnly(key) => *key,
         }
+    }
+
+    /// The signer, `None` for a read-only session.
+    pub const fn signer(&self) -> Option<&Arc<dyn Signer>> {
+        match self {
+            Self::Signer(signer) => Some(signer),
+            Self::ReadOnly(_) => None,
+        }
+    }
+}
+
+impl PartialEq for Session {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Signer(left), Self::Signer(right)) => Arc::ptr_eq(left, right),
+            (Self::ReadOnly(left), Self::ReadOnly(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Session {}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let kind = match self {
+            Self::Signer(_) => "Signer",
+            Self::ReadOnly(_) => "ReadOnly",
+        };
+        formatter
+            .debug_tuple(kind)
+            .field(&self.public_key())
+            .finish()
+    }
+}
+
+impl From<PublicKey> for Session {
+    fn from(key: PublicKey) -> Self {
+        Self::ReadOnly(key)
+    }
+}
+
+impl<S: Signer + 'static> From<Arc<S>> for Session {
+    fn from(signer: Arc<S>) -> Self {
+        Self::Signer(signer)
+    }
+}
+
+impl From<Arc<dyn Signer>> for Session {
+    fn from(signer: Arc<dyn Signer>) -> Self {
+        Self::Signer(signer)
     }
 }
 
@@ -75,14 +130,14 @@ impl Scope {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
-            account: Setting::Inherit,
+            session: Setting::Inherit,
             use_relays: None,
             on_relays: None,
             exclusive_relays: Setting::Inherit,
         }
     }
 
-    /// A scope that sets every setting to the root default: no account, relay work on, no
+    /// A scope that sets every setting to the root default: no session, relay work on, no
     /// on-relays, no exclusive set. It inherits nothing from the app's defaults; later calls
     /// change only what they name.
     ///
@@ -97,33 +152,25 @@ impl Scope {
     /// ```
     pub const fn root() -> Self {
         Self {
-            account: Setting::Clear,
+            session: Setting::Clear,
             use_relays: Some(true),
             on_relays: Some(BTreeSet::new()),
             exclusive_relays: Setting::Clear,
         }
     }
 
-    /// The signer operations use: it signs, and its public key is the account reads and
-    /// publishes run as.
+    /// The session operations act as: a signer (it signs, and its key is who reads and publishes
+    /// run as) or a bare public key (a read-only session: publishing fails with `NoSigner`).
     #[must_use]
-    pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self {
-        self.account = Setting::Set(Account::Signer(signer));
+    pub fn with_session(mut self, session: impl Into<Session>) -> Self {
+        self.session = Setting::Set(session.into());
         self
     }
 
-    /// The account operations act as, without a signer: reads run as `account` and publishing
-    /// fails with `NoSigner` (a read-only scope).
+    /// Removes an inherited session, leaving none.
     #[must_use]
-    pub fn with_account(mut self, account: PublicKey) -> Self {
-        self.account = Setting::Set(Account::Key(account));
-        self
-    }
-
-    /// Removes an inherited account, leaving none.
-    #[must_use]
-    pub fn clear_account(mut self) -> Self {
-        self.account = Setting::Clear;
+    pub fn clear_session(mut self) -> Self {
+        self.session = Setting::Clear;
         self
     }
 
@@ -160,14 +207,9 @@ impl Scope {
         self
     }
 
-    /// The account (a signer's public key, or the key given to `with_account`) this scope sets
-    /// or clears, if either.
-    pub fn account(&self) -> Setting<PublicKey> {
-        match &self.account {
-            Setting::Inherit => Setting::Inherit,
-            Setting::Set(account) => Setting::Set(account.public_key()),
-            Setting::Clear => Setting::Clear,
-        }
+    /// The session this scope sets or clears, if either.
+    pub const fn session(&self) -> Setting<&Session> {
+        self.session.as_ref()
     }
 
     /// Whether this scope turns relay work on or off; `None` inherits.
@@ -186,21 +228,20 @@ impl Scope {
     }
 }
 
-/// One fully resolved operation context. A key account compares by value, a signer by identity
-/// (the same signer object), and a signer never equals a key.
+/// One fully resolved operation context. Its session compares as [`Session`] does.
 #[derive(Clone)]
 pub struct ResolvedScope {
-    account: Option<Account>,
+    session: Option<Session>,
     relays: bool,
     on_relays: BTreeSet<RelayUrl>,
     exclusive_relays: Option<BTreeSet<RelayUrl>>,
 }
 
 impl Default for ResolvedScope {
-    /// The root defaults: no account, relay work on, no additive or exclusive relays.
+    /// The root defaults: no session, relay work on, no additive or exclusive relays.
     fn default() -> Self {
         Self {
-            account: None,
+            session: None,
             relays: true,
             on_relays: BTreeSet::new(),
             exclusive_relays: None,
@@ -239,10 +280,10 @@ impl ResolvedScope {
     /// assert!(resolved.work_relays().is_empty());
     /// ```
     pub fn apply(&mut self, scope: &Scope) {
-        match &scope.account {
+        match &scope.session {
             Setting::Inherit => {}
-            Setting::Set(account) => self.account = Some(account.clone()),
-            Setting::Clear => self.account = None,
+            Setting::Set(session) => self.session = Some(session.clone()),
+            Setting::Clear => self.session = None,
         }
         if let Some(use_relays) = scope.use_relays {
             self.relays = use_relays;
@@ -257,19 +298,18 @@ impl ResolvedScope {
         }
     }
 
-    /// The signer this operation signs with. `None` for a read-only scope: no account, or a
-    /// bare key from `with_account`.
+    /// The signer this operation signs with. `None` for a read-only scope: no session, or a
+    /// read-only one.
     pub const fn signer(&self) -> Option<&Arc<dyn Signer>> {
-        match &self.account {
-            Some(Account::Signer(signer)) => Some(signer),
+        match &self.session {
+            Some(Session::Signer(signer)) => Some(signer),
             _ => None,
         }
     }
 
-    /// The account this operation's reads and publishes run as: the signer's public key, or the
-    /// key given to `with_account`.
-    pub fn account(&self) -> Option<PublicKey> {
-        self.account.as_ref().map(Account::public_key)
+    /// The session this operation's reads and publishes run as.
+    pub const fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
     }
 
     /// Whether the operation does relay work at all.
@@ -307,18 +347,9 @@ impl ResolvedScope {
     }
 }
 
-fn same_account(left: &Option<Account>, right: &Option<Account>) -> bool {
-    match (left, right) {
-        (Some(Account::Signer(left)), Some(Account::Signer(right))) => Arc::ptr_eq(left, right),
-        (Some(Account::Key(left)), Some(Account::Key(right))) => left == right,
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 impl PartialEq for ResolvedScope {
     fn eq(&self, other: &Self) -> bool {
-        same_account(&self.account, &other.account)
+        self.session == other.session
             && self.relays == other.relays
             && self.on_relays == other.on_relays
             && self.exclusive_relays == other.exclusive_relays
@@ -331,7 +362,7 @@ impl fmt::Debug for ResolvedScope {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ResolvedScope")
-            .field("account", &self.account())
+            .field("session", &self.session)
             .field("relays", &self.relays)
             .field("on_relays", &self.on_relays)
             .field("exclusive_relays", &self.exclusive_relays)
@@ -341,10 +372,9 @@ impl fmt::Debug for ResolvedScope {
 
 impl fmt::Debug for Scope {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let account = self.account();
         formatter
             .debug_struct("Scope")
-            .field("account", &account)
+            .field("session", &self.session)
             .field("use_relays", &self.use_relays)
             .field("on_relays", &self.on_relays)
             .field("exclusive_relays", &self.exclusive_relays)
@@ -354,7 +384,7 @@ impl fmt::Debug for Scope {
 
 #[cfg(test)]
 mod tests {
-    use super::{ResolvedScope, Scope, Setting};
+    use super::{ResolvedScope, Scope, Session, Setting};
     use fava_primitives::RelayUrl;
     use fava_signer::Signer;
     use fava_test_support::TestAccount;
@@ -410,12 +440,15 @@ mod tests {
     fn applying_a_partial_scope_preserves_unset_settings() {
         let alice = TestAccount::new("alice");
         let outer = Scope::new()
-            .with_signer(alice.signer())
+            .with_session(alice.signer())
             .with_use_relays(false);
         let inner = Scope::new().with_exclusive_relays([relay("b")]);
         let mut layered = ResolvedScope::from(outer);
         layered.apply(&inner);
-        assert_eq!(layered.account(), Some(alice.public_key()));
+        assert_eq!(
+            layered.session().map(Session::public_key),
+            Some(alice.public_key())
+        );
         assert!(!layered.uses_relays());
         assert_eq!(layered.work_relays(), &BTreeSet::from([relay("b")]));
     }
@@ -425,17 +458,17 @@ mod tests {
         let alice = TestAccount::new("alice");
         let signer: Arc<dyn Signer> = alice.signer();
         let fresh = Scope::new();
-        assert_eq!(fresh.account(), Setting::Inherit);
+        assert_eq!(fresh.session(), Setting::Inherit);
         assert_eq!(fresh.use_relays(), None);
         assert_eq!(fresh.on_relays(), None);
         assert_eq!(fresh.exclusive_relays(), Setting::Inherit);
 
         let on = BTreeSet::from([relay("a")]);
         let set = Scope::new()
-            .with_signer(Arc::clone(&signer))
+            .with_session(Arc::clone(&signer))
             .with_use_relays(true)
             .with_on_relays(on.clone());
-        assert_eq!(set.account(), Setting::Set(alice.public_key()));
+        assert_eq!(set.session(), Setting::Set(&Session::Signer(signer)));
         assert_eq!(set.use_relays(), Some(true));
         assert_eq!(set.on_relays(), Some(&on));
 
@@ -444,8 +477,8 @@ mod tests {
         assert_eq!(excl.exclusive_relays(), Setting::Set(&exclusive));
         assert_eq!(excl.on_relays(), Some(&BTreeSet::new()));
 
-        let cleared = Scope::new().clear_account().clear_exclusive_relays();
-        assert_eq!(cleared.account(), Setting::Clear);
+        let cleared = Scope::new().clear_session().clear_exclusive_relays();
+        assert_eq!(cleared.session(), Setting::Clear);
         assert_eq!(cleared.exclusive_relays(), Setting::Clear);
     }
 
@@ -454,47 +487,50 @@ mod tests {
         let alice = TestAccount::new("alice");
         let mut app = ResolvedScope::from(
             Scope::new()
-                .with_signer(alice.signer())
+                .with_session(alice.signer())
                 .with_use_relays(false)
                 .with_exclusive_relays([relay("a")]),
         );
         app.apply(&Scope::root());
         assert_eq!(app, ResolvedScope::default());
 
-        app.apply(&Scope::new().with_signer(alice.signer()));
+        app.apply(&Scope::new().with_session(alice.signer()));
         app.apply(&Scope::root().with_exclusive_relays([relay("b")]));
         assert!(app.signer().is_none());
-        assert_eq!(app.account(), None);
+        assert_eq!(app.session(), None);
         assert!(app.uses_relays());
         assert_eq!(app.work_relays(), &BTreeSet::from([relay("b")]));
 
         let root = Scope::root();
-        assert_eq!(root.account(), Setting::Clear);
+        assert_eq!(root.session(), Setting::Clear);
         assert_eq!(root.use_relays(), Some(true));
         assert_eq!(root.on_relays(), Some(&BTreeSet::new()));
         assert_eq!(root.exclusive_relays(), Setting::Clear);
     }
 
     #[test]
-    fn a_key_account_is_read_only_and_equal_by_value_never_to_a_signer() {
+    fn a_read_only_session_equals_by_value_never_a_signer() {
         let alice = TestAccount::new("alice");
         let key = |scope: Scope| ResolvedScope::from(scope);
-        let read_only = key(Scope::new().with_account(alice.public_key()));
+        let read_only = key(Scope::new().with_session(alice.public_key()));
         assert!(read_only.signer().is_none());
-        assert_eq!(read_only.account(), Some(alice.public_key()));
+        assert_eq!(
+            read_only.session().map(Session::public_key),
+            Some(alice.public_key())
+        );
         assert_eq!(
             read_only,
-            key(Scope::new().with_account(alice.public_key()))
+            key(Scope::new().with_session(alice.public_key()))
         );
-        let signing = key(Scope::new().with_signer(alice.signer()));
+        let signing = key(Scope::new().with_session(alice.signer()));
         assert_ne!(read_only, signing);
         assert!(signing.signer().is_some());
         let mut layered = signing;
-        layered.apply(&Scope::new().with_account(alice.public_key()));
+        layered.apply(&Scope::new().with_session(alice.public_key()));
         assert!(layered.signer().is_none());
         assert_eq!(
-            Scope::new().with_account(alice.public_key()).account(),
-            Setting::Set(alice.public_key())
+            Scope::new().with_session(alice.public_key()).session(),
+            Setting::Set(&Session::ReadOnly(alice.public_key()))
         );
     }
 

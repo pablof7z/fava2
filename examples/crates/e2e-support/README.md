@@ -37,7 +37,7 @@ let publications = FavaPublications::open(store.clone())?;
 publications.on_event(Arc::new(|_| {}));
 let id = publications.publish(
     Arc::new(event),
-    ResolvedScope::from(Scope::new().with_signer(author.signer())),
+    ResolvedScope::from(Scope::new().with_session(author.signer())),
 )?;
 let clone = store.clone(); // shares the same backing map
 assert_eq!(clone.load()?.len(), 1);
