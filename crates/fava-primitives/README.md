@@ -101,8 +101,8 @@ let request = serde_json::to_string(&filter)?; // NIP-01 filter JSON
 
 `matches_filter(&event, &filter)` reports whether an event satisfies `ids`, `authors`, `kinds`,
 `since`, `until` and the tag sets. `limit` is ignored; applying it belongs to whoever collects the
-matches. An absent field and an empty collection are both unconstrained, except that a tag entry
-with no values matches nothing.
+matches. An absent field is unconstrained; a present, empty `ids`, `authors`, `kinds` or tag set matches
+nothing, and `Filter::matches_nothing()` reports it.
 
 To test one event against many filters, prepare it once. `PreparedEvent::matches` gives the same
 answers as `matches_filter`.

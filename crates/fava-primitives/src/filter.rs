@@ -179,6 +179,15 @@ impl Filter {
         self
     }
 
+    /// Whether the filter can match no event: `ids`, `authors`, `kinds` or a tag's values is
+    /// present and empty.
+    pub fn matches_nothing(&self) -> bool {
+        self.ids.as_ref().is_some_and(BTreeSet::is_empty)
+            || self.authors.as_ref().is_some_and(BTreeSet::is_empty)
+            || self.kinds.as_ref().is_some_and(BTreeSet::is_empty)
+            || self.generic_tags.values().any(BTreeSet::is_empty)
+    }
+
     /// Whether the filter has no constraint at all.
     pub fn is_empty(&self) -> bool {
         self == &Self::default()
@@ -268,15 +277,15 @@ fn matches_fields(event: &Event, filter: &Filter) -> bool {
     filter
         .ids
         .as_ref()
-        .is_none_or(|ids| ids.is_empty() || ids.contains(&event.id))
+        .is_none_or(|ids| ids.contains(&event.id))
         && filter
             .authors
             .as_ref()
-            .is_none_or(|authors| authors.is_empty() || authors.contains(&event.pubkey))
+            .is_none_or(|authors| authors.contains(&event.pubkey))
         && filter
             .kinds
             .as_ref()
-            .is_none_or(|kinds| kinds.is_empty() || kinds.contains(&event.kind))
+            .is_none_or(|kinds| kinds.contains(&event.kind))
         && filter.since.is_none_or(|since| event.created_at >= since)
         && filter.until.is_none_or(|until| event.created_at <= until)
 }

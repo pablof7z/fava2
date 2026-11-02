@@ -964,8 +964,8 @@ A50.
   coordinate/deletion metadata. The backend does not rank versions or interpret deletion events.
   Bound SQL selects parsed event fields using the existing filter predicates: dimensions are ANDed, alternatives
   and filters are ORed, and each single-letter tag condition uses its name and first value from
-  the same tag position. Empty scalar collections stay unconstrained; empty tag alternatives
-  match nothing. Backend reads ignore `search`, apply each filter's `limit` as the newest matches (A49), return
+  the same tag position. An empty `ids`, `authors` or `kinds` set and empty tag alternatives
+  match nothing ([fava-primitives](primitives.md) A19). Backend reads ignore `search`, apply each filter's `limit` as the newest matches (A49), return
   the union,
   and reconstruct only matching events, tags and associations. Event ID, author/kind/time and
   tag-value indexes support candidate rejection. Candidate queries collect each event's fields

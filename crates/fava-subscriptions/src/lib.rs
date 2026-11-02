@@ -454,7 +454,7 @@ impl FavaSubscriptions {
             hooks,
         } = input;
         let mut filter_changes = filters.changes();
-        let current = (*filters.snapshot()).clone();
+        let current = sendable(&filters.snapshot());
         let mut route = (scope.uses_routers() && !current.is_empty())
             .then(|| self.routing.route(RouteRequest::read(current.clone())));
         let owner = Arc::new_cyclic(|owner| Owner {
@@ -491,7 +491,7 @@ impl FavaSubscriptions {
                     result = filter_changes.changed() => if result.is_err() { return; } else { true },
                     result = async { match &mut route_changes { Some(changes) => changes.changed().await, None => std::future::pending().await } } => if result.is_err() { return; } else { false },
                 };
-                let current = (*filters.snapshot()).clone();
+                let current = sendable(&filters.snapshot());
                 if inputs_changed && scope.uses_routers() {
                     route = (!current.is_empty()).then(|| routing.route(RouteRequest::read(current.clone())));
                     route_changes = route.as_ref().map(|route| route.live().changes());
@@ -505,6 +505,15 @@ impl FavaSubscriptions {
             .expect("subscription refilter task lock poisoned") = task;
         RelayRequests { owner }
     }
+}
+
+/// `filters` less those that match nothing, which are never routed or sent.
+fn sendable(filters: &[Filter]) -> Vec<Filter> {
+    filters
+        .iter()
+        .filter(|filter| !filter.matches_nothing())
+        .cloned()
+        .collect()
 }
 
 fn refresh(
@@ -853,6 +862,41 @@ mod tests {
         filters.set(vec![]).unwrap();
         changes.changed().await.unwrap();
         assert!(requests.snapshot().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_filter_that_matches_nothing_is_not_sent() {
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            Arc::new(|url| {
+                Relay::new(
+                    url.clone(),
+                    Arc::new(Offline),
+                    fava_event_model::EventInput {
+                        record: Arc::new(|_, _| {}),
+                        settled: Arc::new(|task| task()),
+                    },
+                )
+            }),
+            Arc::new(|task| task()),
+        );
+        let mut nobody = Filter::new().kind(Kind::TEXT_NOTE);
+        nobody.authors = Some(Default::default());
+        let filters = Value::new(vec![nobody.clone()]);
+        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay]));
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
+        let requests = subscription.requests();
+        assert!(requests.snapshot().is_empty());
+        let mut changes = requests.changes();
+        filters
+            .set(vec![nobody, Filter::new().kind(Kind::METADATA)])
+            .unwrap();
+        changes.changed().await.unwrap();
+        assert_eq!(
+            requests.snapshot()[0].filters.as_ref(),
+            &[Filter::new().kind(Kind::METADATA)]
+        );
     }
 
     type Connection = (RelayUrl, tokio::sync::oneshot::Sender<TransportSession>);

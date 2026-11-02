@@ -586,15 +586,25 @@ fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
 }
 
 #[test]
-fn matching_treats_absent_and_empty_collections_as_unconstrained() {
+fn an_absent_collection_is_unconstrained_and_an_empty_one_matches_nothing() {
     let event = event(Kind::TEXT_NOTE, 10, [Tag::hashtag("rust")]);
-    let mut open = Filter::new();
-    open.ids = Some(Default::default());
-    open.authors = Some(Default::default());
-    open.kinds = Some(Default::default());
-
     assert!(matches_filter(&event, &Filter::new()));
-    assert!(matches_filter(&event, &open));
+    assert!(!Filter::new().matches_nothing());
+    for empty in 0..3 {
+        let mut filter = Filter::new();
+        match empty {
+            0 => filter.ids = Some(Default::default()),
+            1 => filter.authors = Some(Default::default()),
+            _ => filter.kinds = Some(Default::default()),
+        }
+        assert!(filter.matches_nothing());
+        assert!(!matches_filter(&event, &filter));
+    }
+    assert!(
+        Filter::new()
+            .custom_tags(SingleLetterTag::LOWERCASE_T, Vec::<String>::new())
+            .matches_nothing()
+    );
     assert!(!matches_filter(&event, &Filter::new().kind(Kind::METADATA)));
     assert!(!matches_filter(
         &event,

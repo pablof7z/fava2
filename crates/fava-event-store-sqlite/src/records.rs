@@ -58,7 +58,7 @@ pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec
     let mut loaded = BTreeMap::new();
     let mut seqs = BTreeMap::new();
     while let Some(filter) = pending.pop() {
-        if filter.generic_tags.values().any(BTreeSet::is_empty) {
+        if filter.matches_nothing() {
             continue;
         }
         let (sql, parameters) = query(&filter);
