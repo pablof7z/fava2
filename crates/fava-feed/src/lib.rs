@@ -1,4 +1,4 @@
-//! One ordered list of events merged from several sources, with older pages on demand.
+//! One ordered list of events merged from several subscriptions, with older pages on demand.
 #![doc = include_str!("../README.md")]
 
 use std::cmp::Reverse;
@@ -6,30 +6,65 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use fava::{FilterInput, ObservationChange, RelayRequest, Scope, Scoped, Subscription};
+use fava::{FilterInput, ObservationChange, RelayRequest, Scope, SubscribeBuilder, Subscription};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp};
+use fava_relay::ReqState;
 use tokio::sync::watch;
 
-/// One place a feed reads from: a `Scoped` handle, which decides the relays and the account, and
-/// the filters read there. Filters that share a scope are one source.
-#[derive(Clone)]
-pub struct Source {
-    scoped: Scoped,
-    filters: FilterInput,
+/// Where one relay stands in paging one subscription of a feed: what [`Feed::relays`] lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayPaging {
+    /// The index of the subscription in the list given to [`Feed::new`].
+    pub subscription: usize,
+    pub relay: RelayUrl,
+    /// The relay's `EOSE` on the source's head request arrived. Without it the relay is not paged
+    /// yet.
+    pub head_answered: bool,
+    /// How many older pages the relay has answered with `EOSE`.
+    pub pages: usize,
+    /// The `created_at` the next page asks up to: the second of the oldest event the relay has
+    /// sent for this source. `None` while the relay has not answered, and once it has no older
+    /// history or is not paged.
+    pub cursor: Option<Timestamp>,
+    pub status: RelayStatus,
 }
 
-impl Source {
-    /// Reads `filters` under `scoped`. The filters may be live, as for [`Scoped::subscribe`].
-    pub fn new(scoped: &Scoped, filters: impl Into<FilterInput>) -> Self {
-        Self {
-            scoped: scoped.clone(),
-            filters: filters.into(),
+/// What a relay is doing for a source, as far as paging goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayStatus {
+    /// No connection to the relay is open.
+    NotConnected,
+    /// The relay has not answered the head request, or a page is in flight.
+    Loading,
+    /// The relay answered and the next [`Feed::load_older`] asks it for a page.
+    Ready,
+    /// The relay has no older history for the source; `load_older` stops asking it.
+    Ended,
+    /// The relay's request asks several filters at once (routing can narrow one), so its last
+    /// frame says nothing about the others: `load_older` does not page it.
+    Unpaged,
+    /// The relay closed a request with this `CLOSED` message: the head, or the latest page. A
+    /// refused page is asked again by the next `load_older`.
+    Closed(String),
+}
+
+impl RelayStatus {
+    /// Which of several filters' statuses of one relay the relay shows: the one that needs the
+    /// reader's attention most.
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Ended => 0,
+            Self::Unpaged => 1,
+            Self::Ready => 2,
+            Self::Loading => 3,
+            Self::NotConnected => 4,
+            Self::Closed(_) => 5,
         }
     }
 }
 
-/// A live, ordered list of the events of several sources, and the way to load older ones.
+/// A live, ordered list of the events of several subscriptions, and the way to load older ones.
 ///
 /// Cloning shares the feed. The feed's subscriptions end when the last clone and the last
 /// [`events`](Self::events) value are dropped. Requires a Tokio runtime.
@@ -39,30 +74,55 @@ pub struct Feed {
 }
 
 impl Feed {
-    /// Opens every source: one subscription per filter, none grouped with another request. The
+    /// Starts the described subscriptions as the feed's own: one per filter of each builder,
+    /// under the builder's scope, none grouped with another request. The callbacks a builder
+    /// carries run beside the feed's, on every request the feed makes for it, pages included. The
     /// events already known reach [`events`](Self::events) before this returns.
-    pub fn new(sources: impl IntoIterator<Item = Source>) -> Self {
+    pub fn new(subscriptions: impl IntoIterator<Item = SubscribeBuilder>) -> Self {
         let (end, ended) = watch::channel(());
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             revision: Value::new(0),
+            relay_revision: Value::new(0),
             next_key: AtomicU64::new(1),
         });
-        let sources = sources
+        let sources: Vec<Arc<OpenSource>> = subscriptions
             .into_iter()
             .enumerate()
-            .map(|(index, source)| open(&shared, &ended, index, source))
+            .map(|(index, builder)| open(&shared, &ended, index, builder))
             .collect();
         let events = shared.revision.live().map({
             let shared = Arc::clone(&shared);
             move |_| shared.state.lock().expect("feed state poisoned").list()
         });
+        let relays = shared.relay_revision.live().map({
+            let sources = sources.clone();
+            move |_| {
+                sources
+                    .iter()
+                    .flat_map(|source| source.relay_rows())
+                    .collect::<Vec<_>>()
+            }
+        });
         let inner = Arc::new(Inner {
             sources,
             events,
+            relays,
             _end: end,
         });
         Self { inner }
+    }
+
+    /// Where each relay stands in paging each source: a row per source and relay the source asks
+    /// something of, sources in the order given to [`new`](Self::new). It follows the relays'
+    /// answers, connections and refusals, and the pages. A source with several filters has one
+    /// row per relay: its position is the oldest of the filters', and its status the one needing
+    /// attention most. Keeping this value keeps the feed open.
+    pub fn relays(&self) -> Live<Vec<RelayPaging>> {
+        self.inner
+            .relays
+            .clone()
+            .keep_alive(Arc::clone(&self.inner))
     }
 
     /// The events, newest first, ties by event id, each event once however many sources and pages
@@ -99,26 +159,29 @@ impl Feed {
     }
 }
 
-/// Opens one source: a head subscription per filter, and the watch that follows live filters.
+/// Opens one builder: a head subscription per filter, and the watch that follows live filters.
 fn open(
     shared: &Arc<Shared>,
     ended: &watch::Receiver<()>,
     index: usize,
-    source: Source,
+    builder: SubscribeBuilder,
 ) -> Arc<OpenSource> {
+    // The feed needs every relay's answer to page from, and a relay skipped for a recent check
+    // sends nothing: heads and pages are never grouped and never skip a relay.
+    let builder = builder.groupable(false).without_accepted_staleness();
+    let filters = builder.filter_input().clone();
     let open = Arc::new(OpenSource {
         shared: Arc::clone(shared),
         ended: ended.clone(),
         index,
-        scoped: source.scoped,
-        filters: source.filters.clone(),
+        builder,
         heads: Mutex::default(),
         refiltering: Mutex::default(),
         answers: Mutex::default(),
         pages: Pages::default(),
     });
     open.refilter();
-    if let FilterInput::Live(live) = &source.filters {
+    if let FilterInput::Live(live) = &filters {
         let (watcher, mut changes, mut ended) = (Arc::clone(&open), live.changes(), ended.clone());
         tokio::spawn(async move {
             loop {
@@ -155,6 +218,7 @@ fn collector(shared: &Arc<Shared>, key: Key) -> impl Fn(ObservationChange) + Sen
 struct Inner {
     sources: Vec<Arc<OpenSource>>,
     events: Live<Vec<Arc<Event>>>,
+    relays: Live<Vec<RelayPaging>>,
     /// Dropped with the feed: the tasks watching it stop.
     _end: watch::Sender<()>,
 }
@@ -179,6 +243,47 @@ struct Head {
     subscription: Arc<Subscription>,
 }
 
+/// Wakes [`Feed::relays`] when a request's progress or its relay's connection changes, which no
+/// callback reports. Dropping it ends the watching.
+struct RequestWatch(Vec<tokio::task::JoinHandle<()>>);
+
+impl RequestWatch {
+    fn of(shared: &Arc<Shared>, requests: &[RelayRequest]) -> Self {
+        Self(
+            requests
+                .iter()
+                .map(|request| {
+                    let shared = Arc::clone(shared);
+                    let (mut progress, mut connected) = (
+                        request.progress.changes(),
+                        request.relay.connected().changes(),
+                    );
+                    tokio::spawn(async move {
+                        loop {
+                            let ended = tokio::select! {
+                                changed = progress.changed() => changed.is_err(),
+                                changed = connected.changed() => changed.is_err(),
+                            };
+                            if ended {
+                                break;
+                            }
+                            shared.bump_relays();
+                        }
+                    })
+                })
+                .collect(),
+        )
+    }
+}
+
+impl Drop for RequestWatch {
+    fn drop(&mut self) {
+        for watch in &self.0 {
+            watch.abort();
+        }
+    }
+}
+
 /// What one relay sent on a head request before its EOSE.
 #[derive(Default)]
 struct Answer {
@@ -194,8 +299,9 @@ struct OpenSource {
     shared: Arc<Shared>,
     ended: watch::Receiver<()>,
     index: usize,
-    scoped: Scoped,
-    filters: FilterInput,
+    /// The caller's description: its scope, its filters and the callbacks that run beside the
+    /// feed's. Every head and page starts from a clone of it.
+    builder: SubscribeBuilder,
     heads: Mutex<Vec<Head>>,
     /// Serializes `refilter`.
     refiltering: Mutex<()>,
@@ -210,7 +316,7 @@ impl OpenSource {
     fn refilter(self: &Arc<Self>) {
         let _serial = self.refiltering.lock().expect("feed refiltering poisoned");
         let wanted: Vec<Filter> = {
-            let current = match &self.filters {
+            let current = match self.builder.filter_input() {
                 FilterInput::Fixed(filters) => filters.to_vec(),
                 FilterInput::Live(live) => (*live.snapshot()).clone(),
             };
@@ -264,8 +370,9 @@ impl OpenSource {
             Arc::downgrade(self),
         );
         let subscription = Arc::new(
-            self.scoped
-                .subscribe(filter.clone())
+            self.builder
+                .clone()
+                .with_filters(filter.clone())
                 .on_change(collector(&self.shared, key))
                 .groupable(false)
                 .on_event_seen(move |id, relay| {
@@ -285,6 +392,7 @@ impl OpenSource {
         // the subscription's debounce, and which are set again on a route refresh whether or not
         // they changed: `reconcile` drops the pages whose request is gone or different.
         let mut changes = subscription.requests().changes();
+        let mut _watching = RequestWatch::of(&self.shared, &subscription.requests().snapshot());
         self.heads.lock().expect("feed heads poisoned").push(Head {
             key,
             filter,
@@ -299,6 +407,11 @@ impl OpenSource {
                             break;
                         }
                         watcher.reconcile(key);
+                        if let Some(subscription) = watcher.head_subscription(key) {
+                            _watching =
+                                RequestWatch::of(&watcher.shared, &subscription.requests().snapshot());
+                        }
+                        watcher.shared.bump_relays();
                     }
                     _ = ended.changed() => break,
                 }
@@ -380,6 +493,7 @@ impl OpenSource {
             answer.restart_unless(&request.filters);
             answer.resolved = true;
         }
+        self.shared.bump_relays();
         self.retry(&lane);
     }
 
@@ -424,7 +538,7 @@ impl OpenSource {
         }
         // The last frame of a request that asks several filters says nothing about the others.
         let [_] = request.filters.as_ref() else {
-            return Cursor::End;
+            return Cursor::Unpaged;
         };
         let head = {
             let answers = self.answers.lock().expect("feed answers poisoned");
@@ -440,13 +554,91 @@ impl OpenSource {
         let head = self.last_readable(&head);
         let (exhausted, paged) = self.pages.answered(lane);
         if exhausted {
-            return Cursor::End;
+            return Cursor::Ended;
         }
         [head, paged]
             .into_iter()
             .flatten()
             .min()
-            .map_or(Cursor::End, Cursor::At)
+            .map_or(Cursor::Ended, Cursor::At)
+    }
+
+    /// The rows of [`Feed::relays`] for this source: one per relay any head asks.
+    fn relay_rows(&self) -> Vec<RelayPaging> {
+        let heads: Vec<_> = self
+            .heads
+            .lock()
+            .expect("feed heads poisoned")
+            .iter()
+            .map(|head| (head.key, Arc::clone(&head.subscription)))
+            .collect();
+        let mut lanes: BTreeMap<RelayUrl, Vec<LaneFacts>> = BTreeMap::new();
+        for (key, subscription) in heads {
+            let requests = subscription.requests().snapshot();
+            for request in requests.iter() {
+                let lane = Lane {
+                    head: key,
+                    relay: request.relay.url().clone(),
+                };
+                lanes
+                    .entry(lane.relay.clone())
+                    .or_default()
+                    .push(self.lane_facts(&lane, request));
+            }
+        }
+        lanes
+            .into_iter()
+            .map(|(relay, lanes)| {
+                let status = lanes
+                    .iter()
+                    .map(|lane| &lane.status)
+                    .max_by_key(|status| status.rank())
+                    .cloned()
+                    .unwrap_or(RelayStatus::Ready);
+                RelayPaging {
+                    subscription: self.index,
+                    relay,
+                    head_answered: lanes.iter().all(|lane| lane.answered),
+                    pages: lanes.iter().map(|lane| lane.pages).sum(),
+                    cursor: lanes.iter().filter_map(|lane| lane.cursor).min(),
+                    status,
+                }
+            })
+            .collect()
+    }
+
+    /// What one head's request to one relay shows of paging.
+    fn lane_facts(&self, lane: &Lane, request: &RelayRequest) -> LaneFacts {
+        let progress = request.progress.snapshot();
+        let cursor = self.cursor(lane, request);
+        let answered = !matches!(cursor, Cursor::Waiting);
+        let (pages, refused) = self.pages.facts(lane);
+        let status = if !*request.relay.connected().snapshot() {
+            RelayStatus::NotConnected
+        } else if let ReqState::Closed(message) = &progress.state {
+            RelayStatus::Closed(message.clone())
+        } else if self.pages.in_flight(lane) {
+            RelayStatus::Loading
+        } else if let Some(message) = refused {
+            RelayStatus::Closed(message)
+        } else if !answered {
+            RelayStatus::Loading
+        } else {
+            match cursor {
+                Cursor::At(_) => RelayStatus::Ready,
+                Cursor::Unpaged => RelayStatus::Unpaged,
+                Cursor::Ended | Cursor::Waiting => RelayStatus::Ended,
+            }
+        };
+        LaneFacts {
+            answered,
+            pages,
+            cursor: match cursor {
+                Cursor::At(at) => Some(at),
+                _ => None,
+            },
+            status,
+        }
     }
 
     /// Asks `request`'s relay for its next page, or remembers `count` to ask when the relay can
@@ -464,7 +656,7 @@ impl OpenSource {
         }
         let cursor = match self.cursor(&lane, request) {
             Cursor::At(cursor) => cursor,
-            Cursor::End => return,
+            Cursor::Ended | Cursor::Unpaged => return,
             Cursor::Waiting => {
                 self.pages.want(&lane, count);
                 return;
@@ -494,7 +686,8 @@ impl OpenSource {
             limit = limit_at(until);
         }
         let pinned = self
-            .scoped
+            .builder
+            .scoped()
             .scoped(Scope::new().with_exclusive_relays([lane.relay.clone()]));
         // The request has one filter (the cursor says so). A filter whose `since` is above the
         // cursor selects nothing older: it gets no page.
@@ -538,6 +731,7 @@ impl OpenSource {
             self.discard(page);
             return;
         }
+        self.shared.bump_relays();
         let ids: Arc<Mutex<Vec<EventId>>> = Arc::default();
         let seen = Arc::clone(&ids);
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
@@ -545,8 +739,10 @@ impl OpenSource {
         let (eose_ids, closed_ids) = (Arc::clone(&ids), ids);
         let (eose_done, closed_done) = (Arc::clone(&done), done);
         let page_subscription = Arc::new(
-            pinned
-                .subscribe(filter)
+            self.builder
+                .clone()
+                .with_scoped(pinned)
+                .with_filters(filter)
                 .on_change(collector(&self.shared, key))
                 .groupable(false)
                 .on_event_seen(move |id, _| seen.lock().expect("feed page poisoned").push(id))
@@ -556,17 +752,17 @@ impl OpenSource {
                             (key, &eose_lane),
                             subscription,
                             (&eose_ids, &eose_done),
-                            Some((until, limit)),
+                            Ok((until, limit)),
                         );
                     }
                 })
-                .on_closed(move |subscription, _, _| {
+                .on_closed(move |subscription, _, message| {
                     if let Some(source) = on_closed.upgrade() {
                         source.page_answered(
                             (key, &closed_lane),
                             subscription,
                             (&closed_ids, &closed_done),
-                            None,
+                            Err(message.to_owned()),
                         );
                     }
                 })
@@ -583,15 +779,16 @@ impl OpenSource {
     }
 
     /// Records what the page `key` to `lane` answered and closes its request, keeping its
-    /// observation so a deletion of a paged event still arrives. `asked` is the page's `until` and
-    /// `limit`, given when the relay reached EOSE: a page the relay refused is not recorded as
-    /// asked, so it is asked again. An answer to a page dropped since is not recorded.
+    /// observation so a deletion of a paged event still arrives. `answer` is the page's `until`
+    /// and `limit` when the relay reached EOSE, or the relay's `CLOSED` message: a page the relay
+    /// refused is not recorded as asked, so it is asked again. An answer to a page dropped since
+    /// is not recorded.
     fn page_answered(
         self: &Arc<Self>,
         (key, lane): (Key, &Lane),
         subscription: &Subscription,
         (ids, done): (&Mutex<Vec<EventId>>, &AtomicBool),
-        asked: Option<(Timestamp, usize)>,
+        answer: Result<(Timestamp, usize), String>,
     ) {
         // The hooks run one at a time on the event worker, so this check needs no swap.
         if done.load(Ordering::Acquire) {
@@ -599,10 +796,12 @@ impl OpenSource {
         }
         let ids = std::mem::take(&mut *ids.lock().expect("feed page poisoned"));
         let oldest = self.last_readable(&ids);
-        self.pages.record(key, lane, oldest, asked);
+        let reached = answer.is_ok();
+        self.pages.record(key, lane, oldest, answer);
         subscription.close();
         done.store(true, Ordering::Release);
-        if asked.is_some() {
+        self.shared.bump_relays();
+        if reached {
             self.retry(lane);
         }
     }
@@ -708,6 +907,10 @@ struct Answered {
     exhausted: bool,
     /// The `until` and `limit` of its latest page that reached EOSE.
     asked: Option<(Timestamp, usize)>,
+    /// How many of its pages reached EOSE.
+    loaded: usize,
+    /// The `CLOSED` message of its latest page, until a later page reaches EOSE.
+    refused: Option<String>,
 }
 
 /// Where the next page to a relay starts.
@@ -715,9 +918,19 @@ enum Cursor {
     /// The head's request has not reached EOSE: the relay has not answered yet.
     Waiting,
     /// The relay has nothing older for this source.
-    End,
+    Ended,
+    /// The relay's request asks several filters: it is not paged.
+    Unpaged,
     /// The latest `created_at` the page may reach.
     At(Timestamp),
+}
+
+/// What one head's request to one relay shows, before the rows of a source fold its heads.
+struct LaneFacts {
+    answered: bool,
+    pages: usize,
+    cursor: Option<Timestamp>,
+    status: RelayStatus,
 }
 
 impl Pages {
@@ -730,13 +943,14 @@ impl Pages {
     }
 
     /// Records what the page `key` to `lane` answered, unless the page was dropped since.
-    /// `asked` is given when the relay reached EOSE; with nothing readable it has nothing older.
+    /// `answer` is the page's `until` and `limit` when the relay reached EOSE (with nothing
+    /// readable it has nothing older), or its `CLOSED` message.
     fn record(
         &self,
         key: Key,
         lane: &Lane,
         oldest: Option<Timestamp>,
-        asked: Option<(Timestamp, usize)>,
+        answer: Result<(Timestamp, usize), String>,
     ) {
         let mut set = self.0.lock().expect("feed pages poisoned");
         if !set.pages.iter().any(|page| page.key == key) {
@@ -744,10 +958,27 @@ impl Pages {
         }
         let answered = set.lanes.entry(lane.clone()).or_default();
         answered.oldest = [answered.oldest, oldest].into_iter().flatten().min();
-        answered.exhausted = asked.is_some() && oldest.is_none();
-        if asked.is_some() {
-            answered.asked = asked;
+        match answer {
+            Ok(asked) => {
+                answered.exhausted = oldest.is_none();
+                answered.asked = Some(asked);
+                answered.loaded += 1;
+                answered.refused = None;
+            }
+            Err(message) => {
+                answered.exhausted = false;
+                answered.refused = Some(message);
+            }
         }
+    }
+
+    /// How many pages of `lane` reached EOSE, and the `CLOSED` message of its latest page if the
+    /// relay refused it.
+    fn facts(&self, lane: &Lane) -> (usize, Option<String>) {
+        let set = self.0.lock().expect("feed pages poisoned");
+        set.lanes.get(lane).map_or((0, None), |answered| {
+            (answered.loaded, answered.refused.clone())
+        })
     }
 
     fn holds(&self, key: Key) -> bool {
@@ -872,13 +1103,24 @@ impl Pages {
 struct Shared {
     state: Mutex<State>,
     revision: Value<u64>,
+    /// Changes when anything [`Feed::relays`] shows may have.
+    relay_revision: Value<u64>,
     next_key: AtomicU64,
 }
 
 impl Shared {
+    /// The list changed (a cursor can follow it).
     fn bump(&self) {
         self.revision
             .set(self.revision.snapshot().wrapping_add(1))
+            .expect("the feed's revision stays open while the feed exists");
+        self.bump_relays();
+    }
+
+    /// What a relay shows changed.
+    fn bump_relays(&self) {
+        self.relay_revision
+            .set(self.relay_revision.snapshot().wrapping_add(1))
             .expect("the feed's revision stays open while the feed exists");
     }
 }

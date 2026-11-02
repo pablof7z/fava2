@@ -10,6 +10,12 @@ injects `FAVA_E2E_FAILURE_URL`. It is intentionally not an ordinary
 profile and does not claim to satisfy that app's other relay or durable-store
 requirements.
 
+`feed` starts two ordinary relays (`FAVA_E2E_RELAY_URL`, `FAVA_E2E_FALLBACK_URL`), the
+unreachable endpoint (`FAVA_E2E_OFFLINE_URL`) and three `run-scripted-relay.py` relays that keep
+the events they are given and misbehave in one way: `FAVA_E2E_CLOSING_URL` answers every REQ with
+`CLOSED`, `FAVA_E2E_REVERSED_URL` sends events oldest first, `FAVA_E2E_CAPPED_URL` returns at most
+two events per filter. They send nothing to a REQ after its `EOSE`.
+
 Each relay binds `127.0.0.1:0` and reports its actual bound endpoint before
 the app starts. Concurrent scenarios therefore neither share fixed ports nor
 probe candidate listeners. `FAVA_E2E_RELAY_PORT` remains only for focused

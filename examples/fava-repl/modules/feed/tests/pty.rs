@@ -96,7 +96,7 @@ pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Pa
     enter(
         &mut terminal,
         &format!(
-            "$feed = Feed::new([Source::new($fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])), {{\"authors\": [$pk], \"kinds\": [1], \"limit\": 1}})])",
+            "$feed = Feed::new([$fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"authors\": [$pk], \"kinds\": [1], \"limit\": 1}})])",
             relay.url
         ),
     );
@@ -137,6 +137,87 @@ pub fn a_feed_is_a_chip_and_a_card_that_loads_older(binary: &Path, launcher: &Pa
     let screen = terminal.screen();
     println!("--- after l\n{screen}");
     assert!(screen.contains("≡ ↓3"), "{screen}");
+    assert!(
+        !screen.lines().any(|line| line.starts_with("error:")),
+        "{screen}"
+    );
+}
+
+/// The card's relay rows and provenance, and the arrivals it holds back: a note that arrives live
+/// is counted as `↑1 new` and drawn only after the `n` key.
+pub fn a_card_lists_its_relays_and_holds_new_arrivals_back(
+    binary: &Path,
+    launcher: &Path,
+    relay: &Path,
+) {
+    let relay = OrdinaryRelay::start(launcher, relay);
+    let host = relay.url.trim_start_matches("ws://").to_owned();
+    let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
+    terminal.wait_for("fava>");
+    enter(&mut terminal, "$k = LocalSigner::generate()");
+    enter(&mut terminal, "$pk = $k.public_key()");
+    enter(
+        &mut terminal,
+        &format!(
+            "seed($k, \"{}\", EventBuilder::new().kind(1).content(\"first note\").created_at(1700000001))",
+            relay.url
+        ),
+    );
+    terminal.wait_for("\"created_at\": 1700000001");
+    terminal.settle(Duration::from_millis(300));
+    enter(
+        &mut terminal,
+        &format!(
+            "$feed = Feed::new([$fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"authors\": [$pk], \"kinds\": [1], \"limit\": 1}})])",
+            relay.url
+        ),
+    );
+    terminal.wait_for("≡ ↓1");
+    enter(&mut terminal, "/show $feed");
+    terminal.wait_for("Relays");
+    terminal.wait_for("head ✓");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.screen();
+    println!("--- the card\n{screen}");
+    // The relay's row: subscription, relay, status, head, pages. The event row names its relay.
+    let relay_row = screen
+        .lines()
+        .find(|line| line.contains("#0") && line.contains("head ✓"))
+        .unwrap_or_else(|| panic!("no relay row:\n{screen}"));
+    assert!(relay_row.contains(&host), "{screen}");
+    assert!(relay_row.contains("ready"), "{screen}");
+    assert!(relay_row.contains("0 pages"), "{screen}");
+    assert!(line_with(&screen, "first note").contains(&host), "{screen}");
+
+    // A note that arrives live is held back: the chip and the card count it.
+    enter(
+        &mut terminal,
+        &format!(
+            "seed($k, \"{}\", EventBuilder::new().kind(1).content(\"second note\").created_at(1700000002))",
+            relay.url
+        ),
+    );
+    terminal.wait_for("↑1 new");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.screen();
+    println!("--- held back\n{screen}");
+    assert!(screen.contains("≡ ↓2"), "{screen}");
+    assert!(
+        !screen.contains("kind 1  ") || !line_with(&screen, "kind 1  ").contains("second note")
+    );
+
+    // `n` shows it.
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("x remove");
+    terminal.send(UP);
+    terminal.wait_for("n show new");
+    terminal.send("n");
+    terminal.wait_for("fava> $feed.reveal()");
+    terminal.wait_for("second note");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.screen();
+    println!("--- after n\n{screen}");
+    assert!(!screen.contains("↑1 new"), "{screen}");
     assert!(
         !screen.lines().any(|line| line.starts_with("error:")),
         "{screen}"

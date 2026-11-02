@@ -261,6 +261,26 @@ class Launcher:
             self.work / f"{label}.log",
         )
 
+    async def start_scripted_relay(self, label, mode):
+        process = await self.spawn(
+            label,
+            [
+                sys.executable,
+                "-u",
+                str(self.here / "run-scripted-relay.py"),
+                "--mode",
+                mode,
+            ],
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        return await self.read_relay_ready(
+            label,
+            process,
+            "SCRIPTED_BOUND=",
+            self.work / f"{label}.log",
+        )
+
     @staticmethod
     def reset_connection(port):
         with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
@@ -362,6 +382,30 @@ class Launcher:
                 FAVA_E2E_INDEXER_URL=indexer,
                 FAVA_E2E_FALLBACK_URL=fallback,
                 FAVA_E2E_FAILURE_INDEXER_URL=failure,
+            )
+        elif profile == "feed":
+            binary = self.required_executable("FAVA_E2E_ORDINARY_RELAY_BIN")
+            ordinary = await self.start_relay("ordinary relay", binary)
+            fallback = await self.start_relay("fallback relay", binary)
+            offline = await self.start_failure_endpoint()
+            closing = await self.start_scripted_relay("closing relay", "closed")
+            reversed_ = await self.start_scripted_relay("reversed relay", "reversed")
+            capped = await self.start_scripted_relay("capped relay", "capped")
+            required = [
+                "ordinary relay",
+                "fallback relay",
+                "failure endpoint",
+                "closing relay",
+                "reversed relay",
+                "capped relay",
+            ]
+            environment.update(
+                FAVA_E2E_RELAY_URL=ordinary,
+                FAVA_E2E_FALLBACK_URL=fallback,
+                FAVA_E2E_OFFLINE_URL=offline,
+                FAVA_E2E_CLOSING_URL=closing,
+                FAVA_E2E_REVERSED_URL=reversed_,
+                FAVA_E2E_CAPPED_URL=capped,
             )
         elif profile == "post-handshake-close":
             endpoint = await self.start_post_handshake_close_endpoint()

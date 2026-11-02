@@ -2149,6 +2149,40 @@ A11.
   `with_*` methods do; `start()` attaches the collector and returns the `Subscription`. A
   `subscribe` line without `.start()` starts nothing. An unbound `.start()` line is dropped
   on the spot (A88).
+- A92. **The feed card shows each relay (2026-11-02; the user's "no more questions; any gaps solve
+  them and implement, cleanly and completely and comprehensively ... don't let bikeshedding creep
+  in, use common sense", [fava-feed](feed.md) Requested).** Agent decisions:
+  - `Feed::new` takes the REPL's `SubscribeBuilder` values (A91), `Source` is deleted
+    ([fava-feed](feed.md) A1). The binding turns each into a real `fava::SubscribeBuilder`
+    (`Subscribing::builder`, settings kept, no collector) and adds an `on_event_seen` that records
+    provenance; the feed runs it on its heads and pages ([fava-feed](feed.md) A16), so an event
+    that only a page loaded also names its relays. `$feed.seen_on(id)` reads it.
+  - `$feed.relays` is `Feed::relays()` as rows of `subscription`, `relay`, `head_answered`,
+    `pages`, `cursor`, `status` (`not_connected`, `loading`, `ready`, `ended`, `unpaged`,
+    `closed`) and `message` (the `CLOSED` text or `null`). The card draws one row per relay under
+    the events. There is no `skipped` status: the feed clears `accepted_staleness`
+    ([fava-feed](feed.md) A15).
+  - Live arrivals do not shift the card. The card is settled once no relay is loading its first
+    request and one has answered; its top is then the newest event it shows, and events newer
+    than the top are counted (`↑N new` on the chip and the card, field `$feed.pending`) and not
+    drawn. `n` runs `$feed.reveal()`, which moves the top to the newest event. Before it settles,
+    and for events older than the top (a page), the card follows the list. `$feed.events` never
+    holds anything back. `seen_on` and `reveal` are not `fava-feed` calls: they are the REPL's
+    card state, bound as functions because a card key runs a REPL line (A85).
+  - Misbehaving relays for scripts are in a profile, `feed`, of the shared launcher
+    (`run-supervised.py`): two ordinary relays, the unreachable endpoint
+    (`FAVA_E2E_OFFLINE_URL`, HTTP 503 on connect) and three instances of
+    `run-scripted-relay.py`, a relay that stores what it is given and misbehaves in one scripted
+    way: `closed` (`FAVA_E2E_CLOSING_URL`: CLOSED on every REQ), `reversed`
+    (`FAVA_E2E_REVERSED_URL`: oldest first), `capped` (`FAVA_E2E_CAPPED_URL`: two events at most
+    per filter). The ordinary relay cannot misbehave, and the repository's existing in-process
+    fake relay belongs to `fava-feed`'s unit tests, which cover the same cases. A scripted relay
+    does not push events to an open REQ, so live arrivals use the ordinary relays.
+  - `scripts/relays.txt` runs the five cases of the request: one relay offline while the feed fills
+    from the others, a relay sending CLOSED, a relay returning oldest first, a relay capping
+    `limit` below the page, and the end of history. A relay that caps below the events it holds at
+    one second loses the extra ones (the feed moves on after asking that second again and one
+    second below it, [fava-feed](feed.md) A8); the script asserts four of five events.
 - A85. **Step 6 as built: the `nip19` app (2026-10-28).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
   own, needs no relay, and has two checked scripts (`events.txt`, `decode.txt`) and Cargo and
@@ -2198,7 +2232,7 @@ Each is a directory of `examples/fava-repl/modules/` with its binding, README, s
 | `event_builder` | Building, tagging, replying, signing, validating and inspecting several events with several accounts, and events that fail verification, with no relay (A37, A73). |
 | `nip19` | `fava-nip19` as an app calls it: `encode`, `decode`, `Nip19::encode_event` for events, `Nip19::encode_pubkey` for keys, all seven formats decoded, errors by message (A85). |
 | `publication_progress` | Unsigned fixed/routed publication input, live signing and relay progress, exact answers, a retry of a refused post to its relay, and cancellation, drawn as a card at a terminal (A29, A83, A85). |
-| `feed` | One `Feed` over two relays' sources, merged newest first, extended by `load_older`, and its chip and card with the `l` key (`fava-feed`). |
+| `feed` | One `Feed` over subscriptions on several relays, merged newest first, extended by `load_older`, each relay's paging state (offline, `CLOSED`, oldest first, a capped `limit`, the end of history), the relays each event was seen on, and the card with `l` and `n` (`fava-feed`, A92). |
 | `replaceable_update` | Building follow/unfollow edits from a selected record and publishing the unchanged edit after an intervening replacement, without hidden rebasing (A82). |
 | `subscriptions` | Scopes and subscriptions: backfill, live arrival, EOSE, exclusive-relay admission, NIP-09 deletion, `close`, `stop`, `limit`, signed relay readback and live author/follow inputs (A74). |
 | `relays` | The relay pool, each relay's REQs, holders and EOSE, and NIP-11, drawn as cards at a terminal (A86). |

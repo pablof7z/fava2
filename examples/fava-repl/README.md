@@ -327,7 +327,7 @@ is from.
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connected`, `connect_error`, `subscriptions`, `nip11`, its card) |
 | `fava_follows` | `follow`, `unfollow` |
-| `fava_feed` | `Source` (`new`), `Feed` (`new`, `events`, `load_older`, its card) |
+| `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
 | `routing` | `outbox()`, `fallback()`: the two routers every session installs empty, fava-router-outbox first |

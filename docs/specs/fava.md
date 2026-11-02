@@ -458,6 +458,28 @@ quoted). Answered by A25.
 
 ## Assumptions
 
+- A27. **The subscribe builder is clonable, readable and accumulates hooks (2026-11-02, the
+  user's "couldn't it just take subscriptions? like Feed::new([ fava.subscribe(<filter>),
+  fava.scoped(....).subscribe(<filter>) ])"; implemented).** [fava-feed](feed.md) takes unstarted
+  builders and starts subscriptions of its own from them (feed.md A1, A15, A16).
+  - `SubscribeBuilder` is `Clone`.
+  - It exposes what a reader of builders needs and no more: `scoped()` and `filter_input()` read
+    the scope and filters; `with_scoped(scoped)` and `with_filters(filter_input)` return the same
+    description under another scope or filters, callbacks and settings kept;
+    `without_accepted_staleness()` clears the staleness a caller set. `groupable` is already
+    settable.
+  - A callback set again does not replace the earlier one: `.on_change(a).on_change(b)` runs both,
+    in the order set, for every subscriber of `on_change`, `on_event_seen`, `on_eose`, `on_closed`
+    and `on_skipped`.  - A reader that clones a builder to start several subscriptions from it runs the builder's
+    hooks for each: they receive the subscription that made the call as their `&Subscription`.
+
+  ```rust
+  let sub = scoped.subscribe(filter)
+      .on_event_seen(|id, relay| { })   // runs first
+      .on_event_seen(|id, relay| { })   // and this one
+      .start();
+  ```
+
 - A26. **A handle layers a scope over itself (2026-10-30 agent API choice).**
   `Scoped::scoped(scope)` returns a handle whose operations use `scope` applied over the handle's own
   scope, as `Fava::scoped` applies one over the defaults. [fava-feed](feed.md) needs it to pin a

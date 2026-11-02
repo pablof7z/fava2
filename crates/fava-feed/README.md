@@ -1,40 +1,44 @@
 # fava-feed
 
-One live list of events merged from several sources, newest first, with older events loaded page
-by page. An app that shows a timeline gives it the sources and renders the list; merging,
-ordering, de-duplication and paging are the feed's.
+One live list of events merged from several subscriptions, newest first, with older events loaded
+page by page. An app that shows a timeline describes its subscriptions and renders the list;
+merging, ordering, de-duplication and paging are the feed's.
 
 ```rust
 use fava::Scoped;
-use fava_feed::{Feed, Source};
+use fava_feed::Feed;
 use fava_primitives::{Filter, Kind, PublicKey};
 
 # fn example(on_a: &Scoped, on_b: &Scoped, author: PublicKey) {
 let notes = Filter::new().kind(Kind::TEXT_NOTE).author(author).limit(20);
-let feed = Feed::new([Source::new(on_a, notes.clone()), Source::new(on_b, notes)]);
+let feed = Feed::new([on_a.subscribe(notes.clone()), on_b.subscribe(notes)]);
 
 let events = feed.events();            // Live<Vec<Arc<Event>>>: render this
+let relays = feed.relays();            // Live<Vec<RelayPaging>>: where each relay stands
 feed.load_older(20);                   // "load more": up to 20 older events per relay
 # }
 ```
 
-## Sources
+## Subscriptions
 
-A `Source` is a `Scoped` handle plus filters. The handle decides which relays are asked and as
-which account, so sources can read from different relay sets. Filters that share a scope belong in
-one source as a list. Filters may be live (`FilterInput::live`): the source opens a request for a
-filter that appears and ends the one of a filter that goes.
+`Feed::new` takes unstarted `fava::SubscribeBuilder`s, the value `Scoped::subscribe` returns. Each
+builder's scope decides which relays are asked and as which account, so builders can read from
+different relay sets. A builder's filters may be several or live (`FilterInput::live`): the feed
+opens a request for a filter that appears and ends the one of a filter that goes.
 
-`Feed::new` opens every filter of every source with `Scoped::subscribe`, ungrouped
-(`groupable(false)`). Events already known reach the list before it returns. It requires a Tokio
-runtime.
+The feed starts the builders itself, one request per filter. It overrides two settings of a
+builder: `groupable(false)` (its requests join no other request, so a relay's `EOSE` is the answer
+to that filter alone) and no `accepted_staleness` (a relay skipped for a recent check sends
+nothing to page from). Callbacks already on a builder (`on_change`, `on_event_seen`, `on_eose`,
+`on_closed`) keep running beside the feed's, on every request the feed makes for it, pages
+included. Events already known reach the list before `new` returns. It requires a Tokio runtime.
 
 ## The list
 
 `feed.events()` is a `Live<Vec<Arc<Event>>>`.
 
 - Newest `created_at` first; equal times are ordered by event id.
-- An event appears once, however many sources and relays supply it.
+- An event appears once, however many subscriptions and relays supply it.
 - A replaced, deleted or expired event leaves the list, as does one a live filter stops
   selecting. A removal does not pull in an older event to fill its place.
 - Dropping the feed and every `events()` value ends the feed's subscriptions.
@@ -62,38 +66,58 @@ let ranked: Live<Vec<Arc<Event>>> = feed.events().zip(&closeness).map(|(events, 
 
 ## Loading older events
 
-`feed.load_older(count)` asks, for each filter of each source and each relay the source currently
-asks something of, for up to `count` events older than the last event that relay sent before its
-EOSE on that filter's first request or on an earlier page. Relays send newest first, so the last
-one is the oldest. Each relay has its own position, so a relay with a deeper history is not skipped
-past by a shallower one, and events the cache holds from the relay for other reasons do not move
-it, nor does an old note a relay rebroadcasts after its first request ended. Events join the list
-as they arrive.
+`feed.load_older(count)` asks, for each filter of each subscription and each relay the
+subscription currently asks something of, for up to `count` events older than the last event that
+relay sent before its EOSE on that filter's first request or on an earlier page. Relays send newest
+first, so the last one is the oldest. Each relay has its own position, so a relay with a deeper
+history is not skipped past by a shallower one, and events the cache holds from the relay for other
+reasons do not move it, nor does an old note a relay rebroadcasts after its first request ended.
+Events join the list as they arrive.
 
-Every filter of a source is its own request, and the feed's requests are never shared with another
+Every filter is its own request, and the feed's requests are never shared with another
 subscription's: what a relay sent on a request is the answer to that one filter. The feed finds the
 last event in its own list; when the last one was rejected or deleted it takes the one before. A
 relay whose request asks several filters at once (routing can add a narrowed filter to a relay)
 is not paged: the last frame says nothing about the others.
 
 - Pages add up: every call extends what the previous calls loaded.
-- A relay that has not reached EOSE on the source's first request (also after a reconnect) or on
-  its previous page is not asked yet. The call is remembered and the page goes out as soon as the
-  relay can take it; a later call replaces the remembered count rather than adding to it.
+- A relay that has not reached EOSE on the first request (also after a reconnect) or on its
+  previous page is not asked yet. The call is remembered and the page goes out as soon as the relay
+  can take it; a later call replaces the remembered count rather than adding to it.
 - A page the relay refuses (`CLOSED`: rate limit, auth) is not the end of its history: the next
   call asks it again.
 - A relay that repeats its previous page is asked once more one second below it, since a relay can
   cap `limit` below what it holds at that second. When that returns nothing, the relay has no older
-  history for the source and is not asked again.
+  history for the subscription and is not asked again.
 - A page's relay request closes once its relay answers with EOSE; a deletion of a paged event
   still reaches the list.
-- A page stays until its relay leaves the source's requests or the filters sent to that relay
+- A page stays until its relay leaves the subscription's requests or the filters sent to that relay
   change (a live filter change, outbox routing). The list then shows what the new filters select,
   and the next `load_older` pages that relay from there. A request set again unchanged drops
   nothing.
-- The feed stops asking a relay at the end of its history but does not report it to the app.
+
+## Where each relay stands
+
+`feed.relays()` is a `Live<Vec<RelayPaging>>`: a row per subscription and relay the subscription
+asks something of, subscriptions in the order given. It is read beside `events()`,
+and it changes when a relay answers, closes, connects or disconnects, and when a page starts or
+ends.
+
+| Field | Meaning |
+| --- | --- |
+| `subscription` | Index in the list given to `Feed::new`. |
+| `relay` | The relay. |
+| `head_answered` | The relay's `EOSE` arrived on the first request. Without it the relay is not paged yet. |
+| `pages` | Pages the relay answered with `EOSE`. |
+| `cursor` | The second the next page asks up to; `None` while the relay has not answered, at its end and when it is not paged. |
+| `status` | `RelayStatus`, below. |
+
+`RelayStatus` is one of `NotConnected`, `Loading` (the first request or a page is in flight),
+`Ready` (the next `load_older` asks it), `Ended` (no older history for the subscription),
+`Unpaged` (its request asks several filters), `Closed(message)` (the relay sent `CLOSED` on the
+first request or the latest page; a refused page is asked again by the next `load_older`). A subscription with several filters has one row per relay: the oldest cursor, and the status that
+needs attention most. `load_older` asks no relay that is `Ended` or `Unpaged`.
 
 ## Out of scope
 
-Reposts shown as their target events, end-of-history detection and list virtualization belong to
-the app.
+Reposts shown as their target events and list virtualization belong to the app.

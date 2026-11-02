@@ -47,6 +47,11 @@ feed keeps its own cursor (A4).
 
 2026-11-02, same session.
 
+> couldn't it just take subscriptions? like Feed::new([ fava.subscribe(<filter>), fava.scoped(....).subscribe(<filter>) ])
+
+2026-11-02, same session. A1; `Source` is deleted. The same day the user asked for each relay's
+paging state to be readable (A17) and shown in the REPL ([End-to-end apps](e2e-apps.md) A92).
+
 ### Earlier statements that bear on the feed
 
 > ah what we can do is aggregate two queries into a single feed I guess?
@@ -54,7 +59,7 @@ feed keeps its own cursor (A4).
 > feed = [ Query....from_relays([relay1]), Query.....from_relays([relay2])]
 
 2026-08-24 14:43, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`. Idea, not settled then. A
-`Feed` over several `Source`s is the form it takes.
+`Feed` over several subscription builders is the form it takes (A1).
 
 > 3. pagination => out of scope
 
@@ -87,16 +92,53 @@ boilerplate (the feed adds behavior: merging, order, paging).
 
 ## Assumptions
 
-- A1. `Feed` takes a list of `Source`s; a `Source` is a `Scoped` handle and a `FilterInput`.
-  Sources are separate because a scope carries the relay set and account, so filters that need
-  different relays are different sources, and filters that share a scope are one source (a
-  `FilterInput` holds several filters, each read by a head of its own, A3). This takes the
-  2026-08-24 idea of a feed of per-relay-set queries.
+- A1. `Feed::new` takes unstarted `fava::SubscribeBuilder`s (the user, 2026-11-02: "couldn't it
+  just take subscriptions? like Feed::new([ fava.subscribe(<filter>),
+  fava.scoped(....).subscribe(<filter>) ])"). `Source` is deleted. Builders are separate because a
+  scope carries the relay set and account, so filters that need different relays are different
+  builders, and filters that share a scope are one builder (a `FilterInput` holds several
+  filters, each read by a head of its own, A3). This takes the 2026-08-24 idea of a feed of
+  per-relay-set queries. The feed reads a builder's scope and filters
+  (`SubscribeBuilder::scoped`, `filter_input`) and starts clones of it with other filters and
+  scopes (`with_filters`, `with_scoped`); [fava](fava.md) A27 owns those methods.
+- A15. **What the feed overrides on a builder.** `groupable(false)`, because the feed needs each
+  relay's `EOSE` to be the answer to its own request (A3), and no `accepted_staleness`
+  (`without_accepted_staleness`), because a relay skipped for a recent check sends nothing to
+  page from. Both hold for every head and page. Consequently `on_skipped` never runs for the feed
+  and `RelayStatus` has no skipped state (the user listed one; the override makes it
+  unreachable, and a variant nothing produces is deleted).
+- A16. **Hooks a caller put on a builder run for every subscription the feed opens from it**,
+  heads and pages alike, beside the feed's own, caller's first. This follows from
+  [fava](fava.md) A27 (hooks accumulate). A caller's `on_change` therefore also hears the events
+  a page selects, and its `on_eose` and `on_closed` hear a page's relay (the subscription they get
+  is the page's, not the head's).
+- A17. **`Feed::relays()`: where each relay stands (2026-11-02, the user's per-relay paging
+  state).** One `Live<Vec<RelayPaging>>` read beside `events()`: a row per subscription (index in
+  the list given to `new`) and relay the subscription asks something of. A row has `relay`,
+  `head_answered` (the relay's `EOSE` on the first request, answered for the request's current
+  filters, A4), `pages` (pages answered with `EOSE`), `cursor` (the `created_at` the next page asks
+  up to, A4; `None` while unanswered, at the end and when unpaged) and `status`:
+  `NotConnected`, `Loading` (first request or a page in flight), `Ready`, `Ended` (A8),
+  `Unpaged` (A4: a request with several filters) or `Closed(message)`. The facts come from the
+  head's `requests()` (relay connection, `ReqProgress` for the `CLOSED` state and `EOSE`) and the
+  callbacks the feed already has (head `on_eose`, page `on_eose` and `on_closed`); nothing is
+  added to a lower crate. `fava-feed` depends on `fava-relay` for `ReqState`.
+- A18. A subscription with several filters (several heads) has one row per relay: `head_answered`
+  holds when every head's request is answered, `pages` adds up, `cursor` is the oldest, and
+  `status` is the one that needs attention most (`Closed`, then `NotConnected`, `Loading`,
+  `Ready`, `Unpaged`, `Ended`). A relay shows `Ended` only when every filter's history there has
+  ended. Order: subscriptions in the order given, relays sorted by URL within one. `NotConnected`
+  wins over a stale `CLOSED` state; a refused page shows `Closed` with its message until a later
+  page reaches `EOSE`, and `Loading` while the page asked again is in flight.
+- A19. The `Live` changes with the callbacks above and with a watcher on each request's progress
+  and relay connection, which no callback reports; the watchers are replaced when `requests()`
+  changes and end with the feed. It also changes whenever the list does (a cursor can follow it).
 - A2. The list is one `Live<Vec<Arc<Event>>>`: newest `created_at` first, equal times by event id,
   each event once however many sources and pages select it. An event leaves the list when no
   source or page selects it. A removal does not refill the list (the 2026-10-19 ruling).
-- A3. `Feed::new` opens a head per filter of each source: `Scoped::subscribe(filter)` with
-  `groupable(false)` and a callback that feeds the list, so the head's request is its own and
+- A3. (Below, "source" is one builder given to `Feed::new`, A1.) `Feed::new` opens a head per
+  filter of each source: a clone of the builder with that one filter (`with_filters`),
+  `groupable(false)` (A15) and a callback that feeds the list, so the head's request is its own and
   never joins another reader's, and a page is likewise `groupable(false)`. A head's `EOSE` is
   then always that request's, and the last frame before it is the last the relay sent for that
   filter alone. A live `FilterInput` is followed: a filter that appears gets a head, a filter
@@ -128,8 +170,8 @@ boilerplate (the feed adds behavior: merging, order, paging).
   can put two on one relay) gets no cursor and is not paged: the last frame says nothing about the
   other filters. A relay whose answer to a request had frames but none readable has no cursor
   either and reads as exhausted; an empty answer reads the same.
-- A5. The page is a new `Scoped::subscribe` under the source's scope with
-  `Scope::with_exclusive_relays([relay])` layered over it (`Scoped::scoped`, [fava](fava.md) A26),
+- A5. The page is a clone of the builder (A16) under the source's scope with
+  `Scope::with_exclusive_relays([relay])` layered over it (`with_scoped`) (`Scoped::scoped`, [fava](fava.md) A26),
   so the source's signer and account stay. Its filter is the one filter actually sent to that
   relay (`RelayRequest::filters`, A4) with `until` set to the cursor (the lesser of that
   and the filter's own `until`) and `limit` set to `count` plus the number of events the source
@@ -144,8 +186,8 @@ boilerplate (the feed adds behavior: merging, order, paging).
   and a deletion of a paged event still removes it. The page's cursor is the last readable event
   of its answer (A4). `on_closed` records nothing as asked, so the next `load_older` builds the
   same page again. A relay whose page has not answered gets no further page until it has (A14).
-- A8. Pages add up and are never removed except by A9. The feed does not report the end of
-  history to the app. Internally a relay is not paged again once its latest page to this source
+- A8. Pages add up and are never removed except by A9. The feed reports the end of
+  history as `RelayStatus::Ended` (A17). A relay is not paged again once its latest page to this source
   reached EOSE and returned no readable event. The `until` includes the cursor second, so a relay at the
   end of its history returns the events at that second again; when the next page would repeat the
   previous one exactly (same `until` and `limit`), the feed asks once more with `until` one second
@@ -175,12 +217,13 @@ boilerplate (the feed adds behavior: merging, order, paging).
 - A11. Sorting other than by time is the app's. It derives a list from `Feed::events()` with
   `fava-live`'s `zip` and `map` and its own rank input; `Feed` takes no sort closure and has no
   `sorted_by`. The README shows the pattern.
-- A12. Open, not built: reposts shown as their target events, telling the app that a relay's
-  history has ended (the feed only stops asking, A8), and list virtualization. Each is the app's
-  until the user asks.
-- A13. The REPL has a `fava_feed` module (`Source`, `Feed`) and a `Feed` card: a chip `≡ ↓N`, a
-  card listing the events newest first, and `l` running `$feed.load_older(20)`
-  ([End-to-end apps](e2e-apps.md)).
+- A12. Open, not built: reposts shown as their target events and list virtualization. Each is the
+  app's until the user asks. (Telling the app that a relay's history has ended is built: A17.)
+- A13. The REPL has a `fava_feed` module (`Feed`) and a `Feed` card: a chip `≡ ↓N`, a card
+  listing the events newest first with the relays each was seen on, a row per relay under the
+  list, `↑N new` for arrivals the card holds back, and keys `l` (`$feed.load_older(20)`) and `n`
+  (`$feed.reveal()`) ([End-to-end apps](e2e-apps.md) A92). Provenance and the held-back arrivals
+  are the REPL's own and are not in the crate.
 - A14. A `load_older(count)` that finds a relay not ready (A4: its head request has not reached
   EOSE, which also happens after a reconnect resets it; A7: its previous page is in flight) is not
   lost: the feed remembers `count` for that relay and sends the page when the block clears (the
@@ -194,20 +237,26 @@ boilerplate (the feed adds behavior: merging, order, paging).
 
 ## Design
 
-`fava-feed` depends on `fava`, `fava-live` and `fava-primitives`.
+`fava-feed` depends on `fava`, `fava-live`, `fava-primitives` and `fava-relay`.
 
 ```rust
-pub struct Source { /* a Scoped and a FilterInput */ }
-impl Source {
-    pub fn new(scoped: &Scoped, filters: impl Into<FilterInput>) -> Source;
-}
-
 pub struct Feed { /* cloneable handle */ }
 impl Feed {
-    pub fn new(sources: impl IntoIterator<Item = Source>) -> Feed;
+    pub fn new(subscriptions: impl IntoIterator<Item = SubscribeBuilder>) -> Feed;
     pub fn events(&self) -> Live<Vec<Arc<Event>>>;
+    pub fn relays(&self) -> Live<Vec<RelayPaging>>;
     pub fn load_older(&self, count: usize);
 }
+
+pub struct RelayPaging {
+    pub subscription: usize,
+    pub relay: RelayUrl,
+    pub head_answered: bool,
+    pub pages: usize,
+    pub cursor: Option<Timestamp>,
+    pub status: RelayStatus,
+}
+pub enum RelayStatus { NotConnected, Loading, Ready, Ended, Unpaged, Closed(String) }
 ```
 
 An app that lists the newest notes of an author from two relay sets, loads a page when the user
@@ -215,9 +264,10 @@ scrolls to the end, and ranks by closeness:
 
 ```rust
 let notes = Filter::new().kind(Kind::TEXT_NOTE).author(author).limit(20);
-let feed = Feed::new([Source::new(&on_a, notes.clone()), Source::new(&on_b, notes)]);
+let feed = Feed::new([on_a.subscribe(notes.clone()), on_b.subscribe(notes)]);
 
 let events = feed.events();       // render this
+let relays = feed.relays();       // a row per relay: loading, ended, closed...
 feed.load_older(20);              // end of the list reached
 
 let ranked = feed.events().zip(&closeness).map(|(events, closeness)| { /* sort */ });

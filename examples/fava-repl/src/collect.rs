@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use std::time::Duration;
 
-use fava::{FilterInput, Scoped, Subscription};
+use fava::{FilterInput, Scoped, SubscribeBuilder, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl};
 
@@ -87,6 +87,19 @@ pub struct Subscribing {
 impl Subscribing {
     pub fn start(&self) -> Collection {
         collect_events(&self.scoped, self.filters.clone(), self.options.clone())
+    }
+
+    /// The `fava::SubscribeBuilder` this value describes, with its settings and no callbacks:
+    /// what a module that starts subscriptions itself (`Feed::new`) takes.
+    pub fn builder(&self) -> SubscribeBuilder {
+        let mut builder = self
+            .scoped
+            .subscribe(self.filters.clone())
+            .groupable(self.options.groupable);
+        if let Some(staleness) = self.options.accepted_staleness {
+            builder = builder.accepted_staleness(staleness);
+        }
+        builder
     }
 }
 

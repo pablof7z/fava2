@@ -232,6 +232,10 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 /// current at `start`, if any. A callback that never returns stalls every callback and every
 /// event behind it.
 ///
+/// A callback set again does not replace the earlier one: both run, in the order they were set.
+/// The builder is `Clone`, so one description can be started several times or handed to a reader
+/// (such as `fava-feed`) that starts subscriptions of its own beside the callbacks it finds.
+///
 /// ```no_run
 /// # use fava::{Fava, Scope};
 /// # use fava_primitives::Filter;
@@ -248,6 +252,7 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 ///     .start();
 /// # }
 /// ```
+#[derive(Clone)]
 #[must_use = "a subscription does nothing until `.start()`"]
 pub struct SubscribeBuilder {
     scoped: Scoped,
@@ -262,13 +267,41 @@ pub struct SubscribeBuilder {
 }
 
 impl SubscribeBuilder {
+    /// The handle the subscription reads under: its relays and account.
+    pub fn scoped(&self) -> &Scoped {
+        &self.scoped
+    }
+
+    /// The filters the subscription reads.
+    pub fn filter_input(&self) -> &FilterInput {
+        &self.filter_input
+    }
+
+    /// The same description under `scoped`, callbacks and settings kept.
+    pub fn with_scoped(mut self, scoped: Scoped) -> Self {
+        self.scoped = scoped;
+        self
+    }
+
+    /// The same description reading `filter_input`, callbacks and settings kept.
+    pub fn with_filters(mut self, filter_input: impl Into<FilterInput>) -> Self {
+        self.filter_input = filter_input.into();
+        self
+    }
+
     /// Receives the events the observation selects: the initial ones before [`start`](Self::start)
     /// returns, later added or updated events and removed ids afterwards, serialized.
     pub fn on_change(
         mut self,
         callback: impl Fn(ObservationChange) + Send + Sync + 'static,
     ) -> Self {
-        self.on_change = Some(Arc::new(callback));
+        self.on_change = Some(match self.on_change.take() {
+            Some(earlier) => Arc::new(move |change: ObservationChange| {
+                earlier(change.clone());
+                callback(change);
+            }),
+            None => Arc::new(callback),
+        });
         self
     }
 
@@ -278,7 +311,13 @@ impl SubscribeBuilder {
         mut self,
         callback: impl Fn(EventId, &RelayUrl) + Send + Sync + 'static,
     ) -> Self {
-        self.on_event_seen = Some(Arc::new(callback));
+        self.on_event_seen = Some(match self.on_event_seen.take() {
+            Some(earlier) => Arc::new(move |id: EventId, relay: &RelayUrl| {
+                earlier(id, relay);
+                callback(id, relay);
+            }),
+            None => Arc::new(callback),
+        });
         self
     }
 
@@ -289,7 +328,13 @@ impl SubscribeBuilder {
         mut self,
         callback: impl Fn(&Subscription, &RelayUrl) + Send + Sync + 'static,
     ) -> Self {
-        self.on_eose = Some(Arc::new(callback));
+        self.on_eose = Some(match self.on_eose.take() {
+            Some(earlier) => Arc::new(move |subscription: &Subscription, relay: &RelayUrl| {
+                earlier(subscription, relay);
+                callback(subscription, relay);
+            }),
+            None => Arc::new(callback),
+        });
         self
     }
 
@@ -299,7 +344,15 @@ impl SubscribeBuilder {
         mut self,
         callback: impl Fn(&Subscription, &RelayUrl, &str) + Send + Sync + 'static,
     ) -> Self {
-        self.on_closed = Some(Arc::new(callback));
+        self.on_closed = Some(match self.on_closed.take() {
+            Some(earlier) => Arc::new(
+                move |subscription: &Subscription, relay: &RelayUrl, message: &str| {
+                    earlier(subscription, relay, message);
+                    callback(subscription, relay, message);
+                },
+            ),
+            None => Arc::new(callback),
+        });
         self
     }
 
@@ -310,7 +363,13 @@ impl SubscribeBuilder {
         mut self,
         callback: impl Fn(&Subscription, &RelayUrl) + Send + Sync + 'static,
     ) -> Self {
-        self.on_skipped = Some(Arc::new(callback));
+        self.on_skipped = Some(match self.on_skipped.take() {
+            Some(earlier) => Arc::new(move |subscription: &Subscription, relay: &RelayUrl| {
+                earlier(subscription, relay);
+                callback(subscription, relay);
+            }),
+            None => Arc::new(callback),
+        });
         self
     }
 
@@ -319,6 +378,12 @@ impl SubscribeBuilder {
     /// `fava_subscriptions::FavaSubscriptions::subscribe`.
     pub fn accepted_staleness(mut self, staleness: std::time::Duration) -> Self {
         self.accepted_staleness = Some(staleness);
+        self
+    }
+
+    /// Removes [`accepted_staleness`](Self::accepted_staleness): every relay is asked.
+    pub fn without_accepted_staleness(mut self) -> Self {
+        self.accepted_staleness = None;
         self
     }
 
@@ -693,6 +758,26 @@ mod tests {
             [],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_callback_set_again_runs_beside_the_earlier_one_and_a_clone_keeps_both() {
+        let fava = quiet_fava();
+        let runs = Arc::new(Mutex::new(Vec::new()));
+        let (first, second, third) = (Arc::clone(&runs), Arc::clone(&runs), Arc::clone(&runs));
+        let builder = fava
+            .default()
+            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .on_change(move |_| first.lock().unwrap().push(1))
+            .on_change(move |_| second.lock().unwrap().push(2));
+        let more = builder
+            .clone()
+            .on_change(move |_| third.lock().unwrap().push(3));
+        (builder.on_change.expect("set"))(ObservationChange::default());
+        assert_eq!(*runs.lock().unwrap(), [1, 2]);
+        runs.lock().unwrap().clear();
+        (more.on_change.expect("set"))(ObservationChange::default());
+        assert_eq!(*runs.lock().unwrap(), [1, 2, 3]);
     }
 
     #[tokio::test]

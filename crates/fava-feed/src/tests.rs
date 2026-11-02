@@ -1,11 +1,11 @@
 //! The feed's own behavior, against in-process relays that answer REQs from what they store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fava::{Fava, Scope};
+use fava::{Fava, Scope, Scoped};
 use fava_event_builder::EventBuilder;
 use fava_primitives::{Event, EventId, Filter, Kind, RelayUrl, Tag, Timestamp, matches_filter};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
@@ -146,6 +146,8 @@ struct World {
     silent: AtomicBool,
     /// Relays refuse every REQ with `CLOSED`.
     refuse: AtomicBool,
+    /// Relays that cannot be connected to.
+    offline: Mutex<BTreeSet<RelayUrl>>,
 }
 
 impl World {
@@ -183,6 +185,9 @@ struct WorldTransport(Arc<World>);
 
 impl Transport for WorldTransport {
     fn connect(&self, url: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+        if self.0.offline.lock().unwrap().contains(&url) {
+            return Box::pin(async { Err(TransportError::new("connection refused")) });
+        }
         let (incoming, received) = mpsc::channel(1000);
         *self.0.relay(&url).incoming.lock().unwrap() = Some(incoming);
         let writer = Arc::new(WorldWriter {
@@ -370,8 +375,8 @@ async fn merges_sources_into_one_list_newest_first_with_each_event_once() {
         .store([twenty.clone(), twenty_five.clone(), thirty_b.clone()]);
 
     let feed = Feed::new([
-        Source::new(&harness.on("a"), harness.alice_notes()),
-        Source::new(&harness.on("b"), harness.alice_notes()),
+        harness.on("a").subscribe(harness.alice_notes()),
+        harness.on("b").subscribe(harness.alice_notes()),
     ]);
     let events = feed.events();
 
@@ -390,7 +395,7 @@ async fn follows_live_arrivals_and_removals_without_refilling() {
     let harness = Harness::new();
     let notes = harness.notes(&[10, 20, 30]).await;
     harness.relay("a").store(notes.clone());
-    let feed = Feed::new([Source::new(&harness.on("a"), harness.alice_notes())]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes())]);
     let events = feed.events();
     eventually("backfill", || events.snapshot().len() == 3).await;
 
@@ -425,8 +430,8 @@ async fn two_relays_with_history(harness: &Harness) -> (Feed, Live<Vec<Arc<Event
         .store(harness.notes(&[109, 107, 105, 103, 101]).await);
     let filter = harness.alice_notes().limit(3);
     let feed = Feed::new([
-        Source::new(&harness.on("a"), filter.clone()),
-        Source::new(&harness.on("b"), filter),
+        harness.on("a").subscribe(filter.clone()),
+        harness.on("b").subscribe(filter),
     ]);
     let events = feed.events();
     eventually("both heads", || events.snapshot().len() == 6).await;
@@ -548,10 +553,7 @@ async fn a_live_filter_change_stops_the_pages() {
         .store(harness.notes(&[110, 108, 106, 104]).await);
     harness.relay("a").store([bob.note("bob", 107).await]);
     let authors = fava_live::Value::new(vec![harness.alice_notes().limit(2)]);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        FilterInput::live(authors.live()),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     harness.world.silent.store(true, Ordering::Release);
@@ -573,7 +575,7 @@ async fn a_live_filter_change_stops_the_pages() {
 async fn dropping_the_feed_ends_its_relay_demand() {
     let harness = Harness::new();
     harness.relay("a").store(harness.notes(&[10]).await);
-    let feed = Feed::new([Source::new(&harness.on("a"), harness.alice_notes())]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes())]);
     let events = feed.events();
     eventually("backfill", || events.snapshot().len() == 1).await;
     drop(feed);
@@ -612,10 +614,7 @@ async fn a_page_brings_in_events_the_cache_already_holds() {
         harness.on("a").query(&filters).len() == 5
     })
     .await;
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(3),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(3))]);
     let events = feed.events();
     assert_eq!(times(&events), [105, 104, 103]);
     head_answered(&feed).await;
@@ -633,10 +632,7 @@ async fn events_at_the_boundary_second_that_missed_the_previous_page_are_loaded(
     harness
         .relay("a")
         .store(harness.notes(&[110, 108, 108, 108, 106]).await);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(2),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     assert_eq!(times(&events), [110, 108]);
@@ -659,10 +655,7 @@ async fn a_page_requested_during_a_filter_change_does_not_outlive_it() {
         .store(harness.notes(&[110, 108, 106, 104]).await);
     harness.relay("a").store([bob.note("bob", 107).await]);
     let authors = fava_live::Value::new(vec![harness.alice_notes().limit(2)]);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        FilterInput::live(authors.live()),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     head_answered(&feed).await;
@@ -708,15 +701,12 @@ async fn each_filter_of_a_source_is_paged_from_its_own_cursor() {
         .relay("a")
         .store(harness.notes(&[110, 108, 106]).await);
     harness.relay("a").store([bob.note("bob", 1100).await]);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        vec![
-            harness.alice_notes().limit(2),
-            Filter::new()
-                .author(bob.public_key())
-                .since(Timestamp::from_secs(1000)),
-        ],
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(vec![
+        harness.alice_notes().limit(2),
+        Filter::new()
+            .author(bob.public_key())
+            .since(Timestamp::from_secs(1000)),
+    ])]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 3).await;
     head_answered(&feed).await;
@@ -761,10 +751,7 @@ async fn a_relay_is_paged_from_what_it_returned_to_the_feed_not_from_older_cache
         harness.on("a").query(&old).len() == 2
     })
     .await;
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(3),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(3))]);
     let events = feed.events();
     eventually("head and its backfill", || {
         times(&events) == [205, 204, 203, 102, 101]
@@ -806,10 +793,7 @@ async fn a_page_that_repeats_the_previous_one_is_probed_one_second_below_once_th
     harness
         .relay("a")
         .store(harness.notes(&[110, 108, 106]).await);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(2),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
     let events = feed.events();
     eventually("head", || events.snapshot().len() == 2).await;
     head_answered(&feed).await;
@@ -866,10 +850,7 @@ async fn a_relay_that_caps_the_limit_is_probed_below_the_second_it_cannot_finish
         .relay("a")
         .store(harness.notes(&[110, 108, 108, 108, 106]).await);
     harness.relay("a").cap.store(2, Ordering::Release);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(2),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
     let events = feed.events();
     eventually("head", || times(&events) == [110, 108]).await;
     head_answered(&feed).await;
@@ -900,10 +881,7 @@ async fn a_refused_page_is_asked_again_by_the_next_call() {
     harness
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104]).await);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(2),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
     let events = feed.events();
     eventually("head", || times(&events) == [110, 108]).await;
     head_answered(&feed).await;
@@ -945,7 +923,7 @@ async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
     let both = harness
         .fava
         .scoped(Scope::new().with_exclusive_relays([a.clone(), b.clone()]));
-    let feed = Feed::new([Source::new(&both, harness.alice_notes().limit(2))]);
+    let feed = Feed::new([both.subscribe(harness.alice_notes().limit(2))]);
     let events = feed.events();
     eventually("head", || times(&events) == [110, 109, 108, 107]).await;
     head_answered(&feed).await;
@@ -1019,10 +997,7 @@ async fn a_call_before_the_head_answers_is_sent_when_it_does() {
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104]).await);
     harness.world.silent.store(true, Ordering::Release);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(2),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
     let events = feed.events();
     eventually("head asked", || {
         !harness.relay("a").held.lock().unwrap().is_empty()
@@ -1045,10 +1020,7 @@ async fn a_call_while_a_page_is_in_flight_is_sent_when_it_answers_and_the_latest
     harness
         .relay("a")
         .store(harness.notes(&[110, 108, 106, 104, 102]).await);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(2),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
     let events = feed.events();
     eventually("head", || times(&events) == [110, 108]).await;
     head_answered(&feed).await;
@@ -1096,10 +1068,7 @@ async fn a_head_is_never_a_late_joiner_of_an_equal_request() {
             .all(|request| request.progress.snapshot().eose)
     })
     .await;
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(2),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
     let events = feed.events();
     head_answered(&feed).await;
 
@@ -1115,10 +1084,7 @@ async fn the_cursor_passes_over_a_last_frame_the_feed_does_not_hold() {
     // The relay's last frame before EOSE is an event the feed rejects: its id does not match.
     notes[2].content = "tampered".into();
     harness.relay("a").store(notes);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(3),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(3))]);
     let events = feed.events();
     head_answered(&feed).await;
     eventually("head", || times(&events) == [110, 108]).await;
@@ -1141,10 +1107,7 @@ async fn a_relay_whose_whole_answer_is_unreadable_reads_as_exhausted() {
         note.content = "tampered".into();
     }
     harness.relay("a").store(notes);
-    let feed = Feed::new([Source::new(
-        &harness.on("a"),
-        harness.alice_notes().limit(2),
-    )]);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
     head_answered(&feed).await;
 
     feed.load_older(2);
@@ -1180,4 +1143,162 @@ async fn head_answered(feed: &Feed) {
         })
     })
     .await;
+}
+
+/// The row of the feed's only subscription for relay `name`.
+fn row(feed: &Feed, name: &str) -> RelayPaging {
+    feed.relays()
+        .snapshot()
+        .iter()
+        .find(|row| row.relay == Harness::url(name))
+        .unwrap_or_else(|| panic!("no row for {name}"))
+        .clone()
+}
+
+#[tokio::test]
+async fn relays_show_the_head_the_pages_the_cursor_and_the_end() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106]).await);
+    harness.world.silent.store(true, Ordering::Release);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
+    let relays = feed.relays();
+    eventually("a row", || relays.snapshot().len() == 1).await;
+    eventually("connected", || {
+        row(&feed, "a").status == RelayStatus::Loading
+    })
+    .await;
+    assert_eq!(
+        row(&feed, "a"),
+        RelayPaging {
+            subscription: 0,
+            relay: Harness::url("a"),
+            head_answered: false,
+            pages: 0,
+            cursor: None,
+            status: RelayStatus::Loading,
+        }
+    );
+
+    harness.world.silent.store(false, Ordering::Release);
+    harness.relay("a").answer_held().await;
+    eventually("ready", || row(&feed, "a").status == RelayStatus::Ready).await;
+    let ready = row(&feed, "a");
+    assert!(ready.head_answered);
+    assert_eq!(ready.pages, 0);
+    assert_eq!(ready.cursor, Some(Timestamp::from_secs(108)));
+
+    feed.load_older(2);
+    eventually("one page", || row(&feed, "a").pages == 1).await;
+    eventually("ready again", || {
+        row(&feed, "a").status == RelayStatus::Ready
+    })
+    .await;
+    assert_eq!(row(&feed, "a").cursor, Some(Timestamp::from_secs(106)));
+
+    // The relay repeats its page, then answers the probe with nothing: the end.
+    for _ in 0..2 {
+        let asked = harness.world.page_requests().len();
+        feed.load_older(2);
+        eventually("page asked", || harness.world.page_requests().len() > asked).await;
+        let page = harness.world.page_requests().len();
+        eventually("page done", || {
+            harness
+                .world
+                .closed(&harness.world.page_requests()[page - 1].1)
+        })
+        .await;
+    }
+    eventually("ended", || row(&feed, "a").status == RelayStatus::Ended).await;
+    assert_eq!(row(&feed, "a").cursor, None);
+    assert_eq!(row(&feed, "a").pages, 3);
+}
+
+#[tokio::test]
+async fn a_relay_that_closes_the_head_or_a_page_shows_its_message() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    harness.world.refuse.store(true, Ordering::Release);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
+    let closed = RelayStatus::Closed("rate-limited: slow down".to_owned());
+    eventually("head closed", || row(&feed, "a").status == closed).await;
+    assert!(!row(&feed, "a").head_answered);
+
+    // A page the relay refuses after a good head shows the message too, and the next call asks it
+    // again.
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(2))]);
+    eventually("ready", || row(&feed, "a").status == RelayStatus::Ready).await;
+    harness.world.refuse.store(true, Ordering::Release);
+    feed.load_older(2);
+    eventually("page refused", || row(&feed, "a").status == closed).await;
+    assert_eq!(row(&feed, "a").pages, 0);
+    harness.world.refuse.store(false, Ordering::Release);
+    feed.load_older(2);
+    eventually("page loaded", || {
+        row(&feed, "a").pages == 1 && row(&feed, "a").status == RelayStatus::Ready
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unreachable_relay_is_not_connected_while_the_others_fill_the_feed() {
+    let harness = Harness::new();
+    harness.relay("a").store(harness.notes(&[110, 108]).await);
+    harness
+        .world
+        .offline
+        .lock()
+        .unwrap()
+        .insert(Harness::url("down"));
+    let feed = Feed::new([
+        harness.on("a").subscribe(harness.alice_notes()),
+        harness.on("down").subscribe(harness.alice_notes()),
+    ]);
+    let events = feed.events();
+    eventually("events", || times(&events) == [110, 108]).await;
+    eventually("rows", || feed.relays().snapshot().len() == 2).await;
+    let rows = feed.relays().snapshot();
+    assert_eq!(rows[0].subscription, 0);
+    assert_eq!(rows[1].subscription, 1);
+    assert_eq!(rows[1].status, RelayStatus::NotConnected);
+    eventually("a ready", || row(&feed, "a").status == RelayStatus::Ready).await;
+}
+
+#[tokio::test]
+async fn callbacks_on_the_builder_run_beside_the_feeds_on_heads_and_pages() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (first, second) = (Arc::clone(&seen), Arc::clone(&seen));
+    let builder = harness
+        .on("a")
+        .subscribe(harness.alice_notes().limit(2))
+        .on_event_seen(move |id, relay| first.lock().unwrap().push((1, id, relay.clone())))
+        .on_event_seen(move |id, relay| second.lock().unwrap().push((2, id, relay.clone())));
+    let feed = Feed::new([builder]);
+    let events = feed.events();
+    eventually("head", || times(&events) == [110, 108]).await;
+    head_answered(&feed).await;
+    feed.load_older(2);
+    eventually("page", || times(&events) == [110, 108, 106, 104]).await;
+    let seen = seen.lock().unwrap();
+    for id in ids(&events) {
+        for hook in [1, 2] {
+            assert!(
+                seen.iter().any(|(by, seen_id, relay)| *by == hook
+                    && *seen_id == id
+                    && *relay == Harness::url("a")),
+                "hook {hook} did not see {id}"
+            );
+        }
+    }
 }

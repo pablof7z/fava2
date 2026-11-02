@@ -178,6 +178,18 @@ pub(crate) fn event_rows(
     heading: &str,
     width: usize,
 ) -> Vec<Line<'static>> {
+    event_rows_with(events, shown, heading, width, |_| None)
+}
+
+/// [`event_rows`] with `aside` text flush with each row's right edge, such as the relays an event
+/// was seen on.
+pub(crate) fn event_rows_with(
+    events: &[Arc<Event>],
+    shown: usize,
+    heading: &str,
+    width: usize,
+    aside: impl Fn(&Event) -> Option<String>,
+) -> Vec<Line<'static>> {
     let mut lines = vec![row(
         vec![bold("  Events", FG), styled(format!("  {heading}"), DIM)],
         Vec::new(),
@@ -200,7 +212,9 @@ pub(crate) fn event_rows(
                 styled(pad(&age(event.created_at), 9), DIM),
                 styled(preview, FG),
             ],
-            Vec::new(),
+            aside(event)
+                .map(|text| vec![styled(text, DIM), Span::raw(" ")])
+                .unwrap_or_default(),
             width,
             BG,
         ));

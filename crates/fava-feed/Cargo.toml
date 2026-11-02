@@ -10,6 +10,7 @@ description = "One ordered list of events merged from several sources, with olde
 fava.workspace = true
 fava-live.workspace = true
 fava-primitives.workspace = true
+fava-relay.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
@@ -17,7 +18,6 @@ fava-event-builder.workspace = true
 fava-event-store.workspace = true
 fava-event-store-memory.workspace = true
 fava-publications.workspace = true
-fava-relay.workspace = true
 fava-test-support.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
