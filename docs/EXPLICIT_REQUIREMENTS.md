@@ -2741,6 +2741,10 @@ fava-scope).
   Earlier, on 2026-06-19 (see wanted capabilities), the user said "perspective changes should reset
   the window (i.e. if I block someone events from that person should immediately be removed from my
   feed)".
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable), after an agent proposed
+  re-paging each changed relay to its old depth after a filter change, the user said:
+
+  > let's not worry about how these changes affect pagination on fava-feed -- I don't care about that part so much
 
 ## Protocols
 

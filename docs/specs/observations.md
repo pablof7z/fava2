@@ -298,7 +298,12 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   `Filter` cannot do that job, since it is one filter. A single filter built through
   `FilterInput::live` with a `map` (today's `live_author_filters`) still compiles; it is the
   verbose spelling of `Filter::new().authors(live)`, and the specs and examples use the handle.
-  `FilterInput::filters()` returns the view, for readers such as `fava-feed`.
+  Open, for the user: whether `FilterInput::live` stays public. The proposal is to keep it public
+  in this crate for crates such as `fava-feed`, and not re-export it from `fava`, so an app that
+  imports only `fava` reaches it only by depending on `fava-observations`. `fava` must re-export
+  the `FilterInput` type, which `subscribe` names, and a re-exported type carries its associated
+  functions; so that proposal needs the constructor to be a free function of this crate instead
+  of `FilterInput::live`. `FilterInput::filters()` returns the view, for readers such as `fava-feed`.
   `FilterInput` keeps the view, not the handle: when the app drops every clone of a filter, its
   field list closes, and a filter whose fields are all plain values reads as closed.
 
