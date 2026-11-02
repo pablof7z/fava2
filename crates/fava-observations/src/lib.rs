@@ -111,10 +111,14 @@ impl FavaObservations {
     /// limit. Backfill delivery completes before this returns. Later matching events join
     /// beyond the backfill limits.
     /// Relay admission is fixed for the observation's lifetime; `None` admits every relay.
+    /// With `backfill` false nothing stored is read, at start or on a filter change: the
+    /// observation starts empty, keeps held events that still match, and receives every matching
+    /// event that arrives afterwards, repeats included.
     pub fn observe(
         &self,
         filter_input: impl Into<FilterInput>,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
+        backfill: bool,
         on_change: ObservationChangeCallback,
     ) -> Observation {
         let filter_input = filter_input.into();
@@ -135,6 +139,7 @@ impl FavaObservations {
             filters: Value::new(filters.clone()),
             source: self.events.clone(),
             admitted_relays,
+            backfill,
             task: Mutex::new(None),
             closed: AtomicBool::new(false),
         });
@@ -254,6 +259,7 @@ struct View {
     filters: Value<Vec<Filter>>,
     source: FavaEvents,
     admitted_relays: Option<BTreeSet<RelayUrl>>,
+    backfill: bool,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     closed: AtomicBool,
 }
@@ -284,11 +290,14 @@ impl View {
                     &prepared_filters,
                     self.admitted_relays.as_ref(),
                 );
-            let mut backfill = self.source.query(filters, self.admitted_relays.as_ref());
-            // Held events the limited read missed come back by ID, so they stay held.
-            let missed = selection.missed(&backfill);
-            if !missed.is_empty() {
-                backfill.extend(self.source.query(&[Filter::new().ids(missed)], None));
+            let mut backfill = Vec::new();
+            if self.backfill {
+                backfill = self.source.query(filters, self.admitted_relays.as_ref());
+                // Held events the limited read missed come back by ID, so they stay held.
+                let missed = selection.missed(&backfill);
+                if !missed.is_empty() {
+                    backfill.extend(self.source.query(&[Filter::new().ids(missed)], None));
+                }
             }
             let (next, events) =
                 selection.backfilled(generation, prepared_filters, backfill, |id| {

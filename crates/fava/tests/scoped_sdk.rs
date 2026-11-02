@@ -1082,3 +1082,68 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
         "a repeat delivers the held copy"
     );
 }
+
+#[tokio::test]
+async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_still_cached() {
+    let cache_backend = MemoryCache::default();
+    let (connects, _) = mpsc::unbounded_channel();
+    let fava = Fava::new(
+        MemoryStore::default(),
+        Arc::new(EventStore::new(cache_backend.clone())),
+        Arc::new(TestTransport { connects }),
+        [],
+    )
+    .unwrap();
+    let alice = TestAccount::new("alice");
+    fava.apply(Scope::new().with_signer(alice.signer()));
+    let sign = |content: &'static str| {
+        let alice = &alice;
+        async move {
+            alice
+                .sign(
+                    EventBuilder::new()
+                        .kind(Kind::TEXT_NOTE)
+                        .set_content(content)
+                        .finalize(alice.public_key())
+                        .unwrap(),
+                )
+                .await
+        }
+    };
+    let stored = sign("stored").await;
+    cache_backend
+        .write(&EventChange {
+            event: Some(EventWithRelays {
+                event: Arc::new(stored.clone()),
+                relays: Default::default(),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let filter = Filter::new().kind(Kind::TEXT_NOTE);
+    let skipping = {
+        let selected = Selected::default();
+        let collecting = Arc::clone(&selected);
+        let subscription = fava
+            .default()
+            .subscribe(filter.clone())
+            .skip_cache()
+            .on_change(move |change| {
+                let mut events = collecting.lock().unwrap();
+                for event in change.added_or_updated {
+                    events.insert(event.id, event);
+                }
+            })
+            .start();
+        (subscription, selected)
+    };
+    let reading = collect_events(&fava.default(), filter);
+    assert!(skipping.1.lock().unwrap().is_empty());
+    assert_eq!(reading.events.snapshot().len(), 1);
+
+    let later = sign("later").await;
+    fava.default().publish(Arc::new(later.clone())).unwrap();
+    wait_for(|| skipping.1.lock().unwrap().contains_key(&later.id).then_some(())).await;
+    assert!(!skipping.1.lock().unwrap().contains_key(&stored.id));
+    assert!(cache_backend.0.lock().unwrap().contains_key(&later.id));
+}

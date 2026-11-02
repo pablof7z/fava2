@@ -160,11 +160,21 @@ impl TestObservations {
         filters: impl Into<FilterInput>,
         admitted: Option<BTreeSet<RelayUrl>>,
     ) -> CollectedObservation {
+        self.observe_with(filters, admitted, true)
+    }
+
+    pub(super) fn observe_with(
+        &self,
+        filters: impl Into<FilterInput>,
+        admitted: Option<BTreeSet<RelayUrl>>,
+        backfill: bool,
+    ) -> CollectedObservation {
         let events = Arc::new(Value::new(Arc::<[Arc<Event>]>::from([])));
         let output = Arc::clone(&events);
         let observation = self.0.observe(
             filters,
             admitted,
+            backfill,
             Arc::new(move |change| {
                 let mut selected: Vec<_> = output.live().snapshot().iter().cloned().collect();
                 for id in change.removed {
