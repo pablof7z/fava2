@@ -29,7 +29,7 @@ Before anyone signs in, the client signs nothing. A new user gets a fresh key; t
 its `nsec` to keep, and that backup restores the same account on another device:
 
 ```text
-$post = EventBuilder::new().kind(1).content("Hello Nostr, I'm new here")
+$post = EventBuilder::new().kind(1).set_content("Hello Nostr, I'm new here")
 $e = $fava.default().sign($post)
 assert_eq!($e.message, "NoSigner")
 
@@ -66,7 +66,7 @@ signer publishes it as it is (`scripts/publish.txt`):
 
 ```text
 $relay = $env.FAVA_E2E_RELAY_URL
-$walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).content("Morning walk, 6 km"))
+$walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
 $id = $on_relay.publish($walk)
 $back = $on_relay.subscribe({"ids": [$walk.id]}).start()
@@ -82,7 +82,7 @@ Alice signed in; applying it switches accounts:
 $project_signer = LocalSigner::generate()
 $project = $project_signer.public_key()
 $as_project = $fava.scoped(Scope::new().with_signer($project_signer))
-$announcement = $as_project.sign(EventBuilder::new().kind(1).content("v1 is out"))
+$announcement = $as_project.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
 assert_eq!($fava.default().account(), $alice)
 $fava.apply(Scope::new().with_signer($project_signer))
 assert_eq!($fava.default().account(), $project)

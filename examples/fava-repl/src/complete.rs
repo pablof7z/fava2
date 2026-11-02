@@ -255,13 +255,7 @@ mod tests {
         };
         let (_, found) = builder.words("$d.ta", 5);
         let found: Vec<String> = found.into_iter().map(|(word, _)| word).collect();
-        for expected in [
-            "$d.tag(",
-            "$d.tag_event(",
-            "$d.tag_pubkey(",
-            "$d.tags(",
-            "$d.tags",
-        ] {
+        for expected in ["$d.tag(", "$d.tag_event(", "$d.tag_pubkey(", "$d.tags"] {
             assert!(
                 found.contains(&expected.to_owned()),
                 "{expected}: {found:?}"

@@ -48,7 +48,7 @@ publishes it, her phone replaces the list with a newer one:
 
 ```text
 $unfollow = unfollow($carols_following.events.0, [$mallory]).created_at(1700000001)
-$from_phone = $as_carol.sign(EventBuilder::new().kind(3).content("").created_at(1700000002).tags([["p", $erin.pubkey], ["client", "phone-state"]]))
+$from_phone = $as_carol.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", $erin.pubkey], ["client", "phone-state"]]))
 $from_phone_id = $as_carol.publish($from_phone)
 wait!($carols_following.events == [$from_phone])
 $late = $as_carol.sign($unfollow)

@@ -1,6 +1,6 @@
 mod support;
 
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::{EventChange, EventRank, EventWithRelays};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -15,8 +15,8 @@ async fn signed(account: &TestAccount, kind: Kind, at: u64, tags: Vec<Tag>) -> E
         .sign(
             EventBuilder::new()
                 .kind(kind)
-                .content("x")
-                .tags(tags)
+                .set_content("x")
+                .add_tags(tags)
                 .created_at(Timestamp::from_secs(at))
                 .finalize(account.public_key())
                 .unwrap(),

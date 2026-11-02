@@ -1075,10 +1075,10 @@ is an ordinary `Arc<Event>`.
 
 ```rust
 // Illustrative.
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 
 let bob_on_relay1 = fava.scoped(Scope::new().with_signer(bob.clone()).with_on_relays([relay1]));
-let note = EventBuilder::new().kind(Kind::TEXT_NOTE).content("gm").finalize(bob.public_key())?;
+let note = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("gm").finalize(bob.public_key())?;
 let signed = bob_on_relay1.sign(note).await?; // the scope's signer, bob's, signs
 bob_on_relay1.publish(Arc::new(signed))?;
 ```

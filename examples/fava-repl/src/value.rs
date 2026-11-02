@@ -566,6 +566,7 @@ impl Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fava_event_builder::Draft;
 
     #[test]
     fn a_public_key_is_a_record_alone_and_hex_inside() {

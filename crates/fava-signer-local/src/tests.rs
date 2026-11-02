@@ -1,4 +1,4 @@
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_nip19::Nip19;
 use fava_primitives::{Kind, Timestamp};
 
@@ -42,7 +42,7 @@ async fn a_signature_over_a_finalized_event_verifies() {
     let signer = LocalSigner::generate();
     let mut event = EventBuilder::new()
         .kind(Kind::TEXT_NOTE)
-        .content("hello")
+        .set_content("hello")
         .created_at(Timestamp::from_secs(1))
         .finalize(signer.public_key())
         .unwrap();
@@ -58,7 +58,7 @@ async fn an_event_authored_by_another_key_is_refused_with_a_pubkey_mismatch() {
     let other = LocalSigner::generate();
     let event = EventBuilder::new()
         .kind(Kind::TEXT_NOTE)
-        .content("hello")
+        .set_content("hello")
         .created_at(Timestamp::from_secs(1))
         .finalize(other.public_key())
         .unwrap();
@@ -73,7 +73,7 @@ async fn signing_a_builder_returns_a_verifying_event_by_the_signer() {
     let signer = LocalSigner::generate();
 
     let event = signer
-        .sign(EventBuilder::new().kind(1).content("hello"))
+        .sign(EventBuilder::new().kind(1).set_content("hello"))
         .await
         .unwrap();
 
@@ -87,7 +87,7 @@ async fn an_event_signed_by_another_key_is_re_signed_as_this_one_and_verifies() 
     let signer = LocalSigner::generate();
     let other = LocalSigner::generate();
     let original = other
-        .sign(EventBuilder::new().kind(7).content("+"))
+        .sign(EventBuilder::new().kind(7).set_content("+"))
         .await
         .unwrap();
 
@@ -105,7 +105,7 @@ fn signing_completes_with_one_poll_and_no_runtime() {
     use std::task::{Context, Poll, Waker};
 
     let signer = LocalSigner::generate();
-    let mut signing = Box::pin(signer.sign(EventBuilder::new().kind(1).content("hello")));
+    let mut signing = Box::pin(signer.sign(EventBuilder::new().kind(1).set_content("hello")));
 
     let Poll::Ready(result) = signing
         .as_mut()

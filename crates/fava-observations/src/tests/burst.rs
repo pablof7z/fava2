@@ -3,7 +3,7 @@
 
 use super::support::{self, plain_selection};
 use crate::*;
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::EventWithRelays;
 use fava_event_store::EventCache;
 use fava_primitives::{Event, Kind, Tag, Timestamp};
@@ -189,9 +189,9 @@ async fn observation_burst() {
         let author = &keys[index as usize % keys.len()];
         let event = EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
-            .content(index.to_string())
+            .set_content(index.to_string())
             .created_at(Timestamp::from_secs(index + 1))
-            .tags([
+            .add_tags([
                 Tag::hashtag(format!("topic-{}", index % 64)),
                 Tag::hashtag("shared"),
             ])

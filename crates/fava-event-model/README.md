@@ -54,14 +54,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use fava_event_model::{EventWithRelays, merge};
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{Kind, PublicKey, RelayUrl};
 
 let author = PublicKey::from_hex(
     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 )
 .unwrap();
-let event = Arc::new(EventBuilder::new().kind(Kind::TEXT_NOTE).content("gm").finalize(author).unwrap());
+let event = Arc::new(EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("gm").finalize(author).unwrap());
 let first = RelayUrl::parse("wss://first.example").unwrap();
 let second = RelayUrl::parse("wss://second.example").unwrap();
 
@@ -78,14 +78,14 @@ assert_eq!(held.id(), shown.id());
 
 ```rust
 use fava_event_model::expired;
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{Kind, PublicKey, Tag, Timestamp};
 
 let author = PublicKey::from_hex(
     "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 )
 .unwrap();
-let event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("ephemeral note")
+let event = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("ephemeral note")
     .tag(Tag::expiration(Timestamp::from_secs(1_000)))
     .created_at(Timestamp::from_secs(500))
     .finalize(author).unwrap();

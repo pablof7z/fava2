@@ -624,7 +624,7 @@ fn nip65_relay(tag: &Tag) -> Option<(RelayUrl, Marker)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::EventBuilder;
+    use fava_event_builder::{Draft, EventBuilder};
     use fava_primitives::Event;
     use fava_primitives::Timestamp;
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
@@ -769,7 +769,7 @@ mod tests {
             RouteKind::Publication => {
                 let publication = EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
-                    .content("outbox")
+                    .set_content("outbox")
                     .created_at(Timestamp::from_secs(2))
                     .finalize(author.public_key())
                     .unwrap();

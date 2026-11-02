@@ -36,7 +36,7 @@ Alice writes a note, tags it `#nostr` so it shows up under that hashtag, and tag
 tells him:
 
 ```text
-$draft = EventBuilder::new().kind(1).content("Trying fava2 this weekend with Bob #nostr").tag(["t", "nostr"]).tag_pubkey($bob)
+$draft = EventBuilder::new().kind(1).set_content("Trying fava2 this weekend with Bob #nostr").tag(["t", "nostr"]).tag_pubkey($bob)
 $note = $as_alice.sign($draft)
 # {"content":"Trying fava2 this weekend with Bob #nostr","created_at":1793214221,"id":"32d7…","kind":1,
 #  "pubkey":"c00f…","sig":"7987…","tags":[["t","nostr"],["p","639b…"]]}
@@ -53,7 +53,7 @@ A mention inside the text (`nostr:nprofile1…`) is written in Rust with `fava-e
 ```rust
 let post = EventBuilder::new()
     .kind(1)
-    .content(content!("Trying fava2 this weekend with {}", bob)?)
+    .set_content(content!("Trying fava2 this weekend with {}", bob)?)
     .finalize(alice)?;
 ```
 
@@ -64,11 +64,11 @@ writes the words: `EventBuilder::reply` picks the kind and the NIP-10 rows that 
 under the right post and notify everyone in the thread.
 
 ```text
-$note = $as_alice.sign(EventBuilder::new().kind(1).content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
-$reply = $as_bob.sign(EventBuilder::reply($note).content("I'll be there"))
+$note = $as_alice.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?").tag_pubkey($carol))
+$reply = $as_bob.sign(EventBuilder::reply($note).set_content("I'll be there"))
 $reply.tags
 # [["e","<note>","","root","<alice>"],["p","<alice>"],["p","<carol>"]]
-$answer = $as_carol.sign(EventBuilder::reply($reply).content("Me too, see you both"))
+$answer = $as_carol.sign(EventBuilder::reply($reply).set_content("Me too, see you both"))
 $answer.tags
 # [["e","<note>","","root","<alice>"],["e","<reply>","","reply","<bob>"],
 #  ["p","<bob>"],["p","<alice>"],["p","<carol>"]]
@@ -83,12 +83,12 @@ The same call under an article gives a NIP-22 comment, kind 1111: the article is
 the root and makes Bob's comment the parent.
 
 ```text
-$article = $as_alice.sign(EventBuilder::new().kind(30023).content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"]))
-$comment = $as_bob.sign(EventBuilder::reply($article).content("Great read, bookmarked"))
+$article = $as_alice.sign(EventBuilder::new().kind(30023).set_content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]).tag(["title", "Relays are servers"]))
+$comment = $as_bob.sign(EventBuilder::reply($article).set_content("Great read, bookmarked"))
 $comment.tags
 # [["A","30023:<alice>:relays-are-servers"],["K","30023"],["P","<alice>"],
 #  ["a","30023:<alice>:relays-are-servers"],["e","<article>","","<alice>"],["k","30023"],["p","<alice>"]]
-$answer = $as_carol.sign(EventBuilder::reply($comment).content("Same, the part on outbox routing especially"))
+$answer = $as_carol.sign(EventBuilder::reply($comment).set_content("Same, the part on outbox routing especially"))
 $answer.tags
 # [["A","30023:<alice>:relays-are-servers"],["K","30023"],["P","<alice>"],
 #  ["e","<comment>","","<bob>"],["k","1111"],["p","<bob>"]]
@@ -103,7 +103,7 @@ row for the article's address, an `e` row with the author, and Alice's `p` row o
 same event or person again adds nothing.
 
 ```text
-$share = EventBuilder::new().kind(1).content("Two good reads from Alice").tag_event($article).tag_event($note)
+$share = EventBuilder::new().kind(1).set_content("Two good reads from Alice").tag_event($article).tag_event($note)
 $share.tags
 # [["a","30023:<alice>:relays-are-servers"],["e","<article>","","<alice>"],["p","<alice>"],["e","<note>","","<alice>"]]
 $again = $share.tag_event($article).tag_pubkey($alice)
@@ -126,7 +126,7 @@ $draft = EventBuilder::try_from({
 })
 $e = $draft.finalize($alice)
 assert_eq!($e.message, "MissingKind")
-$draft = $draft.kind(1).content("Notes from the meetup, part 1")
+$draft = $draft.kind(1).set_content("Notes from the meetup, part 1")
 ```
 
 `scripts/drafts.txt` goes on to run the language on that draft.
@@ -137,8 +137,8 @@ A client verifies what it receives. Someone takes Alice's note, changes the text
 id and signature; another puts Bob's signature on it. Both fail, each with its reason:
 
 ```text
-$note = $as_alice.sign(EventBuilder::new().kind(1).content("Meetup on Friday at 7").tags([["t", "nostr"]]).created_at(10000))
-$edited = EventBuilder::from($note).content("Meetup is cancelled").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
+$note = $as_alice.sign(EventBuilder::new().kind(1).set_content("Meetup on Friday at 7").add_tags([["t", "nostr"]]).created_at(10000))
+$edited = EventBuilder::from($note).set_content("Meetup is cancelled").created_at($note.created_at).id($note.id).sig($note.sig).finalize($alice)
 $v = $edited.verify()
 assert_eq!($v.message, "Id")
 $copy = EventBuilder::from($note).created_at($note.created_at)

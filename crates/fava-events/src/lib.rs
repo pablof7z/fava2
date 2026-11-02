@@ -399,7 +399,7 @@ fn expirations(records: &[EventWithRelays]) -> Vec<(EventId, Timestamp)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::EventBuilder;
+    use fava_event_builder::{Draft, EventBuilder};
     use fava_event_model::CoordinateState;
     use fava_event_store::{EventStore, StoreBackend};
     use fava_event_store_sqlite::SqliteStoreBackend;
@@ -424,8 +424,8 @@ mod tests {
                 account,
                 EventBuilder::new()
                     .kind(Kind::METADATA)
-                    .content("profile")
-                    .tags(tags)
+                    .set_content("profile")
+                    .add_tags(tags)
                     .created_at(Timestamp::from_secs(at)),
             )
             .await,
@@ -436,7 +436,7 @@ mod tests {
             account,
             EventBuilder::new()
                 .kind(Kind::EVENT_DELETION)
-                .tags(tags)
+                .add_tags(tags)
                 .created_at(Timestamp::from_secs(at)),
         )
         .await
@@ -759,7 +759,9 @@ mod tests {
         let note = |content: &'static str| {
             built(
                 &victim,
-                EventBuilder::new().kind(Kind::TEXT_NOTE).content(content),
+                EventBuilder::new()
+                    .kind(Kind::TEXT_NOTE)
+                    .set_content(content),
             )
         };
         let target = wrap(note("target").await);
@@ -838,7 +840,7 @@ mod tests {
         let (events, changes) = owner(SqliteStoreBackend::open(":memory:").unwrap());
         let ephemeral = built(
             &TestAccount::new("author"),
-            EventBuilder::new().kind(20001).content("ephemeral"),
+            EventBuilder::new().kind(20001).set_content("ephemeral"),
         )
         .await;
         let record = wrap(ephemeral);
@@ -920,7 +922,7 @@ mod tests {
             &TestAccount::new("author"),
             EventBuilder::new()
                 .kind(Kind::TEXT_NOTE)
-                .content("ordinary"),
+                .set_content("ordinary"),
         )
         .await;
         let record = wrap(event);
@@ -1337,7 +1339,7 @@ mod tests {
             &author,
             EventBuilder::new()
                 .kind(Kind::EVENT_DELETION)
-                .tags([Tag::event(id)]),
+                .add_tags([Tag::event(id)]),
         )
         .await;
         events.accept(wrap(deletion));

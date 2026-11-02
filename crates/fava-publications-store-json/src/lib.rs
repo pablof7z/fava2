@@ -67,7 +67,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use fava_event_builder::EventBuilder;
+    use fava_event_builder::{Draft, EventBuilder};
     use fava_event_model::EventCallback;
     use fava_primitives::{Event, Kind, RelayUrl};
     use fava_publications::FavaPublications;
@@ -89,7 +89,7 @@ mod tests {
     fn unsigned(content: &str) -> Event {
         EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
-            .content(content)
+            .set_content(content)
             .finalize(TestAccount::new("alice").public_key())
             .unwrap()
     }

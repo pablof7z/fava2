@@ -2,7 +2,7 @@
 
 use super::support::plain_selection;
 use crate::*;
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::EventWithRelays;
 use fava_event_model::{CoordinateState, merge};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
@@ -169,8 +169,8 @@ async fn event(
 ) -> EventWithRelays {
     let event = EventBuilder::new()
         .kind(kind)
-        .content(content)
-        .tags(tags)
+        .set_content(content)
+        .add_tags(tags)
         .created_at(Timestamp::from_secs(at))
         .finalize(keys.public_key())
         .unwrap();

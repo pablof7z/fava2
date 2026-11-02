@@ -264,14 +264,14 @@ pub(crate) mod tests {
         let outcome = script(&[
             "# a comment",
             "",
-            "$d = EventBuilder::new().kind(1).content(\"hi\")",
+            "$d = EventBuilder::new().kind(1).set_content(\"hi\")",
             "assert_eq!($d.kind, 1)",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
         assert_eq!(
             outcome.out,
-            "> $d = EventBuilder::new().kind(1).content(\"hi\")\n\
+            "> $d = EventBuilder::new().kind(1).set_content(\"hi\")\n\
              {\"content\":\"hi\",\"created_at\":null,\"id\":null,\"kind\":1,\"pubkey\":null,\"sig\":null,\"tags\":[]}\n\
              > assert_eq!($d.kind, 1)\n1\n"
         );
@@ -283,7 +283,7 @@ pub(crate) mod tests {
             "$d = EventBuilder::new()",
             "$d.kind(1)",
             "assert_eq!($d.kind, null)",
-            "$d = $d.kind(1).content(\"x\")",
+            "$d = $d.kind(1).set_content(\"x\")",
             "assert_eq!($d.content, \"x\")",
         ])
         .await;
@@ -1179,7 +1179,7 @@ pub(crate) mod tests {
     const PUBLICATION: [&str; 4] = [
         "$k = fava_signer_local::LocalSigner::generate()",
         "$s = $fava.scoped(fava::Scope::new().with_signer($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
-        "$id = $s.publish(EventBuilder::new().kind(1).content(\"hi\").finalize($k.public_key()))",
+        "$id = $s.publish(EventBuilder::new().kind(1).set_content(\"hi\").finalize($k.public_key()))",
         "$p = $s.publication($id)",
     ];
 

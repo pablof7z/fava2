@@ -10,8 +10,8 @@ $fava.apply(Scope::new().with_signer($alice_signer))
 
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$relay]))
 $as_project = $fava.scoped(Scope::new().with_signer($project_signer).with_exclusive_relays([$relay]))
-$hers = $as_alice.sign(EventBuilder::new().kind(1).content("Morning walk, 6 km"))
-$announcement = $as_project.sign(EventBuilder::new().kind(1).content("v1 is out"))
+$hers = $as_alice.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
+$announcement = $as_project.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
 $hers_published = $as_alice.publish($hers)
 $announcement_published = $as_project.publish($announcement)
 

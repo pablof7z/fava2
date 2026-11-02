@@ -11,7 +11,7 @@ $as_writer = $fava.scoped($on_relay.with_signer($writer_signer))
 assert_eq!($fava.relays().relays(), [])
 assert_eq!($fava.relays().relays(), [])
 
-$note = $as_writer.sign(EventBuilder::new().kind(1).content("pool inspection"))
+$note = $as_writer.sign(EventBuilder::new().kind(1).set_content("pool inspection"))
 $published = $as_writer.publish($note)
 wait!($as_writer.publication($published).snapshot().record.is_terminal() == true)
 

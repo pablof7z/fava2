@@ -1,7 +1,7 @@
 Feature: Tagging an event
   tag_event adds, in this order and each only if the draft does not already reference it, an a tag
   for a replaceable or addressable event, an e tag that carries the author after an empty relay
-  hint slot, and a p tag for the author. `tag`, `tags` and `EventBuilder::try_from` keep every row they
+  hint slot, and a p tag for the author. `tag`, `add_tags` and `EventBuilder::try_from` keep every row they
   are given, duplicates included. Each table line is one tag as a JSON array.
 
   Scenario: A regular event gets an e tag and a p tag for its author

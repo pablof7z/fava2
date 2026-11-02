@@ -8,12 +8,12 @@ $bob = $bob_signer.public_key()
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer))
 $as_bob = $fava.scoped(Scope::new().with_signer($bob_signer))
 
-$note = $as_alice.sign(EventBuilder::new().kind(1).content("Who's coming to the meetup on Friday?"))
-$article = $as_alice.sign(EventBuilder::new().kind(30023).content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]))
+$note = $as_alice.sign(EventBuilder::new().kind(1).set_content("Who's coming to the meetup on Friday?"))
+$article = $as_alice.sign(EventBuilder::new().kind(30023).set_content("Relays are servers, and that is fine.").tag(["d", "relays-are-servers"]))
 
 # The article gives an a row, an e row and a p row for Alice; the note adds its e row, and Alice's
 # p row is already there.
-$share = EventBuilder::new().kind(1).content("Two good reads from Alice").tag_event($article).tag_event($note)
+$share = EventBuilder::new().kind(1).set_content("Two good reads from Alice").tag_event($article).tag_event($note)
 $share.tags
 assert_eq!($share.tags.count, 4)
 assert_eq!($share.tags.0.0, "a")

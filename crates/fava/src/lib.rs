@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+pub use fava_event_builder::Draft;
 use fava_event_builder::EventBuilder;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
@@ -552,7 +553,7 @@ impl Subscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fava_event_builder::EventBuilder;
+    use fava_event_builder::{Draft, EventBuilder};
     use fava_primitives::Kind;
     use fava_publications::PublicationRecord;
     use fava_relay::{BoxFuture, TransportError, TransportSession};
@@ -615,7 +616,7 @@ mod tests {
             .sign(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
-                    .content("hello")
+                    .set_content("hello")
                     .finalize(public_key)
                     .unwrap(),
             )
@@ -637,7 +638,7 @@ mod tests {
         let alice = TestAccount::new("alice").public_key();
         let event = EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
-            .content("hello")
+            .set_content("hello")
             .finalize(alice)
             .unwrap();
 

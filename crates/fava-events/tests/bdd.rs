@@ -1,5 +1,5 @@
 use cucumber::{World, given, then, when};
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::{EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore};
 use fava_event_store_sqlite::SqliteStoreBackend;
@@ -80,7 +80,7 @@ async fn authorship(w: &mut W) {
         .sign(
             EventBuilder::new()
                 .kind(Kind::EVENT_DELETION)
-                .tags([Tag::event(first.id()), Tag::event(second.id())])
+                .add_tags([Tag::event(first.id()), Tag::event(second.id())])
                 .created_at(Timestamp::from_secs(2))
                 .finalize(alice.public_key())
                 .unwrap(),

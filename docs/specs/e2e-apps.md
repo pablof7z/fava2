@@ -1292,7 +1292,7 @@ A11.
   - `$value.method(args)` calls a public method of the value's Rust type, with fava's name, fava's
     parameters in fava's order, and fava's result.
 
-  Calls are expressions and chain (`EventBuilder::new().kind(1).content("hi")`); a line that is
+  Calls are expressions and chain (`EventBuilder::new().kind(1).set_content("hi")`); a line that is
   an expression prints its value. A call that waits (an `async fn`, or a returned `Future`) blocks
   its line until done, within the 30 s deadline (A16); there is no `.await`. `$fava` is the one
   name a session starts with: the app's `Fava` after `configure`. `$env` reads the environment
@@ -1554,7 +1554,7 @@ A11.
   | `/status` (`account`) | `$fava.defaults().account()` and the script's own variables |
   | `$e = /event new` | `$e = EventBuilder::new()` |
   | `$e = /event from {..}` | `$e = EventBuilder::try_from({..})` |
-  | `$e.kind = 1`, `$e.content = "hi"` | `$e = $e.kind(1).content("hi")` |
+  | `$e.kind = 1`, `$e.content = "hi"` | `$e = $e.kind(1).set_content("hi")` |
   | `$e.created_at = 10000` | `$e = $e.created_at(10000)` |
   | `$e.tags << ["client", "repl"]` | `$e = $e.tag(["client", "repl"])` |
   | `$e.tags << $alice`; `$e.tags << $note` | `$e = $e.tag_pubkey($alice)`; `$e = $e.tag_event($note)` |
@@ -1577,7 +1577,7 @@ A11.
   | `/follow --kind 1 --relay R` (`account`) | `$f = follow(1, R)` (`account` module, A75 item 4, A81) |
   | `/changed $f $e` (`account`) | `wait!($f.events == [$e])` (A81; `$f.events.0.id` fails on an empty list) |
   | `/publish $e --relay R` (`account`) | `$id = $fava.scoped(Scope::new().with_exclusive_relays([R])).publish($e)` |
-  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).content("c"))`, `$id = $s.publish($e)`, `wait!($s.publication($id).snapshot().record.is_terminal() == true)` |
+  | `/event publish "c" --kind 1 --as K --relay R` (explorer, `replaceable-update`) | `$s = $fava.scoped(Scope::new().with_signer($k_signer).with_exclusive_relays([R]))`, `$e = $s.sign(EventBuilder::new().kind(1).set_content("c"))`, `$id = $s.publish($e)`, `wait!($s.publication($id).snapshot().record.is_terminal() == true)` |
   | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))` with the author's signer in the scope: without it `publish` fails at once with `NoSigner` |
   | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
   | `/publication wait N` | `wait!` on the condition the next line checks |
@@ -2251,7 +2251,7 @@ $alice = $alice_signer.public_key()
 $relay = $env.FAVA_E2E_RELAY_URL
 $as_alice = $fava.scoped(Scope::new().with_signer($alice_signer).with_exclusive_relays([$relay]))
 
-$d = EventBuilder::new().kind(1).content("hello")
+$d = EventBuilder::new().kind(1).set_content("hello")
 $d.tag_pubkey($alice)
 # {"content":"hello","created_at":null,"kind":1,"tags":[["p","3bf0…"]]}
 # not bound: $d is unchanged; $d = $d.tag_pubkey($alice) keeps it
@@ -2265,7 +2265,7 @@ $sub = $as_alice.subscribe({"authors": [$alice], "kinds": [1]}).start()
 wait!($sub.event_count == 1)
 assert_eq!($sub.event_count, 1)
 assert_eq!($sub.events.0.id, $note.id)
-$reply = EventBuilder::reply($note).content("hi back")
+$reply = EventBuilder::reply($note).set_content("hi back")
 drop($sub)
 $sub.heard
 # error: $sub was moved on line 18

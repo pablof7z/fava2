@@ -1,6 +1,6 @@
 use cucumber::gherkin::Step;
 use cucumber::{World, given, then, when};
-use fava_event_builder::{EventBuilder, Mention, content};
+use fava_event_builder::{Draft, EventBuilder, Mention, content};
 use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey, Tag, Timestamp};
 use std::collections::BTreeMap;
@@ -186,7 +186,7 @@ fn event(w: &mut W, name: String, kind: u16, author: String, step: &Step) {
     };
     let event = EventBuilder::try_from(serde_json::json!({ "kind": kind, "tags": tags }))
         .unwrap()
-        .content(name.clone())
+        .set_content(name.clone())
         .created_at(Timestamp::from_secs(1_000))
         .finalize(key(&author))
         .unwrap();
@@ -221,7 +221,7 @@ fn reply(w: &mut W, name: String) {
 
 #[when(expr = "the draft's content is set to {string}")]
 fn set_content(w: &mut W, content: String) {
-    w.draft = std::mem::take(&mut w.draft).content(content);
+    w.draft = std::mem::take(&mut w.draft).set_content(content);
 }
 
 /// `content!` needs a literal template, so each template a scenario uses is written out here.
@@ -243,7 +243,7 @@ fn set_mentions(w: &mut W, template: String, names: String) {
         other => panic!("no step writes the template {other:?}"),
     };
     match content {
-        Ok(content) => w.draft = std::mem::take(&mut w.draft).content(content),
+        Ok(content) => w.draft = std::mem::take(&mut w.draft).set_content(content),
         Err(error) => w.error = Some(error),
     }
 }
@@ -263,7 +263,7 @@ fn raw_tags(w: &mut W, step: &Step) {
     let tags = rows(w, step)
         .into_iter()
         .map(|row| Tag::parse(row).unwrap());
-    w.draft = std::mem::take(&mut w.draft).tags(tags);
+    w.draft = std::mem::take(&mut w.draft).add_tags(tags);
 }
 
 #[then(expr = "the draft's content, with each nostr: URI decoded, is {string}")]

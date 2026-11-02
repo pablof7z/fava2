@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fava::{FilterInput, Scoped};
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, Tag};
 
@@ -73,7 +73,7 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
-/// use fava_event_builder::EventBuilder;
+/// use fava_event_builder::{Draft, EventBuilder};
 /// use fava_test_support::TestAccount;
 /// use fava_primitives::{Kind, Tag};
 ///
@@ -90,11 +90,11 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
 /// ```
 /// use fava_primitives::Event;
 /// use fava_follows::followed_keys;
-/// use fava_event_builder::EventBuilder;
+/// use fava_event_builder::{Draft, EventBuilder};
 /// use fava_test_support::TestAccount;
 /// use fava_primitives::{Kind, Tag};
 ///
-/// let note: Event = EventBuilder::new().kind(Kind::TEXT_NOTE).content("hello")
+/// let note: Event = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")
 ///     .tag(Tag::public_key(TestAccount::new("alice").public_key()))
 ///     .finalize(TestAccount::new("author").public_key()).unwrap();
 ///
@@ -145,8 +145,8 @@ pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -
         .map(Tag::public_key);
     EventBuilder::new()
         .kind(Kind::CONTACT_LIST)
-        .content(content)
-        .tags(tags.into_iter().chain(appended))
+        .set_content(content)
+        .add_tags(tags.into_iter().chain(appended))
 }
 
 /// Builds the kind-3 contact list removing `keys` from `base`'s readable `p` rows.
@@ -177,8 +177,8 @@ pub fn unfollow(base: &Event, keys: impl IntoIterator<Item = PublicKey>) -> Even
         .cloned();
     EventBuilder::new()
         .kind(Kind::CONTACT_LIST)
-        .content(base.content.clone())
-        .tags(tags)
+        .set_content(base.content.clone())
+        .add_tags(tags)
 }
 
 /// The key named by one readable kind-3 `p` row, shared by `follows`, `followed_keys` and the
@@ -263,7 +263,7 @@ mod tests {
     async fn list(author: &TestAccount, created_at: u64, keys: &[PublicKey]) -> Event {
         let event = EventBuilder::new()
             .kind(Kind::CONTACT_LIST)
-            .tags(keys.iter().map(|key| {
+            .add_tags(keys.iter().map(|key| {
                 Tag::parse(["p".to_owned(), key.to_hex()]).expect("a public key is a p tag")
             }))
             .created_at(Timestamp::from_secs(created_at))
@@ -406,7 +406,7 @@ mod tests {
     }
 
     mod editing {
-        use fava_event_builder::EventBuilder;
+        use fava_event_builder::{Draft, EventBuilder};
         use fava_primitives::{Event, Kind, PublicKey, Tag};
         use fava_test_support::TestAccount;
 
@@ -422,8 +422,8 @@ mod tests {
             finalize(
                 EventBuilder::new()
                     .kind(Kind::CONTACT_LIST)
-                    .content(content)
-                    .tags(tags),
+                    .set_content(content)
+                    .add_tags(tags),
             )
         }
 
@@ -468,7 +468,7 @@ mod tests {
             let note = finalize(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
-                    .content("hi")
+                    .set_content("hi")
                     .tag(Tag::public_key(alice)),
             );
 

@@ -323,7 +323,7 @@ impl FavaPublications {
     /// use std::collections::BTreeSet;
     /// use std::sync::{Arc, Mutex};
     ///
-    /// use fava_event_builder::EventBuilder;
+    /// use fava_event_builder::{Draft, EventBuilder};
     /// use fava_publications::{
     ///     PublicationRecord, PublicationStore, FavaPublications, RelayAnswer, StoreFailure,
     /// };
@@ -351,7 +351,7 @@ impl FavaPublications {
     ///
     /// let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let alice = TestAccount::new("alice");
-    /// let event = Arc::new(EventBuilder::new().kind(Kind::METADATA).content("profile").finalize(alice.public_key()).unwrap());
+    /// let event = Arc::new(EventBuilder::new().kind(Kind::METADATA).set_content("profile").finalize(alice.public_key()).unwrap());
     /// let scope = ResolvedScope::from(
     ///     Scope::new().with_signer(alice.signer()).with_exclusive_relays([relay.clone()]),
     /// );
@@ -1044,7 +1044,7 @@ mod tests {
         }
     }
 
-    use fava_event_builder::EventBuilder;
+    use fava_event_builder::{Draft, EventBuilder};
     use fava_live::{Changes, Value};
     use fava_primitives::Event;
     use fava_primitives::{Filter, Kind};
@@ -1182,7 +1182,7 @@ mod tests {
         let unsigned = Arc::new(
             EventBuilder::new()
                 .kind(Kind::TEXT_NOTE)
-                .content("failure")
+                .set_content("failure")
                 .finalize(author)
                 .unwrap(),
         );
@@ -1268,7 +1268,7 @@ mod tests {
         let event = Arc::new(
             EventBuilder::new()
                 .kind(Kind::TEXT_NOTE)
-                .content("reassemble")
+                .set_content("reassemble")
                 .finalize(author)
                 .unwrap(),
         );
@@ -1859,7 +1859,7 @@ mod tests {
         let other = TestAccount::new("bob");
         let unsigned = EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
-            .content("saved")
+            .set_content("saved")
             .finalize(alice.public_key())
             .unwrap();
         let signed = alice.sign(unsigned.clone()).await;
@@ -1947,7 +1947,7 @@ mod tests {
         Arc::new(
             EventBuilder::new()
                 .kind(Kind::TEXT_NOTE)
-                .content("needs a signer")
+                .set_content("needs a signer")
                 .finalize(author)
                 .unwrap(),
         )
@@ -2112,7 +2112,7 @@ mod tests {
         let alice = TestAccount::new("alice").public_key();
         let unsigned = EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
-            .content("route first")
+            .set_content("route first")
             .finalize(alice)
             .unwrap();
         let relay = RelayUrl::parse("wss://route.example").unwrap();
@@ -2174,7 +2174,7 @@ mod tests {
         let alice = TestAccount::new("alice");
         let unsigned = EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
-            .content("route race")
+            .set_content("route race")
             .finalize(alice.public_key())
             .unwrap();
         let direct = RelayUrl::parse("wss://direct.example").unwrap();
@@ -2523,7 +2523,7 @@ mod tests {
         let alice = TestAccount::new("alice");
         let unsigned = EventBuilder::new()
             .kind(Kind::TEXT_NOTE)
-            .content("stop")
+            .set_content("stop")
             .finalize(alice.public_key())
             .unwrap();
         let relay_url = RelayUrl::parse("wss://stop.example").unwrap();

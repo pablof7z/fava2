@@ -1,5 +1,5 @@
 use super::*;
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{Kind, Tag, Tags};
 use fava_test_support::TestAccount;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -248,8 +248,8 @@ async fn reads_and_publications_follow_the_same_rules() {
     let tags = Tags::from_list(vec![Tag::parse(["p", bob.to_hex().as_str()]).unwrap()]);
     let event = EventBuilder::new()
         .kind(Kind::TEXT_NOTE)
-        .content("hi")
-        .tags(tags)
+        .set_content("hi")
+        .add_tags(tags)
         .finalize(alice)
         .unwrap();
     let request = RouteRequest::publication(event);
@@ -292,8 +292,8 @@ fn publication_recipients_read_hex_p_tags_only() {
     let ignored = TestAccount::new("ignored").public_key();
     let event = EventBuilder::new()
         .kind(Kind::TEXT_NOTE)
-        .content("recipients")
-        .tags([
+        .set_content("recipients")
+        .add_tags([
             Tag::parse(["p", recipient.to_hex().as_str(), "relay", "extra"]).unwrap(),
             Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),
             Tag::parse(["p", hex_recipient.to_hex().as_str()]).unwrap(),

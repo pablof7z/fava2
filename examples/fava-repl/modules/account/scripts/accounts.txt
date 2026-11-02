@@ -1,7 +1,7 @@
 # A new user gets a key, backs it up, signs in, and adds a second account. Nothing is published.
 
 # Before anyone signs in, the client signs nothing.
-$post = EventBuilder::new().kind(1).content("Hello Nostr, I'm new here")
+$post = EventBuilder::new().kind(1).set_content("Hello Nostr, I'm new here")
 $e = $fava.default().sign($post)
 assert_eq!($e.error, true)
 assert_eq!($e.message, "NoSigner")
@@ -29,7 +29,7 @@ assert_eq!($first.verify(), null)
 $project_signer = LocalSigner::generate()
 $project = $project_signer.public_key()
 $as_project = $fava.scoped(Scope::new().with_signer($project_signer))
-$announcement = $as_project.sign(EventBuilder::new().kind(1).content("v1 is out"))
+$announcement = $as_project.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
 assert_eq!($announcement.pubkey, $project.pubkey)
 assert_eq!($fava.default().account(), $alice)
 

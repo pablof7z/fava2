@@ -311,7 +311,7 @@ fn hydrate(
 mod tests {
     use super::*;
     use crate::SqliteStoreBackend;
-    use fava_event_builder::EventBuilder;
+    use fava_event_builder::{Draft, EventBuilder};
     use fava_event_model::EventChange;
     use fava_event_store::StoreBackend;
     use fava_primitives::matches_filter;
@@ -356,9 +356,9 @@ mod tests {
                     .sign(
                         EventBuilder::new()
                             .kind(kind)
-                            .content("Unicode 🦀, quotes \" and \0")
+                            .set_content("Unicode 🦀, quotes \" and \0")
                             .created_at(Timestamp::from_secs(at))
-                            .tags(tags)
+                            .add_tags(tags)
                             .finalize(account.public_key())
                             .unwrap(),
                     )

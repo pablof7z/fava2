@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, Scope, Scoped, SignError, Signer, SignerError, Subscription};
-use fava_event_builder::EventBuilder;
+use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::{
     CoordinateState, DeletionTarget, EventChange, EventWithRelays, deletion_targets,
 };
@@ -201,7 +201,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         bob.sign(
             EventBuilder::new()
                 .kind(Kind::METADATA)
-                .content("cached")
+                .set_content("cached")
                 .finalize(bob.public_key())
                 .unwrap(),
         )
@@ -224,7 +224,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         .sign(
             EventBuilder::new()
                 .kind(Kind::TEXT_NOTE)
-                .content("assembled")
+                .set_content("assembled")
                 .finalize(account)
                 .unwrap(),
         )
@@ -456,7 +456,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         alice.sign(
             EventBuilder::new()
                 .kind(Kind::METADATA)
-                .content(name)
+                .set_content(name)
                 .created_at(Timestamp::from_secs(at))
                 .finalize(alice.public_key())
                 .unwrap(),
@@ -645,7 +645,7 @@ impl Signer for GatedSigner {
 fn unsigned_note(author: PublicKey) -> Event {
     EventBuilder::new()
         .kind(Kind::TEXT_NOTE)
-        .content("to sign")
+        .set_content("to sign")
         .finalize(author)
         .unwrap()
 }
@@ -801,7 +801,7 @@ async fn event_seen_cost_through_the_worker() {
                 .sign(
                     EventBuilder::new()
                         .kind(Kind::TEXT_NOTE)
-                        .content(format!("note {number}"))
+                        .set_content(format!("note {number}"))
                         .finalize(author.public_key())
                         .unwrap(),
                 )
@@ -941,7 +941,7 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
             .sign(
                 EventBuilder::new()
                     .kind(Kind::TEXT_NOTE)
-                    .content(format!("note {number}"))
+                    .set_content(format!("note {number}"))
                     .finalize(author.public_key())
                     .unwrap(),
             )
@@ -994,15 +994,30 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
                 .await
         }
     };
-    let kept = sign(EventBuilder::new().kind(Kind::TEXT_NOTE).content("kept")).await;
-    let doomed = sign(EventBuilder::new().kind(Kind::TEXT_NOTE).content("doomed")).await;
+    let kept = sign(
+        EventBuilder::new()
+            .kind(Kind::TEXT_NOTE)
+            .set_content("kept"),
+    )
+    .await;
+    let doomed = sign(
+        EventBuilder::new()
+            .kind(Kind::TEXT_NOTE)
+            .set_content("doomed"),
+    )
+    .await;
     let deletion = sign(
         EventBuilder::new()
             .kind(Kind::EVENT_DELETION)
-            .tags(vec![fava_primitives::Tag::event(doomed.id)]),
+            .add_tags(vec![fava_primitives::Tag::event(doomed.id)]),
     )
     .await;
-    let mut forged = sign(EventBuilder::new().kind(Kind::TEXT_NOTE).content("forged")).await;
+    let mut forged = sign(
+        EventBuilder::new()
+            .kind(Kind::TEXT_NOTE)
+            .set_content("forged"),
+    )
+    .await;
     forged.content = "tampered".into();
 
     let heard: Arc<Mutex<Vec<Arc<Event>>>> = Arc::default();
