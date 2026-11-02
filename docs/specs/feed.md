@@ -89,6 +89,13 @@ request above.
 2026-06-03 11:08, Claude Code session `7f143c67-6e46-424a-90a8-5bf844947fee`. A feed is a layer
 above the kernel, not part of it ([Boundaries](boundaries.md)).
 
+> I think perspective changes should reset the window (i.e. if I block someone events from that person should immediately be removed from my feed)
+
+2026-06-19 21:40, Codex session `019ee178-1236-7913-a1e2-b49605f895a5` (quoted in
+[wanted capabilities](../notes/wanted-capabilities.md)). The parenthesis says what "reset" meant:
+what no longer applies leaves at once. The 2026-11-02 answer above says the same and rules out
+emptying the feed; the two agree (A20).
+
 > I don’t want REQ merging after they’ve been executed!!!! They only get into a single REQ when they are accumulating before they get executed (a few millisecond debounce) I think this is the 5th I say this. Why does this fucking shit keep coming up??! Once a subscription fucking executed IT IS NOT DUCKING REPLACED!!!! MAN YOU LOVE ADDING COMPLEXITY FOR NO REASON!!!!
 
 2026-09-14 12:03, Claude Code session `97395c6d-5eb9-4ed6-93da-b471ebd4b3a2`. A page cannot move
@@ -103,13 +110,6 @@ deletion does not refill the feed.
 
 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`; exact UTC time unavailable. A
 source's `limit` bounds its first read only.
-
-> I think perspective changes should reset the window (i.e. if I block someone events from that person should immediately be removed from my feed)
-
-2026-06-19 21:40, Codex session `019ee178-1236-7913-a1e2-b49605f895a5` (quoted in
-[wanted capabilities](../notes/wanted-capabilities.md)). The parenthesis says what "reset" meant:
-what no longer applies leaves at once. The 2026-11-02 answer above says the same and rules out
-emptying the feed; the two agree (A20).
 
 Adjacent, stated in [Product](product.md) and [Boundaries](boundaries.md): one way to do a thing
 (a feed composes `Scoped::subscribe` and opens no second read path), and no crate that only packs
@@ -167,10 +167,10 @@ boilerplate (the feed adds behavior: merging, order, paging).
   `groupable(false)` (A15) and a callback that feeds the list, so the head's request is its own and
   never joins another reader's, and a page is likewise `groupable(false)`. A head's `EOSE` is
   then always that request's, and the last frame before it is the last the relay sent for that
-  filter alone. A head is one position in the source's `FilterInput`, not one filter value: a
-  position that appears (a computed list grew) gets a head, a position that goes ends its head,
-  its pages and the events only they selected, and a filter that changes at a position keeps its
-  head (A20). Equal filters at two positions are two heads. The feed has no other read path and
+  filter alone. A head is one entry of the source's `FilterInput`, not one filter value: an entry
+  that appears (a computed list grew) gets a head, one that goes ends its head, its pages and the
+  events only they selected, and a filter that changes keeps its head (A20). Equal filters stay
+  one head, as today. The feed has no other read path and
   keeps, besides who selects which event, only what A4 and A20 need.
 - A4. `load_older(count)` runs per head and, in it, per relay of the head's current
   `Subscription::requests()`. A request's cursor is the `created_at` of the last event the relay
@@ -249,7 +249,7 @@ boilerplate (the feed adds behavior: merging, order, paging).
   answer, and the cursor waits for that answer's `on_eose`.
 - A10. Dropping the last `Feed` clone and the last `events()` value stops every subscription the
   feed opened. The crate requires a Tokio runtime: it spawns a task per head watching its
-  requests and one per source whose `FilterInput` does not read as closed (it opens and ends heads
+  requests and one per source (it opens and ends heads
   as positions come and go, A3). Each page's observation has the waiting task of a live input
   ([fava-observations](observations.md) A17).
 - A11. Sorting other than by time is the app's. It derives a list from `Feed::events()` with
@@ -287,29 +287,40 @@ boilerplate (the feed adds behavior: merging, order, paging).
      closed (`close()`) at once: its REQ asked the old filter. So an unfollowed author's events
      leave every page as soon as the head's request moves, which with outbox routing is the
      route refresh that follows the change.
-  3. *Add what applies, per relay.* When a relay's request for a head changes, its paging
-     position under the old filter, the oldest second it had loaded (A4: the lesser of its head's
-     and pages' cursors), becomes the relay's target. Its position starts anew under the new
-     filter (A9), and once the new request has its EOSE the feed pages that relay itself (A5),
-     each page with `since` at the target, until a page reaches the target or returns nothing
-     readable. The relay's cursor is then the target, not `Ended` (a `since`-bounded empty answer
-     is not the end of history), and `load_older` goes on from there. Each such page asks for the
-     count of the source's latest `load_older`, or the filter's `limit` if there was none, or
-     sends no `limit`. A refused page is asked again by the next `load_older` (A8). A
-     `load_older` that reaches a relay while it is catching up is remembered (A14).
+  3. *Add what applies, per relay.* When a relay's request for a head changes, its target is the
+     lesser of its current target, if it is still catching up, and the oldest second it had
+     loaded (A4: the lesser of its head's and pages' cursors), so a second change during a
+     catch-up never makes the window shallower. A relay the head did not ask before (outbox
+     routing adds a new author's write relay) gets the head's target: the oldest second any relay
+     of the head had loaded, so a new follow is filled across the span the user scrolled. The
+     relay's position starts anew under the new filter (A9), and once the new request has its
+     EOSE the feed pages that relay itself (A5), each page with `since` at the target, until a
+     page reaches the target or returns nothing readable. The relay's cursor is then the target,
+     not `Ended` (a `since`-bounded empty answer is not the end of history), and `load_older` goes
+     on from there. Each such page asks for the count of the source's latest `load_older`, or the
+     filter's `limit` if there was none, or sends no `limit`. A refused page is asked again by the
+     next `load_older` (A8). A `load_older` that reaches a relay while it is catching up is
+     remembered (A14).
   4. *Old pages go once replaced.* Pages built from an earlier filter count for nothing in
      paging (cursor, `pages`, end of history, in-flight state). They are stopped when their
-     relay's catch-up reaches its target: the catch-up pages, which cover the same seconds under
-     the new filter, then hold everything the old ones held that still matches.
-  5. A relay the head did not ask before (outbox routing adds a new author's write relay) has no
-     target: it starts at its head answer like any relay at `Feed::new`, and `load_older` pages it
-     from there. A position that goes ends its head as A3 says.
+     relay's catch-up ends, however it ends: the catch-up pages, which cover the same seconds
+     under the new filter, then hold everything the old ones held that still matches.
+  5. *Narrowing asks nothing.* A relay whose new request only narrows the old one (every filter
+     is an old filter with each set field a subset and the other fields equal: an unfollow, a
+     block, a kind removed) has every matching event of its span already: it keeps its pages,
+     position and end of history, its pages refilter (2), and it gets no catch-up.
+  6. A head whose filter still appears in the source's list keeps it; a list that changes shape
+     pairs the remaining heads with the remaining filters by position, so removing one entry of a
+     computed list does not move every other head. A head reads its filter with `get`, empty when
+     the list has shrunk. A position that goes ends its head as A3 says.
 
   `Feed::relays()` shows a relay catching up as `Loading`. Cost of one change, besides
   fava-observations A17's: for each relay whose request moved, one cache read per page of that
   relay, and catch-up pages sent one after another, their number about the new filter's events
   between the target and the new head's oldest, divided by the count. A feed scrolled deep and
-  given a wider filter asks each relay again for that depth.
+  given a wider filter asks each changed relay again for that depth, and a new author's relay for
+  the head's whole span. A filter that mixes widening and narrowing (one author swapped for
+  another) counts as wider.
 
   The 2026-06-19 "perspective changes should reset the window" holds as its parenthesis reads:
   what no longer applies leaves at once (1, 2). The literal reset the code does today (end the
@@ -343,13 +354,12 @@ An app that lists the newest notes of an author from two relay sets, loads a pag
 scrolls to the end, and ranks by closeness:
 
 ```rust
-let notes = Filter::new().kinds(Kind::TEXT_NOTE).authors(author).limit(20);
-let feed = Feed::new([on_a.subscribe(&notes), on_b.subscribe(&notes)]);
+let notes = Filter::new().kind(Kind::TEXT_NOTE).author(author).limit(20);
+let feed = Feed::new([on_a.subscribe(notes.clone()), on_b.subscribe(notes)]);
 
 let events = feed.events();       // render this
 let relays = feed.relays();       // a row per relay: loading, ended, closed...
 feed.load_older(20);              // end of the list reached
-notes.authors([author, other]);   // both sources follow; loaded pages stay (A20)
 
 let ranked = feed.events().zip(&closeness).map(|(events, closeness)| { /* sort */ });
 ```

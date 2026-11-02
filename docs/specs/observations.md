@@ -292,10 +292,13 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   current value once) take `impl Into<FilterInput>`. `FilterInput` holds one
   `Live<Vec<FilterSnapshot>>`; the `Fixed` variant is deleted. It comes from `&Filter`, `Filter`,
   `[Filter; N]` and `Vec<Filter>` (several filters as one derived value), or from
-  `FilterInput::live(Live<Vec<FilterSnapshot>>)` for a list computed from other live values, whose
-  length can change. `fava-feed` builds its pages that way ([fava-feed](feed.md) A20); an app
-  builds a filter with `Filter`. No `From<FilterSnapshot>`: a snapshot is not something an app
-  subscribes with. `FilterInput::filters()` returns the view, for readers such as `fava-feed`.
+  `FilterInput::live(Live<Vec<FilterSnapshot>>)`, whose job is a list of filters whose number
+  changes, computed from other live values: one filter per joined group, or `fava-feed`'s heads and
+  pages, which read entries of a source's list and a relay's request ([fava-feed](feed.md) A20). A
+  `Filter` cannot do that job, since it is one filter. A single filter built through
+  `FilterInput::live` with a `map` (today's `live_author_filters`) still compiles; it is the
+  verbose spelling of `Filter::new().authors(live)`, and the specs and examples use the handle.
+  `FilterInput::filters()` returns the view, for readers such as `fava-feed`.
   `FilterInput` keeps the view, not the handle: when the app drops every clone of a filter, its
   field list closes, and a filter whose fields are all plain values reads as closed.
 
@@ -332,10 +335,12 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   inputs.
 
   **What a filter the app keeps costs.** Today `observe` spawns its refilter task only for
-  `FilterInput::Live` (lib.rs:147–157); a fixed filter spawns none. With this proposal `observe`,
-  and `fava-feed`'s source watcher, spawn nothing for an input that reads as closed.
-  - A filter built in the `subscribe` call and not kept, with plain values only, is closed by the
-    time `subscribe` returns (its handle is dropped): no task, as `FilterInput::Fixed` today.
+  `FilterInput::Live` (lib.rs:147–157); a fixed filter spawns none. With this proposal every input
+  is live, and `observe` spawns its task for every subscription.
+  - A filter built inside the `subscribe(..).start()` statement and not kept, with plain values
+    only, is still alive while `start` runs (Rust drops temporaries at the end of the statement),
+    so its task spawns and exits when the statement ends and the handle drops: one short spawn,
+    where `FilterInput::Fixed` had none. No closed-input check is added for it.
   - A filter the app keeps, or one with a field bound to a `Live`, can change: one waiting task per
     subscription built from it. A subscription that uses relays already has one
     (fava-subscriptions lib.rs:488), so it has two. A task waits on a `Changes` cursor and costs

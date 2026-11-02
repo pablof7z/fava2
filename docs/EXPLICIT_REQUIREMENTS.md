@@ -2664,7 +2664,6 @@ fava-scope).
 
 ## Protocols
 
-
 - Protocol support belongs to the library, not to app code: there should be "a simple "follow"
   action" from the library, and a button "mustn't own the logic" (2026-07-13, of NMP).
 - Protocol meaning stays in its protocol crate, and the entry point knows no protocol: NIP-29
