@@ -1004,8 +1004,11 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
 
 - A28. **Follows made outside the app (2026-11-02, the user's "We should react to outside follows
   too").** `follows` already reacts: its kind-3 read is a held live subscription, and a newer list
-  that reaches the event cache replaces the older one and changes the returned set (A25; the
-  `follows_moves_viewers..` test in `fava-follows` delivers a second list and sees the set move).
+  that reaches the event cache replaces the older one, which `fava-observations` delivers as one
+  change removing the old id and adding the new event ([fava-observations](observations.md) A15),
+  and `follows`' `on_change` applies both (`fava-follows` lib.rs:43–58). No test publishes a newer
+  list for the same author (the crate's one live test switches viewers instead); one belongs with
+  this.
   What decides whether another app's list arrives is which relays the read asks, which is the
   scope's, as for any read:
   - with the outbox router installed and no exclusive relays, a read by `authors` goes to those
