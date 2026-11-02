@@ -48,6 +48,9 @@ the session, because fava-router-outbox reads relay lists from the session's cac
 Until fava-router-outbox has an indexer, an author it knows no list for stays unresolved, so a
 routed publication never finishes routing; `publication_progress` gives it one.
 
+`fava_router_app::AppRelays::new([...])` builds an `AppRelays` value. A `Fava` installs its routers
+once, when it is built, so the session cannot install this value; it shows the constructor.
+
 ## The Rust behind it
 
 The session installs the routers once, when its `Fava` is built, and keeps the handles for

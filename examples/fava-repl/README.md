@@ -340,7 +340,7 @@ is from.
 | `fava_follows` | `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
-| `fava_router_outbox`, `fava_router_fallback` | `Outbox`, `Fallback` (`add`, `relays`) |
+| `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRelays` (`new`), `Outbox`, `Fallback` (`add`, `relays`) |
 | `routing` | `outbox()`, `fallback()`: the two routers every session installs empty, fava-router-outbox first |
 | `account` | `follow`: a read whose author is the signed-in account |
 | `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |

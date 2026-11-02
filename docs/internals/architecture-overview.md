@@ -46,6 +46,7 @@ parts of this design that master does not build yet.
 | `fava-relay-pools` | creation and reuse of relay handles by URL | fava-relay |
 | `fava` | assembly: it builds each owner once, supplies the shared event callback and defaults, and forwards scoped calls | all of the above |
 | `fava-router-outbox` | outbox relay selection, built from ordinary scoped subscriptions | `fava` |
+| `fava-router-app` | the app's configured relays in every route | `fava-routing` |
 | `fava-router-fallback` | fallback relay selection | `fava-routing` |
 | `fava-follows` | follow-set resolution | `fava` |
 
@@ -55,14 +56,14 @@ each relay. fava-relay-pools owns the registry; `Fava::relays()` exposes that sh
 
 Protocol crates such as `fava-follows` sit above the `fava` surface and consume it the way an app
 does. Routers are consumers too, at whichever level they need: `fava-router-outbox` is built on the
-full `fava` surface, using the same scoped subscriptions an app would; `fava-router-fallback` needs
+full `fava` surface, using the same scoped subscriptions an app would; `fava-router-app` and `fava-router-fallback` need
 only the routing engine.
 
 ### Which way knowledge flows
 
 ```
-fava-follows, fava-router-outbox  ──►  fava
-fava-router-fallback              ──►  fava-routing
+fava-follows, fava-router-outbox       ──►  fava
+fava-router-app, fava-router-fallback  ──►  fava-routing
 
                             fava
                               │

@@ -9,7 +9,7 @@ Two audiences use this crate differently:
 - **An app** installs `Routers` built from router crates (or its own) and reads the resulting
   `Route` for each `FavaSubscriptions`/`FavaPublications` request. Most apps never implement `Router`
   themselves.
-- **A router implementor** — including `fava-router-outbox`, `fava-router-fallback`, or an app's own
+- **A router implementor** — including `fava-router-app`, `fava-router-outbox`, `fava-router-fallback`, or an app's own
   router — implements `Router`/`RouterWork` against the contract below.
 
 ## Requesting a route
@@ -99,8 +99,8 @@ assert!(state.finished());
 ```
 
 (`FixedRelay` above is this README's own stand-in, written only against the public `Router`
-contract; fava2 has no built-in "app relays" router under `crates/` yet — see
-[fava-routing](../../docs/specs/routing.md) for what's merged versus still planned.)
+contract; the built-in version is `fava-router-app`'s `AppRelays`, which takes any number of relays
+and puts them in every read and publication route.)
 
 `Destination { relay, filters, covers }` names one pick: `filters` are the filters to send that
 relay for a read (publications leave it empty — a publication has one event, not per-relay

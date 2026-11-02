@@ -781,9 +781,9 @@ the existing cache-visibility expectation.
   decision; it is not gated on user feedback between steps. [Misc](misc.md) A9/A10's
   no-bulk-rollout-ahead-of-feedback discipline governs the separate crate-README effort it was
   written for and does not transfer to this per-symbol Rustdoc effort. `.symbol-gate/policy.toml`'s
-  `roots` list eight further crates beyond these twelve (`fava-event-store-sqlite`,
+  `roots` list nine further crates beyond these twelve (`fava-event-store-sqlite`,
   `fava-event-store-memory`, `fava-follows`, `fava-publications-store-json`,
-  `fava-router-fallback`, `fava-router-outbox`, `fava-signer-local`,
+  `fava-router-app`, `fava-router-fallback`, `fava-router-outbox`, `fava-signer-local`,
   `fava-transport-websocket`); those, and any crate outside this list, are out of scope for this
   pass.
 - A26. **`fava`'s README sample never executed its own body (found 2026-10-18, fixed 2026-10-18).**

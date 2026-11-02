@@ -1,0 +1,16 @@
+[package]
+name = "fava-router-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Fixed app relay set as a router for fava2"
+
+[dependencies]
+fava-primitives.workspace = true
+fava-routing.workspace = true
+
+[dev-dependencies]
+fava-event-builder.workspace = true
+fava-test-support.workspace = true
+tokio.workspace = true

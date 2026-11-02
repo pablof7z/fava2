@@ -13,6 +13,7 @@ use fava_primitives::{Event, PublicKey};
 use fava_publications::{PublicationId, PublicationRecord, PublicationState};
 use fava_relay::{Relay, RelaySubscription, ReqProgress, ReqState};
 use fava_relay_pools::{FavaRelayPools, RelayMap};
+use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::Outbox;
 use fava_signer_local::LocalSigner;
@@ -185,6 +186,7 @@ pub enum Native {
     PublicationState(PublicationState),
     PublicationRecord(PublicationRecord),
     Outbox(Outbox),
+    AppRelays(AppRelays),
     Fallback(Fallback),
     /// A type an app's module defines.
     App(Arc<dyn AppObject>),
@@ -212,6 +214,7 @@ impl Native {
             Self::PublicationState(_) => "PublicationState",
             Self::PublicationRecord(_) => "PublicationRecord",
             Self::Outbox(_) => "Outbox",
+            Self::AppRelays(_) => "AppRelays",
             Self::Fallback(_) => "Fallback",
             Self::App(object) => object.type_name(),
         }
@@ -301,6 +304,7 @@ impl Native {
                 serde_json::to_value(record).expect("a publication record serializes")
             }
             Self::Outbox(_) => json!("Outbox"),
+            Self::AppRelays(app) => json!(format!("{app:?}")),
             Self::Nip19(value) => crate::bindings::render_nip19(value),
             Self::Fallback(_) => json!("Fallback"),
             Self::App(object) => object.render(),

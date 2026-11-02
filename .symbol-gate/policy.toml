@@ -16,6 +16,7 @@ roots = [
     "crates/fava-publications",
     "crates/fava-publications-store-json",
     "crates/fava-relay",
+    "crates/fava-router-app",
     "crates/fava-router-fallback",
     "crates/fava-router-outbox",
     "crates/fava-routing",

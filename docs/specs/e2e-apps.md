@@ -2034,7 +2034,7 @@ A11.
     `subscribe(filters)` returns in the `fava` module (A66, A91), and shows what was sent to which relay through `requests()` and the card, per
     the user, 2026-10-29: "just show what was sent to which relays and that's it"),
     `relays` (`fava_relay_pools`, `fava_relay` and their cards; `relays.txt`) and `routing`
-    (`fava_router_outbox`, `fava_router_fallback` and the `routing` module; `routing.txt`). The
+    (`fava_router_app`, `fava_router_outbox`, `fava_router_fallback` and the `routing` module; `routing.txt`). The
     relay-query-routing-explorer was three things an app does, so it is three showcases.
     `fava_follows` lives with `replaceable_update`, its only user, though the user named that
     showcase as one that needs no one-to-one crate.

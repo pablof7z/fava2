@@ -87,6 +87,7 @@ fava-live.workspace = true
 fava-publications.workspace = true
 fava-relay.workspace = true
 fava-relay-pools.workspace = true
+fava-router-app.workspace = true
 fava-router-fallback.workspace = true
 fava-router-outbox.workspace = true
 fava-routing.workspace = true

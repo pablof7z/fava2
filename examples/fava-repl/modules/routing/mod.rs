@@ -1,4 +1,4 @@
-//! `fava_router_outbox`: `Outbox`, and `fava_router_fallback`: `Fallback`; and the REPL's
+//! `fava_router_app`: `AppRelays`, `fava_router_outbox`: `Outbox`, and `fava_router_fallback`: `Fallback`; and the REPL's
 //! `routing` module, which hands out the two routers every session installs empty
 //! (`docs/specs/routing.md`, A29).
 
@@ -7,11 +7,13 @@ use std::collections::BTreeSet;
 use fava::Fava;
 use fava_live::Live;
 use fava_primitives::RelayUrl;
+use fava_router_app::AppRelays;
 use fava_router_fallback::Fallback;
 use fava_router_outbox::{Outbox, OutboxConfig};
 use fava_routing::Routers;
 
 use super::{native, params, this};
+use crate::convert;
 use crate::module::{Function, Module, Receiver, State, TypeBinding};
 use crate::value::{LiveView, Value};
 
@@ -67,6 +69,23 @@ fn relay_set_view(live: Live<BTreeSet<RelayUrl>>) -> LiveView {
                 .collect(),
         )
     })
+}
+
+pub fn fava_router_app() -> Module {
+    Module::new("fava_router_app").with_type(TypeBinding::new(
+        "AppRelays",
+        vec![Function::sync(
+            "new",
+            None,
+            params![("relays", "impl IntoIterator<Item = RelayUrl>")],
+            "pub fn new(relays: impl IntoIterator<Item = RelayUrl>) -> AppRelays",
+            "A router that puts these relays in every read, with all its filters, and every publication.",
+            |call| {
+                let relays = call.convert(0, |value| convert::list(value, convert::relay_url))?;
+                Ok(native!(AppRelays, AppRelays::new(relays)))
+            },
+        )],
+    ))
 }
 
 pub fn fava_router_outbox() -> Module {

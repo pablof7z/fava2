@@ -38,7 +38,7 @@ pub use publication_progress::fava_publications;
 pub(crate) use publication_progress::publication_card;
 pub use relays::{fava_relay, fava_relay_pools};
 pub use replaceable_update::fava_follows;
-pub use routing::{fava_router_fallback, fava_router_outbox};
+pub use routing::{fava_router_app, fava_router_fallback, fava_router_outbox};
 pub(crate) use subscriptions::{Ending, SubscriptionCard};
 
 use crate::app::App;
@@ -58,6 +58,7 @@ pub(crate) fn all() -> Vec<Module> {
         fava_relay_pools(),
         fava_relay(),
         fava_publications(),
+        fava_router_app(),
         fava_router_outbox(),
         fava_router_fallback(),
         routing::routing(),

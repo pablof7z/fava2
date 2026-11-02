@@ -1118,6 +1118,7 @@ dependencies = [
  "fava-publications",
  "fava-relay",
  "fava-relay-pools",
+ "fava-router-app",
  "fava-router-fallback",
  "fava-router-outbox",
  "fava-routing",
@@ -1130,6 +1131,17 @@ dependencies = [
  "tokio",
  "unicode-width",
  "winnow",
+]
+
+[[package]]
+name = "fava-router-app"
+version = "0.1.0"
+dependencies = [
+ "fava-event-builder",
+ "fava-primitives",
+ "fava-routing",
+ "fava-test-support",
+ "tokio",
 ]
 
 [[package]]

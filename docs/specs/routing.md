@@ -787,7 +787,8 @@ is unchanged.
   routers. It comes back as designed here: fixed at `AppRelays::new(relays)`. A route only grows
   (A7, the user's "route only grows, yes, that's fine", 2026-09-10), so a router cannot take a
   relay back from open routes. Changing the configured set at run time is not proposed until an
-  app needs it.
+  app needs it. Restored on 2026-11-02 as designed: `AppRelays` derives `Clone`, keeps its relays in
+  a `BTreeSet` and answers every read and publication from the set it was built with.
 - A12. `RelayHints` offers the relay hints in a read's `nevent` references, the relay hints in a
   publication's `e` and `a` tags, and the relays where the event cache saw the events named by
   a read's `ids`, `#e` or `#q` values or a publication's `e` tags. It takes no relays of its own:
