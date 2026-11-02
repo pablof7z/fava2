@@ -486,9 +486,8 @@ boilerplate... I wish it were something more like". The full message is quoted i
 
 - A28. **The live current account is the handle's (proposed 2026-11-02, awaiting the user;
   revised by [fava-scope](scope.md) A28).** `Scoped::account()` returns
-  `Live<Option<PublicKey>>`. A handle whose scope leaves the account to inherit follows `Fava`'s
-  default account, as `fava.defaults().map(|d| d.account())`. A handle that names or clears one
-  returns it fixed. This is the user's own `follows(&scope, scope.current_account)`, so there is no
+  `Live<Option<PublicKey>>`. A handle that names no account follows the logged-in one
+  (`log_in`/`log_out`); one made with `with_account` returns that account fixed. This is the user's own `follows(&scope, scope.current_account)`, so there is no
   separate `Fava::current_account()`, and a protocol crate still has no current-account input of
   its own (Protocols A2). An earlier draft put the live account on `Fava` and rejected it on
   `Scoped`, because a `Scoped` was a snapshot; fava-scope A28 replaces that snapshot rule.
@@ -507,8 +506,9 @@ boilerplate... I wish it were something more like". The full message is quoted i
   - It wakes on every `apply`, relay-only ones included: `Value::set` does not compare values, and
     a derived view wakes whenever its input does (fava-live README). The cost stops at
     `fava-observations`: a refilter with equal filters re-reads the cache once and leaves its
-    `filters` value unchanged (lib.rs:309), so `fava-subscriptions` sends nothing. Splitting the
-    stored defaults to avoid this was considered and dropped as not worth a second value.
+    `filters` value unchanged (lib.rs:309), so `fava-subscriptions` sends nothing. Under the identity
+    split of fava-scope A28 the logged-in account is its own value, and relay-only changes no
+    longer wake it.
   - Each `Fava` has its own defaults, and so its own current account.
   A subscription keeps the scope it started with; on a switch, only its live filter moves. That
   is all the user asked: "queries get automatically recompiled when the account switches if it's
