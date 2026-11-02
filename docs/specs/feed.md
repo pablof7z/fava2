@@ -281,17 +281,19 @@ boilerplate (the feed adds behavior: merging, order, paging).
   relay that refused it, and the app's next call does.
 - A20. **A filter change keeps the loaded window (2026-11-02, the user's "it should remove what no
   longer applies and add what does apply", and "no" when asked whether a follow should reset the
-  pages; designed, not built).** Neither the head nor the pages
+  pages; built).** Neither the head nor the pages
   of a changed filter end, and nothing is emptied. How a change affects paging is not designed
   further: the user said "let's not worry about how these changes affect pagination on
   fava-feed".
-  1. *The head follows the filter.* A head's subscription reads its entry of the source's list
-     live (`FilterInput::live` over `FilterInput::filters()`, the entry read with `get`, empty when
-     the list has shrunk), so the change moves its observation and its REQs
+  1. *The head follows the filter.* A head's subscription reads one value, its filter
+     (`FilterInput::live` over a `Value` the head owns); the source sets it when the list changes
+     and pairs heads with filters as in 4, so the change moves its observation and its REQs
      ([fava-observations](observations.md) A17): events that no longer match leave, held events
      that still match stay, the cache's new matches join, and every relay the head asks gets the
      new filter as a new REQ, whose answer and later arrivals bring the relays' new matches.
-  2. *Pages drop what no longer applies.* A page's observation reads its relay's current request
+  2. *Pages drop what no longer applies.* (An observation's `limit` bounds only its read of the
+     cache; a held event that still matches stays, so a page whose window gains cached events of a
+     followed author holds more than `limit`.) A page's observation reads its relay's current request
      filters from the head's `requests()`, each bounded by the page's `until` and `limit`
      (`FilterInput::live`). When that request changes, the page refilters as the head does,
      without asking its relay again (its REQ closed at its EOSE, A7). A page still waiting for its

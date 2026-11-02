@@ -95,10 +95,11 @@ is not paged: the last frame says nothing about the others.
   history for the subscription and is not asked again.
 - A page's relay request closes once its relay answers with EOSE; a deletion of a paged event
   still reaches the list.
-- A page stays until its relay leaves the subscription's requests or the filters sent to that relay
-  change (a live filter change, outbox routing). The list then shows what the new filters select,
-  and the next `load_older` pages that relay from there. A request set again unchanged drops
-  nothing.
+- A page stays until its relay leaves the subscription's requests. When the filters sent to that
+  relay change (a live filter change, outbox routing), the page re-reads the cache for its window
+  and drops what no longer matches; a page still waiting for its relay is closed, and the next
+  `load_older` pages that relay from its cursor. Older events that only the new filter selects and
+  only a relay holds are not fetched into the pages already loaded.
 
 ## Where each relay stands
 

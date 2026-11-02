@@ -151,9 +151,10 @@ impl Feed {
     /// it; if that returns nothing, or a page returns nothing readable, the relay has no older
     /// history for the source and is not asked again.
     ///
-    /// A deleted event is not replaced by an older one. A relay whose request changes (it left
-    /// the source's relays, or its filters changed) drops the pages it had, and `load_older`
-    /// starts again from what the new request shows.
+    /// A deleted event is not replaced by an older one. A relay that leaves the source's relays
+    /// drops the pages it had. A filter change keeps the pages: each re-reads the cache for its
+    /// window, and `load_older` goes on from the relay's cursor. Older events that only the new
+    /// filter selects, and only a relay holds, are not fetched into the pages already loaded.
     pub fn load_older(&self, count: usize) {
         for source in &self.inner.sources {
             source.load_older(count);
@@ -204,9 +205,10 @@ fn open(
     open
 }
 
-/// A head or page: one filter that never changes.
-fn fixed(filter: FilterSnapshot) -> FilterInput {
-    FilterInput::live(Live::fixed(vec![filter]))
+/// `filter` limited to a page's window: up to `until`, the newest `limit`.
+fn bounded(filter: &FilterSnapshot, until: Timestamp, limit: usize) -> FilterSnapshot {
+    let until = filter.until.map_or(until, |held| held.min(until));
+    filter.clone().until(until).limit(limit)
 }
 
 /// The callback that feeds the observation `key` into the feed.
@@ -248,7 +250,10 @@ impl Drop for Inner {
 /// this filter alone.
 struct Head {
     key: Key,
+    /// The source's filter the head follows now.
     filter: FilterSnapshot,
+    /// What the head's subscription reads: `filter`, moved when the source's filter changes.
+    input: Value<Vec<FilterSnapshot>>,
     subscription: Arc<Subscription>,
 }
 
@@ -321,8 +326,10 @@ struct OpenSource {
 }
 
 impl OpenSource {
-    /// Makes the heads the source's current filters: opens a head for each new filter and ends the
-    /// head, its pages and the events only they selected, of each filter that went.
+    /// Makes the heads the source's current filters. A head whose filter is still in the list keeps
+    /// it. The other heads take the filters that no head holds, by position, and keep their pages
+    /// (A20): their subscriptions follow. A filter left over opens a head; a head left over ends,
+    /// with its pages and the events only they selected.
     fn refilter(self: &Arc<Self>) {
         let _serial = self.refiltering.lock().expect("feed refiltering poisoned");
         let wanted: Vec<FilterSnapshot> = {
@@ -335,27 +342,45 @@ impl OpenSource {
             }
             unique
         };
-        let gone: Vec<Head> = {
+        let mut free = wanted;
+        let (gone, moved): (Vec<Head>, Vec<(Value<_>, FilterSnapshot)>) = {
             let mut heads = self.heads.lock().expect("feed heads poisoned");
-            let (kept, gone) = std::mem::take(&mut *heads)
-                .into_iter()
-                .partition(|head| wanted.contains(&head.filter));
-            *heads = kept;
-            gone
+            let mut loose = Vec::new();
+            for (index, head) in heads.iter().enumerate() {
+                match free.iter().position(|filter| *filter == head.filter) {
+                    Some(at) => {
+                        free.remove(at);
+                    }
+                    None => loose.push(index),
+                }
+            }
+            let mut moved = Vec::new();
+            let mut surplus = Vec::new();
+            for (order, index) in loose.into_iter().enumerate() {
+                if order < free.len() {
+                    heads[index].filter = free[order].clone();
+                    moved.push((heads[index].input.clone(), free[order].clone()));
+                } else {
+                    surplus.push(index);
+                }
+            }
+            free.drain(..free.len().min(moved.len()));
+            let mut gone = Vec::new();
+            for index in surplus.into_iter().rev() {
+                gone.push(heads.remove(index));
+            }
+            (gone, moved)
         };
+        for (input, filter) in moved {
+            input
+                .set(vec![filter])
+                .expect("a head's filter input stays open while the head exists");
+        }
         for head in gone {
             self.end_head(head);
         }
-        for filter in wanted {
-            let held = self
-                .heads
-                .lock()
-                .expect("feed heads poisoned")
-                .iter()
-                .any(|head| head.filter == filter);
-            if !held {
-                self.open_head(filter);
-            }
+        for filter in free {
+            self.open_head(filter);
         }
     }
 
@@ -376,10 +401,11 @@ impl OpenSource {
             Arc::clone(&slot),
             Arc::downgrade(self),
         );
+        let input = Value::new(vec![filter.clone()]);
         let subscription = Arc::new(
             self.builder
                 .clone()
-                .with_filters(fixed(filter.clone()))
+                .with_filters(FilterInput::live(input.live()))
                 .on_change(collector(&self.shared, key))
                 .on_event_seen(move |event, relay| {
                     if let Some(source) = seen_in.upgrade() {
@@ -396,12 +422,14 @@ impl OpenSource {
         let _ = slot.set(Arc::downgrade(&subscription));
         // The pages depend on the requests the head sends, which follow a filter change only after
         // the subscription's debounce, and which are set again on a route refresh whether or not
-        // they changed: `reconcile` drops the pages whose request is gone or different.
+        // they changed: `reconcile` drops the pages whose relay left and closes the ones still
+        // waiting for a relay that now has other filters.
         let mut changes = subscription.requests().changes();
         let mut _watching = RequestWatch::of(&self.shared, &subscription.requests().snapshot());
         self.heads.lock().expect("feed heads poisoned").push(Head {
             key,
             filter,
+            input,
             subscription,
         });
         let (watcher, mut ended) = (Arc::clone(self), self.ended.clone());
@@ -693,10 +721,7 @@ impl OpenSource {
         if filter.since.is_some_and(|since| since > until) {
             return;
         }
-        let filter = {
-            let until = filter.until.map_or(until, |held| held.min(until));
-            filter.until(until).limit(limit)
-        };
+        let filter = bounded(&filter, until, limit);
         // The page keeps what it selects: events the cache already holds reach it from its
         // backfill, and the head observation, which a held event does not change, would never see
         // them.
@@ -736,6 +761,24 @@ impl OpenSource {
         let selects = filter.clone();
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
         let pinned = Scope::new().with_exclusive_relays([lane.relay.clone()]);
+        // The page's window follows its relay's request: when the head's filter changes, the page
+        // re-reads the cache for the same `until` and `limit` (A20).
+        let window = {
+            let relay = lane.relay.clone();
+            FilterInput::live(subscription.requests().map(move |requests| {
+                requests
+                    .iter()
+                    .find(|request| request.relay.url() == &relay)
+                    .map(|request| {
+                        request
+                            .filters
+                            .iter()
+                            .map(|filter| bounded(filter, until, limit))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }))
+        };
         let (eose_lane, closed_lane) = (lane.clone(), lane);
         let (eose_ids, closed_ids) = (Arc::clone(&last), last);
         let (eose_done, closed_done) = (Arc::clone(&done), done);
@@ -743,7 +786,7 @@ impl OpenSource {
             self.builder
                 .clone()
                 .scoped(pinned)
-                .with_filters(fixed(filter))
+                .with_filters(window)
                 .on_change(collector(&self.shared, key))
                 .on_event_seen(move |event, _| {
                     if matches_filter(event, &selects) {
@@ -833,6 +876,15 @@ impl OpenSource {
         for page in self.pages.retain(head, &subscription.requests()) {
             self.discard(page);
         }
+        for stale in self
+            .pages
+            .take_stale_in_flight(head, &subscription.requests())
+        {
+            if let Some(page) = stale.get() {
+                page.close();
+            }
+        }
+        self.shared.bump_relays();
         for lane in self.pages.wanted_lanes(head) {
             self.retry(&lane);
         }
@@ -1009,20 +1061,20 @@ impl Pages {
         None
     }
 
-    /// Takes out the pages of `head` whose relay is not among `requests` with the filters they
-    /// were built from, and what the relays answered to them. Forgets the waits of relays that
-    /// left.
+    /// Takes out the pages of `head` whose relay is not among `requests`, and what the relays
+    /// answered to them. Forgets the waits of relays that left. A relay whose filters changed
+    /// keeps its pages (A20).
     fn retain(&self, head: Key, requests: &Live<Arc<[RelayRequest]>>) -> Vec<Page> {
         let mut set = self.0.lock().expect("feed pages poisoned");
         let current = requests.snapshot();
-        let present = |lane: &Lane, filters: &Arc<[FilterSnapshot]>| {
-            current
-                .iter()
-                .any(|request| request.relay.url() == &lane.relay && request.filters == *filters)
-        };
         let (kept, dropped): (Vec<_>, Vec<_>) = std::mem::take(&mut set.pages)
             .into_iter()
-            .partition(|page| page.lane.head != head || present(&page.lane, &page.base));
+            .partition(|page| {
+                page.lane.head != head
+                    || current
+                        .iter()
+                        .any(|request| request.relay.url() == &page.lane.relay)
+            });
         set.pages = kept;
         let paged: BTreeSet<Lane> = set.pages.iter().map(|page| page.lane.clone()).collect();
         set.lanes
@@ -1034,6 +1086,29 @@ impl Pages {
                     .any(|request| request.relay.url() == &lane.relay)
         });
         dropped
+    }
+
+    /// Marks done the pages of `head` still waiting for their relay whose relay now has other
+    /// filters than the page was built from, and hands them back to be closed: their REQ asked the
+    /// old filters. Nothing is recorded for them, so the next `load_older` asks the relay again.
+    fn take_stale_in_flight(
+        &self,
+        head: Key,
+        requests: &Live<Arc<[RelayRequest]>>,
+    ) -> Vec<Arc<OnceLock<Arc<Subscription>>>> {
+        let set = self.0.lock().expect("feed pages poisoned");
+        let current = requests.snapshot();
+        set.pages
+            .iter()
+            .filter(|page| page.lane.head == head)
+            .filter(|page| {
+                current.iter().any(|request| {
+                    request.relay.url() == &page.lane.relay && request.filters != page.base
+                })
+            })
+            .filter(|page| !page.done.swap(true, Ordering::AcqRel))
+            .map(|page| Arc::clone(&page.subscription))
+            .collect()
     }
 
     /// Takes out every page of `head` and what its relays answered.
