@@ -353,7 +353,7 @@ subscriptions, verification) and delete the pad lines they answer. Delete what n
 **P3. Behavior the specs already require (M; independent unless noted).**
 1. An exclusive scope also shows the app's own events, and publish destinations are limited to the exclusive relays (fava-scope review; S). Basis: "3 y" (2026-09-11 18:11).
 2. A broader open filter covers a narrower new one (relays review; S-M). Master: `covers` in `crates/fava-relay/src/relay.rs` handles one differing set field only.
-3. The first contact list or group list when none exists (protocols review; S). Master: `fava_follows::follow` takes a base `&EventRecord`.
+3. The first contact list or group list when none exists (protocols review; S). Master: `fava_follows::FollowList::new()` starts an empty contact list (done for contacts, 2026-11-02).
 4. Several relays per group, and `saved_by` returns who saved each group (protocols review; M, after P2.4). Master: `SimpleGroup` holds one host relay.
 5. Routers report "still looking", and a routed publication ends only when they finish (routing and fava-publications reviews; M). Basis: 2026-09-07 10:32 "we don't say "its done publishing" until we have a finished result from the routers".
 6. Indexers for kinds 0, 3 and 1xxxx; recipients capped at two relays; `#p`/`#e`/`#q` routing on the same picker (fava-routing review, in that order).
