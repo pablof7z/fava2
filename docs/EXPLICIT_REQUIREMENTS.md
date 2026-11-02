@@ -2438,6 +2438,12 @@ fava-scope).
   for now; once things work ok we will add back some convenience methods." The settled direction
   is that an operation goes through an explicit scoped handle or `fava.default()`'s configured
   default handle. Only signatures beyond that direction and later conveniences remain open.
+- Changed on 2026-11-02, current conversation: the user asked for the first of those conveniences.
+  Later statement holds now; it changes the 2026-10-10 removal as to `subscribe` and `publish`:
+
+  > can we have fava.subscribe() which equals fava.default().subscribe() and same for .publish() ?
+
+  Only `subscribe` and `publish`; `query` and `sign` stay on the handle.
 - Nested queries: an agent said a scope applies to the outer query while nested follow queries keep
   their own scopes, and the user agreed (2026-09-07). On 2026-09-10 the user wrote that the scope
   "applies to the two fava.queries inside the subscribe", for example to
@@ -2537,6 +2543,8 @@ fava-scope).
 - Routers are installed at construction, like `Fava::new().routers([ router1, outbox, whatever ])`,
   with no separate install step (2026-09-07 sketch, 2026-09-10). How routers use fava is in fava-routing.
 - `Fava`'s own methods are the handle's with the default values, one path for both (see fava-scope).
+  Since 2026-11-02 `fava.subscribe()` and `fava.publish()` exist and equal `fava.default().subscribe()`
+  and `fava.default().publish()`; `fava.default()` is still the factory for everything else.
 - Shutdown: the user never asked for anything about shutdown and does not care about it
   (2026-09-24). An agent had attributed to the user a design in which a non-cloneable `Fava` owns
   shutdown and shuts down when dropped; the user said it was not the user's. The agent recommended

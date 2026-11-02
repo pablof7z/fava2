@@ -43,7 +43,7 @@ let relay = fava.relays().relay(url, Some(account));
 `apply(scope)` updates defaults for later handles; `Scope::new().with_signer(signer)` is the one way
 to tell fava which signer to use by default. `defaults()` returns the defaults as a
 `Live<ResolvedScope>`, so something that follows the current account (a query on its own notes)
-sees a switch. `default()` captures those defaults; `scoped(scope)` applies overrides to them. A
+sees a switch. `default()` captures those defaults; `scoped(scope)` applies overrides to them. `fava.subscribe(..)` and `fava.publish(..)` are `fava.default().subscribe(..)` and `fava.default().publish(..)`. A
 handle's scope stays fixed. The scope's account is its signer's public key.
 
 ```rust,ignore

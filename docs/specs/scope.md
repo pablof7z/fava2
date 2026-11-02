@@ -473,6 +473,11 @@ default-valued handle.
 settled rule is scoped/default-handle-only operations. `fava.default()` is the configured-default
 factory. Only signatures beyond that direction and later convenience methods remain open.
 
+> can we have fava.subscribe() which equals fava.default().subscribe() and same for .publish() ?
+
+2026-11-02, current conversation. `Fava::subscribe` and `Fava::publish` forward to
+`fava.default()` ([fava](fava.md) A8); the handle still carries the logic.
+
 > regarding "policy" I don't want this to grow into some complex stupid shit, I want it to be simple; that doesn't mean it can't be typed, but it should invent a new type; we already have a type for relays
 
 2026-09-17 08:03, Codex session `01a0ae58-7d0a-7281-86ac-7a843a157888`. "it should invent a new type"
@@ -1027,7 +1032,7 @@ without normalization or rejection (A4, A19). `fava-scope` depends only on
 
 ### Defaults and handles
 
-`Fava` holds configurable defaults and exposes no direct operation doors. `Scoped` is the
+`Fava` holds configurable defaults; its `subscribe` and `publish` forward to `fava.default()`, and it has no other direct operation doors. `Scoped` is the
 cloneable handle returned by `fava.scoped(scope)` or `fava.default()`. It provides `sign`,
 `publish`, `query`, `subscribe` and publication inspection, with no `apply` or field shorthand.
 `scoped` is the only way to vary one operation's context: there is no `only`, `via` or `no_relays`, `Request` carries no relay selector, and a publication input

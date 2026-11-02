@@ -260,6 +260,12 @@ default scope carries ([fava-scope](scope.md)).
 are scoped/default-handle-only, and `fava.default()` is the configured-default factory. Only
 signatures beyond that direction and later conveniences remain open.
 
+> can we have fava.subscribe() which equals fava.default().subscribe() and same for .publish() ?
+
+2026-11-02, current conversation. This is the first of the "convenience methods" of the 2026-10-10
+statement above, for `subscribe` and `publish` only. The handle carries the logic; `Fava`'s two
+methods forward to `fava.default()` (A8).
+
 > so fava-events grew an entire "Feed" concept and supporting machinery which only purpose is for
 > the event cache store to read and see what it needs to store? that sounds pretty stupid
 
@@ -613,10 +619,11 @@ quoted). Answered by A25.
   author ([fava-publications](publications.md)). They do not become the default signer. The app
   restores its signers, an offline remote signer included, before constructing `Fava`. A restored
   publication with no signer here sits with `SignError::SignerUnavailable(pubkey)`.
-- A8. `Fava` exposes no direct `sign`, `publish`, `query`, `watch` or `subscribe` methods.
-  An app performs those operations through a handle made from an explicit scope or
-  `fava.default()`, which returns the currently configured scope's handle. Exact signatures beyond
-  that direction, and later convenience methods, remain open.
+- A8. `Fava::subscribe(filter_input)` and `Fava::publish(event)` are `self.default().subscribe(..)`
+  and `self.default().publish(..)` and only forward; the logic lives on the handle (2026-11-02).
+  `Fava` exposes no direct `sign`, `query` or `watch`: an app performs those through a handle made
+  from an explicit scope or `fava.default()`, which returns the currently configured scope's
+  handle. Further convenience methods remain out until the user asks.
 - A9. `Scoped::publication(id)` returns the live state of a retained publication (A21).
   `Fava::relays()` returns the shared `FavaRelayPools`
   owner; its `relay(url, required_account)` returns the managed `Relay` for that exact pair. A locally constructed
@@ -721,7 +728,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
 `Fava` is cloneable; clones share everything (A5).
 
 - Operations: `sign`, `publish`, `query` and `subscribe` are handle operations
-  ([fava-scope](scope.md)); fava itself has no second direct door (A8). `Scoped::sign(draft)`
+  ([fava-scope](scope.md)); `fava.subscribe(..)` and `fava.publish(..)` forward to
+  `fava.default()` and carry no logic (A8). `Scoped::sign(draft)`
   runs `Signer::sign` on the scope's signer; a scope without a signer fails with `NoSigner`
   ([fava-signer](signer.md)). `Scoped::account()` reads the account (its signer's public key) the
   handle signs and publishes with (A22).
@@ -729,7 +737,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
 - Publication progress: scoped `publication(id)` reads the live state and
   `stop_publication(id)` cancels delivery ([fava-publications](publications.md), A21).
 - Context: fava holds the configured defaults. An app selects a handle with an explicit scope or
-  `fava.default()` before operating. Later convenience methods remain out for now.
+  `fava.default()` before operating; `fava.subscribe(..)` and `fava.publish(..)` are the default
+  handle's. Other convenience methods remain out until the user asks.
 - Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url, required_account)` returns that exact managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 - Defaults: `apply(scope)` changes them, including the default signer, and `defaults()` follows

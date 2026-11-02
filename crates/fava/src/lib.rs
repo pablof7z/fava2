@@ -127,6 +127,15 @@ impl Fava {
         self.with_resolved((*self.inner.defaults.snapshot()).clone())
     }
 
+    /// `self.default().subscribe(filter_input)`.
+    pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder {
+        self.default().subscribe(filter_input)
+    }
+    /// `self.default().publish(event)`.
+    pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError> {
+        self.default().publish(event)
+    }
+
     fn with_resolved(&self, scope: ResolvedScope) -> Scoped {
         Scoped {
             subscriptions: self.subscriptions.clone(),
@@ -778,6 +787,26 @@ mod tests {
         runs.lock().unwrap().clear();
         (more.on_change.expect("set"))(ObservationChange::default());
         assert_eq!(*runs.lock().unwrap(), [1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn fava_subscribe_and_publish_forward_to_the_default_handle() {
+        let fava = quiet_fava();
+        let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let _subscription = fava
+            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .on_change(move |change| {
+                let _ = output.send(change);
+            })
+            .start();
+        let event = TestAccount::new("alice").note("forwarded", 1).await;
+        let id = event.id;
+        fava.publish(Arc::new(event)).unwrap();
+        let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(change.added_or_updated.iter().map(|e| e.id).eq([id]));
     }
 
     #[tokio::test]
