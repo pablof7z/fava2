@@ -986,7 +986,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   // proposed: follows an account switch and a new kind 3 from another device
   let followed = follows(&fava.default(), fava.current_account());
   let feed = Feed::new([fava.subscribe(
-      LiveFilter::from(Filter::new().kind(Kind::TEXT_NOTE)).authors(followed),
+      LiveFilter::new().kind(Kind::TEXT_NOTE).authors(followed),
   )]);
   ```
 

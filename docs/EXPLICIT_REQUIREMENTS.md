@@ -2727,7 +2727,14 @@ fava-scope).
   >
   > feed = Feed::new(fava.subscribe({ kinds:[1], authors: follows))
 
-  The words bear on fava and fava-observations as well.
+  The words bear on fava and fava-observations as well. An agent then proposed a live-filter type
+  whose `authors` and `kinds` alone could be live; the user asked, the same day:
+
+  > live authors and kinds fields? why isn't the whole filter live?
+
+  The agent revised it so every field took either a fixed value or a live one; the user asked:
+
+  > why either a fixed value or a live value? why not always a live value only? is there a cost to supporting the ability to change filter live that I'm not understanding?
 - An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
   apps can compose the underlying live query; that asking for the groups some people saved
   authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed

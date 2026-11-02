@@ -188,48 +188,114 @@ A13–A15.
 
 2026-11-02, Claude Code session; exact id and UTC time unavailable, after "that's a lot of
 boilerplate... I wish it were something more like". `follows` there is a live set of keys. The full
-message is quoted in [Protocols](protocols.md#composing-protocol-values). Proposed answer: A17.
+message is quoted in [Protocols](protocols.md#composing-protocol-values).
+
+> live authors and kinds fields? why isn't the whole filter live?
+
+2026-11-02, same session, on reading a proposal that gave `LiveFilter` only `authors` and `kinds`
+setters.
+
+> why either a fixed value or a live value? why not always a live value only? is there a cost to supporting the ability to change filter live that I'm not understanding?
+
+2026-11-02, same session, on reading the next revision, whose setters took "either the value or a
+`Live` of it". Proposed answer to all three: A17.
 
 ## Assumptions
 
-- A17. **A filter field fed by a live value (proposed 2026-11-02, awaiting the user).** The user
-  asked for this as a marker in the filter, not as a new door: "the goal was to have some kind of
-  marker like authors: [$PEOPLE_I_FOLLOW] -- and $PEOPLE_I_FOLLOW would be a reactive value that
-  recompiles the filter on changes" (2026-06-25, quoted in [Boundaries](boundaries.md)), and again
-  as `authors:[current-users-follows]` (2026-05-19), `fava.subscribe({ authors: [
-  fava.session().currentPubkey() ] })` (2026-09-15) and `{ kinds:[1], authors: follows }`
-  (2026-11-02). `LiveFilter`, owned here beside `FilterInput`, is that marker:
+- A17. **A subscription's filter is always live (proposed 2026-11-02, awaiting the user).** The
+  user asked for a marker in the filter, not a new door: "the goal was to have some kind of marker
+  like authors: [$PEOPLE_I_FOLLOW] -- and $PEOPLE_I_FOLLOW would be a reactive value that
+  recompiles the filter on changes" (2026-06-25, quoted in [Boundaries](boundaries.md)); again
+  `authors:[current-users-follows]` (2026-05-19), `fava.subscribe({ authors: [
+  fava.session().currentPubkey() ] })` (2026-09-15), and on 2026-11-02 `{ kinds:[1], authors:
+  follows }`, "why isn't the whole filter live?" and "why not always a live value only?".
+
+  **One input, always live.** `FilterInput` holds only `Live<Vec<Filter>>`: the `Fixed` variant is
+  deleted, and `FilterInput::live(filters)` is the one door. `From<Filter>`, `From<Vec<Filter>>`
+  and `From<[Filter; N]>` stay, and now produce `Live::fixed(..)`; `From<LiveFilter>` joins them.
+  A plain value is a `Live` that never changes, so there is no fixed-or-live choice anywhere.
+
+  **`LiveFilter`: every field live.** Owned here beside `FilterInput`, it has exactly `Filter`'s
+  setters, by the same names: `id`, `ids`, `author`, `authors`, `kind`, `kinds`, `event`,
+  `events`, `pubkey`, `pubkeys`, `hashtag`, `hashtags`, `identifier`, `coordinate`,
+  `coordinates`, `since`, `until`, `limit`, `custom_tag`, `custom_tags`. Each takes a `Live` of
+  what `Filter`'s setter takes, through `impl Into<Live<..>>`. A plain value converts with the
+  `From<T> for Live<T>` that `fava-live` already has, so `.kind(Kind::TEXT_NOTE)` and
+  `.authors(followed)` go through the same setter:
 
   ```rust
-  pub struct LiveFilter { /* a Filter plus the live fields set on it */ }
-  impl From<Filter> for LiveFilter { .. }
-  impl LiveFilter {
-      pub fn authors<A>(self, authors: Live<A>) -> Self
-      where A: Send + Sync + 'static, for<'a> &'a A: IntoIterator<Item = &'a PublicKey>;
-      pub fn kinds<A>(self, kinds: Live<A>) -> Self
-      where A: Send + Sync + 'static, for<'a> &'a A: IntoIterator<Item = &'a Kind>;
-  }
-  impl From<LiveFilter> for FilterInput { .. } // FilterInput::Live(one Live::derived over the fields)
-
-  fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::TEXT_NOTE)).authors(followed))
-  fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::TEXT_NOTE)).authors(fava.current_account()))
+  LiveFilter::new()
+      .kind(Kind::TEXT_NOTE)              // a plain value: Live::fixed by Into
+      .authors(followed)                  // Live<BTreeSet<PublicKey>>
+      .since(window_start)                // Live<Timestamp>
+      .hashtag(chosen_topic)              // Live<String>
   ```
 
-  A live field replaces that field of the filter. It is built on `Live::derived`, so it adds no
-  new reactive machinery, and the filter list a `FilterInput` carries stays `Live<Vec<Filter>>`.
-  `authors` and `kinds` are the fields the user has named for feeds (kinds: "the TUI app can allow
-  the user to choose the kind numbers", 2026-09-07). He has also written live tag values
-  (`"#p": [$currentPubkey]`, 2026-07-29, of NMP); a `tag(letter, live)` setter joins when an app
-  needs it, and `ids` likewise. An empty live
-  set needs no rule here: an empty set matches nothing ([fava-primitives](primitives.md) A19).
-  `FilterInput::live(Live<Vec<Filter>>)` becomes `From<Live<Vec<Filter>>>`, the conversion door
-  `From<Filter>` and `From<Vec<Filter>>` already are; it stays for what no field setter says (a
-  filter list whose length changes, a `zip` of several values into different filters).
-  A `LiveFilter` with these fields existed in fava-subscriptions until the 2026-10-13 rewrite that
-  removed the earlier event consumers (commit `c11cde96`); no ruling of the user's removed it, and
-  fava-subscriptions A9 still described it. This brings it back in the crate that owns
-  `FilterInput`, with the two named fields.
+  It keeps one `(input, apply)` pair per setter call; `apply` is the `Filter` setter of the same
+  name. Its current filter is `Filter::new()` with every `apply` run on its input's current value,
+  in call order, as one `Live::derived`, so a field means what it means on `Filter` and no filter
+  logic is written twice. These must compile, and the bound is checked when built:
+  `.authors([alice])`, `.authors(keys_vec)`, `.authors(followed)`,
+  `.authors(fava.current_account())` (a `Live<Option<PublicKey>>`), `.kind(chosen_kind)`,
+  `.since(Timestamp::now())`, `.limit(50)`. An empty set needs no rule here: it matches nothing
+  ([fava-primitives](primitives.md) A19). No `search` setter: `Filter` has no `search` field
+  ([fava-primitives](primitives.md) A12) because the user had NIP-50 search removed on 2026-09-15
+  ("it's too early to support that").
 
+  **What `Filter` is for.** `Filter` stays the filter at one instant, and it is more than what
+  stores match and the wire sends. It is serialized into REQs (`fava-relay`), compared to share
+  equal REQs (`fava-relay`'s `move_demand`), matched against events (`fava-primitives`), turned into
+  store queries (`fava-event-store-sqlite`), read once by `Scoped::query(&[Filter])`, and built
+  by owner crates for their own fixed reads (`fava-router-outbox`, `fava-feed`'s pages). Its
+  builder is also what `LiveFilter`'s setters call. Making `Filter`'s own setters take a `Live`
+  would put live values inside all of that: each of those needs the filter at one instant, so each
+  would take a snapshot first, or a "resolved" type would come back under another name, and
+  `fava-primitives` would depend on `fava-live`. Two types with one set of setter names costs less
+  than that, and leaves every reader of `Filter` unchanged.
+
+  **What a change costs at run time** (read from the code, not designed here). When a field's
+  value changes:
+  1. `fava-observations` refilters (lib.rs, the task in `observe`). It reads the local cache once
+     for the whole new filters and sends one `ObservationChange` with what entered and what left;
+     held events that still match stay (A14).
+  2. `fava-subscriptions` wakes on the observation's filters (lib.rs `subscribe`'s task). With
+     routers, it asks for a new route for the whole new filters, so an author it has not seen
+     before costs a kind-10002 lookup. Per relay:
+     - a relay no longer wanted has its REQ released;
+     - a relay still wanted with different filters has its `Req` moved by `Req::set_filters`.
+  3. `fava-relay`'s `move_demand` then gives that demand a new REQ, with a new subscription id and
+     the whole new filter, or joins an equal REQ already open there. The old REQ gets a `CLOSE`
+     once its last holder has left (relay.rs test `first.set_filters(..)`: `REQ` with a new id,
+     then `CLOSE` of the old one).
+  4. The relay sends its stored matches for the whole new filter again, bounded by the filter's
+     `limit` and `since`. `fava-events` drops the copies it already holds without verifying them
+     again.
+
+  There is no REQ for "only the new author". Nothing collects several changes into one REQ apart
+  from coalescing: several changes before the task reads give one wake (fava-live A11). No
+  debounce was found in `fava-subscriptions` or `fava-relay` (searched `debounce` in
+  `crates/*/src`: one comment in `fava-feed`, lib.rs:394). `accepted_staleness` skips relays
+  whose recent check covers replaceable-kind authors (fava-subscriptions A40); nothing else
+  narrows the new REQ. Whether a change should send only the difference is not proposed here: it
+  is `fava-relay`'s and `fava-subscriptions`' design, and it applies equally to today's live
+  inputs.
+
+  **What a `Live` that never changes costs.** `Live::fixed` reads as closed, and a `LiveFilter`
+  whose inputs are all fixed derives a closed view. Every read is an `Arc` snapshot.
+  - Today `observe` spawns its refilter task for any live input (lib.rs:147–157). For a closed
+    input that task ends at its first `changed()`, which returns `Closed`. That is one Tokio
+    spawn per subscription, and it needs a runtime even for a fixed filter. With this proposal,
+    `observe` spawns nothing when the input is already closed, so a fixed filter costs what
+    `FilterInput::Fixed` costs today.
+  - `fava-subscriptions` is unaffected: it follows the observation's own `filters()` value, never
+    the app's input (`fava` lib.rs, `filters: observation.filters()`).
+  - `fava-feed` matches on `FilterInput::Fixed`/`Live` (lib.rs:186, 323), and those matches
+    become reads of the one `Live`.
+
+  A `LiveFilter` with four live fields existed in fava-subscriptions until the 2026-10-13 rewrite
+  that removed the earlier event consumers (commit `c11cde96`); no ruling of the user's removed it,
+  and fava-subscriptions A9 still describes it. This brings it back in the crate that owns
+  `FilterInput`, with every field.
 - A15. **One change per store step (2026-10-28, replaces the 2026-10-22 per-item delivery).**
   `observe(filters, admitted_relays, on_change)` installs an `ObservationChangeCallback` before
   backfilling. Every store step reaches the callback as one `ObservationChange`: a struct with
