@@ -735,7 +735,7 @@ impl OpenSource {
             .expect("feed state poisoned")
             .open(key);
         let slot: Arc<OnceLock<Arc<Subscription>>> = Arc::default();
-        let done = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(Done::default());
         // The head's request to this relay changed while this page was built: it belongs to
         // filters the source no longer has. Registered before the page starts, so its answer
         // finds it.
@@ -763,24 +763,35 @@ impl OpenSource {
         let pinned = Scope::new().with_exclusive_relays([lane.relay.clone()]);
         // The page's window follows its relay's request: when the head's filter changes, the page
         // re-reads the cache for the same `until` and `limit` (A20).
+        // While the page waits for its relay it keeps the filters it asked: following the head's
+        // new request would send one more REQ before `reconcile` closes the page. Once it is
+        // done, it follows.
         let window = {
             let relay = lane.relay.clone();
-            FilterInput::live(subscription.requests().map(move |requests| {
-                requests
-                    .iter()
-                    .find(|request| request.relay.url() == &relay)
-                    .map(|request| {
-                        request
-                            .filters
-                            .iter()
-                            .map(|filter| bounded(filter, until, limit))
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            }))
+            let (base, done) = (Arc::clone(&request.filters), Arc::clone(&done));
+            FilterInput::live(subscription.requests().zip(&done.gate.live()).map(
+                move |(requests, _)| {
+                    requests
+                        .iter()
+                        .find(|request| request.relay.url() == &relay)
+                        .map(|request| {
+                            let filters = if done.is_set() {
+                                &request.filters
+                            } else {
+                                &base
+                            };
+                            filters
+                                .iter()
+                                .map(|filter| bounded(filter, until, limit))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                },
+            ))
         };
         let (eose_lane, closed_lane) = (lane.clone(), lane);
         let (eose_ids, closed_ids) = (Arc::clone(&last), last);
+        let done_check = Arc::clone(&done);
         let (eose_done, closed_done) = (Arc::clone(&done), done);
         let page_subscription = Arc::new(
             self.builder
@@ -815,13 +826,27 @@ impl OpenSource {
                 })
                 .start(),
         );
-        let _ = slot.set(page_subscription);
-        // Dropped by a change of the head's request while it started: end it now.
+        self.attach(key, (&slot, &done_check), page_subscription);
+    }
+
+    /// Hands the started subscription to its page. A change of the head's request while the page
+    /// started may have dropped it, or marked it done before the slot was set, so nothing closed
+    /// its REQ: do both now.
+    fn attach(
+        &self,
+        key: Key,
+        (slot, done): (&OnceLock<Arc<Subscription>>, &Done),
+        s: Arc<Subscription>,
+    ) {
+        let _ = slot.set(s);
+        let Some(subscription) = slot.get() else {
+            return;
+        };
         if !self.pages.holds(key) {
-            if let Some(subscription) = slot.get() {
-                subscription.stop();
-            }
+            subscription.stop();
             self.drop_page_key(key);
+        } else if done.is_set() {
+            subscription.close();
         }
     }
 
@@ -834,18 +859,19 @@ impl OpenSource {
         self: &Arc<Self>,
         (key, lane): (Key, &Lane),
         subscription: &Subscription,
-        (seen, done): (&Mutex<Option<Timestamp>>, &AtomicBool),
+        (seen, done): (&Mutex<Option<Timestamp>>, &Done),
         answer: Result<(Timestamp, usize), String>,
     ) {
         // The hooks run one at a time on the event worker, so this check needs no swap.
-        if done.load(Ordering::Acquire) {
+        if done.is_set() {
             return;
         }
         let last = seen.lock().expect("feed page poisoned").take();
         let reached = answer.is_ok();
         self.pages.record(key, lane, last, answer);
         subscription.close();
-        done.store(true, Ordering::Release);
+        done.flag.store(true, Ordering::Release);
+        done.wake();
         self.shared.bump_relays();
         if reached {
             self.retry(lane);
@@ -876,13 +902,15 @@ impl OpenSource {
         for page in self.pages.retain(head, &subscription.requests()) {
             self.discard(page);
         }
-        for stale in self
+        for (stale, done) in self
             .pages
             .take_stale_in_flight(head, &subscription.requests())
         {
             if let Some(page) = stale.get() {
                 page.close();
             }
+            // A page still starting is closed by `page_relay` when its slot is set.
+            done.wake();
         }
         self.shared.bump_relays();
         for lane in self.pages.wanted_lanes(head) {
@@ -938,7 +966,33 @@ struct Page {
     /// Set once the page's subscription has started.
     subscription: Arc<OnceLock<Arc<Subscription>>>,
     /// The page's relay demand is closed: its relay answered.
-    done: Arc<AtomicBool>,
+    done: Arc<Done>,
+}
+
+/// Whether a page's relay demand is closed. `gate` changes when it is, so the page's window
+/// starts following the head's request.
+struct Done {
+    flag: AtomicBool,
+    gate: Value<bool>,
+}
+
+impl Default for Done {
+    fn default() -> Self {
+        Self {
+            flag: AtomicBool::new(false),
+            gate: Value::new(false),
+        }
+    }
+}
+
+impl Done {
+    fn is_set(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    fn wake(&self) {
+        let _ = self.gate.set(true);
+    }
 }
 
 #[derive(Default)]
@@ -1095,7 +1149,7 @@ impl Pages {
         &self,
         head: Key,
         requests: &Live<Arc<[RelayRequest]>>,
-    ) -> Vec<Arc<OnceLock<Arc<Subscription>>>> {
+    ) -> Vec<(Arc<OnceLock<Arc<Subscription>>>, Arc<Done>)> {
         let set = self.0.lock().expect("feed pages poisoned");
         let current = requests.snapshot();
         set.pages
@@ -1106,8 +1160,8 @@ impl Pages {
                     request.relay.url() == &page.lane.relay && request.filters != page.base
                 })
             })
-            .filter(|page| !page.done.swap(true, Ordering::AcqRel))
-            .map(|page| Arc::clone(&page.subscription))
+            .filter(|page| !page.done.flag.swap(true, Ordering::AcqRel))
+            .map(|page| (Arc::clone(&page.subscription), Arc::clone(&page.done)))
             .collect()
     }
 
@@ -1135,7 +1189,7 @@ impl Pages {
             .expect("feed pages poisoned")
             .pages
             .iter()
-            .any(|page| &page.lane == lane && !page.done.load(Ordering::Acquire))
+            .any(|page| &page.lane == lane && !page.done.is_set())
     }
 
     /// Remembers that `lane` is to be paged by `count` when it can be, replacing an earlier

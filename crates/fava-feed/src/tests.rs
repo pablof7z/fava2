@@ -999,7 +999,7 @@ async fn a_refused_page_is_asked_again_by_the_next_call() {
             .unwrap()
             .pages
             .iter()
-            .all(|page| page.done.load(Ordering::Acquire))
+            .all(|page| page.done.is_set())
     })
     .await;
     harness.world.refuse.store(false, Ordering::Release);
@@ -1472,4 +1472,103 @@ async fn callbacks_on_the_builder_run_beside_the_feeds_on_heads_and_pages() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn a_page_waiting_for_its_relay_sends_nothing_more_after_a_filter_change() {
+    let harness = Harness::new();
+    let bob = TestAccount::new("bob");
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    harness.relay("a").store([bob.note("bob", 107).await]);
+    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
+    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
+    let events = feed.events();
+    eventually("head", || events.snapshot().len() == 2).await;
+    head_answered(&feed).await;
+    harness.world.silent.store(true, Ordering::Release);
+    feed.load_older(2);
+    eventually("page asked", || harness.world.page_requests().len() == 1).await;
+    let (_, page, _) = harness.world.page_requests().remove(0);
+
+    authors
+        .set(vec![FilterSnapshot::new().author(bob.public_key())])
+        .unwrap();
+
+    eventually("page closed", || harness.world.closed(&page)).await;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(
+            harness.world.page_requests().len(),
+            1,
+            "the closed page asked the relay again with the new filter"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_page_marked_done_before_its_subscription_is_attached_is_closed_when_it_is() {
+    let harness = Harness::new();
+    let bob = TestAccount::new("bob");
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    let authors = fava_live::Value::new(vec![harness.alice_snapshot().limit(2)]);
+    let feed = Feed::new([harness.on("a").subscribe(FilterInput::live(authors.live()))]);
+    let events = feed.events();
+    eventually("head", || events.snapshot().len() == 2).await;
+    head_answered(&feed).await;
+    let source = &feed.inner.sources[0];
+    let (head, requests) = {
+        let heads = source.heads.lock().unwrap();
+        (heads[0].key, heads[0].subscription.requests())
+    };
+    let request = requests.snapshot()[0].clone();
+    // A page whose subscription has not been attached yet.
+    let (slot, done) = (Arc::new(OnceLock::new()), Arc::new(Done::default()));
+    let key = Key {
+        source: source.index,
+        id: 9_999,
+    };
+    source.shared.state.lock().unwrap().open(key);
+    let lane = Lane {
+        head,
+        relay: request.relay.url().clone(),
+    };
+    let page = Page {
+        key,
+        lane,
+        base: Arc::clone(&request.filters),
+        subscription: Arc::clone(&slot),
+        done: Arc::clone(&done),
+    };
+    assert!(source.pages.add(page, &requests).is_none());
+
+    // The filter change marks the page done while the slot is empty.
+    authors
+        .set(vec![FilterSnapshot::new().author(bob.public_key())])
+        .unwrap();
+    eventually("page marked done", || done.is_set()).await;
+    assert!(slot.get().is_none());
+
+    let started = Arc::new(
+        harness
+            .on("a")
+            .subscribe(FilterInput::live(
+                fava_live::Value::new(vec![
+                    harness
+                        .alice_snapshot()
+                        .until(Timestamp::from_secs(105))
+                        .limit(2),
+                ])
+                .live(),
+            ))
+            .start(),
+    );
+    eventually("page asked", || harness.world.page_requests().len() == 1).await;
+    let (_, id, _) = harness.world.page_requests().remove(0);
+    source.attach(key, (&slot, &done), started);
+
+    eventually("page closed", || harness.world.closed(&id)).await;
 }
