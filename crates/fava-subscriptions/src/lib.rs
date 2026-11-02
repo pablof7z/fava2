@@ -34,7 +34,7 @@ pub type ClosedHook = Arc<dyn Fn(&RelayRequests, &RelayUrl, &str) + Send + Sync>
 #[derive(Clone, Default)]
 pub struct Hooks {
     /// A relay sent an `EVENT` frame on one of this subscription's requests, repeats included,
-    /// unverified. Runs after the event was handled.
+    /// whether or not the event is valid. Runs after the event was handled.
     pub on_event_seen: Option<EventSeenHook>,
     /// A relay sent `EOSE` on one of this subscription's requests, on the current connection. A
     /// request that joins one that already had it hears this at once. Can repeat per connection.
