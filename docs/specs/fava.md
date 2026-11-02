@@ -482,6 +482,20 @@ which changes how `Fava` keeps its defaults and how a handle resolves its accoun
 boilerplate... I wish it were something more like". The full message is quoted in
 [Protocols](protocols.md#composing-protocol-values). Proposed answer: A28.
 
+### A filter the app changes later
+
+> let feed = Feed:new([fava.subscribe(filter)])
+>
+> and later do
+>
+> filter.kinds([1, 30023])
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable; the whole question is quoted in
+[fava-observations](observations.md#a-filter-the-app-changes-later). *Adjacent*: `subscribe`,
+`with_filters` and `query` take `impl Into<FilterInput>`, which a `Filter` handle or `&filter`
+converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
+([fava-observations](observations.md) A17).
+
 ## Assumptions
 
 - A28. **The live current account is the handle's (proposed 2026-11-02, awaiting the user;
@@ -812,7 +826,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
   them live (A6).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
-subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `RelayRequest`, and
+subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `Filter` and `Values`
+(proposed, [fava-observations](observations.md) A17), `RelayRequest`, and
 `ReqState`, the state a `RelayRequest::progress` reports) used by normal scoped operations (A11,
 A25), so a reader of a subscription's requests, such as fava-feed, needs no `fava-relay`
 dependency. A `RelayRequest::relay` is the `Relay` connection holding that REQ

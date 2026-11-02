@@ -1508,7 +1508,7 @@ A11.
      `docs/notes/wanted-capabilities.md`). Proposed 2026-11-02 ([fava](fava.md) A28,
      [Protocols](protocols.md) A27, [fava-observations](observations.md) A17): the account
      module's `defaults().map(..)` becomes `fava.default().account()`, `follows` takes it as it is,
-     and `LiveFilter::new().kind(k).authors(live)` is a method chain a REPL line can bind, so
+     and `Filter::new().kinds(k).authors(live)` is a method chain a REPL line can bind, so
      `live_author_filters` goes and this item closes when that lands. Found
      then: `live_author_filters` builds `authors: []` for a signed-out account, which today reads
      every author ([fava-primitives](primitives.md) A19).

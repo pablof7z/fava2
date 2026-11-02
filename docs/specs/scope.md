@@ -936,7 +936,7 @@ Proposed answer: A28.
     lib.rs:482–490).
   - There is no cache-off setting (A20).
 
-  *Proposed API, scenarios.* These assume `LiveFilter` ([fava-observations](observations.md) A17)
+  *Proposed API, scenarios.* These assume the `Filter` handle ([fava-observations](observations.md) A17)
   and `follows(_, impl Values<PublicKey>)` ([Protocols](protocols.md) A27) from this branch.
 
   Alice logs in with an nsec, opens her follows feed, switches to work, logs out:
@@ -945,7 +945,7 @@ Proposed answer: A28.
   fava.log_in(Arc::new(LocalSigner::try_from(fava_nip19::decode(nsec)?)?));
   let me = fava.default();                        // names no account: whoever is logged in
   let feed = Feed::new([me.subscribe(
-      LiveFilter::new().kind(Kind::TEXT_NOTE).authors(follows(&me, me.account())),
+      Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&me, me.account())),
   )]);
   fava.log_in(alice_work);   // the same feed shows work's follows; me.publish(..) signs as work
   fava.log_out();            // me.account() is None: no authors, no REQ; publishing fails NoSigner
@@ -956,7 +956,7 @@ Proposed answer: A28.
   ```rust
   let as_bob = fava.with_account(bob);            // a PublicKey: read-only
   let bobs = Feed::new([as_bob.subscribe(
-      LiveFilter::new().kind(Kind::TEXT_NOTE).authors(follows(&as_bob, as_bob.account())),
+      Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&as_bob, as_bob.account())),
   )]);
   fava.log_in(bob);                               // the whole app reads as Bob
   ```

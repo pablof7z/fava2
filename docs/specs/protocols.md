@@ -967,9 +967,9 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   pub fn follows(scope: &Scoped, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
   ```
 
-  `Values` is the input trait of `LiveFilter`'s setters ([fava-observations](observations.md)
+  `Values` is the input trait of `Filter`'s setters ([fava-observations](observations.md)
   A17), so `follows` takes what `.authors(..)` takes; its own kind-3 read becomes
-  `LiveFilter::new().kind(Kind::CONTACT_LIST).authors(authors)`.
+  `Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)`.
 
   `Live<Option<PublicKey>>` from `Scoped::account()` ([fava](fava.md) A28) goes in as it is;
   so do a `Live<BTreeSet<PublicKey>>`, a plain `[alice, bob]` and a `Vec`. No account reads
@@ -992,12 +992,13 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   // proposed: follows an account switch and a new kind 3 from another device
   let me = fava.default();
   let followed = follows(&me, me.account());
-  let feed = Feed::new([me.subscribe(
-      LiveFilter::new().kind(Kind::TEXT_NOTE).authors(followed),
-  )]);
+  let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(followed);
+  let feed = Feed::new([me.subscribe(&filter)]);
+  filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]); // later: the feed follows, pages kept
   ```
 
-  `authors(followed)` is the filter-field marker of [fava-observations](observations.md) A17. No
+  `authors(followed)` is the filter-field marker of [fava-observations](observations.md) A17, and
+  the feed keeps what it loaded across the change ([fava-feed](feed.md) A20). No
   empty-set branch: an empty set matches nothing ([fava-primitives](primitives.md) A19), so
   `follows` loses its own `if authors.is_empty()` branch too. `Feed::new` keeps its list: a feed is
   a union of subscriptions ([fava-feed](feed.md)). Deleted with this: the REPL's

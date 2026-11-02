@@ -2652,8 +2652,18 @@ fava-scope).
   design that used the relay's oldest `created_at`:
 
   > fava-feed doen't need to look up each event to gets its time; only the last event before eose (relays respond in chronological order), then it should just query by its id which should be very fast (O(1), right?)
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable) an agent asked whether a
+  change of a feed's filter should reset the feed. The user answered:
+
+  > I dont understand the question; you mean empty it? no, it should remove what no longer applies and add what does apply I guess
+
+  A filter change does not empty the feed: what no longer applies leaves and what applies is added.
+  Earlier, on 2026-06-19 (see wanted capabilities), the user said "perspective changes should reset
+  the window (i.e. if I block someone events from that person should immediately be removed from my
+  feed)".
 
 ## Protocols
+
 
 - Protocol support belongs to the library, not to app code: there should be "a simple "follow"
   action" from the library, and a button "mustn't own the logic" (2026-07-13, of NMP).
@@ -2757,6 +2767,23 @@ fava-scope).
   current account, the user said:
 
   > What if alice follows someone outside of the app? We should react to outside follows too
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable) the user asked about a
+  filter the app keeps and changes later:
+
+  > can't I just do something like
+  >
+  > let current_accounts_follows = follows(....)
+  > let filter = Filter::new().kinds(1).authors(current_account_follows)
+  > let feed = Feed:new([fava.subscribe(filter)])
+  >
+  > and later do
+  >
+  > filter.kinds([1, 30023])
+  >
+  > and feed automatically becomes correct?
+
+  A question in pseudocode; it bears on fava-observations and fava-feed as well. How a feed takes
+  such a change is under fava-feed.
 - An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
   apps can compose the underlying live query; that asking for the groups some people saved
   authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed
