@@ -498,7 +498,9 @@ converts into; `fava` re-exports `Filter` and `Values` beside `FilterInput`
 
 ## Assumptions
 
-- A29. **The live current account is the handle's (proposed 2026-11-02, awaiting the user;
+- A29. **Replaced by [fava-scope](scope.md) A28's `Fava::current_pubkey()`, with no handles
+  left (2026-11-02, proposed).** The text below is the previous revision.
+  **The live current account is the handle's (proposed 2026-11-02, awaiting the user;
   revised by [fava-scope](scope.md) A28).** `Scoped::account()` returns
   `Live<Option<PublicKey>>`. A handle that names no account follows the logged-in one
   (`log_in`/`log_out`); one made with `with_account` returns that account fixed. This is the user's own `follows(&scope, scope.current_account)`, so there is no

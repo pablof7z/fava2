@@ -2525,6 +2525,29 @@ fava-scope).
 
   This reverses the 2026-09-17 ruling for identity (who acts: a signer or a read-only key, logging
   in and out, switching, several accounts). The ruling still holds for relays.
+- On 2026-11-02 (same session) the user proposed dropping scoped handles:
+
+  > wht if we get rid of scoped() stuff and move the relay/cache settings stuff to be chained like
+  >
+  > fava.subscribe(...).use_cache(false).on_relays([relay1,relay2]).start()
+  >
+  > fava.publish(...).only_on_relays([relay1])
+
+  An idea he floated as a question. `use_cache(false)` meets his 2026-10-17 removal of the
+  cache-read choice (above); he has not said which holds.
+- Asked to choose between `with_account` and `with_session` for the identity door, the user said
+  (2026-11-02):
+
+  > I really dislike "accounts"
+
+- Asked whether `Fava::new` should stop taking signers, so logging in hands a signer to delivery
+  and restored publications resume then, the user said (2026-11-02):
+
+  > yes, fava::new should stop taking signers
+
+- On how fava-follows reads (2026-11-02):
+
+  > about fava-follows: follows shouldn't have its own relay settings
 - One code path per operation, scoped or not. The user first said `FavaHandle` methods may only wrap
   `fava.subscribe`, `fava.publish` and the like, which carry the logic: "there CANNOT be ANY logic
   in FavaHandle::{subscribe,publish} that is NOT in fava.subscribe" (2026-09-15). On 2026-09-17 the

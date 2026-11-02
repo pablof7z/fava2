@@ -980,14 +980,14 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   `follows` takes any live collection of keys:
 
   ```rust
-  pub fn follows(scope: &Scoped, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
+  pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
   ```
 
   `Values` is the input trait of `Filter`'s setters ([fava-observations](observations.md)
   A17), so `follows` takes what `.authors(..)` takes; its own kind-3 read becomes
   `Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)`.
 
-  `Live<Option<PublicKey>>` from `Scoped::account()` ([fava](fava.md) A29) goes in as it is;
+  `Live<Option<PublicKey>>` from `Fava::current_pubkey()` ([fava-scope](scope.md) A28) goes in as it is;
   so do a `Live<BTreeSet<PublicKey>>`, a plain `[alice, bob]` and a `Vec`. No account reads
   as no authors: no filter, no REQ (A25), as the user agreed on 2026-09-06 that no selected account
   means no matching authors. A2 holds: the account reaches the crate as an ordinary live value, and
@@ -1006,10 +1006,9 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   let feed = Feed::new([scope.subscribe(FilterInput::live(filters))]);
 
   // proposed: follows an account switch and a new kind 3 from another device
-  let me = fava.default();
-  let followed = follows(&me, me.account());
+  let followed = follows(&fava, fava.current_pubkey()); // fava-scope A28: no handles
   let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(followed);
-  let feed = Feed::new([me.subscribe(&filter)]);
+  let feed = Feed::new([fava.subscribe(&filter)]);
   filter.kinds([Kind::TEXT_NOTE, Kind::from(30023)]); // later: the feed follows, pages kept
   ```
 
