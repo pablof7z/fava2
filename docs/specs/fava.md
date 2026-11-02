@@ -481,7 +481,25 @@ boilerplate... I wish it were something more like". The full message is quoted i
   general door; this names the one view of it that every read of "my follows" or "my mentions"
   needs, now that the user asked for it (A8: conveniences wait until the user asks).
   Rejected: a live account on `Scoped`, which would give one handle two accounts that can disagree;
-  a current-account input in a protocol crate (Protocols A2). A subscription keeps the scope it
+  a current-account input in a protocol crate (Protocols A2).
+  How it behaves, read from the code:
+  - `defaults` is one `Value<ResolvedScope>` per `Fava` (lib.rs:30); only `apply` writes it, under
+    `apply_lock` (lib.rs:102–114). `apply` merges: each `Scope` setting is `Inherit`, `Set` or
+    `Clear` (fava-scope lib.rs:241–256), so `apply(Scope::new())` changes nothing.
+  - The account is one slot, `Setting<Account>`, where `Account` is a signer or a bare key
+    ([fava-scope](scope.md)); `with_signer` and `with_account` both write it, so the last one
+    called wins and a scope never has both. `ResolvedScope::account()` is the signer's public key
+    or the bare key (fava-scope lib.rs:271).
+  - Sign-out is `fava.apply(Scope::new().clear_account())` (or `Scope::root()`, which also resets
+    relays); `current_account()` then reads `None`, `follows` gets no authors and opens no REQ.
+  - It wakes on every `apply`, relay-only ones included: `Value::set` does not compare values and
+    a derived view wakes whenever its input does (fava-live README). The cost stops at
+    `fava-observations`: a refilter with equal filters re-reads the cache once and leaves its
+    `filters` value unchanged (lib.rs:309), so `fava-subscriptions` sends nothing.
+  - Each `Fava` has its own defaults and so its own current account. A non-default handle,
+    `fava.scoped(Scope::new().with_account(bob))`, fixes Bob for that handle and does not change
+    or follow `current_account()`; reading Bob's follows uses `follows(&handle, [bob])`.
+  A subscription keeps the scope it
   started with; on a switch only its live filter moves, which is all the user asked ("queries get
   automatically recompiled when the account switches if it's using a $currentPubkey reactive in
   the filter"). No read uses the scope's account today: fava-subscriptions never reads it

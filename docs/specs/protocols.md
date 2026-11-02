@@ -395,6 +395,10 @@ values): a follow set feeding another subscription follows every change.
 `Feed::new([scope.subscribe(FilterInput::live(filters))])`. A wish in pseudocode. *Adjacent*
 ([fava](fava.md), [fava-observations](observations.md)). Proposed answer: A27.
 
+> What if alice follows someone outside of the app? We should react to outside follows too
+
+2026-11-02, same session. Answered by A28.
+
 ### Follows and list edits
 
 > so there's a few primitives that compose into reading/editing a 10009 event, which obviously shouldn't live in nip29 crate, nip29 crate should just be able to very easily construct them in whatever API it exposes.
@@ -997,6 +1001,29 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   a union of subscriptions ([fava-feed](feed.md)). Deleted with this: the REPL's
   `live_author_filters` (`examples/fava-repl/src/collect.rs`, callers in its `account` and
   `subscriptions` modules) and the `account` module's `defaults().map(..)`.
+
+- A28. **Follows made outside the app (2026-11-02, the user's "We should react to outside follows
+  too").** `follows` already reacts: its kind-3 read is a held live subscription, and a newer list
+  that reaches the event cache replaces the older one and changes the returned set (A25; the
+  `follows_moves_viewers..` test in `fava-follows` delivers a second list and sees the set move).
+  What decides whether another app's list arrives is which relays the read asks, which is the
+  scope's, as for any read:
+  - with the outbox router installed and no exclusive relays, a read by `authors` goes to those
+    authors' NIP-65 write relays (`fava-router-outbox` lib.rs:400–415, `Basis::Authors =>
+    list.write`), which is where a NIP-65 client publishes Alice's kind 3; an author whose relay
+    list is unknown stays unrouted until an indexer is added (lib.rs:42);
+  - the scope's `on_relays` are asked as well;
+  - with no routers installed, only `on_relays`; with exclusive relays, only those.
+  So an outside follow reaches the app when Alice's list is on a relay her scope reads, which with
+  outbox routing is the normal case. Nothing new is proposed for it.
+
+  A follow edit built from a stale list can drop a follow made elsewhere. `follow(base, keys)` and
+  `unfollow` build on the `base` the app passes and nothing rebases them (A5); if the newer list
+  has not reached the cache when the app builds the edit, the published list lacks the outside
+  follow. That is the user's own ruling: "construct the event change on top of the best-known
+  version at the time of publishing and hope for the best" (quoted under Follows and list edits).
+  An app that builds from `followed`'s current list gets the best-known version; nothing checks
+  that it did.
 
 ## Design
 

@@ -2735,6 +2735,10 @@ fava-scope).
   The agent revised it so every field took either a fixed value or a live one; the user asked:
 
   > why either a fixed value or a live value? why not always a live value only? is there a cost to supporting the ability to change filter live that I'm not understanding?
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable), about the follows of the
+  current account, the user said:
+
+  > What if alice follows someone outside of the app? We should react to outside follows too
 - An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
   apps can compose the underlying live query; that asking for the groups some people saved
   authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed
