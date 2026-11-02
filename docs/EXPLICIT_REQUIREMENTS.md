@@ -2426,7 +2426,8 @@ fava-scope).
 - On 2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`, the
   user removed the store-read bypass while requiring a way to ask the relay for current data
   regardless of cached matches. This replaces earlier `cache: false` read semantics; disabling
-  relay demand remains a separate choice.
+  relay demand remains a separate choice. Changed on 2026-11-02 (below): a read can skip the
+  cache again, as `skip_cache()`.
 
 - A set of relays is a plain collection, not a type of its own: "a simple array should be used"
   (2026-08-17, earlier repository). Restated for fava2: "relays should just be relay urls always"
@@ -2548,6 +2549,22 @@ fava-scope).
 - On how fava-follows reads (2026-11-02):
 
   > about fava-follows: follows shouldn't have its own relay settings
+
+- Asked what `use_cache(false)` meant against the 2026-10-17 removal (above), the user said
+  (2026-11-02):
+
+  > use_cache(false) means it bypasses the cache, as-in, it doesn't read from the cache at all. I guess we could call it skip_cache() instead.
+
+  This changes the 2026-10-17 removal for reads: a read may skip the cache.
+- Asked whether to keep app-wide relay defaults (his 2026-09-17 "fava.default.use_relays =
+  false" and `fava.apply(overrides)`, above), the user said (2026-11-02):
+
+  > huh? I dont undetstand; there should be no "app-wide" relay defaults; that's the job of routers, particularly of app router that always returns the configured relays as the router to be used
+
+  This changes the 2026-09-17 changeable defaults: there are none for relays.
+- Asked whether the identity type should be called `Session`, the user said (2026-11-02):
+
+  > Session, yeah, sue.
 - One code path per operation, scoped or not. The user first said `FavaHandle` methods may only wrap
   `fava.subscribe`, `fava.publish` and the like, which carry the logic: "there CANNOT be ANY logic
   in FavaHandle::{subscribe,publish} that is NOT in fava.subscribe" (2026-09-15). On 2026-09-17 the
@@ -2560,7 +2577,8 @@ fava-scope).
 - Naming: an agent proposed a cloneable scoped handle called "View" and said the name was open; the
   user rejected "View" as "such a generic name", the agent recommended `FavaHandle`, and the user
   chose it (2026-09-14). The account in a scope names an account by its public key (see fava-signer).
-- Changeable defaults: the user proposed treating the handle as "current configuration" the app can
+- Changeable defaults (changed on 2026-11-02 for relays: "there should be no "app-wide" relay
+  defaults", under fava-scope below): the user proposed treating the handle as "current configuration" the app can
   change (`fava.default.use_relays = false`, 2026-09-17), then asked whether it could be
   `fava.scoped({ .... }).apply()` or `fava.apply(fava.scoped(...))`. An agent recommended
   `fava.apply(overrides)` for future defaults and `fava.scoped(overrides)` for an independent
@@ -2745,6 +2763,14 @@ fava-scope).
   re-paging each changed relay to its old depth after a filter change, the user said:
 
   > let's not worry about how these changes affect pagination on fava-feed -- I don't care about that part so much
+
+- Asked whether a feed's loaded pages should reset when the user follows someone (the code today
+  ends the head, drops its pages and loads afresh), the user said (2026-11-02):
+
+  > no
+
+  The 2026-06-19 "perspective changes should reset the window (i.e. if I block someone events from
+  that person should immediately be removed from my feed)" still stands for blocks.
 
 ## Protocols
 

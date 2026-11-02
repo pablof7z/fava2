@@ -499,7 +499,8 @@ reads, from the sentence around it, as "should not"; the design adds no relay ty
 > Scope::account shouldn't be `Current`, I don't know what that `Current` class is but it's wrong, it should be a signer or a session
 
 2026-09-17 08:07, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. The origin of changeable
-defaults. The `Current` account marker is not on master.
+defaults. The `Current` account marker is not on master. Superseded for relays on 2026-11-02: "there should be no "app-wide" relay
+defaults; that's the job of routers" (A28).
 
 > let's focus on minimal changes, don't change anything just because I use the wrong name like "Signer" or "Account" -- stay focused on the minimal possible change we can ship related to this scoped() thing -- I want to land things, not eternally expand the scope of things
 
@@ -770,6 +771,8 @@ also stops writes, is replaced by the 2026-10-12 correction quoted above.
 
 2026-10-17 10:53 UTC, Codex session `01a14395-48ee-7860-adb6-e985684bd03c`. Removes
 the cache-read choice. Relay work remains independently requestable even when stored matches exist.
+Superseded for reads on 2026-11-02: "use_cache(false) means it bypasses the cache … I guess we could
+call it skip_cache() instead" (A28).
 
 ### Signing uses the scope's account only
 
@@ -865,9 +868,16 @@ the 2026-09-17 ".scoped() to be the only way" ruling. This reverses that ruling 
 
 > about fava-follows: follows shouldn't have its own relay settings
 
+> use_cache(false) means it bypasses the cache, as-in, it doesn't read from the cache at all. I guess we could call it skip_cache() instead.
+
+> huh? I dont undetstand; there should be no "app-wide" relay defaults; that's the job of routers, particularly of app router that always returns the configured relays as the router to be used
+
+> Session, yeah, sue.
+
 2026-11-02, same session, in that order: a direction floated as a question, then three answers to
 an agent's questions (the identity door's name, `Fava::new`'s signers, and whether `follows`
-takes relay settings). Proposed answer: A28.
+takes relay settings), then answers to the next three (what `use_cache(false)` meant, app-wide
+relay defaults, `Session`). Proposed answer: A28.
 
 ## Assumptions
 
@@ -914,30 +924,19 @@ takes relay settings). Proposed answer: A28.
     - a publish racing a log-in signs nothing as the wrong key (`sign` replaces the author, and an
       unsigned event with the old author fails with `SignerMismatch`);
     - a held subscription keeps its starting session.
-  - **App-wide relay defaults: a question for the user, not decided.** On 2026-09-17 he asked for
-    them: "treat "FavaHandle" as "current configuration", and maybe the app can change it easily
-    like fava.default.use_relays = false"; then he agreed to `fava.apply(overrides)` for future
-    defaults. Routers cannot take this over:
-    - `fava-router-fallback` covers only authors no earlier router covered, and an authorless
-      filter only when no earlier destination already has it (lib.rs:69–108);
-    - it can add relays but not remove them (its `pub fn`s are `new`, `add`, `relays`);
-    - routers install once (fava-routing lib.rs:469).
-    Without `apply`, an app loses app-wide offline (`use_relays(false)`), app-wide read admission,
-    an always-added relay, and dropping one. Offline would not reach `follows`, which has no
-    settings.
-
-    ```rust
-    // (a) keep app-wide relay defaults, without handles: chained settings override them
-    fava.set_relays(RelayDefaults { use_relays: false, ..Default::default() });
-    // (b) none: every operation chains its own; app-wide offline is not expressible
-    ```
-
-    (a) keeps his 2026-09-17 wish at the cost of one setter and one stored value.
+  - **No app-wide relay defaults.** The user: "there should be no "app-wide" relay defaults;
+    that's the job of routers, particularly of app router that always returns the configured
+    relays". `Fava::apply` goes. App-configured relays come from an app router
+    ([fava-routing](routing.md) A31), installed with the others.
+    - *Whole-app offline.* There is no fava switch for it, and none is added. A lost network is
+      already handled: relays reconnect, and publications wait and resend (fava-relay A-series).
+      An app that offers a "work offline" toggle owns it in the `Transport` it hands to
+      `Fava::new`, which can refuse to connect. One operation can still say `.use_relays(false)`.
 
   *Sessions, not accounts.* The user: "I really dislike "accounts"", and on 2026-09-07 "Keys are
   NOT accounts … `fava.sessions.login(Fava::Signer::PrivateKey.new('nsec1.....'))` or
   `fava.sessions.login(Fava::Signer.ReadOnly.new('npub1....'))`" and "`fava.withSession('<alice>')`
-  … a very nice DSL" ("converging too"). Recommended:
+  … a very nice DSL" ("converging too"). Settled 2026-11-02 ("Session, yeah, sue"):
 
   ```rust
   pub enum Session { Signer(Arc<dyn Signer>), ReadOnly(PublicKey) } // fava-scope's
@@ -953,11 +952,10 @@ takes relay settings). Proposed answer: A28.
 
   - `current_pubkey()` returns a key, not a session, which is what a filter needs. The name is his
     own: `$currentPubkey`, and `fava.session().currentPubkey()` on 2026-09-15.
-  - **Name collision:** `fava-relay` exports `TransportSession`, a WebSocket connection's writer
-    and stream, and `fava-transport-websocket` has a private `Session`. Different crates and fully
-    named, so no Rust clash, but in prose "session" then means two things. The alternative that
-    avoids it is `Identity`, with `with_identity`; it is not his word. The REPL also has a
-    `pub(crate) struct Session` (examples/fava-repl/src/module.rs:94).
+  - The word also names `fava-relay`'s `TransportSession`, a private `Session` in
+    `fava-transport-websocket` and the REPL's `pub(crate) struct Session`
+    (examples/fava-repl/src/module.rs:94). None clashes in Rust; the REPL's is renamed when
+    `fava::Session` is bound there.
   - Every account-named app API is renamed: `ResolvedScope::account()` becomes
     `Scope::session()`, and `PublicationRecord.account` (fava-publications lib.rs:105, which apps
     reach through `fava.publication(id)`) becomes `session` or `author`. `SignError` and
@@ -1004,23 +1002,25 @@ takes relay settings). Proposed answer: A28.
   `SubscribeBuilder` template and calls `with_filters` (fava A27, already built). No new door is
   proposed.
 
-  *`use_cache(false)`: a question for the user, not decided.* On 2026-10-17 he removed the
-  cache-read choice: "weather reads may bypass reading from the event store -> we can remove that,
-  but we must have a way of saying that querying the relay for live data must be done" (A20).
-  His example in that message: "an app might say "give me alice's **current** kind:0" which must
-  query the relay regardless of whether we already have alice's kind:0 in the cache". Every read
-  now includes the cache, and relay work runs whatever the cache holds. His sample
-  could mean:
-
-  ```rust
-  // (a) bring cache-off back: no backfill from the cache, only what relays send from now on
-  fava.subscribe(&f).use_cache(false).on_relays([r1, r2]).start();
-  // (b) the 2026-10-17 need, already met: ask the relays even though the cache has it
-  fava.subscribe(&f).on_relays([r1, r2]).start(); // no accepted_staleness: every relay is asked
-  ```
-
-  (a) reverses A20, at the cost of one setter and a skipped backfill in fava-observations. (b)
-  needs nothing. Which did he mean?
+  *`skip_cache()`.* The user: "use_cache(false) means it bypasses the cache, as-in, it doesn't
+  read from the cache at all. I guess we could call it skip_cache() instead". This supersedes A20
+  for reads.
+  - **Where it goes.** `.skip_cache()` goes on `subscribe` only. A `query` reads only stored
+    events, so it would always return nothing; it gets no such setter.
+  - **What it reads.** A skip-cache subscription reads nothing stored, neither at start nor when
+    its filter changes. It skips `fava-observations`' backfill, which reads the cache and
+    unfinished fava-publications through `events.query`. On a filter change it drops what no
+    longer matches and adds nothing from storage.
+  - **What it receives.** It starts empty and gets every matching event that reaches fava-events
+    after it starts: from its own relays, from other subscriptions' relays, or from a local
+    publish. That includes an event the cache already held, when a relay sends it again:
+    fava-events emits a change for a repeat with the held copy (fava-events lib.rs `accept`, the
+    "A repeat delivers the copy already held" test), and the observation has not selected it yet.
+    So `fava.subscribe(&f).skip_cache().on_relays([r1, r2])` shows what r1 and r2 answer, plus
+    whatever else arrives meanwhile.
+  - **What it writes.** Its events are still written to the cache, as every accepted event is:
+    "cache:off just means "don't read from the cache"" (2026-10-12, fava-event-store).
+  - **Cost.** A `backfill: bool` on `FavaObservations::observe`, plus the setter.
 
   *Proposed API, scenarios.* These assume this branch's `Filter` handle
   ([fava-observations](observations.md) A17) and `follows` over `Values`
@@ -1046,6 +1046,7 @@ takes relay settings). Proposed answer: A28.
   // Relay settings only, as whoever is logged in
   let pinned = fava.subscribe(&notes).only_on_relays([relay_x]).start();
   let cached = fava.subscribe(&notes).use_relays(false).start();   // cache only
+  let fresh = fava.subscribe(&notes).skip_cache().on_relays([relay_x]).start(); // relay answers only
 
   // Publish as Bob to relay X, one line
   fava.publish(unsigned_by_bob).with_session(bob_signer).only_on_relays([relay_x]).start()?;
@@ -1093,7 +1094,60 @@ takes relay settings). Proposed answer: A28.
     A6–A8, A22, A26, A27 and A29; [Authentication](authentication.md) A11–A13;
     [fava-signer](signer.md) A4; [fava-publications](publications.md) A40–A41; e2e A73.
 
-- A20. **Always-read storage (2026-10-17).** Remove the source `cache` field and its resolved
+  *A follow does not reset a feed.* The user, asked whether a follow change should reset the
+  loaded pages: "no". [fava-feed](feed.md) A20 already does this:
+  - the head follows the filter;
+  - the new author's recent events join through the head's new REQ;
+  - each loaded page refilters from the cache, so cached events of the new author in its window
+    join;
+  - an unfollowed author's events leave.
+  Older events of the new author that only the relays hold are not fetched into the loaded pages,
+  per his "let's not worry about how these changes affect pagination". Blocks still reset at once:
+  the 2026-06-19 "perspective changes should reset the window (i.e. if I block someone …)" holds
+  when a block feature is built.
+
+  *Build plan, smallest landable steps in dependency order.*
+  1. **Empty sets match nothing.**
+     - [fava-primitives](primitives.md) A19 adds `matches_nothing()`.
+     - The SQLite store turns an empty set into a false condition, and the store conformance case
+       flips.
+     - fava-subscriptions A48: such filters are not sent.
+     - Touches: fava-primitives, fava-event-store-sqlite, fava-subscriptions. No dependencies.
+  2. **App router.** [fava-routing](routing.md) A31: a new `fava-router-app` crate. No
+     dependencies.
+  3. **`FilterSnapshot` rename** ([fava-primitives](primitives.md) A20).
+     - The one-instant filter is renamed workspace-wide. Mechanical: every crate, the REPL and the
+       docs.
+  4. **The app's `Filter` handle** ([fava-observations](observations.md) A17).
+     - Adds `Filter`, the `Values` trait and the single always-live `FilterInput`. `observe`
+       spawns nothing for a closed input.
+     - fava-feed reads `FilterInput::filters()`.
+     - The REPL's `live_author_filters` goes.
+     - Touches: fava-observations, fava, fava-feed, the REPL. After 3.
+  5. **Feed window kept across a change** ([fava-feed](feed.md) A20). Touches fava-feed. After 4.
+  6. **`follows` over `Values`** ([Protocols](protocols.md) A28).
+     - Adds the outside-follow test (Protocols A29).
+     - Touches fava-follows. After 4.
+  7. **Sessions and log-in.**
+     - `Account` becomes `Session`, and `PublicationRecord.account` is renamed.
+     - Adds `Fava::log_in`, `log_out` and `current_pubkey`.
+     - `Fava::new` drops `signers`, and fava-publications' bind-and-resume replaces them.
+     - The account setters leave `Scope`, and `apply(..with_signer)` call sites move to `log_in`.
+     - Touches: fava-scope, fava, fava-publications, fava-publications-store-json, tests, the REPL.
+     - After 6, so `follows` takes `current_pubkey()` directly.
+  8. **Chained settings, no handles.**
+     - Adds the relay setters and `with_session` on `subscribe` and `publish`, a `publish(..)`
+       builder with `.start()`, and `query(..).only_on_relays(..).get()`.
+     - Deletes `Scoped`, `scoped`, `default`, `apply` and `defaults`, and the partial `Scope`.
+       `ResolvedScope` becomes the plain `Scope`.
+     - Moves to the new form: `follows(&Fava, ..)`, fava-router-outbox's two handles, and
+       fava-feed's page pin. The REPL scripts and READMEs are migrated (about 300 edits).
+     - Touches every crate that calls `scoped`. After 2 and 7. This is the large one; it lands
+       as one change, because each half alone leaves two doors.
+  9. **`skip_cache()`.** fava-observations' backfill flag plus the setter. After 8.
+
+- A20. **Always-read storage (2026-10-17; superseded for reads by A28's `skip_cache()`,
+  2026-11-02).** Remove the source `cache` field and its resolved
   getter/default. All reads include the supplied cache and unfinished fava-publications. `relays`
   still determines whether an observation creates relay work; stored matches do not suppress
   that demand. This replaces A1/A3's cache field/default and A7/A8's bypass mechanics.
