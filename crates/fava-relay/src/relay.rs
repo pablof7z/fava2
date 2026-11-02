@@ -2668,10 +2668,12 @@ mod tests {
         let (mut writes, _incoming, second_session) = session();
         assert!(reconnect.send(second_session).is_ok());
         for _ in 0..2 {
-            assert!(matches!(
-                writes.recv().await,
-                Some(ClientMessage::Req { .. })
-            ));
+            let written =
+                tokio::time::timeout(std::time::Duration::from_secs(1), writes.recv()).await;
+            assert!(
+                matches!(written, Ok(Some(ClientMessage::Req { .. }))),
+                "a REQ per request after the reconnect"
+            );
         }
         let listed = relay.subscriptions().snapshot();
         assert_eq!(listed.len(), 2);
