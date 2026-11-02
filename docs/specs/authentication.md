@@ -556,6 +556,12 @@ the signer's public key ([fava-signer](signer.md)).
   changed, for reads, the 2026-09-11 15:42 "No req_as". The user reversed this on 2026-11-02 (the
   next entry): one connection per relay URL, unattributed until it authenticates.
 
+> why would A imply one new socket to each relay per npub? wouldn't 5 read-only accounts use the same relay connection if they are all unauthenticated?
+
+2026-11-02 09:08, Claude Code session `58f13296-a5d0-471a-b537-0b93a8c45981`. Answering an agent's
+read-only scope design, under which each read-only account would open its own connection to every
+relay.
+
 > I think this is wrong; I think it should be unattributed until someone logs in on that connection
 >
 > socket1= app connects to relay1.com
@@ -571,9 +577,9 @@ the signer's public key ([fava-signer](signer.md)).
 >
 > the other possibility would be to authenticate socket1, alice's sub1 remains running but if alice tries to start any new activity on relay1 she would not find any relay with (relay1, alice) nor (relay1, unauthed) so it would create a new (relay, unauthed) connection.
 
-2026-11-02, Claude Code session. Reverses the 2026-09-18 10:14 "yes" to separate read
-connections per `(relay URL, required account)`: an agent asked, and the user answered "yes".
-Asked which of the two possibilities to follow: "option 2; simpler wins". Asked whether work with
+2026-11-02 09:17, Claude Code session `58f13296-a5d0-471a-b537-0b93a8c45981`; the answers below
+are from 09:41, same session. Asked whether this reverses the 2026-09-18 10:14 "yes" to separate
+read connections per `(relay URL, required account)`, the user answered "yes". Asked which of the two possibilities to follow: "option 2; simpler wins". Asked whether work with
 no account counts as another account's activity:
 
 > if the default scope has bob's account then it all runs under bob's account, so it'd prefer (relay, bob) over (relay, unauth) -- if there's no (relay, bob) but there is a (relay, unauth) it uses (relay, unauth) -- it remains as (relay, unauth) until an authentication is needed
@@ -608,7 +614,7 @@ connection is made"), and the pool's key. NIP-42 itself stays unbuilt.
 - A5. `AuthenticationChallenge` carries `relay` (the URL), `text` (the challenge), `attempt` (which
   connection to that relay this is, counting from 1) and `account` (the account of the work the
   relay refused, if any, A11).
-- A6. Every challenge a connection receives reaches the policy, whether or not a required
+- A6. Every challenge a connection receives reaches the policy, whether or not an
   account, a pending send or an open REQ is waiting. The user said "we should always
   be listening for auth challenges and applying the auth policy the app wants for it"
   (2026-08-31 10:29) and "even if the app had no signers, we would still need to run the
@@ -628,7 +634,7 @@ connection is made"), and the pool's key. NIP-42 itself stays unbuilt.
   and starts over (A8). There is no counter or guard for replaced challenges.
 - A10. The event the signer returned is written as given; fava does not check its kind, author,
   id, signature or tags. A signer error, or a policy answer naming an account other than the
-  refused work's counts as a decline, and nothing is written. The required-account check stays
+  refused work's counts as a decline, and nothing is written. That account check stays
   under the user's under-validate rule, which is firm as a rule and hedged as applied to it
   ([Requested, not met by master](#requested-not-met-by-master)).
 - A11. **One connection per relay URL, unattributed until it authenticates (2026-11-02).**
@@ -753,8 +759,8 @@ The user decided these; master does not do them.
   "Rather under validate than over validate. Always" (2026-09-02 05:12). Firm as a rule; hedged
   as applied here, since the two messages were about a compare-and-swap guard and a cap on a
   per-relay list, and neither names these checks. Met for the replaced-challenge guard (A9) and
-  the check of the event the signer returns (A10); master still refuses a policy answer naming
-  an account other than the required one (A10). [fava-relay and fava-relay-pools](relays.md) lists the same rule with the
+  the check of the event the signer returns (A10); A10 still refuses a policy answer naming
+  an account other than the refused work's. [fava-relay and fava-relay-pools](relays.md) lists the same rule with the
   same marks.
 - A send as Bob uses only a connection authenticated as Bob or an unauthenticated one; a
   connection authenticated as Alice "simply does not match", and a new connection is made

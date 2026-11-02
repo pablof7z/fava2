@@ -104,16 +104,16 @@ impl Scope {
         }
     }
 
-    /// The signer operations use: it signs, and its public key is the account whose relay
-    /// connections reads and publishes use.
+    /// The signer operations use: it signs, and its public key is the account reads and
+    /// publishes run as.
     #[must_use]
     pub fn with_signer(mut self, signer: Arc<dyn Signer>) -> Self {
         self.account = Setting::Set(Account::Signer(signer));
         self
     }
 
-    /// The account operations act as, without a signer: reads follow `account`'s relay
-    /// connections and publishing fails with `NoSigner` (a read-only scope).
+    /// The account operations act as, without a signer: reads run as `account` and publishing
+    /// fails with `NoSigner` (a read-only scope).
     #[must_use]
     pub fn with_account(mut self, account: PublicKey) -> Self {
         self.account = Setting::Set(Account::Key(account));
@@ -266,8 +266,8 @@ impl ResolvedScope {
         }
     }
 
-    /// Whose `(relay URL, account)` connection this operation's reads and publishes use: the
-    /// signer's public key, or the key given to `with_account`.
+    /// The account this operation's reads and publishes run as: the signer's public key, or the
+    /// key given to `with_account`.
     pub fn account(&self) -> Option<PublicKey> {
         self.account.as_ref().map(Account::public_key)
     }

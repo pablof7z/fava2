@@ -223,8 +223,7 @@ impl Checks {
 /// filters sent there, and that REQ's own progress.
 ///
 /// `relay` is the `fava_relay::Relay` the REQ was opened on, so `relay.connected()` and
-/// `relay.connect_error()` are the status of that exact connection (the pool keys connections by
-/// URL) and `relay.url()` is its URL. A `Pending` `progress` while `connected()` is
+/// `relay.connect_error()` are the status of that connection and `relay.url()` is its URL. A `Pending` `progress` while `connected()` is
 /// false is a REQ waiting for the relay to come online. Holding `relay` keeps the connection
 /// handle, not the REQ.
 ///

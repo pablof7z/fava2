@@ -1425,7 +1425,7 @@ fava-subscriptions to retain the filters under the resolved `Scope`. fava-subscr
 explicit relay work set and, without exclusivity, fava-routing's incremental destinations.
 
 Stored matches do not suppress requested network work; a recent relay check can, when the
-subscription accepts one (below). The scoped account selects the relay runtime required for AUTH;
+subscription accepts one (below). The scoped account chooses the connection (A24);
 it never acts as an implicit author filter.
 
 ### Requests and progress

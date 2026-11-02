@@ -13,7 +13,7 @@ its results. An operation handle carries resolved defaults and overrides, includ
 
 `Fava::new(publication_store, event_cache, transport, signers)` takes four application-supplied dependencies:
 
-- `PublicationStore` persists publication intent: event, connection account, destinations and answers.
+- `PublicationStore` persists publication intent: event, publishing account, destinations and answers.
 - `Arc<dyn EventCache>` supplies stored events and accepts interpreted event changes.
 - `Arc<dyn Transport>` supplies relay connections and relay-information documents.
 - `signers` (`impl IntoIterator<Item = Arc<dyn Signer>>`) bind the unsigned publications restored
@@ -58,8 +58,8 @@ let scoped = fava.scoped(Scope::new().with_signer(signer).with_exclusive_relays(
 yielding the event finalized as the scope's signer and signed. What the draft keeps and replaces is
 the `Signer::sign` contract of `fava-signer`. The scope alone chooses the signer: an `Event` or
 `&Event` is re-signed as the scope's signer whoever authored it, and a builder with an explicit
-`pubkey` keeps it for the signer to accept or refuse. A scope without a signer fails with
-`SignError::NoSigner`; so is a read-only scope that has only an account.
+`pubkey` keeps it for the signer to accept or refuse. A scope without a signer, read-only
+`with_account` scopes included, fails with `SignError::NoSigner`.
 `Scoped::account()` returns the account (`None` for a scope without one).
 
 ```rust,ignore
@@ -76,11 +76,10 @@ The future returns one result; dropping it abandons the request.
 
 `publish(event)` admits an `Arc<Event>` and returns its `PublicationId`. An event with an absent
 signature is admitted when the scope's signer is its author (`PublishError::NoSigner` and
-`PublishError::SignerMismatch` otherwise; a read-only `with_account` scope fails immediately with
-`NoSigner`); the event is retained and signed with that signer before
+`PublishError::SignerMismatch` otherwise); the event is retained and signed with that signer before
 relay delivery. Signing adds the signature; id, author, creation time,
-kind, tags and content stay as published. A signed event goes through the scope's account
-connection whoever authored it, which is how you republish someone else's event.
+kind, tags and content stay as published. A signed event is published as the scope's account
+whoever authored it, which is how you republish someone else's event.
 
 ```rust,ignore
 let publication = fava.default().publish(event)?;

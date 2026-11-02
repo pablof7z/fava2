@@ -1458,7 +1458,7 @@ A11.
   publishing commands.
   - A scope is `Scope::new()` with `with_signer`, `with_on_relays`, `with_exclusive_relays` and
     the rest of [fava-scope](scope.md) A24 and A25, and prints from its getters: `use_relays` and
-    `on_relays` are `Option`, `null` where inherited; `signer` (its public key) and `exclusive_relays` are
+    `on_relays` are `Option`, `null` where inherited; `account` (a public key) and `exclusive_relays` are
     `Setting`, printed by A68's enum rule as `"Inherit"`, `{ "Set": .. }` or `"Clear"`. `$fava.apply($scope)` changes the defaults; `$fava.scoped($scope)` and
     `$fava.default()` return `Scoped` handles.
   - `$scoped.subscribe(<filters>)` returns the `SubscribeBuilder` (A91), and its `.start()` takes
@@ -1888,7 +1888,7 @@ A11.
   - A relay row offers `o open`, the line
     `$relay_HOST = $fava.relays().relay("URL")` (A89: `HOST` is the host with every
     character a name cannot hold turned into `_`). `FavaRelayPools::relay` returns
-    the pool's relay for that URL (the key was `(URL, account)` until 2026-11-02), so the line reads the relay the row shows; no binding was added.
+    the pool's relay for that URL, so the line reads the relay the row shows; no binding was added.
   - The relay card is `fava_relay`'s widget for `Relay`: a badge with the connection state, the
     URL and the REQ count; the last connection error when the relay is not connected; the NIP-11
     document's `name`, `description`, `pubkey`, `contact`, `software`, `version`,

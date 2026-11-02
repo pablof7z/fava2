@@ -10,7 +10,7 @@ $author = $author_signer.public_key()
 $on_a = Scope::new().with_exclusive_relays([$env.FAVA_E2E_RELAY_URL])
 $on_b = Scope::new().with_exclusive_relays([$env.FAVA_E2E_FALLBACK_URL])
 assert_eq!($on_a.exclusive_relays(), {"Set": [$env.FAVA_E2E_RELAY_URL]})
-assert_eq!($on_a.signer(), "Inherit")
+assert_eq!($on_a.account(), "Inherit")
 assert_eq!($on_a.on_relays(), [])
 assert_eq!($on_a.use_relays(), null)
 

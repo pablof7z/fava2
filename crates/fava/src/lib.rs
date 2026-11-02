@@ -202,16 +202,16 @@ impl Scoped {
         let signing = self.scope.signer().map(|signer| signer.sign(draft));
         async move { signing.ok_or(SignError::NoSigner)?.await }
     }
-    /// This handle's account: who signs and publishes for its operations, `None` when the scope
-    /// has none.
+    /// This handle's account: who its operations run as, `None` when the scope has none. A
+    /// read-only scope has an account and no signer.
     pub fn account(&self) -> Option<PublicKey> {
         self.scope.account()
     }
     /// Starts publishing `event` to this scope's destinations: the exclusive set when supplied,
     /// otherwise `on_relays` plus routers' incremental picks. An unsigned event is signed by this
     /// scope's signer, which must be its author's: otherwise `PublishError::NoSigner` or
-    /// `PublishError::SignerMismatch`. A signed event goes through this scope's account connection
-    /// whoever authored it.
+    /// `PublishError::SignerMismatch`. A signed event is published as this scope's account whoever
+    /// authored it.
     pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError> {
         self.publications.publish(event, self.scope.clone())
     }

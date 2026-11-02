@@ -742,7 +742,7 @@ The app installs its routers on `fava.routing()` after construction. A router th
 - Context: fava holds the configured defaults. An app selects a handle with an explicit scope or
   `fava.default()` before operating; `fava.subscribe(..)` and `fava.publish(..)` are the default
   handle's. Other convenience methods remain out until the user asks.
-- Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url, required_account)` returns that exact managed `Relay`; its own operations
+- Relays: `relays()` returns the shared fava-relay-pools owner. Its `relay(url)` returns that URL's managed `Relay`; its own operations
   (REQ, NIP-11) stay on that `Relay` ([fava-relay and fava-relay-pools](relays.md)).
 - Defaults: `apply(scope)` changes them, including the default signer, and `defaults()` follows
   them live (A6).

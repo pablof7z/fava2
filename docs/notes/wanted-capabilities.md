@@ -843,7 +843,7 @@ not deliver them.
 
 **Applies to fava2:** yes.
 
-**On master today:** `fava-routing` runs an ordered list of routers: `fava-router-outbox` (NIP-65, takes indexer relays), `fava-router-app`, `fava-router-fallback`, `fava-router-hints` (event hints, `e` and `a` tags). `fava-relay-pools` keeps one relay per (URL, account). `fava-relay` also holds the NIP-11 document. No localhost or private-range policy: searched `localhost|192\.168|loopback` in the routers and pools, no hit.
+**On master today:** `fava-routing` runs an ordered list of routers: `fava-router-outbox` (NIP-65, takes indexer relays), `fava-router-app`, `fava-router-fallback`, `fava-router-hints` (event hints, `e` and `a` tags). `fava-relay-pools` keeps one relay per URL. `fava-relay` also holds the NIP-11 document. No localhost or private-range policy: searched `localhost|192\.168|loopback` in the routers and pools, no hit.
 
 ## Authentication (NIP-42)
 
@@ -1023,7 +1023,7 @@ in `docs/specs/authentication.md`. Current account and publishing examples do no
 
 **Applies to fava2:** yes.
 
-**On master today:** `fava-signer`: the `Signer` trait only; scopes carry the signer and `Fava`'s default scope is the default signer. The app holds its signers and persists public keys and signer restoration; no crate persists secrets. Create-account that publishes kind 0 and 10002: not on master (searched `Metadata` in `fava-signer`, no hit). Example: `examples/fava-repl/modules/account`.
+**On master today:** `fava-signer`: the `Signer` trait only; scopes carry the signer and `Fava`'s default scope is the default signer. A read-only account is `Scope::with_account(PublicKey)`, an account with no signer; `Fava::apply` with it switches the current account. The app holds its signers and persists public keys and signer restoration; no crate persists secrets. Create-account that publishes kind 0 and 10002: not on master (searched `Metadata` in `fava-signer`, no hit). Example: `examples/fava-repl/modules/account`.
 
 ## Offline-first and sync
 

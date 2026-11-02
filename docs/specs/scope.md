@@ -657,7 +657,8 @@ agreed. The user reversed it on 2026-11-02:
 
 > I think this is wrong; I think it should be unattributed until someone logs in on that connection
 
-One connection per relay URL, unattributed until it authenticates; work as an account uses that
+2026-11-02 09:17, Claude Code session `58f13296-a5d0-471a-b537-0b93a8c45981`. *Adjacent*
+(authentication): one connection per relay URL, unattributed until it authenticates; work as an account uses that
 account's connection if one exists, otherwise the unattributed one. His full words are in
 [Authentication](authentication.md).
 
@@ -827,6 +828,14 @@ Rust naming:
 quoted). Accepting a recent relay check is a per-call option on `subscribe`, not a `Scope` field
 (fava-subscriptions A41).
 
+### Read-only scopes
+
+> I want to add read-only support so I can do something like use a scope from the point of view of some npub
+
+2026-11-02 08:37, Claude Code session `58f13296-a5d0-471a-b537-0b93a8c45981`. It answers the
+2026-07-23 wish for "read only sessions" ([wanted capabilities](../notes/wanted-capabilities.md)).
+A scope can name an account without a signer (A27).
+
 ## Assumptions
 
 - A20. **Always-read storage (2026-10-17).** Remove the source `cache` field and its resolved
@@ -912,8 +921,7 @@ quoted). Accepting a recent relay check is a per-call option on `subscribe`, not
   `clear_signer()` and removes either; `Scope::account() -> Setting<PublicKey>` replaces
   `Scope::signer()` (the public key of whichever is set). Read-only means
   `ResolvedScope::signer()` is `None`: no flag, no `is_read_only()`, no fake signer.
-  `ResolvedScope::account()` is the signer's key or the bare key, and names the `(relay, account)`
-  connection as before (A12). Publishing an unsigned event under a read-only scope fails at once
+  `ResolvedScope::account()` is the signer's key or the bare key, the account reads run as (A12). Publishing an unsigned event under a read-only scope fails at once
   with `PublishError::NoSigner` (the user's 2026-09-07 ruling), and `Scoped::sign` with
   `SignError::NoSigner`. `ResolvedScope` equality: a key by value, a signer by identity,
   `Signer(bob)` never equal to `Key(bob)`. `Fava::apply(Scope::new().with_account(bob))` makes the

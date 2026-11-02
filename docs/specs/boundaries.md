@@ -1448,7 +1448,7 @@ ruling is open.
    each); `fava-live` in `fava` (`Cargo.toml:13`) is used only by `crates/fava/tests/`.
 4. **AUTH and the NIP-11 fetch belong in `fava-relay`.** `crates/fava-relay/src/relay.rs` holds
    the shared state, the connection loop, filter coverage, sends and the NIP-11 fetch
-   (`fetch_document`); no AUTH code exists there, since NIP-42 is not built (the earlier `relay/auth.rs` is gone). The split the user
+   (`fetch_document`); no AUTH code exists there, since NIP-42 is not built. The split the user
    asked for on 2026-08-19, networking apart from subscription aggregation and execution, exists:
    the socket is in `fava-transport-websocket`. What remains open is AUTH. On 2026-09-01 the user
    described an authentication owner that listens for connection-state changes and asks the app's

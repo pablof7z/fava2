@@ -1671,7 +1671,7 @@ signer to use is the signer of that key; a publication whose author has no signe
   relay is sent, with the full event; intended relays stay in `targets`. There is no redundant
   intended bool and no id-only update: the cache needs the event when that relay first arrives.
 - A30. **Producer implementation decision (2026-10-14).** fava-publications retains the ordinary
-  event with the connection account and destinations that directed each intent (A38, A41). It emits the event with its accepted relays through the ordinary event input;
+  event with the publishing account and destinations that directed each intent (A38, A41). It emits the event with its accepted relays through the ordinary event input;
   signing and relay delivery remain independent producers and do not call a concrete fava-events instance.
 - A31. **Producer execution decision (2026-10-14).** Opening fava-publications with its assembled
   signing, routing and relay producers resumes saved intents immediately. The saved targets are the

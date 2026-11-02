@@ -202,7 +202,7 @@ Pasted agent text inside a message is not quoted as the user's.
 > …
 > 2. yeah, I guess the simpler solution would be that each connection to a relay is associated with the logged in account? that would certainly be the easiest? if the app is unauthed, the moment the app logs in all unauthed connections "belong" to that pubkey?
 
-2026-08-31 10:32, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Idea, not settled; changed by the 2026-09-01 15:50 and 2026-09-18 10:14 entries below: a connection is identified by relay and required account. [Authentication](authentication.md) quotes the first point.
+2026-08-31 10:32, Claude Code session `114d085c-bdf3-440a-bb2f-3a56bffdbf09`. Idea, not settled; changed by the 2026-09-01 15:50, 2026-09-18 10:14 and 2026-11-02 entries below: one connection per relay URL, unattributed until it authenticates. [Authentication](authentication.md) quotes the first point.
 
 > this is all too complicated and a bit bikeshedding -- can't we delay the "bob has active subscriptions but it was unauthed on r1.com, alice had to auth on that same websocket so now bob is authed as alice on the connection to r1.com"? it's such an obscure bug that I would prefer not to stall on this
 > …
@@ -366,7 +366,7 @@ Pasted agent text inside a message is not quoted as the user's.
 >
 > sometjhing liek that?
 
-2026-09-01 15:50, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's question about which account authenticates a shared socket. fava2 identifies a connection by relay URL and required account (A1, A20); the two states are an illustration. [Authentication](authentication.md) quotes this too.
+2026-09-01 15:50, Claude Code session `034e23e7-a971-407d-9e19-00326637f8f9`. Answering an agent's question about which account authenticates a shared socket. fava2 keeps one connection per relay URL, unattributed until it authenticates (A1, A20); the two states are an illustration. [Authentication](authentication.md) quotes this too.
 
 > …
 > like a publish() might say, "I been told I need to publish to relay1.com, so I need to know when when relay1.com is in CONNECTED state", it just happen that it's already in connected state, but all publish() needs to know is "when relay1.com is in CONNECTED state transition state machine to send connection.event(\<payload>)" and the publish state machine has a thing that flips when it receives auth-required so that it goes back to "I been told I need to publish to relay1.com, so I need to know when when relay1.com is in CONNECTED state and in Authenticated(Bob)" and when/if relay1.com is in connected + authenticated(Bob) -> sends connection.event(\<payload>) again
@@ -835,7 +835,7 @@ Superseded on 2026-10-22, when the user said “complete delete the event counti
 >
 > the other possibility would be to authenticate socket1, alice's sub1 remains running but if alice tries to start any new activity on relay1 she would not find any relay with (relay1, alice) nor (relay1, unauthed) so it would create a new (relay, unauthed) connection.
 
-2026-11-02, Claude Code session. Reverses the 2026-09-18 10:14 "yes" above. Asked which possibility, he
+2026-11-02 09:17 and 09:41, Claude Code session `58f13296-a5d0-471a-b537-0b93a8c45981`. Reverses the 2026-09-18 10:14 "yes" above. Asked which possibility, he
 answered "option 2; simpler wins"; asked what triggers the authentication: "whatever is simpler; the
 idea is that it remains as (relay, unauth) until the socket becomes authenticated (not before)". The
 full words are in [Authentication](authentication.md).

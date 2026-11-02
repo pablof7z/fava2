@@ -510,7 +510,7 @@ connections ([Authentication](../specs/authentication.md) A11 to A13). NIP-42 is
 | Situation | Connection |
 |---|---|
 | Alice and Bob read, nobody has authenticated | one `(relay, unattributed)` carrying both |
-| Bob's connection authenticates as Bob | that connection becomes `(relay, Bob)`; Alice's running REQs stay on it |
+| the connection authenticates as Bob | that connection becomes `(relay, Bob)`; Alice's running REQs stay on it |
 | Bob starts new work | `(relay, Bob)` |
 | Alice starts new work | no `(relay, Alice)` and no unattributed one, so a fresh unattributed connection opens |
 

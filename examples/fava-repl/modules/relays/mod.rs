@@ -26,7 +26,7 @@ pub fn fava_relay_pools() -> Module {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn relays(&self) -> Live<Arc<RelayMap>>",
-                "Every relay the pool holds, by URL then required account, each with whether it is connected, why its last connection attempt failed, and the REQs on its wire. Creates and connects nothing.",
+                "Every relay the pool holds, by URL, each with whether it is connected, why its last connection attempt failed, and the REQs on its wire. Creates and connects nothing.",
                 |call| {
                     Ok(native!(
                         Live,

@@ -15,7 +15,7 @@ or exclusive relay set. `account()`, `use_relays()`, `on_relays()` and
 (`Inherit`, `Set` or `Clear`). `ResolvedScope` applies a `Scope` and exposes the complete context
 used by other owners. The account is one setting, either a signer (`with_signer`: it signs, and its
 public key is the account) or a bare key (`with_account(PublicKey)`: no signer). The resolved
-scope's `account()` names the `(relay, account)` connection reads and publishes use;
+scope's `account()` is the account reads and publishes run as;
 `signer()` is `None` for a read-only scope, which is one with no account or a bare key. Resolved
 scopes compare a key by value and a signer by identity (`Signer(bob)` never equals `Key(bob)`),
 and are not serializable.

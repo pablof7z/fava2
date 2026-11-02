@@ -393,7 +393,8 @@ pub(crate) fn relay_changes(relay: &Relay) -> Vec<Changes> {
     ]
 }
 
-/// A pool's relays as a list, ordered as the pool orders them: each relay's URL, whether it is connected, why its last connection attempt failed, and its REQs.
+/// A pool's relays as a list, ordered as the pool orders them: each relay's URL, whether it is
+/// connected, why its last connection attempt failed, and its REQs.
 fn relay_map_json(relays: &RelayMap) -> serde_json::Value {
     relays
         .iter()
