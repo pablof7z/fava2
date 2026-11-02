@@ -712,8 +712,8 @@ fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
   code is private to `fava-signer-local`: both NIPs need the private key's ECDH, so only a signer
   holding the key can run them, and `LocalSigner` is the only such signer. This differs from
   `fava-nip49`, which works on a key before any signer exists. The NIP-44 length bounds on
-  plaintext (1 to 65535 bytes) are the protocol's and fail with a `SignerError`; nothing else is
-  checked. No conversation key is cached. Tests use the NIP-44 official vectors, kept as `src/vectors/nip44.vectors.json` (from <https://github.com/paulmillr/nip44>), and a NIP-04 ciphertext made with `openssl`. The protocol
+  plaintext (1 to 65535 bytes) are the protocol's and fail with a `SignerError`, as does a text
+  that cannot be decoded or does not decrypt under either NIP; nothing else is checked. No conversation key is cached. Tests use the NIP-44 official vectors, kept as `src/vectors/nip44.vectors.json` (from <https://github.com/paulmillr/nip44>), and a NIP-04 ciphertext made with `openssl`. The protocol
   sources are <https://github.com/nostr-protocol/nips/blob/master/04.md> and
   <https://github.com/nostr-protocol/nips/blob/master/44.md>.
 - A14. **What the signer does not decide.** Which NIP to write with and how to tell a NIP-04 text
