@@ -38,7 +38,7 @@ $edit = FollowList::from($following.events.0).follow($bob).follow($dave)
 $update = $edit.finalize($alice_signer)
 assert_eq!($update.tags.0.3, "bob")
 assert_eq!($update.tags.4.1, $dave.pubkey)
-$update_id = $as_alice.publish($update)
+$update_id = $as_alice.publish($update).start()
 wait!($following.events.0.id == $update.id)
 ```
 
@@ -50,9 +50,9 @@ publishes it, her phone replaces the list with a newer one:
 ```text
 $unfollow = FollowList::from($carols_following.events.0).unfollow($mallory).created_at(1700000001).finalize($carol_signer)
 $from_phone = $as_carol.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", $erin.pubkey], ["client", "phone-state"]]))
-$from_phone_id = $as_carol.publish($from_phone)
+$from_phone_id = $as_carol.publish($from_phone).start()
 wait!($carols_following.events == [$from_phone])
-$late_id = $as_carol.publish($unfollow)
+$late_id = $as_carol.publish($unfollow).start()
 wait!($as_carol.publication($late_id).snapshot().record.is_terminal() == true)
 assert_eq!($carols_following.events, [$from_phone])
 ```

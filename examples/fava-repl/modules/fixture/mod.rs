@@ -82,6 +82,7 @@ async fn seed(
         .map_err(|error| format!("{error:?}"))?;
     let publication = scoped
         .publish(Arc::new(event.clone()))
+        .start()
         .map_err(|error| format!("{error:?}"))?;
     let mut progress = scoped
         .publication(publication)

@@ -68,7 +68,7 @@ signer publishes it as it is (`scripts/publish.txt`):
 $relay = $env.FAVA_E2E_RELAY_URL
 $walk = $fava.scoped(Scope::new().with_session($alice_signer)).sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
-$id = $on_relay.publish($walk)
+$id = $on_relay.publish($walk).start()
 $back = $on_relay.subscribe({"ids": [$walk.id]}).start()
 wait!($back.event_count == 1)
 ```

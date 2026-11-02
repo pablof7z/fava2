@@ -205,7 +205,7 @@ impl Fava {
         self.default().subscribe(filter_input)
     }
     /// `self.default().publish(event)`.
-    pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError> {
+    pub fn publish(&self, event: Arc<Event>) -> PublishBuilder {
         self.default().publish(event)
     }
 
@@ -288,13 +288,13 @@ impl Scoped {
     pub fn session(&self) -> Option<Session> {
         self.scope.session().cloned()
     }
-    /// Starts publishing `event` to this scope's destinations: the exclusive set when supplied,
-    /// otherwise `on_relays` plus routers' incremental picks. An unsigned event is signed by this
-    /// scope's signer, which must be its author's: otherwise `PublishError::NoSigner` or
-    /// `PublishError::SignerMismatch`. A signed event is published as this scope's session whoever
-    /// authored it.
-    pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError> {
-        self.publications.publish(event, self.scope.clone())
+    /// Begins publishing `event`. Nothing is sent until [`PublishBuilder::start`].
+    pub fn publish(&self, event: Arc<Event>) -> PublishBuilder {
+        PublishBuilder {
+            publications: self.publications.clone(),
+            scope: self.scope.clone(),
+            event,
+        }
     }
     /// The current state of a publication started from any scope, by its id.
     pub fn publication(&self, id: PublicationId) -> Option<Live<PublicationState>> {
@@ -310,7 +310,27 @@ impl Scoped {
     }
 }
 
-type SeenHook = Arc<dyn Fn(&Arc<Event>, &RelayUrl) + Send + Sync>;
+/// A publication being described. Nothing is published until [`start`](Self::start).
+#[derive(Clone)]
+#[must_use = "a publication does nothing until `.start()`"]
+pub struct PublishBuilder {
+    publications: FavaPublications,
+    scope: ResolvedScope,
+    event: Arc<Event>,
+}
+
+impl PublishBuilder {
+    /// Starts publishing to the scope's destinations: the exclusive set when supplied, otherwise
+    /// `on_relays` plus routers' incremental picks. An unsigned event is signed by the scope's
+    /// signer, which must be its author's: otherwise `PublishError::NoSigner` or
+    /// `PublishError::SignerMismatch`. A signed event is published as the scope's session whoever
+    /// authored it.
+    pub fn start(self) -> Result<PublicationId, PublishError> {
+        self.publications.publish(self.event, self.scope)
+    }
+}
+
+type SeenHook =Arc<dyn Fn(&Arc<Event>, &RelayUrl) + Send + Sync>;
 type RelayHook = Arc<dyn Fn(&Subscription, &RelayUrl) + Send + Sync>;
 type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 
@@ -819,6 +839,7 @@ mod tests {
         let id = first
             .scoped(Scope::new().with_exclusive_relays([relay]))
             .publish(unsigned)
+            .start()
             .unwrap();
         drop(first);
 
@@ -891,6 +912,7 @@ mod tests {
         let id = fava
             .scoped(Scope::new().with_exclusive_relays([relay.clone()]))
             .publish(Arc::new(event))
+            .start()
             .unwrap();
 
         let stored = store.0.lock().unwrap().clone();
@@ -957,7 +979,7 @@ mod tests {
             .start();
         let event = TestAccount::new("alice").note("forwarded", 1).await;
         let id = event.id;
-        fava.publish(Arc::new(event)).unwrap();
+        fava.publish(Arc::new(event)).start().unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -973,7 +995,7 @@ mod tests {
         subscription.close();
         let first = TestAccount::new("alice").note("after close", 1).await;
         let first_id = first.id;
-        fava.default().publish(Arc::new(first)).unwrap();
+        fava.default().publish(Arc::new(first)).start().unwrap();
         let change = tokio::time::timeout(std::time::Duration::from_secs(3), received.recv())
             .await
             .unwrap()
@@ -990,7 +1012,7 @@ mod tests {
         subscription.stop();
         subscription.stop();
         let second = TestAccount::new("alice").note("after stop", 2).await;
-        fava.default().publish(Arc::new(second)).unwrap();
+        fava.default().publish(Arc::new(second)).start().unwrap();
         let next =
             tokio::time::timeout(std::time::Duration::from_millis(300), received.recv()).await;
         assert!(!matches!(next, Ok(Some(_))), "stop() ends delivery");

@@ -12,8 +12,8 @@ $as_alice = $fava.scoped(Scope::new().with_session($alice_signer).with_exclusive
 $as_project = $fava.scoped(Scope::new().with_session($project_signer).with_exclusive_relays([$relay]))
 $hers = $as_alice.sign(EventBuilder::new().kind(1).set_content("Morning walk, 6 km"))
 $announcement = $as_project.sign(EventBuilder::new().kind(1).set_content("v1 is out"))
-$hers_published = $as_alice.publish($hers)
-$announcement_published = $as_project.publish($announcement)
+$hers_published = $as_alice.publish($hers).start()
+$announcement_published = $as_project.publish($announcement).start()
 
 $mine = account::follow(1, $relay)
 wait!($mine.heard.eose == [$relay])

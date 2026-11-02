@@ -1182,7 +1182,7 @@ pub(crate) mod tests {
     const PUBLICATION: [&str; 4] = [
         "$k = fava_signer_local::LocalSigner::generate()",
         "$s = $fava.scoped(fava::Scope::new().with_session($k).with_exclusive_relays([\"ws://127.0.0.1:9\"]))",
-        "$id = $s.publish(EventBuilder::new().kind(1).set_content(\"hi\").finalize($k.public_key()))",
+        "$id = $s.publish(EventBuilder::new().kind(1).set_content(\"hi\").finalize($k.public_key())).start()",
         "$p = $s.publication($id)",
     ];
 

@@ -146,7 +146,7 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     );
     enter(
         &mut terminal,
-        "$p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content(\"hello subscription card\").finalize($k.public_key())))",
+        "$p = $s.publication($s.publish(EventBuilder::new().kind(1).set_content(\"hello subscription card\").finalize($k.public_key())).start())",
     );
     terminal.wait_for("1 event");
     terminal.wait_for("hello subscription card");

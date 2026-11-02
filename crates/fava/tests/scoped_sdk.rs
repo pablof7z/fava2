@@ -227,7 +227,11 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
         .await
         .unwrap();
     let event = signed.clone();
-    let id = fava.scoped(Scope::new()).publish(Arc::new(event)).unwrap();
+    let id = fava
+        .scoped(Scope::new())
+        .publish(Arc::new(event))
+        .start()
+        .unwrap();
 
     let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
         .await
@@ -461,7 +465,11 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
     // Separate runtimes model process shutdown: transient sends/tasks do not survive each restart.
     runtime().block_on(async {
         let (fava, disk, mut sessions) = persisted_app(&root, alice.signer(), &relay);
-        let publication = fava.default().publish(Arc::new(a.clone())).unwrap();
+        let publication = fava
+            .default()
+            .publish(Arc::new(a.clone()))
+            .start()
+            .unwrap();
         let (incoming, mut outbound) = connect(&mut sessions).await;
         loop {
             if let ClientMessage::Event(event) = outbound.recv().await.unwrap() {
@@ -514,7 +522,11 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         // The signer stays offline until the worker has reported the unsigned arrival.
         let mut unsigned = c.clone();
         unsigned.sig = None;
-        let publication = fava.default().publish(Arc::new(unsigned)).unwrap();
+        let publication = fava
+            .default()
+            .publish(Arc::new(unsigned))
+            .start()
+            .unwrap();
         wait_for(|| {
             disk.read(&[FilterSnapshot::new().id(c.id)])
                 .unwrap()
@@ -709,7 +721,9 @@ async fn a_read_only_session_reads_as_its_key_and_cannot_sign_or_publish() {
         Err(SignError::NoSigner)
     );
     assert!(matches!(
-        as_bob.publish(Arc::new(unsigned_note(bob.public_key()))),
+        as_bob
+            .publish(Arc::new(unsigned_note(bob.public_key())))
+            .start(),
         Err(fava_publications::PublishError::NoSigner)
     ));
 
@@ -1138,7 +1152,11 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
     assert_eq!(reading.events.snapshot().len(), 1);
 
     let later = sign("later").await;
-    fava.default().publish(Arc::new(later.clone())).unwrap();
+    fava
+        .default()
+        .publish(Arc::new(later.clone()))
+        .start()
+        .unwrap();
     wait_for(|| {
         skipping
             .1

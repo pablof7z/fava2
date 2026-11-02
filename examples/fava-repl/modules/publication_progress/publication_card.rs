@@ -103,7 +103,7 @@ pub(crate) fn stop_line(variable: &str) -> String {
 /// gets a chip and a card of its own.
 pub(crate) fn retry_line(variable: &str, relay: &RelayUrl) -> String {
     format!(
-        "{variable}_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{relay}\"])).publish({variable}.record.event))"
+        "{variable}_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{relay}\"])).publish({variable}.record.event).start())"
     )
 }
 
@@ -368,7 +368,7 @@ mod tests {
         let relay: RelayUrl = "ws://127.0.0.1:9".parse().unwrap();
         assert_eq!(
             retry_line("$p", &relay),
-            "$p_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"ws://127.0.0.1:9\"])).publish($p.record.event))"
+            "$p_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"ws://127.0.0.1:9\"])).publish($p.record.event).start())"
         );
     }
 }

@@ -175,6 +175,8 @@ pub enum Native {
     Nip19(Nip19),
     /// `fava::SubscribeBuilder`: `.start()` attaches the REPL's collector.
     SubscribeBuilder(Box<Subscribing>),
+    /// `fava::PublishBuilder`: `.start()` starts the publication.
+    PublishBuilder(Box<fava::PublishBuilder>),
     /// `fava::Subscription` with the events the REPL collected for it. Not `Clone`: it is moved.
     Subscription(Arc<Collected>),
     Live(LiveView),
@@ -205,6 +207,7 @@ impl Native {
             Self::Event(_) => "Event",
             Self::Nip19(_) => "Nip19",
             Self::SubscribeBuilder(_) => "SubscribeBuilder",
+            Self::PublishBuilder(_) => "PublishBuilder",
             Self::Subscription(_) => "Subscription",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
@@ -292,6 +295,7 @@ impl Native {
                 "accepted_staleness": builder.options.accepted_staleness.map(|age| age.as_secs()),
                 "groupable": builder.options.groupable,
             }),
+            Self::PublishBuilder(_) => json!("PublishBuilder"),
             Self::Live(view) => view.read().to_json(whole),
             Self::RelayPools(_) => json!("FavaRelayPools"),
             Self::RelayMap(relays) => relay_map_json(relays),

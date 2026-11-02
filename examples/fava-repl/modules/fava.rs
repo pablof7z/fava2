@@ -19,6 +19,7 @@ pub fn fava() -> Module {
             scoped_type(),
             scope_type(),
             subscribe_builder_type(),
+            publish_builder_type(),
             subscription_type(),
         ],
         functions: Vec::new(),
@@ -221,8 +222,8 @@ fn fava_type() -> TypeBinding {
                 "publish",
                 Some(Receiver::Ref),
                 params![("event", "Arc<Event>")],
-                "pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError>",
-                "`self.default().publish(event)`: starts publishing the event to the current defaults' destinations; an unsigned event is signed by the default signer.",
+                "pub fn publish(&self, event: Arc<Event>) -> PublishBuilder",
+                "`self.default().publish(event)`: a PublishBuilder for the event under the current defaults; `.start()` starts publishing it to their destinations, signing an unsigned event with the default signer. Nothing runs before `.start()`.",
                 |call| publish_on(&call, &this!(call, Fava).default()),
             ),
             Function::sync(
@@ -253,10 +254,31 @@ fn subscribe_on(call: &Call, scoped: &fava::Scoped) -> Result<Value, Failure> {
 /// `publish` on a `Scoped`, shared by `Fava` (its default scope) and `Scoped`.
 fn publish_on(call: &Call, scoped: &fava::Scoped) -> Result<Value, Failure> {
     let event = call.event(0)?.clone();
-    scoped
-        .publish(Arc::new(event))
-        .map(|id| native!(PublicationId, id))
-        .map_err(|error| Failure::call(&error))
+    Ok(native!(
+        PublishBuilder,
+        Box::new(scoped.publish(Arc::new(event)))
+    ))
+}
+
+fn publish_builder_type() -> TypeBinding {
+    TypeBinding {
+        name: "PublishBuilder",
+        widget: None,
+        functions: vec![Function::sync(
+            "start",
+            Some(Receiver::Value),
+            params![],
+            "pub fn start(self) -> Result<PublicationId, PublishError>",
+            "Starts publishing the event to the scope's destinations; an unsigned event is signed by the scope's signer. Nothing is published before `.start()`.",
+            |call| {
+                this!(call, PublishBuilder)
+                    .clone()
+                    .start()
+                    .map(|id| native!(PublicationId, id))
+                    .map_err(|error| Failure::call(&error))
+            },
+        )],
+    }
 }
 
 fn scoped_type() -> TypeBinding {
@@ -319,8 +341,8 @@ fn scoped_type() -> TypeBinding {
                 "publish",
                 Some(Receiver::Ref),
                 params![("event", "Arc<Event>")],
-                "pub fn publish(&self, event: Arc<Event>) -> Result<PublicationId, PublishError>",
-                "Starts publishing the event to this scope's destinations; an unsigned event is signed by this scope's signer.",
+                "pub fn publish(&self, event: Arc<Event>) -> PublishBuilder",
+                "A PublishBuilder for the event; `.start()` starts publishing it to this scope's destinations, signing an unsigned event with this scope's signer. Nothing runs before `.start()`.",
                 |call| publish_on(&call, this!(call, Scoped)),
             ),
             Function::sync(

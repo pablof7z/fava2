@@ -62,7 +62,7 @@ fn publish(terminal: &mut Terminal, name: &str, scope: &str, content: &str) {
     enter(
         terminal,
         &format!(
-            "${name} = ${scope}.publication(${scope}.publish(EventBuilder::new().kind(1).set_content(\"{content}\").finalize($k.public_key())))"
+            "${name} = ${scope}.publication(${scope}.publish(EventBuilder::new().kind(1).set_content(\"{content}\").finalize($k.public_key())).start())"
         ),
     );
     wait_until(terminal, spinning);
@@ -248,7 +248,7 @@ pub fn a_live_publication_is_a_chip_that_follows_it(binary: &Path, relay_script:
     // An unbound publication has no widget: its JSON is printed and no chip appears.
     enter(
         &mut terminal,
-        "$two.publication($two.publish(EventBuilder::new().kind(1).set_content(\"unbound\").finalize($k.public_key())))",
+        "$two.publication($two.publish(EventBuilder::new().kind(1).set_content(\"unbound\").finalize($k.public_key())).start())",
     );
     terminal.wait_for("\"signing_error\"");
     terminal.settle(Duration::from_millis(300));
@@ -519,7 +519,7 @@ pub fn a_refusing_relay_can_be_retried_from_its_row(binary: &Path, relay_script:
 
     terminal.send("r");
     terminal.wait_for(&format!(
-        "fava> $q_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{}\"])).publish($q.record.event))",
+        "fava> $q_retry = $fava.default().publication($fava.scoped(fava::Scope::new().with_exclusive_relays([\"{}\"])).publish($q.record.event).start())",
         relay.url
     ));
     // The retry is a new publication, held by `$q_retry`, and the relay refuses it again.
