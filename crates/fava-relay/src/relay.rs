@@ -2368,11 +2368,21 @@ mod tests {
         let (at_eose, eose_heard) = (Arc::clone(&read), Arc::clone(&heard));
         hooks.on_eose = Some(Arc::new(move || {
             let eose = at_eose.lock().unwrap().as_ref().unwrap().snapshot().eose;
-            eose_heard.lock().unwrap().push(format!("eose, reads eose {eose}"));
+            eose_heard
+                .lock()
+                .unwrap()
+                .push(format!("eose, reads eose {eose}"));
         }));
         let (at_closed, closed_heard) = (Arc::clone(&read), Arc::clone(&heard));
         hooks.on_closed = Some(Arc::new(move |message| {
-            let state = at_closed.lock().unwrap().as_ref().unwrap().snapshot().state.clone();
+            let state = at_closed
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .state
+                .clone();
             closed_heard
                 .lock()
                 .unwrap()
