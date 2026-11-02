@@ -2197,6 +2197,19 @@ A11.
   returns the unsigned event, so the script stamps no time at `Scoped::sign` (which restamps an
   event) and publishes the finalized event: the scope's signer signs it and keeps its time. The
   list is an `AppObject`; one key per call, chained for several.
+- A95. **A signed-in "Following" feed from REPL lines (2026-11-02, agent decision; the user's
+  question: "can I do something on repl where I login with my nsec and get a feed of people I
+  follow in a reactive way? such that if I follow someone new it will include their events, and
+  if I unfollow someone it iwll remove theirs?").** `modules/fava.rs` binds `Filter` (`new`,
+  `kinds`, `authors`, whose argument is a value, a list or a `Live`) and `skip_cache` on
+  `SubscribeBuilder`; `subscribe` and `query` take a `Filter` or the JSON filters they took.
+  `current_pubkey()` returns a live value (`LiveView` keeps the `Live<T>` itself, so a call that
+  takes a `Live` gets it, not its snapshot) and `assert_eq!` compares through a `Live`.
+  `fava_follows` binds `follows(fava, authors)`. `account::follow` is deleted: A75 item 4's
+  condition (a reactive follows filter) holds, and its line is
+  `$fava.subscribe(Filter::new().kinds(1).authors($fava.current_pubkey())).only_on_relays([$relay]).start()`.
+  The scenario is `modules/feed/scripts/following.txt`. The JSON filter takes no live member:
+  `Filter` is the one way to a live field.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its

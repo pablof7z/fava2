@@ -1,0 +1,54 @@
+# A signed-in user's "Following" feed: kind 1 notes from the people they follow. Following someone
+# adds their notes, unfollowing removes them. Run through the ordinary fixture profile:
+# FAVA_E2E_RELAY_URL is the relay the notes are on and the lists go to.
+
+$relay = $env.FAVA_E2E_RELAY_URL
+
+# The people Alice may follow each have a note on the relay.
+$bob_signer = LocalSigner::generate()
+$bob = $bob_signer.public_key()
+$carol_signer = LocalSigner::generate()
+$carol = $carol_signer.public_key()
+$bob_note = seed($bob_signer, $relay, EventBuilder::new().kind(1).set_content("bob: good morning").created_at(1700000010))
+$carol_note = seed($carol_signer, $relay, EventBuilder::new().kind(1).set_content("carol: hello").created_at(1700000011))
+
+# Alice signs in with her nsec. She follows Bob.
+$nsec = LocalSigner::generate().nsec
+$alice_signer = LocalSigner::try_from($nsec)
+$alice = $alice_signer.public_key()
+$fava.log_in($alice_signer)
+assert_eq!($fava.current_pubkey(), $alice)
+$first_list = FollowList::new().follow($bob).created_at(1700000001).finalize($alice_signer)
+$first_published = $fava.publish($first_list).only_on_relays([$relay]).start()
+
+# The people she follows, live, and a feed of their notes whose authors are that set.
+$following = follows($fava, $fava.current_pubkey())
+wait!($following == [$bob])
+$notes = Filter::new().kinds(1).authors($following)
+$feed = Feed::new([$fava.subscribe($notes).only_on_relays([$relay])])
+wait!($feed.events == [$bob_note])
+
+# She follows Carol: the new list replaces the old one, and Carol's note joins the feed.
+$current = $fava.query({"kinds": [3], "authors": [$alice]}).get()
+$with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002).finalize($alice_signer)
+$with_carol_published = $fava.publish($with_carol).only_on_relays([$relay]).start()
+wait!($following.count == 2)
+wait!($feed.event_count == 2)
+assert_eq!($feed.events.0.id, $carol_note.id)
+assert_eq!($feed.events.1.id, $bob_note.id)
+
+# She unfollows Bob: his note leaves the feed.
+$current = $fava.query({"kinds": [3], "authors": [$alice]}).get()
+$without_bob = FollowList::from($current.0).unfollow($bob).created_at(1700000003).finalize($alice_signer)
+$without_bob_published = $fava.publish($without_bob).only_on_relays([$relay]).start()
+wait!($following == [$carol])
+wait!($feed.events == [$carol_note])
+
+# skip_cache reads nothing stored: this subscription hears Carol's note from the relay itself.
+$from_relay = $fava.subscribe($notes).skip_cache().only_on_relays([$relay]).start()
+wait!($from_relay.events == [$carol_note])
+
+# Logging out follows nobody: the feed empties.
+$fava.log_out()
+wait!($following.count == 0)
+wait!($feed.event_count == 0)

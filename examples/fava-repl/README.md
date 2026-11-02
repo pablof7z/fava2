@@ -23,12 +23,12 @@ Bazel test against real local relays. The crates' own READMEs are the reference 
 
 | Showcase | What an app does |
 | --- | --- |
-| [`account`](modules/account/) | A user joins, keeps a key backup, signs in, posts, adds a second account and switches; a "my posts" column follows the signed-in account. Binds `fava_signer_local`; the REPL's `account::follow`. |
+| [`account`](modules/account/) | A user joins, keeps a key backup, signs in, posts, adds a second account and switches; a "my posts" column follows the signed-in account. Binds `fava_signer_local`. |
 | [`event_builder`](modules/event_builder/) | A client posts a note, replies in a thread, comments on and shares an article, restores a saved draft, and catches an altered note. Binds `fava_event_builder`. |
 | [`nip19`](modules/nip19/) | A client shares profile, note and article links, links to what a reply answers, and opens a pasted link. Binds `fava_nip19`. |
 | [`publication_progress`](modules/publication_progress/) | A post goes out: signed, each relay's answer, a retry after a refusal, routed targets, a cancel. Binds `fava_publications` and draws a live publication as a card. |
 | [`replaceable_update`](modules/replaceable_update/) | A "Following" screen follows someone and keeps the rest of the list; an edit that arrives late does not overwrite a newer list. Binds `fava_follows`. |
-| [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. |
+| [`feed`](modules/feed/) | One `Feed` over two relays' sources merged newest first, extended by `load_older`; a `Feed` is drawn as a card with an `l` key to load older. A signed-in user's "Following" feed: following someone adds their notes, unfollowing removes them (`follows`, a live `Filter`). |
 | [`subscriptions`](modules/subscriptions/) | Scopes and subscriptions: backfill, live arrival, EOSE, relay admission, deletion, `close`, `stop`, `limit`, and a live query whose authors change; a `Subscription` is drawn as a card. The REPL's `subscriptions::query`. |
 | [`relays`](modules/relays/) | Reads the relay pool: which relays it holds, their REQs, their holders and EOSE, and a relay's NIP-11 document. Binds `fava_relay_pools` and `fava_relay` and draws them as cards. |
 | [`routing`](modules/routing/) | Reads with no relay named, sent where fava-router-outbox and fava-router-fallback choose. Binds both routers and the session's `routing` module. |
@@ -307,7 +307,7 @@ drops, names the value the screen holds instead (`Widget::kept`).
 
 ## A module of the REPL's own
 
-A function that is not fava's (`routing`, `account`, `subscriptions`, `fixture`) is a module built
+A function that is not fava's (`routing`, `subscriptions`, `fixture`) is a module built
 with `Module::new`, `.function(..)` and `.with_type(..)`, listed in `modules/mod.rs`. A `Function`
 states its Rust signature, its one doc line and its parameters (`params![("relay", "RelayUrl")]`),
 and converts its arguments with the `Call` accessors (`call.relay_url(0)?`, `call.local_signer(0)?`,
@@ -324,14 +324,14 @@ Rust that calls the item: one forward per function or method, converting the arg
 rendering the result, so a change to fava's API breaks the forward when it compiles. No fava crate
 knows the REPL. Every module is mounted, and every mounted module's types and functions are in scope
 by their bare name from the first line: `EventBuilder::new()`, `outbox()`. `module::Item::f()` also works. A
-name two modules export fails only where it is used, naming both: ``follow is in account and
-fava_follows; write the full path``. A module no one has is unreachable: ``no module or item is named
+name two modules export fails only where it is used, naming both: ``f is in a and b; write the
+full path``. A module no one has is unreachable: ``no module or item is named
 `fava_groups`; `help!()` lists the modules``. A value's methods are callable whatever crate its type
 is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`log_in`, `log_out`, `current_pubkey`, `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`), `SubscribeBuilder` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`log_in`, `log_out`, `current_pubkey` (live), `query`, `subscribe`, `publish`, `sign`, `publication`, `stop_publication`, `relays`), `Filter` (`new`, `kinds`, `authors`; a field takes a value, a list or a `Live`), `SubscribeBuilder` (`on_relays`, `only_on_relays`, `use_relays`, `with_session`, `accepted_staleness`, `groupable`, `skip_cache`, `start`), `PublishBuilder` (the same relay settings, `start`), `QueryBuilder` (`only_on_relays`, `get`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` (`generate`, `try_from`, `public_key`, `sign`, `private_key_bytes`) |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |
@@ -339,12 +339,11 @@ is from.
 | `fava_live` | `Live` (`snapshot`) |
 | `fava_relay_pools` | `FavaRelayPools` (`relays`, `relay`), `RelayMap` (its card) |
 | `fava_relay` | `Relay` (`connected`, `connect_error`, `subscriptions`, `nip11`, its card) |
-| `fava_follows` | `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
+| `fava_follows` | `follows` (a live set of keys), `FollowList` (`new`, `from`, `follow`, `unfollow`, `created_at`, `finalize`) |
 | `fava_feed` | `Feed` (`new`, `events`, `relays`, `load_older`, its card; the REPL's own `seen_on` and `reveal`) |
 | `fava_publications` | `PublicationState` (the `record` field, its card), `PublicationRecord` (the `id` and `event` fields, `is_terminal`, `accepted_relays`) |
 | `fava_router_app`, `fava_router_outbox`, `fava_router_fallback` | `AppRelays` (`new`), `Outbox`, `Fallback` (`add`, `relays`) |
 | `routing` | `outbox()`, `fallback()`: the routers every session installs empty after its `AppRelays` (the `--relay` list), fava-router-outbox first |
-| `account` | `follow`: a read whose author is the signed-in account |
 | `subscriptions` | `query` (its `Query` has `set_author`): a read whose authors change |
 | `fixture` | `seed`, `occurrences` |
 

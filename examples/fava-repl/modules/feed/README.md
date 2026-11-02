@@ -11,6 +11,8 @@ event once, loads older events when the person reaches the end, and says where e
 export FAVA_E2E_ORDINARY_RELAY_BIN=...   # the ordinary relay executable (docs/testing.md)
 FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
   tools/cargow run -p fava-repl < examples/fava-repl/modules/feed/scripts/feed.txt
+FAVA_E2E_PROFILE=ordinary python3 examples/crates/e2e-support/live/run-supervised.py -- \
+  tools/cargow run -p fava-repl < examples/fava-repl/modules/feed/scripts/following.txt
 FAVA_E2E_PROFILE=feed python3 examples/crates/e2e-support/live/run-supervised.py -- \
   tools/cargow run -p fava-repl < examples/fava-repl/modules/feed/scripts/relays.txt
 ```
@@ -61,6 +63,58 @@ scripted relays that misbehave. It shows the feed filling while one relay is off
 sends `CLOSED` (row `closed`, message `rate-limited: slow down`), a relay that sends events oldest
 first (pages repeat, nothing is skipped), a relay that caps `limit` below the page, and a relay
 reaching the end of its history (row `ended`, no cursor).
+
+## Notes from the people you follow
+
+A signed-in user's "Following" feed: kind 1 notes from the people the user follows, which follows
+changes as the user follows and unfollows. `scripts/following.txt` runs these lines against the
+ordinary fixture's relay; for your own relays, start with `fava-repl --relay wss://r.example` so
+the contact list and the notes are asked there. Bob and Carol each have a note on `$relay`, and
+Alice signs in with her nsec:
+
+```text
+$alice_signer = LocalSigner::try_from("nsec1…")
+$alice = $alice_signer.public_key()
+$fava.log_in($alice_signer)
+```
+
+`follows` is the live set of keys the logged-in key's newest contact list names, and a `Filter`
+field can follow a live value, so the feed's authors are that set. Alice's first list follows Bob;
+`$fava.current_pubkey()` is live, so logging in as someone else changes whose list it reads:
+
+```text
+$first_list = FollowList::new().follow($bob).created_at(1700000001).finalize($alice_signer)
+$first_published = $fava.publish($first_list).only_on_relays([$relay]).start()
+$following = follows($fava, $fava.current_pubkey())
+wait!($following == [$bob])
+$notes = Filter::new().kinds(1).authors($following)
+$feed = Feed::new([$fava.subscribe($notes).only_on_relays([$relay])])
+wait!($feed.events == [$bob_note])
+```
+
+Following Carol is a new contact list that keeps the rows of the one it replaces, so an edit starts
+from the list the cache holds. Her note joins the feed:
+
+```text
+$current = $fava.query({"kinds": [3], "authors": [$alice]}).get()
+$with_carol = FollowList::from($current.0).follow($carol).created_at(1700000002).finalize($alice_signer)
+$with_carol_published = $fava.publish($with_carol).only_on_relays([$relay]).start()
+wait!($feed.event_count == 2)
+assert_eq!($feed.events.0.id, $carol_note.id)
+```
+
+Unfollowing Bob removes his note; logging out follows nobody and empties the feed:
+
+```text
+$without_bob = FollowList::from($current.0).unfollow($bob).created_at(1700000003).finalize($alice_signer)
+$without_bob_published = $fava.publish($without_bob).only_on_relays([$relay]).start()
+wait!($feed.events == [$carol_note])
+$fava.log_out()
+wait!($feed.event_count == 0)
+```
+
+`.skip_cache()` on a `subscribe(..)` line reads nothing stored: the subscription hears its relays
+and what arrives afterwards (`$fava.subscribe($notes).skip_cache().only_on_relays([$relay]).start()`).
 
 ## See it
 

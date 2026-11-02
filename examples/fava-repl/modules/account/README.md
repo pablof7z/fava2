@@ -3,8 +3,7 @@
 A client keeps its user's keys and signs as whoever is signed in. Here Alice joins: she gets a
 key, keeps its backup, signs in and posts. She adds a second account for her project, posts as
 it without switching, then switches, and her "my posts" column follows her to the project
-account. `modules/account` binds `fava_signer_local` (`LocalSigner`) and holds the REPL's own
-`account::follow`.
+account. `modules/account` binds `fava_signer_local` (`LocalSigner`).
 
 The lines are [`fava-repl`](../../README.md)'s language; key formats are in
 [`fava-signer-local`'s README](../../../../crates/fava-signer-local/README.md). `scripts/accounts.txt`
@@ -110,25 +109,12 @@ of Alice's, and the project's `$announcement` published to `$relay`, and Alice l
 column shows hers; when she switches to the project session, the same read shows the project's:
 
 ```text
-$mine = account::follow(1, $relay)
+$mine = $fava.subscribe(Filter::new().kinds(1).authors($fava.current_pubkey())).only_on_relays([$relay]).start()
 wait!($mine.events == [$hers])
 $fava.log_in($project_signer)
 wait!($mine.events == [$announcement])
 ```
 
-`follow` is the REPL's, because its filter maps the logged-in key through a closure, which
-no line can write. An app writes it as:
-
-```rust
-let authors = fava
-    .current_pubkey()
-    .map(|key| key.iter().copied().collect::<BTreeSet<_>>());
-let filter = Filter::new().kinds(kind).authors(authors);
-let mine = fava
-    .subscribe(&filter)
-    .only_on_relays([relay])
-    .on_change(on_change)
-    .start();
-```
-
-The `map` closure stays until fava has a reactive follows filter. `scripts/events.txt` is this column.
+`$fava.current_pubkey()` is a live value, and a `Filter` field follows a live value, so the one
+subscription changes its author when the session changes. `scripts/events.txt` is this column. A
+column of the people the signed-in user follows is [`feed`](../feed/README.md)'s.

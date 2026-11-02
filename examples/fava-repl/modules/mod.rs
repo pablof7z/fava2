@@ -1,6 +1,6 @@
 //! The modules a session mounts (`docs/specs/e2e-apps.md`, A72, A86): the bindings of fava's
 //! crates, each a forward per function or method that converts the arguments (A70), calls the
-//! item and renders the result (A68), and the REPL's own `account`, `subscriptions`, `routing` and
+//! item and renders the result (A68), and the REPL's own `subscriptions`, `routing` and
 //! `fixture` modules. No fava crate knows the REPL.
 //!
 //! `fava`, `fava_primitives` and `fava_live` are what every showcase uses, and `card` is the
@@ -62,7 +62,6 @@ pub(crate) fn all() -> Vec<Module> {
         fava_router_outbox(),
         fava_router_fallback(),
         routing::routing(),
-        account::account(),
         subscriptions::subscriptions(),
         fixture::fixture(),
     ]

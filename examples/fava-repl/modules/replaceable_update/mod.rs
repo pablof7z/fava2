@@ -1,18 +1,38 @@
-//! `fava_follows`: `FollowList`, the edits of a NIP-02 follow list.
+//! `fava_follows`: `follows`, the live set of keys an author follows, and `FollowList`, the edits
+//! of a NIP-02 follow list.
 
 use std::any::Any;
 use std::sync::Arc;
 
 use fava_event_builder::Draft;
-use fava_follows::FollowList;
+use fava_follows::{FollowList, follows};
 
-use super::params;
+use super::{native, params};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
-use crate::value::{AppObject, Native, Value};
+use crate::value::{AppObject, LiveView, Native, Value};
 
 pub fn fava_follows() -> Module {
-    Module::new("fava_follows").with_type(TypeBinding::new(
+    Module::new("fava_follows")
+        .function(Function::sync(
+            "follows",
+            None,
+            params![("fava", "&Fava"), ("authors", "impl Values<PublicKey>")],
+            "pub fn follows(fava: &Fava, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>",
+            "The keys named by the current kind-3 contact lists of authors, live: a key joins when an author follows it and leaves when the author's newest list drops it. authors is a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`). Routing decides where the lists are asked; a list published through `$fava` is known at once.",
+            |call| {
+                let fava = call.convert(0, convert::fava)?;
+                let authors =
+                    call.convert(1, |value| convert::values(value, convert::public_key))?;
+                Ok(native!(
+                    Live,
+                    LiveView::new(follows(fava, authors), |keys| Value::List(
+                        keys.iter().map(|key| native!(PublicKey, *key)).collect()
+                    ))
+                ))
+            },
+        ))
+        .with_type(TypeBinding::new(
         "FollowList",
         vec![
             Function::sync(
