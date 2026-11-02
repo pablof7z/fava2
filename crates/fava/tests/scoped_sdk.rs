@@ -689,13 +689,35 @@ async fn scoped_signing_uses_the_scope_signer_and_no_other() {
 }
 
 #[tokio::test]
+async fn a_read_only_account_scope_reads_as_the_account_and_cannot_sign_or_publish() {
+    let fava = app();
+    let alice = TestAccount::new("alice");
+    let bob = TestAccount::new("bob");
+    fava.apply(Scope::new().with_signer(alice.signer()));
+
+    let as_bob = fava.scoped(Scope::new().with_account(bob.public_key()));
+    assert_eq!(as_bob.account(), Some(bob.public_key()));
+    assert_eq!(
+        as_bob.sign(unsigned_note(bob.public_key())).await,
+        Err(SignError::NoSigner)
+    );
+    assert!(matches!(
+        as_bob.publish(Arc::new(unsigned_note(bob.public_key()))),
+        Err(fava_publications::PublishError::NoSigner)
+    ));
+
+    fava.apply(Scope::new().with_account(bob.public_key()));
+    assert_eq!(fava.default().account(), Some(bob.public_key()));
+}
+
+#[tokio::test]
 async fn a_scope_without_a_signer_cannot_sign_even_with_a_default_signer() {
     let fava = app();
     let alice = TestAccount::new("alice");
     fava.apply(Scope::new().with_signer(alice.signer()));
 
     let result = fava
-        .scoped(Scope::new().clear_signer())
+        .scoped(Scope::new().clear_account())
         .sign(unsigned_note(alice.public_key()))
         .await;
 

@@ -612,7 +612,8 @@ quoted). Answered by A25.
   drop behaviour of its own.
 - A6. `Fava` holds no accounts and no registry of signers. Its default scope carries the default
   signer: `fava.apply(Scope::new().with_signer(signer))` is the one way to tell fava which signer to
-  use by default, and switching it is the same call. `Fava::defaults()` returns the default scope
+  use by default, and switching it is the same call. `fava.apply(Scope::new().with_account(bob))`
+  makes the whole app read as Bob with no signer ([fava-scope](scope.md) A27). `Fava::defaults()` returns the default scope
   as a `Live<ResolvedScope>`, so values that follow the current account (an author set mapped from
   `defaults()`) see a switch. Which accounts the app knows and offers, and how it persists them, is
   app state ([fava-signer](signer.md) A4).

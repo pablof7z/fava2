@@ -40,11 +40,12 @@ let relay = fava.relays().relay(url, Some(account));
 
 ## Choose an operation scope
 
-`apply(scope)` updates defaults for later handles; `Scope::new().with_signer(signer)` is the one way
-to tell fava which signer to use by default. `defaults()` returns the defaults as a
+`apply(scope)` updates defaults for later handles; `Scope::new().with_signer(signer)` tells fava
+which signer to use by default, and `Scope::new().with_account(public_key)` makes the app (or one
+handle) read as that pubkey with no signer. `defaults()` returns the defaults as a
 `Live<ResolvedScope>`, so something that follows the current account (a query on its own notes)
 sees a switch. `default()` captures those defaults; `scoped(scope)` applies overrides to them. `fava.subscribe(..)` and `fava.publish(..)` are `fava.default().subscribe(..)` and `fava.default().publish(..)`. A
-handle's scope stays fixed. The scope's account is its signer's public key.
+handle's scope stays fixed. The scope's account is its signer's public key, or the key `with_account` gave.
 
 ```rust,ignore
 fava.apply(Scope::new().with_signer(signer.clone()));
@@ -58,8 +59,8 @@ yielding the event finalized as the scope's signer and signed. What the draft ke
 the `Signer::sign` contract of `fava-signer`. The scope alone chooses the signer: an `Event` or
 `&Event` is re-signed as the scope's signer whoever authored it, and a builder with an explicit
 `pubkey` keeps it for the signer to accept or refuse. A scope without a signer fails with
-`SignError::NoSigner`. `Scoped::account()` returns the signer's public key (`None` for a scope
-without one).
+`SignError::NoSigner`; so is a read-only scope that has only an account.
+`Scoped::account()` returns the account (`None` for a scope without one).
 
 ```rust,ignore
 let scoped = fava.scoped(Scope::new().with_signer(signer));
@@ -75,7 +76,8 @@ The future returns one result; dropping it abandons the request.
 
 `publish(event)` admits an `Arc<Event>` and returns its `PublicationId`. An event with an absent
 signature is admitted when the scope's signer is its author (`PublishError::NoSigner` and
-`PublishError::SignerMismatch` otherwise); the event is retained and signed with that signer before
+`PublishError::SignerMismatch` otherwise; a read-only `with_account` scope fails immediately with
+`NoSigner`); the event is retained and signed with that signer before
 relay delivery. Signing adds the signature; id, author, creation time,
 kind, tags and content stay as published. A signed event goes through the scope's account
 connection whoever authored it, which is how you republish someone else's event.

@@ -384,12 +384,26 @@ fn scope_type() -> TypeBinding {
                 },
             ),
             Function::sync(
-                "clear_signer",
+                "with_account",
+                Some(Receiver::Value),
+                params![("account", "PublicKey")],
+                "pub fn with_account(self, account: PublicKey) -> Self",
+                "Sets the account operations act as, without a signer (read-only).",
+                |call| {
+                    let account = call.public_key(0)?;
+                    Ok(native!(
+                        Scope,
+                        this!(call, Scope).clone().with_account(account)
+                    ))
+                },
+            ),
+            Function::sync(
+                "clear_account",
                 Some(Receiver::Value),
                 params![],
-                "pub fn clear_signer(self) -> Self",
-                "Removes the outer scope's signer, leaving none.",
-                |call| Ok(native!(Scope, this!(call, Scope).clone().clear_signer())),
+                "pub fn clear_account(self) -> Self",
+                "Removes the outer scope's account, leaving none.",
+                |call| Ok(native!(Scope, this!(call, Scope).clone().clear_account())),
             ),
             Function::sync(
                 "with_use_relays",
@@ -449,14 +463,14 @@ fn scope_type() -> TypeBinding {
                 },
             ),
             Function::sync(
-                "signer",
+                "account",
                 Some(Receiver::Ref),
                 params![],
-                "pub const fn signer(&self) -> Setting<&Arc<dyn Signer>>",
-                "The signer this scope sets, inherits or clears, shown as its public key.",
+                "pub fn account(&self) -> Setting<PublicKey>",
+                "The account this scope sets, inherits or clears, shown as its public key.",
                 |call| {
-                    Ok(setting(this!(call, Scope).signer(), |signer| {
-                        json!(signer.public_key().to_hex())
+                    Ok(setting(this!(call, Scope).account(), |key| {
+                        json!(key.to_hex())
                     }))
                 },
             ),

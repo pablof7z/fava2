@@ -90,6 +90,22 @@ assert_eq!($fava.default().account(), $project)
 
 fava keeps no list of accounts: the client holds its signers.
 
+## Read-only
+
+A scope can name an account without a signer. Reads follow that account; signing and publishing
+fail with `NoSigner`. An npub, nprofile or hex key works:
+
+```text
+$as_project = $fava.scoped(Scope::new().with_account($project))
+assert_eq!($as_project.account(), $project)
+$e = $as_project.sign($post)
+assert_eq!($e.message, "NoSigner")
+$fava.apply(Scope::new().with_account($alice))
+assert_eq!($fava.default().account(), $alice)
+```
+
+`clear_account()` removes an inherited account, signer or key.
+
 ## A column that follows the signed-in account
 
 Alice's "my posts" column is one read whose author is whoever is signed in. With `$hers`, a note

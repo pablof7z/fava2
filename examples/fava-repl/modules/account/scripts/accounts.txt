@@ -37,6 +37,12 @@ assert_eq!($fava.default().account(), $alice)
 $fava.apply(Scope::new().with_signer($project_signer))
 assert_eq!($fava.default().account(), $project)
 
+# Read-only: an account without a signer reads as that key and signs nothing.
+$read_only = $fava.scoped(Scope::new().with_account($alice))
+assert_eq!($read_only.account(), $alice)
+$denied = $read_only.sign($post)
+assert_eq!($denied.message, "NoSigner")
+
 # Signing an event by another author derives a fresh event for the signing account.
 $resigned = $fava.default().sign($first)
 assert_eq!($resigned.pubkey, $project.pubkey)

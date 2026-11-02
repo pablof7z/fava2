@@ -454,7 +454,7 @@ fn render_scope(scope: &Scope) -> serde_json::Value {
             .into()
     };
     json!({
-        "signer": setting(scope.signer(), |signer| json!(signer.public_key().to_hex())),
+        "account": setting(scope.account(), |key| json!(key.to_hex())),
         "use_relays": scope.use_relays(),
         "on_relays": scope.on_relays().map(relays),
         "exclusive_relays": setting(scope.exclusive_relays(), relays),

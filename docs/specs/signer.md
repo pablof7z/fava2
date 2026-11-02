@@ -774,11 +774,12 @@ caller picks the NIP and recognizes which one an existing text uses (A14).
 The signer is data on the operation, never looked up. `Scope::with_signer(Arc<dyn Signer>)` tells a
 scope which signer to use ([fava-scope](scope.md)); `Fava::apply(Scope::new().with_signer(..))` tells
 fava which one to use by default, and `Fava::defaults()` is live, so values that depend on the
-current account follow a switch ([fava](fava.md)). A scope's account is its signer's public key and
+current account follow a switch ([fava](fava.md)). A scope's account is its signer's public key, or
+the bare key of `Scope::with_account(PublicKey)` (read-only, [fava-scope](scope.md) A27), and
 names the `(relay, account)` connection reads and publishes use.
 
 `Scoped::sign(draft)` is `Signer::sign` on the scope's signer (A10), or fails with
-`SignError::NoSigner` when the scope has none. [fava-publications](publications.md) signs an
+`SignError::NoSigner` when the scope has none (no account, or only a bare key). [fava-publications](publications.md) signs an
 unsigned event with the signer whose key is its author: the scope's signer when it is published,
 the signer given to `Fava::new` after a restart, and `SignError::SignerUnavailable(pubkey)` when
-there is none. A scope without a signer is read-only.
+there is none. A scope without a signer is read-only: no account, or a bare key.

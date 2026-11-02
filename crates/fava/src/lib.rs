@@ -656,7 +656,7 @@ mod tests {
 
         let overridden = fava.scoped(Scope::new().with_signer(bob.signer()));
         assert_eq!(overridden.account(), Some(bob.public_key()));
-        let cleared = fava.scoped(Scope::new().clear_signer());
+        let cleared = fava.scoped(Scope::new().clear_account());
         assert_eq!(cleared.account(), None);
         assert_eq!(fava.default().account(), Some(alice.public_key()));
     }

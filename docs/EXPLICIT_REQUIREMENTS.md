@@ -556,6 +556,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   current account, a lookup of the signer by account, or a wait for an attached signer; the
   rulings on not checking our own signer's output, one signing operation and private-key encoding
   stand.
+- Read-only scopes (2026-11-02): "I want to add read-only support so I can do something like use a
+  scope from the point of view of some npub". A scope can name an account without a signer;
+  publishing an unsigned event under it fails with `NoSigner` at once (the 2026-09-07 ruling), and
+  `Fava::apply` with such a scope makes the whole app follow that pubkey. Related wish, 2026-07-23
+  ([wanted capabilities](notes/wanted-capabilities.md)): "read only sessions … $currentPubkey
+  changes". Recorded as A27 in [fava-scope](specs/scope.md).
 - Direct signing may derive a fresh event from an existing one (2026-10-28 12:14 UTC, Codex
   session `01a181ef-db13-7233-8deb-49cbf0a40588`). An agent explained that converting an event
   through `EventBuilder::from(&event)` clears its `pubkey`, `created_at`, `id` and `sig` before
