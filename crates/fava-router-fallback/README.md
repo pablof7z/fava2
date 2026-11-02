@@ -29,7 +29,7 @@ use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
 use fava_test_support::TestAccount;
-use fava_primitives::{Filter, Kind, RelayUrl};
+use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
 
 struct Stub(RouterObservation);
 impl Router for Stub {
@@ -53,7 +53,7 @@ fallback.add(fallback_relay.clone());
 
 // Covers subtraction: an earlier destination already covers alice. Fallback narrows the filter
 // it sends to bob alone -- not the whole {alice, bob} author set the request named.
-let filter = Filter::new().kind(Kind::TEXT_NOTE).authors([alice, bob]);
+let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE).authors([alice, bob]);
 let routing = FavaRouting::new();
 routing.install(
     Routers::new()
@@ -74,7 +74,7 @@ assert_eq!(picked.filters()[0].authors, Some(BTreeSet::from([bob])));
 
 // Authorless suppression, case 1: an earlier destination already carries this exact filter --
 // Fallback adds nothing for it.
-let authorless = Filter::new().kind(Kind::TEXT_NOTE);
+let authorless = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
 let routing = FavaRouting::new();
 routing.install(
     Routers::new()

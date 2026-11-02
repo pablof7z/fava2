@@ -11,7 +11,7 @@ use crate::{Coordinate, Event, EventId, Kind, PublicKey, SingleLetterTag, Timest
 /// A field that is `None` does not constrain. `generic_tags` maps a tag letter to the values
 /// of which an event must have at least one.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Filter {
+pub struct FilterSnapshot {
     /// Accepted event ids.
     pub ids: Option<BTreeSet<EventId>>,
     /// Accepted authors.
@@ -28,7 +28,7 @@ pub struct Filter {
     pub generic_tags: BTreeMap<SingleLetterTag, BTreeSet<String>>,
 }
 
-impl Filter {
+impl FilterSnapshot {
     /// A filter that matches every event.
     pub fn new() -> Self {
         Self::default()
@@ -194,13 +194,13 @@ impl Filter {
     }
 }
 
-impl From<Filter> for Vec<Filter> {
-    fn from(filter: Filter) -> Self {
+impl From<FilterSnapshot> for Vec<FilterSnapshot> {
+    fn from(filter: FilterSnapshot) -> Self {
         vec![filter]
     }
 }
 
-impl Serialize for Filter {
+impl Serialize for FilterSnapshot {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
         if let Some(ids) = &self.ids {
@@ -229,7 +229,7 @@ impl Serialize for Filter {
 }
 
 /// Returns whether an event matches one NIP-01 filter, ignoring its limit.
-pub fn matches_filter(event: &Event, filter: &Filter) -> bool {
+pub fn matches_filter(event: &Event, filter: &FilterSnapshot) -> bool {
     if filter.generic_tags.is_empty() {
         matches_fields(event, filter)
     } else {
@@ -263,7 +263,7 @@ impl<'a> PreparedEvent<'a> {
     }
 
     /// Matches one NIP-01 filter using the prepared tags, ignoring the filter's limit.
-    pub fn matches(&self, filter: &Filter) -> bool {
+    pub fn matches(&self, filter: &FilterSnapshot) -> bool {
         matches_fields(self.event, filter)
             && filter.generic_tags.iter().all(|(letter, values)| {
                 self.tags.get(letter).is_some_and(|contents| {
@@ -273,7 +273,7 @@ impl<'a> PreparedEvent<'a> {
     }
 }
 
-fn matches_fields(event: &Event, filter: &Filter) -> bool {
+fn matches_fields(event: &Event, filter: &FilterSnapshot) -> bool {
     filter
         .ids
         .as_ref()

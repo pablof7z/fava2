@@ -9,8 +9,8 @@ use std::time::Duration;
 fn relay(name: &str) -> RelayUrl {
     RelayUrl::parse(&format!("wss://{name}.example")).unwrap()
 }
-fn filter(authors: impl IntoIterator<Item = PublicKey>) -> Filter {
-    Filter::new().kind(Kind::METADATA).authors(authors)
+fn filter(authors: impl IntoIterator<Item = PublicKey>) -> FilterSnapshot {
+    FilterSnapshot::new().kind(Kind::METADATA).authors(authors)
 }
 fn read(authors: impl IntoIterator<Item = PublicKey>) -> RouteRequest {
     RouteRequest::read([filter(authors)])
@@ -33,7 +33,7 @@ fn relays(route: &Route) -> Vec<RelayUrl> {
         .map(|destination| destination.relay().clone())
         .collect()
 }
-fn filters_on(route: &Route, relay: &RelayUrl) -> Vec<Filter> {
+fn filters_on(route: &Route, relay: &RelayUrl) -> Vec<FilterSnapshot> {
     route
         .snapshot()
         .destinations()

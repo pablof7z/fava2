@@ -10,7 +10,7 @@ use fava::{
     FilterInput, ObservationChange, RelayRequest, ReqState, Scope, SubscribeBuilder, Subscription,
 };
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp, matches_filter};
+use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp, matches_filter};
 use tokio::sync::watch;
 
 /// Where one relay stands in paging one subscription of a feed: what [`Feed::relays`] lists.
@@ -241,7 +241,7 @@ impl Drop for Inner {
 /// this filter alone.
 struct Head {
     key: Key,
-    filter: Filter,
+    filter: FilterSnapshot,
     subscription: Arc<Subscription>,
 }
 
@@ -290,7 +290,7 @@ impl Drop for RequestWatch {
 #[derive(Default)]
 struct Answer {
     /// The filters of the request the answer belongs to; another set starts a new answer.
-    filters: Option<Arc<[Filter]>>,
+    filters: Option<Arc<[FilterSnapshot]>>,
     /// The `created_at` of the last verified event the relay sent that matches the request's
     /// filter, until the EOSE.
     last: Option<Timestamp>,
@@ -318,7 +318,7 @@ impl OpenSource {
     /// head, its pages and the events only they selected, of each filter that went.
     fn refilter(self: &Arc<Self>) {
         let _serial = self.refiltering.lock().expect("feed refiltering poisoned");
-        let wanted: Vec<Filter> = {
+        let wanted: Vec<FilterSnapshot> = {
             let current = match self.builder.filter_input() {
                 FilterInput::Fixed(filters) => filters.to_vec(),
                 FilterInput::Live(live) => (*live.snapshot()).clone(),
@@ -355,7 +355,7 @@ impl OpenSource {
         }
     }
 
-    fn open_head(self: &Arc<Self>, filter: Filter) {
+    fn open_head(self: &Arc<Self>, filter: FilterSnapshot) {
         let key = Key {
             source: self.index,
             id: self.shared.next_key.fetch_add(1, Ordering::Relaxed),
@@ -857,7 +857,7 @@ impl OpenSource {
 
 impl Answer {
     /// Starts a new answer when the request's filters are not the ones this one belongs to.
-    fn restart_unless(&mut self, filters: &Arc<[Filter]>) {
+    fn restart_unless(&mut self, filters: &Arc<[FilterSnapshot]>) {
         if self.filters.as_ref() != Some(filters) {
             *self = Answer {
                 filters: Some(Arc::clone(filters)),
@@ -878,7 +878,7 @@ struct Page {
     key: Key,
     lane: Lane,
     /// The filters of the head's request to the relay that the page was built from.
-    base: Arc<[Filter]>,
+    base: Arc<[FilterSnapshot]>,
     /// Set once the page's subscription has started.
     subscription: Arc<OnceLock<Arc<Subscription>>>,
     /// The page's relay demand is closed: its relay answered.
@@ -1011,7 +1011,7 @@ impl Pages {
     fn retain(&self, head: Key, requests: &Live<Arc<[RelayRequest]>>) -> Vec<Page> {
         let mut set = self.0.lock().expect("feed pages poisoned");
         let current = requests.snapshot();
-        let present = |lane: &Lane, filters: &Arc<[Filter]>| {
+        let present = |lane: &Lane, filters: &Arc<[FilterSnapshot]>| {
             current
                 .iter()
                 .any(|request| request.relay.url() == &lane.relay && request.filters == *filters)

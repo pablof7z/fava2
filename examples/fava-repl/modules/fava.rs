@@ -258,8 +258,8 @@ fn scoped_type() -> TypeBinding {
             Function::sync(
                 "query",
                 Some(Receiver::Ref),
-                params![("filters", "&[Filter]")],
-                "pub fn query(&self, filters: &[Filter]) -> Vec<Arc<Event>>",
+                params![("filters", "&[FilterSnapshot]")],
+                "pub fn query(&self, filters: &[FilterSnapshot]) -> Vec<Arc<Event>>",
                 "The known events matching any of filters under this scope's relay admission. Requests no relay work.",
                 |call| {
                     let filters = call.convert(0, convert::filters)?;

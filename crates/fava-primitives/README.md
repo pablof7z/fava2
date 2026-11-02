@@ -11,7 +11,7 @@ are plain data, and every operation is synchronous and local.
 # use fava_primitives::*;
 # fn main() {}
 /// Handles the JSON of one event received from a relay.
-fn accept(text: &str, watching: &Filter) -> Result<(), Box<dyn std::error::Error>> {
+fn accept(text: &str, watching: &FilterSnapshot) -> Result<(), Box<dyn std::error::Error>> {
     let event: Event = serde_json::from_str(text)?;
     event.verify()?; // the id matches the fields and the signature is the author's
 
@@ -77,7 +77,7 @@ fn accept(text: &str, watching: &Filter) -> Result<(), Box<dyn std::error::Error
 
 ## Filters
 
-`Filter` is one NIP-01 subscription filter: `ids`, `authors`, `kinds`, `since`, `until`, `limit`
+`FilterSnapshot` is one NIP-01 subscription filter: `ids`, `authors`, `kinds`, `since`, `until`, `limit`
 and single-letter tag sets. Chained methods set them, with singular and plural forms for ids,
 authors, kinds, event and public-key references, hashtags, identifiers and coordinates, and
 `custom_tag` for other single letters. A filter serializes to the NIP-01 JSON for a subscription
@@ -87,7 +87,7 @@ request.
 # use fava_primitives::*;
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let author = PublicKey::from_byte_array([1; 32]);
-let filter = Filter::new()
+let filter = FilterSnapshot::new()
     .kind(Kind::TEXT_NOTE)
     .author(author)
     .hashtag("nostr")
@@ -102,7 +102,7 @@ let request = serde_json::to_string(&filter)?; // NIP-01 filter JSON
 `matches_filter(&event, &filter)` reports whether an event satisfies `ids`, `authors`, `kinds`,
 `since`, `until` and the tag sets. `limit` is ignored; applying it belongs to whoever collects the
 matches. An absent field is unconstrained; a present, empty `ids`, `authors`, `kinds` or tag set matches
-nothing, and `Filter::matches_nothing()` reports it.
+nothing, and `FilterSnapshot::matches_nothing()` reports it.
 
 To test one event against many filters, prepare it once. `PreparedEvent::matches` gives the same
 answers as `matches_filter`.
@@ -111,10 +111,10 @@ answers as `matches_filter`.
 # use fava_primitives::*;
 # let author = PublicKey::from_byte_array([1; 32]);
 # let event = Event { id: EventId::from_byte_array([0; 32]), pubkey: author, created_at: Timestamp::from_secs(1), kind: Kind::TEXT_NOTE, tags: Tags::from_list(vec![Tag::hashtag("nostr")]), content: "hello".into(), sig: None };
-let subscriptions = [Filter::new().hashtag("nostr"), Filter::new().kind(Kind::METADATA)];
+let subscriptions = [FilterSnapshot::new().hashtag("nostr"), FilterSnapshot::new().kind(Kind::METADATA)];
 
 let prepared = PreparedEvent::new(&event);
-let hits: Vec<&Filter> = subscriptions.iter().filter(|f| prepared.matches(f)).collect();
+let hits: Vec<&FilterSnapshot> = subscriptions.iter().filter(|f| prepared.matches(f)).collect();
 # assert_eq!(hits.len(), 1);
 ```
 

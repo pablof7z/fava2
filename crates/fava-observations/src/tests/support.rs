@@ -15,7 +15,7 @@ use std::sync::mpsc;
 /// replaces or deletes by construction, and they never appear.
 pub(super) fn plain_selection(
     input: Vec<EventWithRelays>,
-    filters: &[Filter],
+    filters: &[FilterSnapshot],
     admitted_relays: Option<&BTreeSet<RelayUrl>>,
     hidden: &BTreeSet<EventId>,
 ) -> Vec<EventWithRelays> {
@@ -97,7 +97,7 @@ impl TestCache {
 impl EventCache for TestCache {
     fn query(
         &self,
-        filters: &[Filter],
+        filters: &[FilterSnapshot],
         admitted: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<EventWithRelays> {
         if let [filter] = filters
@@ -241,7 +241,7 @@ impl Source {
 
     /// Hides every stored record from later reads, as if the cache had evicted them.
     pub(super) fn evict(&self) {
-        let all = self.cache.store.query(&[Filter::new()], None);
+        let all = self.cache.store.query(&[FilterSnapshot::new()], None);
         self.cache
             .hidden
             .lock()

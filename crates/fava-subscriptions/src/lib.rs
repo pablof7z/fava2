@@ -3,7 +3,7 @@
 
 use fava_event_model::EventSettledCallback;
 use fava_live::{Live, Value};
-use fava_primitives::{Event, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
+use fava_primitives::{Event, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag};
 use fava_relay::{Relay, Req, ReqOptions, ReqProgress};
 use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::ResolvedScope;
@@ -54,7 +54,7 @@ pub struct Hooks {
 #[derive(Clone)]
 pub struct SubscribeInput {
     /// The live filter set an observation exposes.
-    pub filters: Live<Vec<Filter>>,
+    pub filters: Live<Vec<FilterSnapshot>>,
     /// A fixed snapshot, not itself live: a scope change means subscribing again.
     pub scope: ResolvedScope,
     /// How old a relay check may be for that relay not to be asked again; `None` asks always.
@@ -67,7 +67,7 @@ pub struct SubscribeInput {
 
 impl SubscribeInput {
     /// Input for `filters` under `scope`: always asks, shares requests, hears nothing.
-    pub fn new(filters: Live<Vec<Filter>>, scope: ResolvedScope) -> Self {
+    pub fn new(filters: Live<Vec<FilterSnapshot>>, scope: ResolvedScope) -> Self {
         Self {
             filters,
             scope,
@@ -95,7 +95,7 @@ struct Addresses {
 }
 
 /// The addresses `filter` yields, or `None` when it yields none.
-fn addresses(filter: &Filter) -> Option<Addresses> {
+fn addresses(filter: &FilterSnapshot) -> Option<Addresses> {
     let (Some(kinds), Some(authors)) = (&filter.kinds, &filter.authors) else {
         return None;
     };
@@ -128,7 +128,7 @@ fn addresses(filter: &Filter) -> Option<Addresses> {
 }
 
 /// Whether `filters` ask for `author`'s `address`.
-fn holds(filters: &[Filter], author: &PublicKey, address: &(Kind, Option<String>)) -> bool {
+fn holds(filters: &[FilterSnapshot], author: &PublicKey, address: &(Kind, Option<String>)) -> bool {
     filters.iter().any(|filter| {
         filter
             .authors
@@ -150,7 +150,7 @@ impl Checks {
         }
     }
 
-    fn record(&self, relay: &RelayUrl, filters: &[Filter], at: Instant) {
+    fn record(&self, relay: &RelayUrl, filters: &[FilterSnapshot], at: Instant) {
         let mut latest = self.latest.lock().expect("recent checks lock poisoned");
         for filter in filters {
             let (Some(found), Some(authors)) = (addresses(filter), &filter.authors) else {
@@ -178,10 +178,10 @@ impl Checks {
     fn narrow(
         &self,
         relay: &RelayUrl,
-        filters: Vec<Filter>,
-        held: &[Filter],
+        filters: Vec<FilterSnapshot>,
+        held: &[FilterSnapshot],
         staleness: Duration,
-    ) -> Vec<Filter> {
+    ) -> Vec<FilterSnapshot> {
         let now = Instant::now();
         let mut latest = self.latest.lock().expect("recent checks lock poisoned");
         filters
@@ -210,7 +210,7 @@ impl Checks {
                     })
                     .copied()
                     .collect();
-                (!keep.is_empty()).then_some(Filter {
+                (!keep.is_empty()).then_some(FilterSnapshot {
                     authors: Some(keep),
                     ..filter
                 })
@@ -240,14 +240,14 @@ pub struct RelayRequest {
     /// The relay connection this REQ was opened on.
     pub relay: Relay,
     /// The filters actually sent to `relay`.
-    pub filters: Arc<[Filter]>,
+    pub filters: Arc<[FilterSnapshot]>,
     /// This relay's own `fava_relay::Req` progress.
     pub progress: Live<ReqProgress>,
 }
 type RelayFor = dyn Fn(&RelayUrl) -> Relay + Send + Sync;
 struct HeldRequest {
     relay: Relay,
-    filters: Arc<[Filter]>,
+    filters: Arc<[FilterSnapshot]>,
     request: Arc<Req>,
 }
 struct Requests {
@@ -397,7 +397,7 @@ impl FavaSubscriptions {
     /// # use fava_routing::FavaRouting;
     /// # use fava_scope::{ResolvedScope, Scope};
     /// # use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
-    /// # use fava_primitives::{Filter, Kind, RelayUrl};
+    /// # use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
     /// #
     /// # struct Offline;
     /// # impl Transport for Offline {
@@ -415,21 +415,21 @@ impl FavaSubscriptions {
     ///     Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_, _| {}), settled: Arc::new(|task| task()) })),
     ///     Arc::new(|task| task()),
     /// );
-    /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+    /// let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
     /// let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
     ///
     /// let subscription = subscriptions.subscribe(SubscribeInput::new(filters.live(), scope));
     /// let requests = subscription.requests();
     /// assert_eq!(requests.snapshot()[0].relay.url(), &relay);
-    /// assert_eq!(requests.snapshot()[0].filters.as_ref(), &[Filter::new().kind(Kind::TEXT_NOTE)]);
+    /// assert_eq!(requests.snapshot()[0].filters.as_ref(), &[FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
     ///
     /// // Refiltering moves the relay's held REQ to the new filters.
     /// let mut changes = requests.changes();
-    /// filters.set(vec![Filter::new().kind(Kind::METADATA)]).unwrap();
+    /// filters.set(vec![FilterSnapshot::new().kind(Kind::METADATA)]).unwrap();
     /// changes.changed().await.unwrap();
     /// assert_eq!(
     ///     requests.snapshot()[0].filters.as_ref(),
-    ///     &[Filter::new().kind(Kind::METADATA)]
+    ///     &[FilterSnapshot::new().kind(Kind::METADATA)]
     /// );
     /// # }
     /// ```
@@ -508,7 +508,7 @@ impl FavaSubscriptions {
 }
 
 /// `filters` less those that match nothing, which are never routed or sent.
-fn sendable(filters: &[Filter]) -> Vec<Filter> {
+fn sendable(filters: &[FilterSnapshot]) -> Vec<FilterSnapshot> {
     filters
         .iter()
         .filter(|filter| !filter.matches_nothing())
@@ -517,14 +517,14 @@ fn sendable(filters: &[Filter]) -> Vec<Filter> {
 }
 
 fn refresh(
-    filters: &[Filter],
+    filters: &[FilterSnapshot],
     scope: &ResolvedScope,
     route: Option<&Route>,
     relay_for: &Arc<RelayFor>,
     demand_set: &Requests,
     staleness: Option<Duration>,
 ) {
-    let mut wanted = BTreeMap::<RelayUrl, Vec<Filter>>::new();
+    let mut wanted = BTreeMap::<RelayUrl, Vec<FilterSnapshot>>::new();
     if scope.uses_relays() && !filters.is_empty() {
         for relay in scope.work_relays() {
             add_filters(&mut wanted, relay.clone(), filters.to_vec());
@@ -651,9 +651,9 @@ fn refresh(
     }
 }
 fn add_filters(
-    wanted: &mut BTreeMap<RelayUrl, Vec<Filter>>,
+    wanted: &mut BTreeMap<RelayUrl, Vec<FilterSnapshot>>,
     relay: RelayUrl,
-    filters: Vec<Filter>,
+    filters: Vec<FilterSnapshot>,
 ) {
     let demand = wanted.entry(relay).or_default();
     for filter in filters {
@@ -766,7 +766,7 @@ mod tests {
             Arc::new(|_| panic!("local read created relay")),
             Arc::new(|task| task()),
         );
-        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_use_relays(false));
         assert!(
             owner
@@ -794,7 +794,7 @@ mod tests {
             Arc::new(move |_| handed_out.clone()),
             Arc::new(|task| task()),
         );
-        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
@@ -822,7 +822,7 @@ mod tests {
             }),
             Arc::new(|task| task()),
         );
-        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
@@ -840,7 +840,7 @@ mod tests {
         );
         let mut changes = requests.changes();
         filters
-            .set(vec![Filter::new().kind(Kind::METADATA)])
+            .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
             .unwrap();
         changes.changed().await.unwrap();
         let after = Arc::as_ptr(
@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(before, after, "a held REQ is moved, not replaced");
         assert_eq!(
             requests.snapshot()[0].filters.as_ref(),
-            &[Filter::new().kind(Kind::METADATA)]
+            &[FilterSnapshot::new().kind(Kind::METADATA)]
         );
         filters.set(vec![]).unwrap();
         changes.changed().await.unwrap();
@@ -881,7 +881,7 @@ mod tests {
             }),
             Arc::new(|task| task()),
         );
-        let mut nobody = Filter::new().kind(Kind::TEXT_NOTE);
+        let mut nobody = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
         nobody.authors = Some(Default::default());
         let filters = Value::new(vec![nobody.clone()]);
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay]));
@@ -890,12 +890,12 @@ mod tests {
         assert!(requests.snapshot().is_empty());
         let mut changes = requests.changes();
         filters
-            .set(vec![nobody, Filter::new().kind(Kind::METADATA)])
+            .set(vec![nobody, FilterSnapshot::new().kind(Kind::METADATA)])
             .unwrap();
         changes.changed().await.unwrap();
         assert_eq!(
             requests.snapshot()[0].filters.as_ref(),
-            &[Filter::new().kind(Kind::METADATA)]
+            &[FilterSnapshot::new().kind(Kind::METADATA)]
         );
     }
 
@@ -1025,7 +1025,7 @@ mod tests {
         );
         let first = RelayUrl::parse("wss://first.example").unwrap();
         let second = RelayUrl::parse("wss://second.example").unwrap();
-        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(
             Scope::new().with_exclusive_relays([first.clone(), second.clone()]),
         );
@@ -1095,7 +1095,9 @@ mod tests {
         );
         let relay = url("r1");
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
-        let profile = Value::new(vec![Filter::new().kind(Kind::METADATA).author(key(1))]);
+        let profile = Value::new(vec![
+            FilterSnapshot::new().kind(Kind::METADATA).author(key(1)),
+        ]);
         let closed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&closed);
         let _subscription = owner.subscribe(SubscribeInput {
@@ -1147,7 +1149,7 @@ mod tests {
             Arc::new(|task| task()),
         );
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([url("r1")]));
-        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
         let first = owner.subscribe(SubscribeInput::new(filters.live(), scope.clone()));
         let (_, id, replies) = accept(&mut connections).await;
         replies
@@ -1199,7 +1201,7 @@ mod tests {
             Arc::new(|task| task()),
         );
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let filters = Value::new(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
         let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
@@ -1239,7 +1241,7 @@ mod tests {
 
         // A refilter after close opens nothing.
         filters
-            .set(vec![Filter::new().kind(Kind::METADATA)])
+            .set(vec![FilterSnapshot::new().kind(Kind::METADATA)])
             .unwrap();
         tokio::task::yield_now().await;
         assert!(subscription.owner.demands.held.lock().unwrap().is_none());
@@ -1271,7 +1273,7 @@ mod tests {
 
     /// A router that sends each author's part of a read to that author's relays.
     struct Placed(Vec<(PublicKey, Vec<RelayUrl>)>);
-    struct PlacedWork(Vec<(PublicKey, Vec<RelayUrl>)>, Vec<Filter>);
+    struct PlacedWork(Vec<(PublicKey, Vec<RelayUrl>)>, Vec<FilterSnapshot>);
     impl fava_routing::Router for Placed {
         fn open(&self, request: &fava_routing::RouteRequest) -> Box<dyn fava_routing::RouterWork> {
             let filters = request.as_read().unwrap().filters().to_vec();
@@ -1294,7 +1296,7 @@ mod tests {
                         filters: self
                             .1
                             .iter()
-                            .map(|filter| Filter {
+                            .map(|filter| FilterSnapshot {
                                 authors: Some(authors.clone()),
                                 ..filter.clone()
                             })
@@ -1340,7 +1342,7 @@ mod tests {
             }),
             Arc::new(|task| task()),
         );
-        let profile = |author| Filter::new().kind(Kind::METADATA).author(author);
+        let profile = |author| FilterSnapshot::new().kind(Kind::METADATA).author(author);
         let check = |relay: &RelayUrl, author| {
             owner
                 .checks
@@ -1354,7 +1356,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(10)).await;
 
         let filters = Value::new(vec![
-            Filter::new()
+            FilterSnapshot::new()
                 .kind(Kind::METADATA)
                 .authors([alice, bob, carol]),
         ]);
@@ -1396,7 +1398,9 @@ mod tests {
         let relay = url("r1");
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
         let alice = key(1);
-        let profile = Value::new(vec![Filter::new().kind(Kind::METADATA).author(alice)]);
+        let profile = Value::new(vec![
+            FilterSnapshot::new().kind(Kind::METADATA).author(alice),
+        ]);
         let accepting = |hooks| SubscribeInput {
             accepted_staleness: Some(Duration::from_secs(3600)),
             hooks,
@@ -1458,37 +1462,51 @@ mod tests {
     #[test]
     fn filters_yield_check_addresses_only_when_eose_vouches_for_the_latest_version() {
         let alice = key(1);
-        let yields = |filter: Filter| addresses(&filter).map(|found| (found.list, found.complete));
+        let yields =
+            |filter: FilterSnapshot| addresses(&filter).map(|found| (found.list, found.complete));
         let post = || Kind::from(30_023);
         assert_eq!(
-            yields(Filter::new().kind(Kind::METADATA).author(alice)),
+            yields(FilterSnapshot::new().kind(Kind::METADATA).author(alice)),
             Some((vec![(Kind::METADATA, None)], true))
         );
         assert_eq!(
-            yields(Filter::new().kind(post()).author(alice).identifier("p1")),
+            yields(
+                FilterSnapshot::new()
+                    .kind(post())
+                    .author(alice)
+                    .identifier("p1")
+            ),
             Some((vec![(post(), Some("p1".into()))], true))
         );
-        assert!(yields(Filter::new().kind(post()).author(alice)).is_none());
+        assert!(yields(FilterSnapshot::new().kind(post()).author(alice)).is_none());
         assert_eq!(
             yields(
-                Filter::new()
+                FilterSnapshot::new()
                     .kinds([Kind::METADATA, Kind::TEXT_NOTE])
                     .author(alice)
             ),
             Some((vec![(Kind::METADATA, None)], false))
         );
-        assert!(yields(Filter::new().kind(Kind::METADATA)).is_none());
-        assert!(yields(Filter::new().kind(Kind::METADATA).author(alice).limit(1)).is_none());
+        assert!(yields(FilterSnapshot::new().kind(Kind::METADATA)).is_none());
         assert!(
             yields(
-                Filter::new()
+                FilterSnapshot::new()
+                    .kind(Kind::METADATA)
+                    .author(alice)
+                    .limit(1)
+            )
+            .is_none()
+        );
+        assert!(
+            yields(
+                FilterSnapshot::new()
                     .kind(Kind::METADATA)
                     .author(alice)
                     .hashtag("x")
             )
             .is_none()
         );
-        assert!(yields(Filter::new().kind(Kind::TEXT_NOTE).author(alice)).is_none());
+        assert!(yields(FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(alice)).is_none());
     }
 
     #[test]
@@ -1499,14 +1517,14 @@ mod tests {
         for byte in 1..=3 {
             checks.record(
                 &relay,
-                &[Filter::new().kind(Kind::METADATA).author(key(byte))],
+                &[FilterSnapshot::new().kind(Kind::METADATA).author(key(byte))],
                 at,
             );
         }
         let all = (1..=3).map(key).collect::<BTreeSet<_>>();
         let asked = checks.narrow(
             &relay,
-            vec![Filter::new().kind(Kind::METADATA).authors(all)],
+            vec![FilterSnapshot::new().kind(Kind::METADATA).authors(all)],
             &[],
             Duration::from_secs(60),
         );

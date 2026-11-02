@@ -119,7 +119,7 @@ impl StoreBackend for Backend {
     fn stop(&self, stopped: &Event, restored: Option<&EventWithRelays>) -> Result<(), Self::Error> {
         self.sqlite.stop(stopped, restored)
     }
-    fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error> {
+    fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error> {
         self.sqlite.read(filters)
     }
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {
@@ -136,7 +136,7 @@ struct Cache {
 impl EventCache for Cache {
     fn query(
         &self,
-        filters: &[Filter],
+        filters: &[FilterSnapshot],
         admitted: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<EventWithRelays> {
         self.store.query(filters, admitted)
@@ -185,20 +185,24 @@ fn associated(record: &EventWithRelays, relay: &RelayUrl) -> EventWithRelays {
         relays: [relay.clone()].into(),
     }
 }
-fn filters(index: usize, keys: &[TestAccount]) -> Vec<Filter> {
+fn filters(index: usize, keys: &[TestAccount]) -> Vec<FilterSnapshot> {
     let mut filters = vec![
-        Filter::new()
+        FilterSnapshot::new()
             .author(keys[index % 32].public_key())
             .kind(Kind::TEXT_NOTE)
             .until(Timestamp::from_secs(20_000))
             .limit(20),
-        Filter::new()
+        FilterSnapshot::new()
             .hashtag(format!("topic-{}", index % 64))
             .until(Timestamp::from_secs(20_000))
             .limit(20),
     ];
     if index.is_multiple_of(16) {
-        filters.push(Filter::new().until(Timestamp::from_secs(20_000)).limit(20));
+        filters.push(
+            FilterSnapshot::new()
+                .until(Timestamp::from_secs(20_000))
+                .limit(20),
+        );
     }
     filters
 }
@@ -549,7 +553,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
         let active = Arc::clone(&active);
         let corpus = Arc::clone(&corpus);
         views.push(observations.observe(
-            Filter::new().id(old.id()).limit(0),
+            FilterSnapshot::new().id(old.id()).limit(0),
             None,
             true,
             Arc::new(move |change| {
@@ -565,7 +569,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
     }
     let (completed, visible) = mpsc::channel();
     let marker_view = observations.observe(
-        Filter::new().ids(corpus.phases.iter().map(|phase| phase.marker.id())),
+        FilterSnapshot::new().ids(corpus.phases.iter().map(|phase| phase.marker.id())),
         None,
         true,
         Arc::new(move |change| {
@@ -682,16 +686,19 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
     }
     verify(&corpus, &views, count, keys, a, b);
     for (name, filter) in [
-        ("id", Filter::new().id(corpus.initial[100].id())),
+        ("id", FilterSnapshot::new().id(corpus.initial[100].id())),
         (
             "author_kind",
-            Filter::new()
+            FilterSnapshot::new()
                 .author(keys[0].public_key())
                 .kind(Kind::TEXT_NOTE)
                 .limit(20),
         ),
-        ("tag", Filter::new().hashtag("topic-0").limit(20)),
-        ("kind", Filter::new().kind(Kind::TEXT_NOTE).limit(20)),
+        ("tag", FilterSnapshot::new().hashtag("topic-0").limit(20)),
+        (
+            "kind",
+            FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20),
+        ),
     ] {
         let expected = plain_selection(
             corpus

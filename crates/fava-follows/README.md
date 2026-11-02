@@ -179,7 +179,7 @@ refilters whenever the followed set changes:
 use fava::{FilterInput, Scoped, Subscription};
 use fava_follows::follows;
 use fava_live::Live;
-use fava_primitives::{Filter, Kind, PublicKey};
+use fava_primitives::{FilterSnapshot, Kind, PublicKey};
 
 fn notes_from_followed(
     scope: &Scoped,
@@ -192,7 +192,7 @@ fn notes_from_followed(
     let filters = following.map(|authors| {
         (!authors.is_empty())
             .then(|| {
-                vec![Filter::new()
+                vec![FilterSnapshot::new()
                     .kind(Kind::TEXT_NOTE)
                     .authors(authors.iter().copied())]
             })
@@ -234,7 +234,7 @@ let contact_list_subscription_id = match outbound.recv().await.unwrap() {
     ClientMessage::Req { subscription_id, filters } => {
         assert_eq!(
             filters,
-            vec![Filter::new().kind(Kind::CONTACT_LIST).author(viewer.public_key())]
+            vec![FilterSnapshot::new().kind(Kind::CONTACT_LIST).author(viewer.public_key())]
         );
         subscription_id
     }

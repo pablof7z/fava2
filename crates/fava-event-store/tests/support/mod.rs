@@ -1,7 +1,7 @@
 use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
 use fava_event_store::{EventStore, StoreBackend};
 use fava_event_store_sqlite::{SqliteStoreBackend, SqliteStoreError};
-use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey};
+use fava_primitives::{Coordinate, Event, EventId, FilterSnapshot, PublicKey};
 use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Clone)]
@@ -31,7 +31,7 @@ impl StoreBackend for Gated {
         self.applied.send(()).unwrap();
         Ok(())
     }
-    fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error> {
+    fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error> {
         self.backend.read(filters)
     }
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {

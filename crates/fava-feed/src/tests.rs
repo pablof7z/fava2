@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use fava::{Fava, Scope, Scoped};
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{Event, EventId, Filter, Kind, RelayUrl, Tag, Timestamp, matches_filter};
+use fava_primitives::{
+    Event, EventId, FilterSnapshot, Kind, RelayUrl, Tag, Timestamp, matches_filter,
+};
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::{
     BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
@@ -40,7 +42,7 @@ enum Sent {
     Req {
         relay: RelayUrl,
         id: String,
-        filters: Vec<Filter>,
+        filters: Vec<FilterSnapshot>,
     },
     Close {
         relay: RelayUrl,
@@ -53,10 +55,10 @@ enum Sent {
 #[derive(Default)]
 struct FakeRelay {
     stored: Mutex<Vec<Event>>,
-    open: Mutex<BTreeMap<String, Vec<Filter>>>,
+    open: Mutex<BTreeMap<String, Vec<FilterSnapshot>>>,
     incoming: Mutex<Option<mpsc::Sender<Result<RelayMessage, TransportError>>>>,
     /// The REQs a silent world received and has not answered.
-    held: Mutex<Vec<(String, Vec<Filter>)>>,
+    held: Mutex<Vec<(String, Vec<FilterSnapshot>)>>,
     /// The most events the relay returns per filter, whatever the limit asked; 0 for no cap.
     cap: AtomicUsize,
     /// Valid events the relay sends after its answer to every REQ, whether or not the REQ asks
@@ -66,7 +68,7 @@ struct FakeRelay {
 
 impl FakeRelay {
     /// Answers a REQ: the newest matching events up to each filter's limit, then EOSE.
-    async fn answer(&self, subscription_id: String, filters: &[Filter]) {
+    async fn answer(&self, subscription_id: String, filters: &[FilterSnapshot]) {
         let incoming = self.incoming.lock().unwrap().clone().expect("connected");
         let cap = match self.cap.load(Ordering::Acquire) {
             0 => usize::MAX,
@@ -164,7 +166,7 @@ impl World {
     }
 
     /// The REQs that ask for a page: the ones with an `until`.
-    fn page_requests(&self) -> Vec<(RelayUrl, String, Vec<Filter>)> {
+    fn page_requests(&self) -> Vec<(RelayUrl, String, Vec<FilterSnapshot>)> {
         self.sent()
             .into_iter()
             .filter_map(|sent| match sent {
@@ -312,8 +314,8 @@ impl Harness {
             .scoped(Scope::new().with_exclusive_relays([Self::url(name)]))
     }
 
-    fn alice_notes(&self) -> Filter {
-        Filter::new().author(self.alice.public_key())
+    fn alice_notes(&self) -> FilterSnapshot {
+        FilterSnapshot::new().author(self.alice.public_key())
     }
 
     async fn notes(&self, times: &[u64]) -> Vec<Event> {
@@ -568,7 +570,7 @@ async fn a_live_filter_change_stops_the_pages() {
 
     harness.world.silent.store(false, Ordering::Release);
     authors
-        .set(vec![Filter::new().author(bob.public_key())])
+        .set(vec![FilterSnapshot::new().author(bob.public_key())])
         .unwrap();
 
     eventually("page stopped", || harness.world.closed(&page)).await;
@@ -665,7 +667,7 @@ async fn a_page_requested_during_a_filter_change_does_not_outlive_it() {
     head_answered(&feed).await;
 
     authors
-        .set(vec![Filter::new().author(bob.public_key())])
+        .set(vec![FilterSnapshot::new().author(bob.public_key())])
         .unwrap();
     feed.load_older(2);
 
@@ -707,7 +709,7 @@ async fn each_filter_of_a_source_is_paged_from_its_own_cursor() {
     harness.relay("a").store([bob.note("bob", 1100).await]);
     let feed = Feed::new([harness.on("a").subscribe(vec![
         harness.alice_notes().limit(2),
-        Filter::new()
+        FilterSnapshot::new()
             .author(bob.public_key())
             .since(Timestamp::from_secs(1000)),
     ])]);

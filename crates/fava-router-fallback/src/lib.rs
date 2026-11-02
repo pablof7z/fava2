@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{Filter, PublicKey, RelayUrl};
+use fava_primitives::{FilterSnapshot, PublicKey, RelayUrl};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 
 /// Covers request pubkeys no earlier router covers. List it last.
@@ -72,7 +72,7 @@ impl RouterWork for FallbackWork {
             .flat_map(|destination| destination.covers.iter().copied())
             .collect::<BTreeSet<_>>();
         let mut destinations = Vec::new();
-        let mut include = |filters: Vec<Filter>, covers: BTreeSet<PublicKey>| {
+        let mut include = |filters: Vec<FilterSnapshot>, covers: BTreeSet<PublicKey>| {
             for relay in relays.iter() {
                 destinations.push(Destination {
                     relay: relay.clone(),

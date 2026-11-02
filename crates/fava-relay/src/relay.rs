@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 
 use fava_event_model::{EventContinuation, EventInput, EventWithRelays};
 use fava_live::{Live, Value};
-use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, FilterSnapshot, PublicKey, RelayUrl};
 use serde_json::Value as JsonValue;
 use tokio::sync::{Notify, oneshot};
 
@@ -147,7 +147,7 @@ pub struct RelaySubscription {
     /// The subscription id written in the `REQ` message.
     pub id: String,
     /// The filters this REQ asks for.
-    pub filters: Vec<Filter>,
+    pub filters: Vec<FilterSnapshot>,
     /// How many retained [`Req`]s share this REQ. It is 0 while the `CLOSE`
     /// is not yet written.
     pub holders: usize,
@@ -177,7 +177,7 @@ impl Req {
     /// only no-op is calling this with filters that already equal what this
     /// `Req` currently has. See [`Relay::request`]'s example, which
     /// refilters one shared subscription without closing a sibling `Req`.
-    pub fn set_filters(&self, filters: Vec<Filter>) {
+    pub fn set_filters(&self, filters: Vec<FilterSnapshot>) {
         move_demand(
             &self.inner,
             self.demand,
@@ -236,7 +236,7 @@ impl SendHandle {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, Relay, SendOutcome, Transport, TransportError, TransportSession, TransportWriter};
     /// use fava_test_support::TestAccount;
-    /// use fava_primitives::{Filter, Kind, RelayUrl};
+    /// use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
     /// use tokio::sync::{mpsc, oneshot};
     ///
     /// # #[derive(Clone)]
@@ -277,7 +277,7 @@ impl SendHandle {
     ///
     /// // This `Req` is the *other* demand that keeps the connection open
     /// // long enough, after release below, for the in-flight answer to arrive.
-    /// let _kept_open = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)], Default::default());
+    /// let _kept_open = relay.request(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)], Default::default());
     ///
     /// let send = relay.send(event.clone());
     ///
@@ -418,7 +418,7 @@ struct PendingAnswer {
 }
 
 struct Request {
-    filters: Vec<Filter>,
+    filters: Vec<FilterSnapshot>,
     sent_on: u64,
     /// Opened for a demand that is not groupable: nothing joins it.
     exclusive: bool,
@@ -662,7 +662,7 @@ impl Relay {
     /// # async fn main() {
     /// use std::sync::Arc;
     /// use fava_relay::{BoxFuture, ClientMessage, Relay, ReqState, Transport, TransportError, TransportSession, TransportWriter};
-    /// use fava_primitives::{Filter, Kind, RelayUrl};
+    /// use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
     /// use tokio::sync::{mpsc, oneshot};
     ///
     /// #[derive(Clone)]
@@ -700,7 +700,7 @@ impl Relay {
     ///     },
     /// );
     ///
-    /// let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+    /// let notes = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
     /// let first = relay.request(notes.clone(), Default::default());
     /// assert_eq!(first.progress().snapshot().state, ReqState::Pending);
     ///
@@ -727,10 +727,10 @@ impl Relay {
     ///
     /// // Refiltering `first` moves its demand to a new subscription;
     /// // `second` alone still holds the old one, so it is not closed by this.
-    /// first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
+    /// first.set_filters(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
     /// let new_subscription_id = match written.recv().await.unwrap() {
     ///     ClientMessage::Req { subscription_id, filters } => {
-    ///         assert_eq!(filters, vec![Filter::new().kind(Kind::METADATA)]);
+    ///         assert_eq!(filters, vec![FilterSnapshot::new().kind(Kind::METADATA)]);
     ///         subscription_id
     ///     }
     ///     other => panic!("expected REQ, got {other:?}"),
@@ -751,7 +751,7 @@ impl Relay {
     /// ));
     /// # }
     /// ```
-    pub fn request(&self, filters: Vec<Filter>, hooks: ReqOptions) -> Req {
+    pub fn request(&self, filters: Vec<FilterSnapshot>, hooks: ReqOptions) -> Req {
         let demand = self.0.next_demand.fetch_add(1, Ordering::Relaxed);
         let progress = Value::new(ReqProgress::default());
         let hooks = Arc::new(hooks);
@@ -999,7 +999,7 @@ fn move_demand(
     demand: u64,
     progress: Value<ReqProgress>,
     hooks: Arc<ReqOptions>,
-    filters: Vec<Filter>,
+    filters: Vec<FilterSnapshot>,
 ) {
     let late = {
         let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
@@ -1712,7 +1712,7 @@ mod tests {
         let lazy = document_requests.recv().await.unwrap();
 
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let first = connection_requests.recv().await.unwrap();
@@ -1777,7 +1777,7 @@ mod tests {
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ));
 
-        let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+        let notes = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
         let first = relay.request(notes.clone(), Default::default());
         let second = relay.request(notes.clone(), Default::default());
         let listed = subscriptions_until(&mut subscriptions, |all| {
@@ -1816,7 +1816,7 @@ mod tests {
         subscriptions_until(&mut subscriptions, |all| all[0].progress.eose).await;
 
         // Moving one holder splits the shared REQ; the other keeps its progress.
-        let metadata = vec![Filter::new().kind(Kind::METADATA)];
+        let metadata = vec![FilterSnapshot::new().kind(Kind::METADATA)];
         first.set_filters(metadata.clone());
         let listed = subscriptions_until(&mut subscriptions, |all| {
             all.len() == 2 && all.iter().all(|one| one.holders == 1)
@@ -2042,7 +2042,7 @@ mod tests {
             record_sink(records),
         );
         let demand = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let event = event("late answer").await;
@@ -2129,7 +2129,7 @@ mod tests {
             record_sink(records),
         );
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let connect = tokio::time::timeout(std::time::Duration::from_secs(1), requested.recv())
@@ -2221,7 +2221,7 @@ mod tests {
             Arc::new(TestTransport { connects }),
             input,
         );
-        let request = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)], hooks);
+        let request = relay.request(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)], hooks);
         let connect = requested.recv().await.unwrap();
         let (mut writes, incoming, session) = session();
         assert!(connect.send(session).is_ok());
@@ -2493,7 +2493,10 @@ mod tests {
         hooks.on_eose = Some(Arc::new(move || {
             let relay = relay_for_hook.lock().unwrap().clone().unwrap();
             // Opening a request takes the relay's locks.
-            drop(relay.request(vec![Filter::new().kind(Kind::METADATA)], Default::default()));
+            drop(relay.request(
+                vec![FilterSnapshot::new().kind(Kind::METADATA)],
+                Default::default(),
+            ));
         }));
         let session = held_session_with(hooks).await;
         *session_relay.lock().unwrap() = Some(session.relay.clone());
@@ -2532,7 +2535,7 @@ mod tests {
         let (heard, hooks) = listening();
         let late = session
             .relay
-            .request(vec![Filter::new().kind(Kind::TEXT_NOTE)], hooks);
+            .request(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)], hooks);
         assert!(
             late.progress().snapshot().eose,
             "joined at the current facts"
@@ -2571,7 +2574,7 @@ mod tests {
         let (heard, hooks) = listening();
         let late = session
             .relay
-            .request(vec![Filter::new().kind(Kind::TEXT_NOTE)], hooks);
+            .request(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)], hooks);
         let task = held_task(&session.held).await;
         let HeldSession {
             request,
@@ -2619,7 +2622,7 @@ mod tests {
                 let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
                 let counted = Arc::clone(&seen);
                 let request = relay.request(
-                    vec![Filter::new().kind(Kind::TEXT_NOTE)],
+                    vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
                     ReqOptions {
                         on_event_seen: hooked.then(|| {
                             Arc::new(move |_: &Arc<Event>| {
@@ -2674,7 +2677,7 @@ mod tests {
     #[tokio::test]
     async fn a_request_that_is_not_groupable_joins_nothing_and_nothing_joins_it() {
         let mut session = held_session().await;
-        let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+        let notes = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
         let alone = session.relay.request(
             notes.clone(),
             ReqOptions {
@@ -2697,8 +2700,8 @@ mod tests {
         assert_eq!(holders(&session.subscription_id), Some(2));
         assert_eq!(holders(&own), Some(1));
         // A refilter back and forth stays exclusive.
-        alone.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
-        alone.set_filters(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        alone.set_filters(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
+        alone.set_filters(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
         let listed = session.relay.subscriptions().snapshot();
         let exclusive = listed
             .iter()
@@ -2727,7 +2730,7 @@ mod tests {
             Arc::new(TestTransport { connects }),
             discarded_records(),
         );
-        let filters = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+        let filters = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
         let shared = relay.request(filters.clone(), Default::default());
         let alone = relay.request(
             filters,
@@ -2773,7 +2776,7 @@ mod tests {
         let (heard, hooks) = listening();
         let second = session
             .relay
-            .request(vec![Filter::new().kind(Kind::TEXT_NOTE)], hooks);
+            .request(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)], hooks);
         assert_eq!(second.progress().snapshot().state, ReqState::Pending);
         let ClientMessage::Req {
             subscription_id, ..
@@ -2857,7 +2860,7 @@ mod tests {
         // The last holder leaves and an equal request joins before the relay writes anything.
         drop(session.request);
         let rejoined = session.relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let mut closed = false;
@@ -2897,11 +2900,11 @@ mod tests {
             record_sink(records),
         );
         let first = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let second = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let connect = requested.recv().await.unwrap();
@@ -2919,10 +2922,10 @@ mod tests {
                 .is_err()
         );
 
-        first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
+        first.set_filters(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
 
         assert!(
-            matches!(writes.recv().await, Some(ClientMessage::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::METADATA)])
+            matches!(writes.recv().await, Some(ClientMessage::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![FilterSnapshot::new().kind(Kind::METADATA)])
         );
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(20), writes.recv())
@@ -2946,7 +2949,7 @@ mod tests {
             record_sink(records),
         );
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let connect = requested.recv().await.unwrap();
@@ -2989,7 +2992,7 @@ mod tests {
             Arc::new(TestTransport { connects }),
             discarded_records(),
         );
-        let filters = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+        let filters = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
         let a = relay.request(filters.clone(), Default::default());
         let connect = requested.recv().await.unwrap();
         let (mut writes, incoming, first_session) = session();
@@ -3048,7 +3051,7 @@ mod tests {
             record_sink(records),
         );
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let connect = requested.recv().await.unwrap();
@@ -3080,7 +3083,7 @@ mod tests {
             record_sink(records),
         );
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let connect = requested.recv().await.unwrap();
@@ -3092,14 +3095,14 @@ mod tests {
             } => subscription_id,
             message => panic!("expected REQ, got {message:?}"),
         };
-        request.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
+        request.set_filters(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
         permits.send(()).unwrap();
         assert!(
             matches!(writes.recv().await, Some(ClientMessage::Close { subscription_id }) if subscription_id == old_id)
         );
         permits.send(()).unwrap();
         assert!(
-            matches!(writes.recv().await, Some(ClientMessage::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![Filter::new().kind(Kind::METADATA)])
+            matches!(writes.recv().await, Some(ClientMessage::Req { subscription_id, filters }) if subscription_id != old_id && filters == vec![FilterSnapshot::new().kind(Kind::METADATA)])
         );
         permits.send(()).unwrap();
     }
@@ -3115,7 +3118,7 @@ mod tests {
             record_sink(records),
         );
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let connect = requested.recv().await.unwrap();
@@ -3166,7 +3169,7 @@ mod tests {
             discarded_records(),
         );
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let mut connected = relay.connected();
@@ -3201,7 +3204,7 @@ mod tests {
         let mut connect_error = relay.connect_error();
         assert!(connect_error.snapshot().is_none());
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
 
@@ -3261,7 +3264,7 @@ mod tests {
             discarded_records(),
         );
         let request = relay.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
         let ms = std::time::Duration::from_millis;

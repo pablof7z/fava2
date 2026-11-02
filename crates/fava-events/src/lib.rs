@@ -6,7 +6,7 @@ use fava_event_model::{
     EventRank, EventStopCallback, EventWithRelays, deletion_targets, expired,
 };
 use fava_event_store::EventCache;
-use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp};
+use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl, Timestamp};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
 use std::time::Duration;
@@ -153,7 +153,7 @@ impl FavaEvents {
     /// scheduled.
     pub fn query(
         &self,
-        filters: &[Filter],
+        filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<EventWithRelays> {
         let records = self.inner.cache.query(filters, admitted_relays);
@@ -218,7 +218,7 @@ impl Worker {
                 .filter(|held| held.sig.is_some())
                 .or_else(|| {
                     self.cache
-                        .query(&[Filter::new().id(id)], None)
+                        .query(&[FilterSnapshot::new().id(id)], None)
                         .into_iter()
                         .next()
                         .map(|held| held.event)
@@ -266,7 +266,7 @@ impl Worker {
                         // The target is looked up in memory, then in the cache; one found in
                         // neither is recorded as a marker only.
                         let target = self.interner.get(id).or_else(|| {
-                            let found = self.cache.query(&[Filter::new().id(*id)], None);
+                            let found = self.cache.query(&[FilterSnapshot::new().id(*id)], None);
                             found.into_iter().next().map(|r| r.event)
                         });
                         if target.is_some_and(|target| target.pubkey == *author) {
@@ -306,7 +306,7 @@ impl Worker {
     fn stop(&mut self, id: EventId) {
         let Some(held) = self
             .cache
-            .query(&[Filter::new().id(id)], None)
+            .query(&[FilterSnapshot::new().id(id)], None)
             .into_iter()
             .next()
         else {
@@ -466,7 +466,7 @@ mod tests {
     impl EventCache for GatedCache {
         fn query(
             &self,
-            filters: &[Filter],
+            filters: &[FilterSnapshot],
             admitted: Option<&BTreeSet<RelayUrl>>,
         ) -> Vec<EventWithRelays> {
             self.cache.query(filters, admitted)
@@ -562,7 +562,9 @@ mod tests {
             let second = second.clone();
             move || {
                 events.accept(second);
-                returned.send(events.query(&[Filter::new()], None)).unwrap();
+                returned
+                    .send(events.query(&[FilterSnapshot::new()], None))
+                    .unwrap();
             }
         });
         let result = finished.recv_timeout(Duration::from_secs(3));
@@ -661,7 +663,7 @@ mod tests {
             changes.recv().unwrap().event,
             Some(wrap((*signed.event).clone()))
         );
-        assert_eq!(events.query(&[Filter::new()], None), vec![shown]);
+        assert_eq!(events.query(&[FilterSnapshot::new()], None), vec![shown]);
     }
 
     fn shown_by(record: &EventWithRelays, url: &str) -> EventWithRelays {
@@ -699,7 +701,10 @@ mod tests {
         );
         events.accept(later.clone());
         assert_eq!(changes.recv().unwrap().event, Some(later));
-        assert_eq!(events.query(&[Filter::new().id(good.id())], None), vec![]);
+        assert_eq!(
+            events.query(&[FilterSnapshot::new().id(good.id())], None),
+            vec![]
+        );
     }
 
     #[tokio::test]
@@ -743,7 +748,7 @@ mod tests {
         );
         events.accept(later.clone());
         assert_eq!(changes.recv().unwrap().event, Some(later));
-        let held = events.query(&[Filter::new().id(good.id())], None);
+        let held = events.query(&[FilterSnapshot::new().id(good.id())], None);
         assert_eq!(held.len(), 1);
         assert!(
             !held[0]
@@ -785,7 +790,12 @@ mod tests {
         while let Ok(change) = changes.recv_timeout(Duration::from_secs(1)) {
             assert!(change.deletes.is_empty());
         }
-        assert_eq!(events.query(&[Filter::new().id(target_id)], None).len(), 1);
+        assert_eq!(
+            events
+                .query(&[FilterSnapshot::new().id(target_id)], None)
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]
@@ -803,7 +813,7 @@ mod tests {
         assert_eq!(expired.deletes, vec![record.id()]);
         assert!(
             events
-                .query(&[Filter::new().id(record.id())], None)
+                .query(&[FilterSnapshot::new().id(record.id())], None)
                 .is_empty()
         );
     }
@@ -863,7 +873,7 @@ mod tests {
         backend.write(&change_of(&old)).unwrap();
         let (events, changes) = owner(backend.clone());
         assert_eq!(
-            events.query(&[Filter::new().id(old.id())], None),
+            events.query(&[FilterSnapshot::new().id(old.id())], None),
             vec![old.clone()]
         );
         events.accept(record(&author, 2, vec![]).await);
@@ -876,7 +886,7 @@ mod tests {
             .unwrap();
         assert!(
             backend
-                .read(&[Filter::new().id(old.id())])
+                .read(&[FilterSnapshot::new().id(old.id())])
                 .unwrap()
                 .is_empty()
         );
@@ -893,7 +903,11 @@ mod tests {
     async fn ordinary_arrivals_only_check_the_exact_marker_and_submit_the_contribution() {
         struct NoHistory;
         impl EventCache for NoHistory {
-            fn query(&self, _: &[Filter], _: Option<&BTreeSet<RelayUrl>>) -> Vec<EventWithRelays> {
+            fn query(
+                &self,
+                _: &[FilterSnapshot],
+                _: Option<&BTreeSet<RelayUrl>>,
+            ) -> Vec<EventWithRelays> {
                 panic!("ordinary input read events");
             }
             fn latest(&self, _: &Coordinate) -> Option<CoordinateState> {
@@ -1045,7 +1059,7 @@ mod tests {
         events.accept(expired);
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::METADATA)], None),
+            events.query(&[FilterSnapshot::new().kind(Kind::METADATA)], None),
             vec![old]
         );
         let plain = record(
@@ -1073,12 +1087,12 @@ mod tests {
         let events = FavaEvents::new(cache);
         events.on_change(Arc::new(move |change| output.send(change).unwrap()));
         for _ in 0..10 {
-            assert!(events.query(&[Filter::new()], None).is_empty());
+            assert!(events.query(&[FilterSnapshot::new()], None).is_empty());
         }
         // The cache deleted what it dropped, so the event does not linger in storage.
         for _ in 0..100 {
             if backend
-                .read(&[Filter::new().id(expired.id())])
+                .read(&[FilterSnapshot::new().id(expired.id())])
                 .unwrap()
                 .is_empty()
             {
@@ -1088,7 +1102,7 @@ mod tests {
         }
         assert!(
             backend
-                .read(&[Filter::new().id(expired.id())])
+                .read(&[FilterSnapshot::new().id(expired.id())])
                 .unwrap()
                 .is_empty()
         );
@@ -1117,13 +1131,13 @@ mod tests {
         let removal = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(removal.event.is_none());
         assert_eq!(removal.deletes, vec![unconfirmed.id()]);
-        assert!(events.query(&[Filter::new()], None).is_empty());
+        assert!(events.query(&[FilterSnapshot::new()], None).is_empty());
         let kept = confirmed(&record(&TestAccount::new("other"), 1, vec![]).await);
         events.accept(kept.clone());
         changes.recv().unwrap();
         stop(kept.id());
         assert!(changes.recv_timeout(Duration::from_millis(300)).is_err());
-        assert_eq!(events.query(&[Filter::new()], None), vec![kept]);
+        assert_eq!(events.query(&[FilterSnapshot::new()], None), vec![kept]);
     }
 
     #[tokio::test]
@@ -1136,14 +1150,19 @@ mod tests {
         events.accept(replacement.clone());
         changes.recv().unwrap();
         changes.recv().unwrap();
-        assert!(events.query(&[Filter::new().id(previous.id())], None).len() == 1);
+        assert!(
+            events
+                .query(&[FilterSnapshot::new().id(previous.id())], None)
+                .len()
+                == 1
+        );
         events.stop_callback()(replacement.id());
         let change = changes.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(change.event, Some(previous.clone()));
         assert!(!change.superseded);
         assert_eq!(change.deletes, vec![replacement.id()]);
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::METADATA)], None),
+            events.query(&[FilterSnapshot::new().kind(Kind::METADATA)], None),
             vec![previous]
         );
     }
@@ -1164,7 +1183,7 @@ mod tests {
         assert_eq!(change.event, Some(older.clone()));
         assert!(!change.superseded);
         assert_eq!(
-            events.query(&[Filter::new().kind(Kind::METADATA)], None),
+            events.query(&[FilterSnapshot::new().kind(Kind::METADATA)], None),
             vec![older]
         );
     }
@@ -1274,7 +1293,7 @@ mod tests {
         let record = record(&TestAccount::new("author"), 1, vec![]).await;
         events.accept(record.clone());
         let delivered = changes.recv().unwrap().event.unwrap().event;
-        let queried = events.query(&[Filter::new().id(record.id())], None);
+        let queried = events.query(&[FilterSnapshot::new().id(record.id())], None);
         assert!(Arc::ptr_eq(&delivered, &queried[0].event));
         // A repeat from another relay carries a different copy; the live one is delivered.
         let repeat = EventWithRelays {

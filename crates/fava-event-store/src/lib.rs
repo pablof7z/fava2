@@ -6,7 +6,7 @@ use fava_event_model::{
     expired, merge, pointer,
 };
 use fava_primitives::{
-    Coordinate, Event, EventId, Filter, PublicKey, RelayUrl, Timestamp, matches_filter,
+    Coordinate, Event, EventId, FilterSnapshot, PublicKey, RelayUrl, Timestamp, matches_filter,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -27,7 +27,7 @@ pub trait StoreBackend {
     /// index on `created_at` can serve the limit. The union over all filters, in no promised
     /// order. `EventStore` drops non-current, expired and wrong-relay events afterward and does
     /// not read again to fill the vacated places, so a caller can get fewer than `limit`.
-    fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error>;
+    fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error>;
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error>;
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error>;
 }
@@ -50,7 +50,7 @@ pub trait EventCache: Send + Sync {
     /// while more matching events exist.
     fn query(
         &self,
-        filters: &[Filter],
+        filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<EventWithRelays>;
     /// `None` is failure; a default state is a successful unknown coordinate.
@@ -278,7 +278,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
 }
 
 /// Whether every filter names IDs (and there is at least one filter).
-fn names_ids(filters: &[Filter]) -> bool {
+fn names_ids(filters: &[FilterSnapshot]) -> bool {
     !filters.is_empty() && filters.iter().all(|filter| filter.ids.is_some())
 }
 
@@ -295,7 +295,7 @@ impl<B: Clone> Clone for EventStore<B> {
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
     /// The backend's limited read of every filter, unflushed writes included. A filter without
     /// a limit reads every match.
-    fn stored(&self, filters: &[Filter]) -> Option<BTreeMap<EventId, EventWithRelays>> {
+    fn stored(&self, filters: &[FilterSnapshot]) -> Option<BTreeMap<EventId, EventWithRelays>> {
         // Snapshot before the backend read: a write absent from pending is committed, so the
         // read sees it.
         let pending: Vec<_> = {
@@ -347,10 +347,10 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
     fn query(
         &self,
-        filters: &[Filter],
+        filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<EventWithRelays> {
-        let filters: Vec<Filter> = filters
+        let filters: Vec<FilterSnapshot> = filters
             .iter()
             .cloned()
             .map(|mut filter| {
@@ -473,7 +473,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
 
     fn versions(&self, coordinate: &Coordinate) -> Option<Vec<EventWithRelays>> {
         let mut versions: Vec<_> = self
-            .stored(&[Filter::new()
+            .stored(&[FilterSnapshot::new()
                 .kind(coordinate.kind)
                 .author(coordinate.public_key)])?
             .into_values()

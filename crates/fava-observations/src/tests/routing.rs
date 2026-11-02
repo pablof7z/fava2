@@ -1,7 +1,9 @@
 use crate::routing::Routing;
 use crate::selection::Generation;
 use fava_event_builder::{Draft, EventBuilder};
-use fava_primitives::{EventId, Filter, Kind, PreparedEvent, SingleLetterTag, Tag, Timestamp};
+use fava_primitives::{
+    EventId, FilterSnapshot, Kind, PreparedEvent, SingleLetterTag, Tag, Timestamp,
+};
 use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,30 +20,30 @@ async fn indexed_candidates_match_a_full_scan_for_alternatives_and_empty_fields(
         .finalize(keys.public_key())
         .unwrap();
     let event = keys.sign(event).await;
-    let mut empty_fields = Filter::new();
+    let mut empty_fields = FilterSnapshot::new();
     empty_fields.ids = Some(BTreeSet::new());
     empty_fields.authors = Some(BTreeSet::new());
     empty_fields.kinds = Some(BTreeSet::new());
-    let mut impossible = Filter::new();
+    let mut impossible = FilterSnapshot::new();
     impossible
         .generic_tags
         .insert(SingleLetterTag::from_char('t').unwrap(), BTreeSet::new());
     let filters = [
-        Filter::new(),
-        Filter::new().ids([event.id, EventId::from_byte_array([0; 32])]),
-        Filter::new()
+        FilterSnapshot::new(),
+        FilterSnapshot::new().ids([event.id, EventId::from_byte_array([0; 32])]),
+        FilterSnapshot::new()
             .authors([other.public_key(), keys.public_key()])
             .hashtag("rust"),
-        Filter::new().kinds([Kind::METADATA, Kind::TEXT_NOTE]),
-        Filter::new().hashtags(["absent", "nostr"]),
-        Filter::new().hashtag("absent"),
-        Filter::new()
+        FilterSnapshot::new().kinds([Kind::METADATA, Kind::TEXT_NOTE]),
+        FilterSnapshot::new().hashtags(["absent", "nostr"]),
+        FilterSnapshot::new().hashtag("absent"),
+        FilterSnapshot::new()
             .author(keys.public_key())
             .until(Timestamp::from_secs(9)),
-        Filter::new()
+        FilterSnapshot::new()
             .author(keys.public_key())
             .since(Timestamp::from_secs(11)),
-        Filter::new().kind(Kind::METADATA),
+        FilterSnapshot::new().kind(Kind::METADATA),
         empty_fields,
         impossible,
     ];

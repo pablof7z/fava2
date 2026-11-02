@@ -36,11 +36,11 @@ Call `relay(url)` inside a Tokio runtime. One URL is one relay handle, whichever
 
 ```rust
 # use fava_relay_pools::FavaRelayPools;
-# use fava_primitives::{Filter, PublicKey};
+# use fava_primitives::{FilterSnapshot, PublicKey};
 # fn example(pools: FavaRelayPools, alice: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
 let url = "wss://relay.example".parse()?;
 let relay = pools.relay(url);
-let request = relay.request(vec![Filter::new().author(alice)], Default::default());
+let request = relay.request(vec![FilterSnapshot::new().author(alice)], Default::default());
 println!("request progress: {:?}", request.progress().snapshot());
 # Ok(())
 # }

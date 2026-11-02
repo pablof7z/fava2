@@ -133,7 +133,7 @@ through the same event-processing path as relay arrivals.
 
 ```rust,ignore
 let scoped = fava.default();
-let filter = Filter::new().kind(Kind::TEXT_NOTE).limit(20);
+let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(20);
 for event in scoped.query(std::slice::from_ref(&filter)) {
     println!("{}: {}", event.id, event.content);
 }

@@ -9,7 +9,7 @@ use fava_event_model::{
     pointer,
 };
 use fava_event_store::StoreBackend;
-use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey};
+use fava_primitives::{Coordinate, Event, EventId, FilterSnapshot, PublicKey};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::collections::HashSet;
 use std::fmt;
@@ -311,7 +311,7 @@ impl StoreBackend for SqliteStoreBackend {
         Ok(())
     }
 
-    fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error> {
+    fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error> {
         let mut connection = self
             .reader
             .lock()
@@ -415,7 +415,7 @@ mod tests {
         );
         assert!(
             backend
-                .read(&[Filter::new().id(new.id())])
+                .read(&[FilterSnapshot::new().id(new.id())])
                 .unwrap()
                 .is_empty()
         );
@@ -439,7 +439,10 @@ mod tests {
         };
         backend.write(&change(&signed)).unwrap();
         backend.write(&change(&unsigned)).unwrap();
-        assert_eq!(backend.read(&[Filter::new()]).unwrap(), vec![signed]);
+        assert_eq!(
+            backend.read(&[FilterSnapshot::new()]).unwrap(),
+            vec![signed]
+        );
     }
 
     #[tokio::test]
@@ -489,7 +492,9 @@ mod tests {
         assert_eq!(changed(), inserted + 2);
         associate();
         assert_eq!(changed(), inserted + 2);
-        let selected = backend.read(&[Filter::new().id(signed.id())]).unwrap();
+        let selected = backend
+            .read(&[FilterSnapshot::new().id(signed.id())])
+            .unwrap();
         assert_eq!(selected[0].event, signed.event);
         assert_eq!(selected[0].relays, [relay].into());
     }
@@ -533,7 +538,7 @@ mod tests {
         assert!(backend.write(&update).is_err());
         assert!(
             backend
-                .read(&[Filter::new().id(event.id())])
+                .read(&[FilterSnapshot::new().id(event.id())])
                 .unwrap()
                 .is_empty()
         );
@@ -568,7 +573,7 @@ mod tests {
         let reopened = SqliteStoreBackend::open(&path).unwrap();
         assert_eq!(
             reopened
-                .read(&[Filter::new().id(event.id())])
+                .read(&[FilterSnapshot::new().id(event.id())])
                 .unwrap()
                 .as_slice(),
             std::slice::from_ref(&event)
@@ -601,7 +606,7 @@ mod tests {
         let reopened = SqliteStoreBackend::open(&path).unwrap();
         assert!(
             reopened
-                .read(&[Filter::new().id(event.id())])
+                .read(&[FilterSnapshot::new().id(event.id())])
                 .unwrap()
                 .is_empty()
         );
@@ -649,7 +654,7 @@ mod tests {
         let _writer = backend.connection.lock().unwrap();
         assert_eq!(
             backend
-                .read(&[Filter::new().id(record.id())])
+                .read(&[FilterSnapshot::new().id(record.id())])
                 .unwrap()
                 .len(),
             1
@@ -709,7 +714,7 @@ mod tests {
         let reopened = SqliteStoreBackend::open(&path).unwrap();
         assert!(
             reopened
-                .read(&[Filter::new().id(record.id())])
+                .read(&[FilterSnapshot::new().id(record.id())])
                 .unwrap()
                 .is_empty()
         );

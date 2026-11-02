@@ -141,7 +141,7 @@ route reading `Outbox`'s destinations re-runs its pass then, not on a timer.
 # use fava_routing::{RouteRequest, Routers};
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
-# use fava_primitives::{Filter, Kind, RelayUrl, Tag, Timestamp};
+# use fava_primitives::{FilterSnapshot, Kind, RelayUrl, Tag, Timestamp};
 # use std::sync::Arc;
 # use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone)]
@@ -180,7 +180,7 @@ outbox.add(indexer.clone());
 routing.install(Routers::new().with(outbox));
 
 let author = TestAccount::new("author");
-let route = routing.route(RouteRequest::read([Filter::new().author(author.public_key())]));
+let route = routing.route(RouteRequest::read([FilterSnapshot::new().author(author.public_key())]));
 assert!(!route.snapshot().finished()); // unresolved: still looking the author up
 
 // Stand in for the indexer connection Outbox opened to resolve the unknown author.

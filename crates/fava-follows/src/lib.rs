@@ -8,7 +8,7 @@ use fava::{FilterInput, Scoped, Signer};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Live, Value};
 use fava_nip51::{Error, List};
-use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, Tag};
+use fava_primitives::{Event, EventId, FilterSnapshot, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
@@ -21,7 +21,7 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
             Vec::new()
         } else {
             vec![
-                Filter::new()
+                FilterSnapshot::new()
                     .kind(Kind::CONTACT_LIST)
                     .authors(authors.iter().copied()),
             ]
@@ -337,7 +337,7 @@ mod tests {
         assert_eq!(
             filters,
             vec![
-                Filter::new()
+                FilterSnapshot::new()
                     .kind(Kind::CONTACT_LIST)
                     .author(first_viewer.public_key())
             ]
@@ -379,7 +379,7 @@ mod tests {
                 assert_eq!(
                     filters,
                     vec![
-                        Filter::new()
+                        FilterSnapshot::new()
                             .kind(Kind::CONTACT_LIST)
                             .author(second_viewer.public_key())
                     ]

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use fava_primitives::{Event, EventId, Filter};
+use fava_primitives::{Event, EventId, FilterSnapshot};
 use serde_json::{Value as JsonValue, json, value::RawValue};
 
 /// A NIP-01 message we send to a relay.
@@ -17,7 +17,7 @@ pub enum ClientMessage {
         /// The subscription id this REQ opens or replaces.
         subscription_id: String,
         /// The filters requested under `subscription_id`.
-        filters: Vec<Filter>,
+        filters: Vec<FilterSnapshot>,
     },
     /// Ends one subscription, written as NIP-01 `["CLOSE", <subscription_id>]`.
     Close {

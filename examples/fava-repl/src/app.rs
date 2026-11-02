@@ -870,7 +870,7 @@ pub(crate) mod tests {
                             Ok(Value::Number(
                                 call.event_cache()
                                     .query(
-                                        &[fava_primitives::Filter::new().limit(usize::MAX)],
+                                        &[fava_primitives::FilterSnapshot::new().limit(usize::MAX)],
                                         None,
                                     )
                                     .len()

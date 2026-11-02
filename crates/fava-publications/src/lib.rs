@@ -1047,7 +1047,7 @@ mod tests {
     use fava_event_builder::{Draft, EventBuilder};
     use fava_live::{Changes, Value};
     use fava_primitives::Event;
-    use fava_primitives::{Filter, Kind};
+    use fava_primitives::{FilterSnapshot, Kind};
     use fava_relay::{
         BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
         TransportWriter,
@@ -2388,7 +2388,7 @@ mod tests {
             .unwrap();
 
         let keep_connection = unreachable_runtime.request(
-            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)],
             Default::default(),
         );
 

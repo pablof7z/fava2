@@ -4,7 +4,7 @@ use fava_event_builder::{Draft, EventBuilder};
 use fava_event_model::{EventChange, EventRank, EventWithRelays};
 use fava_event_store::*;
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_primitives::{Event, Filter, Kind, RelayUrl, Tag, Timestamp};
+use fava_primitives::{Event, FilterSnapshot, Kind, RelayUrl, Tag, Timestamp};
 use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -53,12 +53,12 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
     started.recv().unwrap();
     assert!(
         backend
-            .read(&[Filter::new().id(record.id())])
+            .read(&[FilterSnapshot::new().id(record.id())])
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        store.query(&[Filter::new().id(record.id())], None),
+        store.query(&[FilterSnapshot::new().id(record.id())], None),
         vec![record.clone()]
     );
     assert_eq!(
@@ -73,7 +73,7 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
     done.recv().unwrap();
     assert!(
         !backend
-            .read(&[Filter::new().id(record.id())])
+            .read(&[FilterSnapshot::new().id(record.id())])
             .unwrap()
             .is_empty()
     );
@@ -89,7 +89,7 @@ async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied
     store.write(&change(&ephemeral));
     assert!(
         store
-            .query(&[Filter::new().id(ephemeral.id())], None)
+            .query(&[FilterSnapshot::new().id(ephemeral.id())], None)
             .is_empty()
     );
 
@@ -106,13 +106,13 @@ async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied
 
     assert!(
         backend
-            .read(&[Filter::new().id(ephemeral.id())])
+            .read(&[FilterSnapshot::new().id(ephemeral.id())])
             .unwrap()
             .is_empty()
     );
     assert!(
         !backend
-            .read(&[Filter::new().id(ordinary.id())])
+            .read(&[FilterSnapshot::new().id(ordinary.id())])
             .unwrap()
             .is_empty()
     );
@@ -136,7 +136,7 @@ async fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
     };
     store.write(&change(&unsigned));
     store.write(&change(&shown));
-    let held = store.query(&[Filter::new().id(full.id())], None);
+    let held = store.query(&[FilterSnapshot::new().id(full.id())], None);
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].event.sig, full.event.sig);
     assert_eq!(held[0].relays.len(), 2);
@@ -181,7 +181,7 @@ async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
         second.id()
     );
     assert_eq!(
-        store.query(&[Filter::new().kind(Kind::METADATA)], None),
+        store.query(&[FilterSnapshot::new().kind(Kind::METADATA)], None),
         vec![second]
     );
     assert_eq!(
@@ -210,20 +210,20 @@ async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_i
     for event in [&v1, &v2, &note1, &note2] {
         store.write(&change(event));
     }
-    let profiles = Filter::new().kind(Kind::METADATA);
+    let profiles = FilterSnapshot::new().kind(Kind::METADATA);
     assert_eq!(
         store.query(std::slice::from_ref(&profiles), None),
         vec![v2.clone()]
     );
     assert_eq!(
-        store.query(&[Filter::new().id(v1.id())], None),
+        store.query(&[FilterSnapshot::new().id(v1.id())], None),
         vec![v1.clone()]
     );
     // Newest first, each filter's limit applied, filters unioned.
     assert_eq!(
         store.query(
             &[
-                Filter::new().kind(Kind::TEXT_NOTE).limit(1),
+                FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(1),
                 profiles.clone()
             ],
             None
@@ -236,8 +236,15 @@ async fn queries_serve_current_versions_to_broad_filters_and_exact_versions_to_i
         ..Default::default()
     });
     assert!(store.query(&[profiles], None).is_empty());
-    assert!(store.query(&[Filter::new().id(v2.id())], None).is_empty());
-    assert_eq!(store.query(&[Filter::new().id(v1.id())], None), vec![v1]);
+    assert!(
+        store
+            .query(&[FilterSnapshot::new().id(v2.id())], None)
+            .is_empty()
+    );
+    assert_eq!(
+        store.query(&[FilterSnapshot::new().id(v1.id())], None),
+        vec![v1]
+    );
 }
 
 #[tokio::test]
@@ -258,8 +265,8 @@ async fn unflushed_versions_answer_id_filters_alone_and_beside_a_filter_that_nam
     assert_eq!(
         store.query(
             &[
-                Filter::new().id(v1.id()),
-                Filter::new().id(unknown.id()).id(other.id())
+                FilterSnapshot::new().id(v1.id()),
+                FilterSnapshot::new().id(unknown.id()).id(other.id())
             ],
             None
         ),
@@ -269,8 +276,8 @@ async fn unflushed_versions_answer_id_filters_alone_and_beside_a_filter_that_nam
     assert_eq!(
         store.query(
             &[
-                Filter::new().id(v1.id()),
-                Filter::new().kind(Kind::METADATA)
+                FilterSnapshot::new().id(v1.id()),
+                FilterSnapshot::new().kind(Kind::METADATA)
             ],
             None
         ),
@@ -281,7 +288,11 @@ async fn unflushed_versions_answer_id_filters_alone_and_beside_a_filter_that_nam
         deletes: vec![v1.id()],
         ..Default::default()
     });
-    assert!(store.query(&[Filter::new().id(v1.id())], None).is_empty());
+    assert!(
+        store
+            .query(&[FilterSnapshot::new().id(v1.id())], None)
+            .is_empty()
+    );
     for _ in 0..4 {
         permit.send(()).unwrap();
     }
@@ -308,10 +319,13 @@ async fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
         Some(EventRank::of(&new.event))
     );
     assert_eq!(
-        store.query(&[Filter::new().kind(Kind::METADATA)], None),
+        store.query(&[FilterSnapshot::new().kind(Kind::METADATA)], None),
         vec![new]
     );
-    assert_eq!(store.query(&[Filter::new().id(old.id())], None), vec![old]);
+    assert_eq!(
+        store.query(&[FilterSnapshot::new().id(old.id())], None),
+        vec![old]
+    );
 }
 
 #[tokio::test]
@@ -340,9 +354,12 @@ async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_witho
     // v3 is published and stopped unconfirmed: v1 is under the cutoff, so the pointer is cleared.
     store.write(&change(&v3));
     store.stop(&v3.event, None);
-    let profiles = Filter::new().kind(Kind::METADATA);
+    let profiles = FilterSnapshot::new().kind(Kind::METADATA);
     assert!(store.query(&[profiles], None).is_empty());
-    assert_eq!(store.query(&[Filter::new().id(v1.id())], None), vec![v1]);
+    assert_eq!(
+        store.query(&[FilterSnapshot::new().id(v1.id())], None),
+        vec![v1]
+    );
 }
 
 #[tokio::test]
@@ -412,7 +429,11 @@ async fn stopping_a_version_the_pointer_does_not_name_leaves_the_pointer() {
         store.latest(&coordinate).unwrap().latest,
         Some(EventRank::of(&v2.event))
     );
-    assert!(store.query(&[Filter::new().id(v1.id())], None).is_empty());
+    assert!(
+        store
+            .query(&[FilterSnapshot::new().id(v1.id())], None)
+            .is_empty()
+    );
 }
 
 fn at_relay(mut record: EventWithRelays, relay: &str) -> EventWithRelays {
@@ -428,16 +449,22 @@ async fn filters_without_a_limit_get_the_default_and_an_explicit_limit_wins() {
     for at in 1..=total {
         store.write(&change(&signed(&author, Kind::TEXT_NOTE, at, vec![]).await));
     }
-    let newest = store.query(&[Filter::new()], None);
+    let newest = store.query(&[FilterSnapshot::new()], None);
     assert_eq!(newest.len(), DEFAULT_QUERY_LIMIT);
     assert_eq!(newest[0].event.created_at, Timestamp::from_secs(total));
     assert_eq!(
         store
-            .query(&[Filter::new().limit(DEFAULT_QUERY_LIMIT + 5)], None)
+            .query(
+                &[FilterSnapshot::new().limit(DEFAULT_QUERY_LIMIT + 5)],
+                None
+            )
             .len(),
         DEFAULT_QUERY_LIMIT + 5
     );
-    assert_eq!(store.query(&[Filter::new().limit(3)], None).len(), 3);
+    assert_eq!(
+        store.query(&[FilterSnapshot::new().limit(3)], None).len(),
+        3
+    );
 }
 
 #[tokio::test]
@@ -452,11 +479,15 @@ async fn a_filter_without_a_limit_naming_ids_gets_its_id_count() {
         store.write(&change(&record));
     }
     assert_eq!(
-        store.query(&[Filter::new().ids(ids.clone())], None).len(),
+        store
+            .query(&[FilterSnapshot::new().ids(ids.clone())], None)
+            .len(),
         ids.len()
     );
     assert_eq!(
-        store.query(&[Filter::new().ids(ids).limit(3)], None).len(),
+        store
+            .query(&[FilterSnapshot::new().ids(ids).limit(3)], None)
+            .len(),
         3
     );
 }
@@ -477,7 +508,10 @@ async fn a_limited_read_that_loses_versions_afterward_returns_fewer_without_read
     }
     // The 2 newest stored events are both versions of one profile; the older is dropped and
     // the note is not read in its place.
-    assert_eq!(store.query(&[Filter::new().limit(2)], None), vec![current]);
+    assert_eq!(
+        store.query(&[FilterSnapshot::new().limit(2)], None),
+        vec![current]
+    );
 }
 
 #[tokio::test]
@@ -497,13 +531,16 @@ async fn only_events_seen_on_an_admitted_relay_are_returned() {
         store.write(&change(event));
     }
     let admitted: BTreeSet<_> = [RelayUrl::parse("wss://one.example").unwrap()].into();
-    assert_eq!(store.query(&[Filter::new()], Some(&admitted)), vec![first]);
+    assert_eq!(
+        store.query(&[FilterSnapshot::new()], Some(&admitted)),
+        vec![first]
+    );
     assert!(
         store
-            .query(&[Filter::new()], Some(&BTreeSet::new()))
+            .query(&[FilterSnapshot::new()], Some(&BTreeSet::new()))
             .is_empty()
     );
-    assert_eq!(store.query(&[Filter::new()], None).len(), 3);
+    assert_eq!(store.query(&[FilterSnapshot::new()], None).len(), 3);
 }
 
 #[tokio::test]
@@ -521,10 +558,13 @@ async fn expired_events_are_never_returned_and_are_deleted() {
     let live = signed(&author, Kind::TEXT_NOTE, 2, vec![]).await;
     backend.write(&change(&lapsed)).unwrap();
     backend.write(&change(&live)).unwrap();
-    assert_eq!(store.query(&[Filter::new()], None), vec![live.clone()]);
+    assert_eq!(
+        store.query(&[FilterSnapshot::new()], None),
+        vec![live.clone()]
+    );
     for _ in 0..100 {
         if backend
-            .read(&[Filter::new().id(lapsed.id())])
+            .read(&[FilterSnapshot::new().id(lapsed.id())])
             .unwrap()
             .is_empty()
         {

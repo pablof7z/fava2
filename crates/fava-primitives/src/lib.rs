@@ -15,7 +15,7 @@ mod time;
 
 pub use coordinate::Coordinate;
 pub use error::ParseError;
-pub use filter::{Filter, PreparedEvent, matches_filter};
+pub use filter::{FilterSnapshot, PreparedEvent, matches_filter};
 pub use ids::{EventId, PublicKey, Signature};
 pub use kind::Kind;
 pub use relay_url::RelayUrl;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::ObservationChange;
 use fava_event_model::{EventChange, EventWithRelays};
-use fava_primitives::{Event, EventId, Filter, PreparedEvent, RelayUrl};
+use fava_primitives::{Event, EventId, FilterSnapshot, PreparedEvent, RelayUrl};
 
 struct Candidate {
     event: Arc<Event>,
@@ -20,7 +20,7 @@ pub(super) struct Generation(usize);
 #[derive(Default)]
 pub(super) struct Selection {
     generation: Generation,
-    filters: Vec<Arc<Filter>>,
+    filters: Vec<Arc<FilterSnapshot>>,
     held: BTreeSet<EventId>,
     /// Held versions that a newer version replaced; only `ids` filters keep them.
     replaced: BTreeSet<EventId>,
@@ -38,7 +38,7 @@ impl Selection {
     pub fn backfilled(
         &self,
         generation: Generation,
-        filters: Vec<Arc<Filter>>,
+        filters: Vec<Arc<FilterSnapshot>>,
         backfill: Vec<EventWithRelays>,
         held_event: impl Fn(&EventId) -> Option<Arc<Event>>,
     ) -> (Self, BTreeMap<EventId, Arc<Event>>) {
@@ -194,6 +194,6 @@ impl Selection {
 pub(super) fn admits(record: &EventWithRelays, admitted: Option<&BTreeSet<RelayUrl>>) -> bool {
     admitted.is_none_or(|relays| !record.relays.is_disjoint(relays))
 }
-fn exact(filter: &Filter, id: EventId) -> bool {
+fn exact(filter: &FilterSnapshot, id: EventId) -> bool {
     filter.ids.as_ref().is_some_and(|ids| ids.contains(&id))
 }

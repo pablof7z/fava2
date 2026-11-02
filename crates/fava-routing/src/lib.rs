@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{Event, Filter, PublicKey, RelayUrl};
+use fava_primitives::{Event, FilterSnapshot, PublicKey, RelayUrl};
 
 /// Immutable input for one retained route, passed to every router untouched.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub enum RouteRequest {
 
 impl RouteRequest {
     /// A read: its filters.
-    pub fn read(filters: impl IntoIterator<Item = Filter>) -> Self {
+    pub fn read(filters: impl IntoIterator<Item = FilterSnapshot>) -> Self {
         Self::Read(ReadRouteRequest {
             filters: filters.into_iter().collect(),
         })
@@ -49,11 +49,11 @@ impl RouteRequest {
 /// The complete filters of one routed read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadRouteRequest {
-    filters: Arc<[Filter]>,
+    filters: Arc<[FilterSnapshot]>,
 }
 impl ReadRouteRequest {
     /// The filters this read was opened with.
-    pub fn filters(&self) -> &[Filter] {
+    pub fn filters(&self) -> &[FilterSnapshot] {
         &self.filters
     }
 }
@@ -79,7 +79,7 @@ pub struct Destination {
     /// The relay this router picked.
     pub relay: RelayUrl,
     /// Reads: the filters to send on this relay.
-    pub filters: Vec<Filter>,
+    pub filters: Vec<FilterSnapshot>,
     /// The pubkeys this relay covers for the request: authors on reads, the
     /// author or `p`-tagged recipients on publications. Empty covers no one
     /// specific; the relay is still included.
@@ -144,7 +144,7 @@ impl RouteRevision {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SelectedDestination {
     relay: RelayUrl,
-    filters: Arc<[Filter]>,
+    filters: Arc<[FilterSnapshot]>,
 }
 impl SelectedDestination {
     /// The selected relay.
@@ -152,7 +152,7 @@ impl SelectedDestination {
         &self.relay
     }
     /// The deduplicated union of every filter any router sent this relay; empty for publications.
-    pub fn filters(&self) -> &[Filter] {
+    pub fn filters(&self) -> &[FilterSnapshot] {
         &self.filters
     }
 }
@@ -219,7 +219,7 @@ struct RouteTransition {
     starting: bool,
     refresh_epoch: u64,
     work: Option<Arc<Work>>,
-    selected: BTreeMap<RelayUrl, BTreeSet<Filter>>,
+    selected: BTreeMap<RelayUrl, BTreeSet<FilterSnapshot>>,
     tasks: Vec<tokio::task::AbortHandle>,
 }
 struct Registration {
@@ -408,7 +408,7 @@ struct Owner {
 /// use fava_routing::{
 ///     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 /// };
-/// use fava_primitives::{Filter, RelayUrl};
+/// use fava_primitives::{FilterSnapshot, RelayUrl};
 ///
 /// struct FixedRelay(RelayUrl);
 /// impl Router for FixedRelay {
@@ -419,7 +419,7 @@ struct Owner {
 ///         })
 ///     }
 /// }
-/// struct FixedRelayWork { relay: RelayUrl, filters: Vec<Filter> }
+/// struct FixedRelayWork { relay: RelayUrl, filters: Vec<FilterSnapshot> }
 /// impl RouterWork for FixedRelayWork {
 ///     fn routes(&self, _earlier: &[Destination]) -> RouterObservation {
 ///         RouterObservation {
@@ -437,7 +437,7 @@ struct Owner {
 /// let routing = FavaRouting::new();
 ///
 /// // Opened before `install`, this route retains its registration but starts empty.
-/// let route = routing.route(RouteRequest::read([Filter::new()]));
+/// let route = routing.route(RouteRequest::read([FilterSnapshot::new()]));
 /// assert!(route.snapshot().destinations().is_empty());
 ///
 /// // `install` starts every still-retained route against the newly installed routers.

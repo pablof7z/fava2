@@ -151,7 +151,7 @@ upgrades an unsigned event. `event(id)` returns `Option<Arc<Event>>` through a w
 the cache or a consumer must retain the event for a later lookup to find it.
 
 ```rust
-# fn example(events: &fava_events::FavaEvents, filters: &[fava_primitives::Filter]) {
+# fn example(events: &fava_events::FavaEvents, filters: &[fava_primitives::FilterSnapshot]) {
 for record in events.query(filters, None) {
     println!("{}: {}", record.event.id, record.event.content);
 }

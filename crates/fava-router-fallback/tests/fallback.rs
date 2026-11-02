@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Changes, Value};
-use fava_primitives::{Filter, Kind, PublicKey, RelayUrl, Tag, Tags};
+use fava_primitives::{FilterSnapshot, Kind, PublicKey, RelayUrl, Tag, Tags};
 use fava_router_fallback::Fallback;
 use fava_routing::{
     Destination, FavaRouting, Route, RouteRequest, Router, RouterObservation, RouterWork, Routers,
@@ -19,8 +19,8 @@ fn fallback(name: &str) -> Fallback {
     fallback
 }
 
-fn filter(authors: impl IntoIterator<Item = PublicKey>) -> Filter {
-    Filter::new().kind(Kind::TEXT_NOTE).authors(authors)
+fn filter(authors: impl IntoIterator<Item = PublicKey>) -> FilterSnapshot {
+    FilterSnapshot::new().kind(Kind::TEXT_NOTE).authors(authors)
 }
 
 fn destination(name: &str, authors: impl IntoIterator<Item = PublicKey> + Clone) -> Destination {
@@ -31,7 +31,7 @@ fn destination(name: &str, authors: impl IntoIterator<Item = PublicKey> + Clone)
     }
 }
 
-fn filters_on(route: &Route, relay: &RelayUrl) -> Vec<Filter> {
+fn filters_on(route: &Route, relay: &RelayUrl) -> Vec<FilterSnapshot> {
     route
         .snapshot()
         .destinations()
@@ -111,7 +111,7 @@ async fn later_coverage_narrows_the_fallback_to_what_is_still_uncovered() {
 
 #[tokio::test]
 async fn authorless_reads_only_go_to_fallback_when_no_earlier_destination_carries_them() {
-    let filter = Filter::new().kind(Kind::TEXT_NOTE);
+    let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
     let routing = FavaRouting::new();
     routing.install(Routers::new().with(fallback("fallback")));
     let route = routing.route(RouteRequest::read([filter.clone()]));

@@ -7,10 +7,10 @@ merging, ordering, de-duplication and paging are the feed's.
 ```rust
 use fava::Scoped;
 use fava_feed::Feed;
-use fava_primitives::{Filter, Kind, PublicKey};
+use fava_primitives::{FilterSnapshot, Kind, PublicKey};
 
 # fn example(on_a: &Scoped, on_b: &Scoped, author: PublicKey) {
-let notes = Filter::new().kind(Kind::TEXT_NOTE).author(author).limit(20);
+let notes = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(author).limit(20);
 let feed = Feed::new([on_a.subscribe(notes.clone()), on_b.subscribe(notes)]);
 
 let events = feed.events();            // Live<Vec<Arc<Event>>>: render this

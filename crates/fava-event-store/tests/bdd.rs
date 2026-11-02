@@ -4,7 +4,7 @@ use cucumber::{World, given, then, when};
 use fava_event_model::{EventChange, EventWithRelays};
 use fava_event_store::{EventCache, EventStore, StoreBackend};
 use fava_event_store_sqlite::SqliteStoreBackend;
-use fava_primitives::Filter;
+use fava_primitives::FilterSnapshot;
 use fava_test_support::TestAccount;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -83,7 +83,7 @@ fn event_readable(w: &mut W) {
             .as_ref()
             .unwrap()
             .cache
-            .query(&[Filter::new().id(event.id())], None),
+            .query(&[FilterSnapshot::new().id(event.id())], None),
         vec![event.clone()]
     );
 }
@@ -95,7 +95,7 @@ fn event_not_written(w: &mut W) {
             .as_ref()
             .unwrap()
             .backend
-            .read(&[Filter::new().id(w.event.as_ref().unwrap().id())])
+            .read(&[FilterSnapshot::new().id(w.event.as_ref().unwrap().id())])
             .unwrap()
             .is_empty()
     );

@@ -10,7 +10,7 @@ use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{FilterInput, Items, ObservationChange, ObservationChangeCallback};
-use fava_primitives::{Event, Filter, PublicKey, RelayUrl};
+use fava_primitives::{Event, FilterSnapshot, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
@@ -172,7 +172,7 @@ impl Scoped {
     }
     /// The known events matching any of `filters` under this scope's relay admission.
     /// Requests no relay work.
-    pub fn query(&self, filters: &[Filter]) -> Vec<Arc<Event>> {
+    pub fn query(&self, filters: &[FilterSnapshot]) -> Vec<Arc<Event>> {
         self.observations
             .query(filters, self.scope.exclusive_relays())
     }
@@ -256,8 +256,8 @@ type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
 ///
 /// ```no_run
 /// # use fava::{Fava, Scope};
-/// # use fava_primitives::Filter;
-/// # fn demo(fava: Fava, filter: Filter) {
+/// # use fava_primitives::FilterSnapshot;
+/// # fn demo(fava: Fava, filter: FilterSnapshot) {
 /// let subscription = fava
 ///     .default()
 ///     .subscribe(filter)
@@ -732,7 +732,7 @@ mod tests {
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
         let _subscription = fava
             .scoped(Scope::new().with_use_relays(false))
-            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .subscribe(FilterSnapshot::new().kind(Kind::TEXT_NOTE))
             .on_change(move |change| {
                 let _ = output.send(change);
             })
@@ -784,7 +784,7 @@ mod tests {
         let (output, received) = tokio::sync::mpsc::unbounded_channel();
         let subscription = fava
             .scoped(Scope::new().with_use_relays(false))
-            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .subscribe(FilterSnapshot::new().kind(Kind::TEXT_NOTE))
             .on_change(move |change| {
                 let _ = output.send(change);
             })
@@ -809,7 +809,7 @@ mod tests {
         let (first, second, third) = (Arc::clone(&runs), Arc::clone(&runs), Arc::clone(&runs));
         let builder = fava
             .default()
-            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .subscribe(FilterSnapshot::new().kind(Kind::TEXT_NOTE))
             .on_change(move |_| first.lock().unwrap().push(1))
             .on_change(move |_| second.lock().unwrap().push(2));
         let more = builder
@@ -827,7 +827,7 @@ mod tests {
         let fava = quiet_fava();
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
         let _subscription = fava
-            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .subscribe(FilterSnapshot::new().kind(Kind::TEXT_NOTE))
             .on_change(move |change| {
                 let _ = output.send(change);
             })
@@ -886,7 +886,7 @@ mod tests {
 
         let subscription = fava
             .scoped(Scope::new().with_exclusive_relays([relay.clone()]))
-            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .subscribe(FilterSnapshot::new().kind(Kind::TEXT_NOTE))
             .start();
 
         let requests = subscription.requests().snapshot();

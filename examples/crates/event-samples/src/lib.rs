@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use fava::{Fava, Scope};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_primitives::{
-    Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
+    Coordinate, Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, Tag, Timestamp,
 };
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_relay::Transport;
@@ -495,7 +495,7 @@ pub async fn fetch_events(
         });
     }
 
-    let filter = Filter::new()
+    let filter = FilterSnapshot::new()
         .kinds(FETCH_KINDS.map(Kind::from))
         .limit(limit);
     let cache = std::sync::Arc::new(fava_event_store::EventStore::new(
@@ -532,7 +532,7 @@ pub async fn fetch_events(
 async fn fetch_until_done(
     fava: &Fava,
     relays: &[RelayUrl],
-    filter: Filter,
+    filter: FilterSnapshot,
     appender: &VerifiedAppender,
     limit: usize,
     timeout: Duration,

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::selection::Generation;
 use fava_primitives::{
-    Event, EventId, Filter, Kind, PreparedEvent, PublicKey, RelayUrl, SingleLetterTag,
+    Event, EventId, FilterSnapshot, Kind, PreparedEvent, PublicKey, RelayUrl, SingleLetterTag,
 };
 
 type FilterKey = (usize, usize);
@@ -22,7 +22,7 @@ enum Anchor {
 }
 
 impl Anchor {
-    fn of(filter: &Filter) -> Self {
+    fn of(filter: &FilterSnapshot) -> Self {
         if filter.generic_tags.values().any(BTreeSet::is_empty) {
             return Self::Empty;
         }
@@ -91,7 +91,7 @@ struct Index {
 struct Registration {
     generation: Generation,
     context: usize,
-    filters: Vec<(Arc<Filter>, Anchor)>,
+    filters: Vec<(Arc<FilterSnapshot>, Anchor)>,
 }
 
 impl Routing {
@@ -99,7 +99,7 @@ impl Routing {
         &mut self,
         view: usize,
         generation: Generation,
-        filters: &[Arc<Filter>],
+        filters: &[Arc<FilterSnapshot>],
         scope: Option<&BTreeSet<RelayUrl>>,
     ) {
         self.remove(view);

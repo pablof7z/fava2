@@ -162,7 +162,7 @@ use std::sync::Arc;
 use fava_relay::Relay;
 use fava_transport_websocket::WebSocketTransport;
 use futures_util::{SinkExt, StreamExt};
-use fava_primitives::{Filter, Kind};
+use fava_primitives::{FilterSnapshot, Kind};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
@@ -196,7 +196,7 @@ async fn main() {
         },
     );
     // The REQ crosses the socket and the answer comes back as an inbound message.
-    let req = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)], Default::default());
+    let req = relay.request(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)], Default::default());
     let mut progress = req.progress();
     loop {
         if progress.snapshot().eose {

@@ -513,10 +513,10 @@ fn a_relay_url_serializes_in_its_spelling_and_parses_back() {
 
 #[test]
 fn a_filter_writes_nip01_json() {
-    assert_eq!(serde_json::to_string(&Filter::new()).unwrap(), "{}");
+    assert_eq!(serde_json::to_string(&FilterSnapshot::new()).unwrap(), "{}");
 
     let id = EventId::from_hex(&"ab".repeat(32)).unwrap();
-    let filter = Filter::new()
+    let filter = FilterSnapshot::new()
         .id(id)
         .author(author())
         .kinds([Kind::TEXT_NOTE, Kind::METADATA])
@@ -539,7 +539,9 @@ fn a_filter_writes_nip01_json() {
 #[test]
 fn filter_helpers_name_their_tag_letters_and_values() {
     let coordinate = Coordinate::new(Kind::from(30_023), author()).identifier("slug");
-    let filter = Filter::new().identifier("slug").coordinate(&coordinate);
+    let filter = FilterSnapshot::new()
+        .identifier("slug")
+        .coordinate(&coordinate);
 
     assert_eq!(
         filter.generic_tags[&SingleLetterTag::LOWERCASE_D],
@@ -549,8 +551,8 @@ fn filter_helpers_name_their_tag_letters_and_values() {
         filter.generic_tags[&SingleLetterTag::LOWERCASE_A],
         [coordinate.to_string()].into()
     );
-    assert!(Filter::new().is_empty());
-    assert!(!Filter::new().limit(0).is_empty());
+    assert!(FilterSnapshot::new().is_empty());
+    assert!(!FilterSnapshot::new().limit(0).is_empty());
 }
 
 #[test]
@@ -565,17 +567,23 @@ fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
         ],
     );
     let prepared = PreparedEvent::new(&event);
-    assert!(prepared.matches(&Filter::new().author(author()).hashtags(["other", "rust"])));
     assert!(
         prepared.matches(
-            &Filter::new()
+            &FilterSnapshot::new()
+                .author(author())
+                .hashtags(["other", "rust"])
+        )
+    );
+    assert!(
+        prepared.matches(
+            &FilterSnapshot::new()
                 .since(Timestamp::from_secs(10))
                 .until(Timestamp::from_secs(10))
                 .limit(0)
         )
     );
-    assert!(!prepared.matches(&Filter::new().since(Timestamp::from_secs(11))));
-    assert!(!prepared.matches(&Filter::new().hashtag("missing")));
+    assert!(!prepared.matches(&FilterSnapshot::new().since(Timestamp::from_secs(11))));
+    assert!(!prepared.matches(&FilterSnapshot::new().hashtag("missing")));
     assert_eq!(
         prepared
             .tag_values()
@@ -588,10 +596,10 @@ fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
 #[test]
 fn an_absent_collection_is_unconstrained_and_an_empty_one_matches_nothing() {
     let event = event(Kind::TEXT_NOTE, 10, [Tag::hashtag("rust")]);
-    assert!(matches_filter(&event, &Filter::new()));
-    assert!(!Filter::new().matches_nothing());
+    assert!(matches_filter(&event, &FilterSnapshot::new()));
+    assert!(!FilterSnapshot::new().matches_nothing());
     for empty in 0..3 {
-        let mut filter = Filter::new();
+        let mut filter = FilterSnapshot::new();
         match empty {
             0 => filter.ids = Some(Default::default()),
             1 => filter.authors = Some(Default::default()),
@@ -601,19 +609,22 @@ fn an_absent_collection_is_unconstrained_and_an_empty_one_matches_nothing() {
         assert!(!matches_filter(&event, &filter));
     }
     assert!(
-        Filter::new()
+        FilterSnapshot::new()
             .custom_tags(SingleLetterTag::LOWERCASE_T, Vec::<String>::new())
             .matches_nothing()
     );
-    assert!(!matches_filter(&event, &Filter::new().kind(Kind::METADATA)));
     assert!(!matches_filter(
         &event,
-        &Filter::new().id(EventId::from_byte_array([1; 32]))
+        &FilterSnapshot::new().kind(Kind::METADATA)
     ));
-    assert!(matches_filter(&event, &Filter::new().id(event.id)));
     assert!(!matches_filter(
         &event,
-        &Filter::new().custom_tags(SingleLetterTag::LOWERCASE_T, Vec::<String>::new())
+        &FilterSnapshot::new().id(EventId::from_byte_array([1; 32]))
+    ));
+    assert!(matches_filter(&event, &FilterSnapshot::new().id(event.id)));
+    assert!(!matches_filter(
+        &event,
+        &FilterSnapshot::new().custom_tags(SingleLetterTag::LOWERCASE_T, Vec::<String>::new())
     ));
 }
 
@@ -629,15 +640,24 @@ fn tag_matching_uses_the_first_value_of_single_letter_tags_only() {
         ],
     );
 
-    assert!(matches_filter(&event, &Filter::new().hashtag("first")));
-    assert!(!matches_filter(&event, &Filter::new().hashtag("second")));
+    assert!(matches_filter(
+        &event,
+        &FilterSnapshot::new().hashtag("first")
+    ));
     assert!(!matches_filter(
         &event,
-        &Filter::new().custom_tag(SingleLetterTag::LOWERCASE_T, "long")
+        &FilterSnapshot::new().hashtag("second")
+    ));
+    assert!(!matches_filter(
+        &event,
+        &FilterSnapshot::new().custom_tag(SingleLetterTag::LOWERCASE_T, "long")
     ));
     assert!(matches_filter(
         &event,
-        &Filter::new().custom_tag(SingleLetterTag::UPPERCASE_T, "upper")
+        &FilterSnapshot::new().custom_tag(SingleLetterTag::UPPERCASE_T, "upper")
     ));
-    assert!(!matches_filter(&event, &Filter::new().hashtag("upper")));
+    assert!(!matches_filter(
+        &event,
+        &FilterSnapshot::new().hashtag("upper")
+    ));
 }

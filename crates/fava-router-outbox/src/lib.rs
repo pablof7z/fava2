@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, Weak};
 
 use fava::{Fava, ObservationChange, Scope, Subscription};
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag};
+use fava_primitives::{
+    Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag,
+};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
 use lru::LruCache;
 use tokio::sync::mpsc;
@@ -126,7 +128,7 @@ impl Outbox {
             let held = self
                 .shared
                 .local
-                .subscribe(Filter::new().kind(Kind::RELAY_LIST).author(*key))
+                .subscribe(FilterSnapshot::new().kind(Kind::RELAY_LIST).author(*key))
                 .on_change(move |change| {
                     let _ = send.send(change);
                 })
@@ -272,7 +274,7 @@ impl Lookup {
         // answer either.
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
         let subscription = on_indexer
-            .subscribe(Filter::new().kind(Kind::RELAY_LIST).authors(keys))
+            .subscribe(FilterSnapshot::new().kind(Kind::RELAY_LIST).authors(keys))
             .on_eose(move |_, relay| answered(&on_eose, relay))
             .on_closed(move |_, relay, _| answered(&on_closed, relay))
             .start();
@@ -500,7 +502,7 @@ enum Basis {
     Tagged,
 }
 
-fn basis(filter: &Filter) -> (Basis, BTreeSet<PublicKey>) {
+fn basis(filter: &FilterSnapshot) -> (Basis, BTreeSet<PublicKey>) {
     if let Some(authors) = &filter.authors {
         return (Basis::Authors, authors.clone());
     }
@@ -516,7 +518,7 @@ fn basis(filter: &Filter) -> (Basis, BTreeSet<PublicKey>) {
     )
 }
 
-fn narrow(filter: &Filter, basis: Basis, served: &BTreeSet<PublicKey>) -> Filter {
+fn narrow(filter: &FilterSnapshot, basis: Basis, served: &BTreeSet<PublicKey>) -> FilterSnapshot {
     let mut narrowed = filter.clone();
     if filter.limit.is_none() {
         match basis {
@@ -775,7 +777,7 @@ mod tests {
                     .unwrap();
                 RouteRequest::publication(publication)
             }
-            RouteKind::Read => RouteRequest::read([Filter::new()
+            RouteKind::Read => RouteRequest::read([FilterSnapshot::new()
                 .kind(Kind::TEXT_NOTE)
                 .author(author.public_key())]),
         });
@@ -800,7 +802,7 @@ mod tests {
                 assert_eq!(
                     filters,
                     vec![
-                        Filter::new()
+                        FilterSnapshot::new()
                             .kind(Kind::RELAY_LIST)
                             .author(author.public_key())
                     ]
@@ -854,7 +856,7 @@ mod tests {
         let routing = fava.routing();
         routing.install(Routers::new().with(outbox.clone()));
         let author = TestAccount::new("author");
-        let route = routing.route(RouteRequest::read([Filter::new()
+        let route = routing.route(RouteRequest::read([FilterSnapshot::new()
             .kind(Kind::TEXT_NOTE)
             .author(author.public_key())]));
         assert!(outbox.relays().snapshot().is_empty());
@@ -893,7 +895,7 @@ mod tests {
         let routing = fava.routing();
         routing.install(Routers::new().with(outbox));
         let author = TestAccount::new("author");
-        let route = routing.route(RouteRequest::read([Filter::new()
+        let route = routing.route(RouteRequest::read([FilterSnapshot::new()
             .kind(Kind::TEXT_NOTE)
             .author(author.public_key())]));
 

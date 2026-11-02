@@ -5,7 +5,7 @@ use fava::Scope;
 use fava_event_builder::{Content, EventBuilder};
 use fava_nip19::{Nip19, decode};
 use fava_primitives::{
-    Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp,
+    Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp,
 };
 
 use crate::module::{Call, Failure};
@@ -225,13 +225,13 @@ pub(crate) fn private_key(text: &str) -> Converted<[u8; 32]> {
     Ok(private_key)
 }
 
-/// One NIP-01 filter object, key by key through `Filter`'s builder (`ids`, `authors`, `kinds`,
+/// One NIP-01 filter object, key by key through `FilterSnapshot`'s builder (`ids`, `authors`, `kinds`,
 /// `since`, `until`, `limit`, `#<letter>`); another key is an error.
-pub(crate) fn filter(value: &Value) -> Converted<Filter> {
+pub(crate) fn filter(value: &Value) -> Converted<FilterSnapshot> {
     let Value::Object(members) = value else {
         return expected("a filter object", value);
     };
-    let mut filter = Filter::new();
+    let mut filter = FilterSnapshot::new();
     for (key, value) in members {
         filter = match key.as_str() {
             "ids" => filter.ids(list(value, event_id)?),
@@ -260,7 +260,7 @@ pub(crate) fn filter(value: &Value) -> Converted<Filter> {
 }
 
 /// A filter object or an array of them.
-pub(crate) fn filters(value: &Value) -> Converted<Vec<Filter>> {
+pub(crate) fn filters(value: &Value) -> Converted<Vec<FilterSnapshot>> {
     match value {
         Value::List(_) => list(value, filter),
         other => filter(other).map(|filter| vec![filter]),
@@ -401,7 +401,7 @@ mod tests {
             "authors": [key.to_hex()], "kinds": [1, 7], "since": 5, "limit": 3, "#t": ["a"]
         })))
         .unwrap();
-        let expected = Filter::new()
+        let expected = FilterSnapshot::new()
             .authors([key])
             .kinds([Kind::from(1), Kind::from(7)])
             .since(Timestamp::from_secs(5))

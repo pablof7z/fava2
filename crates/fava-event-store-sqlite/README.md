@@ -80,7 +80,7 @@ kinds leave that field unconstrained; an empty tag-value set matches nothing.
 # use std::sync::Arc;
 # use fava_event_model::{EventChange, EventWithRelays};
 # use fava_event_builder::{Draft, EventBuilder};
-# use fava_primitives::{Filter, Kind};
+# use fava_primitives::{FilterSnapshot, Kind};
 # use fava_event_store::StoreBackend;
 # use fava_event_store_sqlite::SqliteStoreBackend;
 # use fava_test_support::TestAccount;
@@ -89,7 +89,7 @@ kinds leave that field unconstrained; an empty tag-value set matches nothing.
 # let event = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello").finalize(author).unwrap();
 # let id = event.id;
 # backend.write(&EventChange { event: Some(EventWithRelays { event: Arc::new(event), relays: Default::default() }), ..Default::default() })?;
-for record in backend.read(&[Filter::new().id(id)])? {
+for record in backend.read(&[FilterSnapshot::new().id(id)])? {
     println!("{}: {}", record.id(), record.event.content);
 }
 # Ok::<(), Box<dyn std::error::Error>>(())

@@ -9,7 +9,7 @@ use fava_event_model::{
 };
 use fava_event_store::{EventStore, StoreBackend};
 use fava_primitives::{
-    Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, matches_filter,
+    Coordinate, Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, matches_filter,
 };
 use fava_publications::{PublicationRecord, PublicationStore, RelayAnswer, StoreFailure};
 use fava_relay::{
@@ -26,7 +26,7 @@ struct CollectedEvents {
 
 type Selected = Arc<Mutex<BTreeMap<EventId, Arc<Event>>>>;
 
-fn collect_events(scope: &Scoped, filter: Filter) -> CollectedEvents {
+fn collect_events(scope: &Scoped, filter: FilterSnapshot) -> CollectedEvents {
     collect_events_with(scope, filter, |builder, _| builder)
 }
 
@@ -34,7 +34,7 @@ fn collect_events(scope: &Scoped, filter: Filter) -> CollectedEvents {
 /// collected so far.
 fn collect_events_with(
     scope: &Scoped,
-    filter: Filter,
+    filter: FilterSnapshot,
     configure: impl FnOnce(fava::SubscribeBuilder, Selected) -> fava::SubscribeBuilder,
 ) -> CollectedEvents {
     let selected = Selected::default();
@@ -112,7 +112,7 @@ impl StoreBackend for MemoryCache {
         Ok(())
     }
 
-    fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Self::Error> {
+    fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error> {
         Ok(self
             .0
             .lock()
@@ -194,8 +194,8 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
             .with_exclusive_relays([relay.clone()]),
     );
 
-    let filter = Filter::new().kind(Kind::TEXT_NOTE).author(account);
-    let cache_filter = Filter::new().kind(Kind::METADATA);
+    let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE).author(account);
+    let cache_filter = FilterSnapshot::new().kind(Kind::METADATA);
     let bob = TestAccount::new("bob");
     let cached = Arc::new(
         bob.sign(
@@ -293,7 +293,7 @@ async fn scoped_and_default_sdk_path_signs_publishes_observes_and_reopens() {
     .unwrap();
     tokio::time::timeout(Duration::from_secs(1), async {
         while cache_backend
-            .read(&[Filter::new().id(signed.id)])
+            .read(&[FilterSnapshot::new().id(signed.id)])
             .unwrap()
             .is_empty()
         {
@@ -449,7 +449,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
     std::fs::create_dir_all(&root).unwrap();
     let alice = TestAccount::new("alice");
     let relay = RelayUrl::parse("wss://relay1.example").unwrap();
-    let filter = Filter::new()
+    let filter = FilterSnapshot::new()
         .kind(Kind::METADATA)
         .author(alice.public_key());
     let profile = |at, name| {
@@ -522,7 +522,7 @@ fn a_publication_survives_two_offline_restarts_then_delivers_over_the_transport(
         unsigned.sig = None;
         let publication = fava.default().publish(Arc::new(unsigned)).unwrap();
         wait_for(|| {
-            disk.read(&[Filter::new().id(c.id)])
+            disk.read(&[FilterSnapshot::new().id(c.id)])
                 .unwrap()
                 .into_iter()
                 .next()
@@ -826,7 +826,7 @@ async fn event_seen_cost_through_the_worker() {
             let mut builder = fava
                 .default()
                 .subscribe(
-                    Filter::new()
+                    FilterSnapshot::new()
                         .kind(Kind::TEXT_NOTE)
                         .author(author.public_key()),
                 )
@@ -897,7 +897,7 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     let relay = RelayUrl::parse("wss://relay.example").unwrap();
     fava.apply(Scope::new().with_exclusive_relays([relay]));
     let author = TestAccount::new("author");
-    let filter = Filter::new()
+    let filter = FilterSnapshot::new()
         .kind(Kind::TEXT_NOTE)
         .author(author.public_key());
     let (heard, mut hear) = mpsc::unbounded_channel();
@@ -1025,7 +1025,7 @@ async fn on_event_seen_hears_only_events_fava_events_verified_and_kept() {
     let at_seen = Arc::clone(&heard);
     let _subscription = fava
         .default()
-        .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+        .subscribe(FilterSnapshot::new().kind(Kind::TEXT_NOTE))
         .on_event_seen(move |event, _| at_seen.lock().unwrap().push(Arc::clone(event)))
         .on_eose(move |_, _| {
             let _ = caught_up.send(());
@@ -1120,7 +1120,7 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
             ..Default::default()
         })
         .unwrap();
-    let filter = Filter::new().kind(Kind::TEXT_NOTE);
+    let filter = FilterSnapshot::new().kind(Kind::TEXT_NOTE);
     let skipping = {
         let selected = Selected::default();
         let collecting = Arc::clone(&selected);
@@ -1143,7 +1143,15 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
 
     let later = sign("later").await;
     fava.default().publish(Arc::new(later.clone())).unwrap();
-    wait_for(|| skipping.1.lock().unwrap().contains_key(&later.id).then_some(())).await;
+    wait_for(|| {
+        skipping
+            .1
+            .lock()
+            .unwrap()
+            .contains_key(&later.id)
+            .then_some(())
+    })
+    .await;
     assert!(!skipping.1.lock().unwrap().contains_key(&stored.id));
     assert!(cache_backend.0.lock().unwrap().contains_key(&later.id));
 }

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use fava::{FilterInput, Scoped, SubscribeBuilder, Subscription};
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl};
 
 /// What the relays said to a subscription, as its callbacks heard it.
 #[derive(Clone, Default)]
@@ -80,7 +80,7 @@ impl Default for CollectOptions {
 #[derive(Clone)]
 pub struct Subscribing {
     pub scoped: Scoped,
-    pub filters: Vec<Filter>,
+    pub filters: Vec<FilterSnapshot>,
     pub options: CollectOptions,
 }
 
@@ -168,7 +168,11 @@ pub fn collect_events(builder: SubscribeBuilder) -> Collection {
 /// Builds the current live filter input for an author set. Replacing `authors`
 /// refilters the existing subscription instead of opening another read path.
 pub fn live_author_filters(kind: Kind, authors: Live<BTreeSet<PublicKey>>) -> FilterInput {
-    FilterInput::live(
-        authors.map(move |authors| vec![Filter::new().kind(kind).authors(authors.iter().copied())]),
-    )
+    FilterInput::live(authors.map(move |authors| {
+        vec![
+            FilterSnapshot::new()
+                .kind(kind)
+                .authors(authors.iter().copied()),
+        ]
+    }))
 }

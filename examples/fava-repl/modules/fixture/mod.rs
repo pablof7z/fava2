@@ -8,7 +8,7 @@ use e2e_support::MemoryPublicationStore;
 use fava::{Fava, Scope};
 use fava_event_builder::EventBuilder;
 use fava_event_store::EventCache;
-use fava_primitives::{Event, EventId, Filter, RelayUrl};
+use fava_primitives::{Event, EventId, FilterSnapshot, RelayUrl};
 use fava_signer_local::LocalSigner;
 use fava_transport_websocket::WebSocketTransport;
 
@@ -104,7 +104,7 @@ async fn seed(
 /// The relays the session's cache saw an event on.
 fn occurrences_of(cache: &Arc<dyn EventCache>, id: EventId) -> Vec<String> {
     cache
-        .query(&[Filter::new().id(id)], None)
+        .query(&[FilterSnapshot::new().id(id)], None)
         .first()
         .map(|held| held.relays.iter().map(ToString::to_string).collect())
         .unwrap_or_default()

@@ -127,7 +127,7 @@ let authors = fava
     .defaults()
     .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
 let filters = FilterInput::live(
-    authors.map(move |authors| vec![Filter::new().kind(kind).authors(authors.iter().copied())]),
+    authors.map(move |authors| vec![FilterSnapshot::new().kind(kind).authors(authors.iter().copied())]),
 );
 let mine = fava
     .scoped(Scope::new().with_exclusive_relays([relay]))

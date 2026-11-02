@@ -18,10 +18,10 @@ Two audiences use this crate differently:
 use fava_routing::RouteRequest;
 use fava_event_builder::{Draft, EventBuilder};
 use fava_test_support::TestAccount;
-use fava_primitives::{Filter, Kind, Tag};
+use fava_primitives::{FilterSnapshot, Kind, Tag};
 
 // A read: its filters.
-let read = RouteRequest::read([Filter::new().kind(Kind::TEXT_NOTE)]);
+let read = RouteRequest::read([FilterSnapshot::new().kind(Kind::TEXT_NOTE)]);
 assert_eq!(read.as_read().unwrap().filters().len(), 1);
 assert!(read.as_publication().is_none());
 
@@ -51,7 +51,7 @@ use std::collections::BTreeSet;
 use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
-use fava_primitives::{Filter, RelayUrl};
+use fava_primitives::{FilterSnapshot, RelayUrl};
 
 struct FixedRelay(RelayUrl);
 
@@ -69,7 +69,7 @@ impl Router for FixedRelay {
 
 struct FixedRelayWork {
     relay: RelayUrl,
-    filters: Vec<Filter>,
+    filters: Vec<FilterSnapshot>,
 }
 
 impl RouterWork for FixedRelayWork {
@@ -92,7 +92,7 @@ let primary: RelayUrl = "wss://app.example".parse().expect("valid relay URL");
 let routing = FavaRouting::new();
 routing.install(Routers::new().with(FixedRelay(primary.clone())));
 
-let route = routing.route(RouteRequest::read([Filter::new()]));
+let route = routing.route(RouteRequest::read([FilterSnapshot::new()]));
 let state = route.snapshot();
 assert_eq!(state.destinations()[0].relay(), &primary);
 assert!(state.finished());
@@ -126,7 +126,7 @@ use fava_live::{Changes, Live, Value};
 use fava_routing::{
     Destination, RouteRequest, Router, RouterObservation, RouterWork, Routers, FavaRouting,
 };
-use fava_primitives::{Filter, RelayUrl};
+use fava_primitives::{FilterSnapshot, RelayUrl};
 
 // Always present from the first pass, covering nobody specifically (same shape as `FixedRelay`).
 struct Fixed(RelayUrl);
@@ -138,7 +138,7 @@ impl Router for Fixed {
         })
     }
 }
-struct FixedWork { relay: RelayUrl, filters: Vec<Filter> }
+struct FixedWork { relay: RelayUrl, filters: Vec<FilterSnapshot> }
 impl RouterWork for FixedWork {
     fn routes(&self, _: &[Destination]) -> RouterObservation {
         RouterObservation {
@@ -158,7 +158,7 @@ impl Router for Discovered {
         })
     }
 }
-struct DiscoveredWork { live: Live<Option<RelayUrl>>, filters: Vec<Filter> }
+struct DiscoveredWork { live: Live<Option<RelayUrl>>, filters: Vec<FilterSnapshot> }
 impl RouterWork for DiscoveredWork {
     fn routes(&self, _: &[Destination]) -> RouterObservation {
         let found = self.live.snapshot();
@@ -182,7 +182,7 @@ let found = Value::new(None);
 let routing = FavaRouting::new();
 routing.install(Routers::new().with(Fixed(fixed.clone())).with(Discovered(found.clone())));
 
-let route = routing.route(RouteRequest::read([Filter::new()]));
+let route = routing.route(RouteRequest::read([FilterSnapshot::new()]));
 let mut live = route.live();
 
 // First pass: `Discovered` hasn't found its relay, so only `Fixed`'s pick is in, and the route
@@ -223,7 +223,7 @@ clones share the same underlying registration and router work); read it with:
 
 `RouteState::destinations()` is ordered by relay URL, not by router or pick order. A relay named by more than one router, or by the same router across more than one pass,
 keeps exactly one `SelectedDestination`, whose `filters()` is the deduplicated union of every
-filter any router sent that relay, iterated in `Filter`'s own order. `RouteState::revision()` is a
+filter any router sent that relay, iterated in `FilterSnapshot`'s own order. `RouteState::revision()` is a
 `RouteRevision`, a plain counter (`.get() -> u64`) that increases whenever `destinations` or
 `finished` actually changed since the last update.
 
@@ -249,7 +249,7 @@ routers being present (routes opened earlier simply stay unrouted until install 
 
 ```text
 impl RouteRequest {
-    fn read(filters: impl IntoIterator<Item = Filter>) -> Self
+    fn read(filters: impl IntoIterator<Item = FilterSnapshot>) -> Self
     fn publication(event: impl Into<Event>) -> Self
     fn as_read(&self) -> Option<&ReadRouteRequest>
     fn as_publication(&self) -> Option<&Event>
@@ -257,12 +257,12 @@ impl RouteRequest {
 enum RouteRequest { Read(ReadRouteRequest), Publication(Arc<Event>) }
 
 impl ReadRouteRequest {
-    fn filters(&self) -> &[Filter]
+    fn filters(&self) -> &[FilterSnapshot]
 }
 
 fn recipients(event: &Event) -> BTreeSet<PublicKey>
 
-struct Destination { relay: RelayUrl, filters: Vec<Filter>, covers: BTreeSet<PublicKey> }
+struct Destination { relay: RelayUrl, filters: Vec<FilterSnapshot>, covers: BTreeSet<PublicKey> }
 
 trait Router: Send + Sync + 'static {
     fn open(&self, request: &RouteRequest) -> Box<dyn RouterWork>;
@@ -286,7 +286,7 @@ impl RouteRevision {
 
 impl SelectedDestination {
     fn relay(&self) -> &RelayUrl
-    fn filters(&self) -> &[Filter] // reads only; empty for publications
+    fn filters(&self) -> &[FilterSnapshot] // reads only; empty for publications
 }
 
 impl RouteState {
@@ -313,6 +313,6 @@ impl FavaRouting { // Clone; all clones share one engine
 ```
 
 `fava-routing` re-exports nothing; an external crate names `Changes`/`Live` from `fava-live`,
-`Event` from `fava-primitives`, and `Filter`/`PublicKey`/`RelayUrl` from `fava-primitives`
+`Event` from `fava-primitives`, and `FilterSnapshot`/`PublicKey`/`RelayUrl` from `fava-primitives`
 on its own. See [fava-routing](../../docs/specs/routing.md) for the system-wide design this engine
 implements, including the built-in routers' exact relay-selection rules.

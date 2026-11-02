@@ -233,22 +233,22 @@ async fn observation_burst() {
                 });
             }
             let registry = support::observations(cache.clone()).0;
-            let filters: Vec<Vec<Filter>> = (0..observers)
+            let filters: Vec<Vec<FilterSnapshot>> = (0..observers)
                 .map(|index| {
                     let mut filters = vec![
-                        Filter::new()
+                        FilterSnapshot::new()
                             .author(keys[index % 32].public_key())
                             .kind(Kind::TEXT_NOTE)
                             .limit(20),
                     ];
                     if scenario == "overlap_broad" {
                         filters.push(
-                            Filter::new()
+                            FilterSnapshot::new()
                                 .hashtag(format!("topic-{}", index % 64))
                                 .limit(20),
                         );
                         if index % 16 == 0 {
-                            filters.push(Filter::new().limit(20));
+                            filters.push(FilterSnapshot::new().limit(20));
                         }
                     }
                     filters

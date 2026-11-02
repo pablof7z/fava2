@@ -28,7 +28,7 @@ picks or reuses `Relay`s is a separate owner — see [Scope](#scope).
   The connection opens once anything creates demand and closes once nothing holds any.
 - Pending sends are keyed by event id: two `send()` calls for the same `Event` share one tracked
   entry and one wire write, but each caller's own `SendHandle` keeps an independent `SendProgress`.
-- Retained REQs are keyed by their exact filter list: two `Req`s created with equal `Vec<Filter>`
+- Retained REQs are keyed by their exact filter list: two `Req`s created with equal `Vec<FilterSnapshot>`
   share one relay subscription and its `REQ` message; any difference — even in one field — gets its
   own subscription id and its own message. A subscription is written once per connection and is
   never replaced. Each `Req` keeps its own independent `Live<ReqProgress>` — sharers are not one
@@ -187,7 +187,7 @@ impl Relay {
     fn new(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> Relay
     fn url(&self) -> &RelayUrl
     fn send(&self, event: fava_primitives::Event) -> SendHandle
-    fn request(&self, filters: Vec<Filter>, options: ReqOptions) -> Req
+    fn request(&self, filters: Vec<FilterSnapshot>, options: ReqOptions) -> Req
     fn connected(&self) -> Live<bool>
     fn connect_error(&self) -> Live<Option<TransportError>>
     fn subscriptions(&self) -> Live<Arc<[RelaySubscription]>>
@@ -203,7 +203,7 @@ impl SendReply {}                         // Future<Output = Option<SendOutcome>
 
 impl Req {
     fn progress(&self) -> Live<ReqProgress>
-    fn set_filters(&self, filters: Vec<Filter>)
+    fn set_filters(&self, filters: Vec<FilterSnapshot>)
 }
 // Req, SendHandle: Drop sends CLOSE / stops retrying this handle's demand.
 
@@ -216,7 +216,7 @@ struct ReqOptions {                       // Default: groupable true, no callbac
     on_eose: Option<Arc<dyn Fn() + Send + Sync>>,
     on_closed: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
-struct RelaySubscription { id: String, filters: Vec<Filter>, holders: usize, progress: ReqProgress }
+struct RelaySubscription { id: String, filters: Vec<FilterSnapshot>, holders: usize, progress: ReqProgress }
 enum ReqState { Pending, Active, Closed(String) }
 struct RelayDocument { fields: serde_json::Value, self_key: Option<fava_primitives::PublicKey> }
 type EventContinuation = Box<dyn FnOnce(Option<Arc<Event>>) + Send>
@@ -239,7 +239,7 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + std::marker::Send + 'static
 
 enum ClientMessage {
     Event(fava_primitives::Event),
-    Req { subscription_id: String, filters: Vec<Filter> },
+    Req { subscription_id: String, filters: Vec<FilterSnapshot> },
     Close { subscription_id: String },
 }
 enum RelayMessage {
@@ -255,7 +255,7 @@ fn decode(text: &str) -> Result<Option<RelayMessage>, WireError>
 ```
 
 `fava-relay` re-exports nothing from its dependencies; the examples below name `fava_primitives::Event`,
-the other `fava_primitives` types (`EventId`, `Filter`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventWithRelays`
+the other `fava_primitives` types (`EventId`, `FilterSnapshot`, `PublicKey`, `RelayUrl`) and `fava_event_model::EventWithRelays`
 from each crate's own dependency. `Live` is `fava-live`'s type; `snapshot()`, `changed()` and
 closure are that crate's contract, used here as shown below.
 
@@ -382,7 +382,7 @@ async fn main() {
 ```rust
 use std::sync::Arc;
 use fava_relay::{ClientMessage, Relay, ReqState};
-use fava_primitives::{Filter, Kind, RelayUrl};
+use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 # use fava_relay::{BoxFuture, RelayMessage, Transport, TransportError, TransportSession, TransportWriter};
 # use serde_json::Value as JsonValue;
@@ -420,7 +420,7 @@ async fn main() {
         fava_event_model::EventInput { record: records, settled: Arc::new(|task| task()) },
     );
 
-    let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+    let notes = vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)];
     let first = relay.request(notes.clone(), Default::default());
     assert_eq!(first.progress().snapshot().state, ReqState::Pending);
 
@@ -469,10 +469,10 @@ async fn main() {
 
     // Refiltering `first` moves its demand to a new subscription; `second`
     // alone still holds the old one, so it is not closed by this.
-    first.set_filters(vec![Filter::new().kind(Kind::METADATA)]);
+    first.set_filters(vec![FilterSnapshot::new().kind(Kind::METADATA)]);
     let new_subscription_id = match written.recv().await.unwrap() {
         ClientMessage::Req { subscription_id, filters } => {
-            assert_eq!(filters, vec![Filter::new().kind(Kind::METADATA)]);
+            assert_eq!(filters, vec![FilterSnapshot::new().kind(Kind::METADATA)]);
             subscription_id
         }
         other => panic!("expected REQ, got {other:?}"),
@@ -488,10 +488,10 @@ async fn main() {
     // old subscription's id sorts before this third one's, so if it had been
     // wrongly left closable, its `CLOSE` would be written first in this same
     // pass and show up here instead of the `REQ` this asserts on.
-    let third = relay.request(vec![Filter::new().kind(Kind::from(7))], Default::default());
+    let third = relay.request(vec![FilterSnapshot::new().kind(Kind::from(7))], Default::default());
     let third_subscription_id = match written.recv().await.unwrap() {
         ClientMessage::Req { subscription_id, filters } => {
-            assert_eq!(filters, vec![Filter::new().kind(Kind::from(7))]);
+            assert_eq!(filters, vec![FilterSnapshot::new().kind(Kind::from(7))]);
             subscription_id
         }
         other => panic!("expected REQ, got {other:?}"),
@@ -529,7 +529,7 @@ async fn main() {
 use std::sync::Arc;
 use fava_relay::{Relay, SendOutcome};
 use fava_test_support::TestAccount;
-use fava_primitives::{Filter, Kind, RelayUrl};
+use fava_primitives::{FilterSnapshot, Kind, RelayUrl};
 use tokio::sync::{mpsc, oneshot};
 # use fava_relay::{BoxFuture, RelayMessage, ClientMessage, Transport, TransportError, TransportSession, TransportWriter};
 # use serde_json::Value as JsonValue;
@@ -570,7 +570,7 @@ async fn main() {
 
     // This `Req` is the *other* demand that will keep the connection open
     // long enough, after release below, for the in-flight answer to arrive.
-    let _kept_open = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)], Default::default());
+    let _kept_open = relay.request(vec![FilterSnapshot::new().kind(Kind::TEXT_NOTE)], Default::default());
 
     let send = relay.send(event.clone());
 

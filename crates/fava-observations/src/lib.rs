@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 use fava_event_model::EventChange;
 use fava_events::FavaEvents;
 use fava_live::{Changes, Live, Value};
-use fava_primitives::{Event, EventId, Filter, PreparedEvent, RelayUrl};
+use fava_primitives::{Event, EventId, FilterSnapshot, PreparedEvent, RelayUrl};
 
 mod items;
 mod routing;
@@ -45,14 +45,14 @@ pub type ObservationChangeCallback = Arc<dyn Fn(ObservationChange) + Send + Sync
 /// Fixed filters or filters followed from a live value.
 #[derive(Clone)]
 pub enum FilterInput {
-    Fixed(Arc<[Filter]>),
-    Live(Live<Vec<Filter>>),
+    Fixed(Arc<[FilterSnapshot]>),
+    Live(Live<Vec<FilterSnapshot>>),
 }
 impl FilterInput {
-    pub fn live(filters: Live<Vec<Filter>>) -> Self {
+    pub fn live(filters: Live<Vec<FilterSnapshot>>) -> Self {
         Self::Live(filters)
     }
-    fn filters(&self) -> Vec<Filter> {
+    fn filters(&self) -> Vec<FilterSnapshot> {
         match self {
             Self::Fixed(filters) => filters.to_vec(),
             Self::Live(filters) => (*filters.snapshot()).clone(),
@@ -65,18 +65,18 @@ impl FilterInput {
         }
     }
 }
-impl From<Filter> for FilterInput {
-    fn from(filter: Filter) -> Self {
+impl From<FilterSnapshot> for FilterInput {
+    fn from(filter: FilterSnapshot) -> Self {
         Self::Fixed(Arc::from([filter]))
     }
 }
-impl From<Vec<Filter>> for FilterInput {
-    fn from(filters: Vec<Filter>) -> Self {
+impl From<Vec<FilterSnapshot>> for FilterInput {
+    fn from(filters: Vec<FilterSnapshot>) -> Self {
         Self::Fixed(Arc::from(filters))
     }
 }
-impl<const N: usize> From<[Filter; N]> for FilterInput {
-    fn from(filters: [Filter; N]) -> Self {
+impl<const N: usize> From<[FilterSnapshot; N]> for FilterInput {
+    fn from(filters: [FilterSnapshot; N]) -> Self {
         Self::Fixed(Arc::from(filters))
     }
 }
@@ -168,7 +168,7 @@ impl FavaObservations {
     /// can hold fewer events than a limit.
     pub fn query(
         &self,
-        filters: &[Filter],
+        filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
     ) -> Vec<Arc<Event>> {
         self.events
@@ -236,7 +236,7 @@ pub struct Observation {
 }
 impl Observation {
     /// The filters currently committed for this observation.
-    pub fn filters(&self) -> Live<Vec<Filter>> {
+    pub fn filters(&self) -> Live<Vec<FilterSnapshot>> {
         self.inner.filters.live()
     }
     /// Stops delivery and live refiltering, closes `filters()`, and removes registrations.
@@ -256,7 +256,7 @@ struct View {
     selection: Mutex<Selection>,
     delivery: Mutex<()>,
     on_change: ObservationChangeCallback,
-    filters: Value<Vec<Filter>>,
+    filters: Value<Vec<FilterSnapshot>>,
     source: FavaEvents,
     admitted_relays: Option<BTreeSet<RelayUrl>>,
     backfill: bool,
@@ -264,7 +264,7 @@ struct View {
     closed: AtomicBool,
 }
 impl View {
-    fn refilter(&self, filters: &[Filter]) {
+    fn refilter(&self, filters: &[FilterSnapshot]) {
         let _delivery = self
             .delivery
             .lock()
@@ -296,7 +296,10 @@ impl View {
                 // Held events the limited read missed come back by ID, so they stay held.
                 let missed = selection.missed(&backfill);
                 if !missed.is_empty() {
-                    backfill.extend(self.source.query(&[Filter::new().ids(missed)], None));
+                    backfill.extend(
+                        self.source
+                            .query(&[FilterSnapshot::new().ids(missed)], None),
+                    );
                 }
             }
             let (next, events) =

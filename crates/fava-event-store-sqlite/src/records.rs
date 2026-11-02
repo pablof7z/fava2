@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use fava_event_model::EventWithRelays;
 use fava_primitives::{
-    Event, EventId, Filter, Kind, PreparedEvent, PublicKey, RelayUrl, Signature,
+    Event, EventId, FilterSnapshot, Kind, PreparedEvent, PublicKey, RelayUrl, Signature,
 };
 use rusqlite::{
     Connection, OptionalExtension, limits::Limit, params, params_from_iter, types::Value,
@@ -51,7 +51,10 @@ pub fn write(connection: &Connection, record: &EventWithRelays) -> rusqlite::Res
     Ok(())
 }
 
-pub fn read(connection: &Connection, filters: &[Filter]) -> rusqlite::Result<Vec<EventWithRelays>> {
+pub fn read(
+    connection: &Connection,
+    filters: &[FilterSnapshot],
+) -> rusqlite::Result<Vec<EventWithRelays>> {
     let maximum = usize::try_from(connection.limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER)?)
         .expect("SQLite variable limit is nonnegative");
     let mut pending = filters.to_vec();
@@ -112,7 +115,7 @@ fn alternatives(
     parameters.extend(values);
 }
 
-fn query(filter: &Filter) -> (String, Vec<Value>) {
+fn query(filter: &FilterSnapshot) -> (String, Vec<Value>) {
     let mut conditions = Vec::new();
     let mut parameters = Vec::new();
     alternatives(
@@ -181,7 +184,7 @@ fn query(filter: &Filter) -> (String, Vec<Value>) {
 
 // Distribute one alternative set over two otherwise identical filters. This preserves
 // conjunctions between dimensions while keeping each statement within SQLite's own limit.
-fn split(mut filter: Filter) -> (Filter, Filter) {
+fn split(mut filter: FilterSnapshot) -> (FilterSnapshot, FilterSnapshot) {
     let fields = [
         filter.ids.as_ref().map_or(0, BTreeSet::len),
         filter.authors.as_ref().map_or(0, BTreeSet::len),
@@ -407,18 +410,18 @@ mod tests {
         };
         put(&backend, [record.clone()]);
         assert_eq!(
-            backend.read(&[Filter::new()]).unwrap().as_slice(),
+            backend.read(&[FilterSnapshot::new()]).unwrap().as_slice(),
             std::slice::from_ref(&record)
         );
         assert_eq!(
             backend
-                .read(&[Filter::new().since(Timestamp::from_secs(u64::MAX))])
+                .read(&[FilterSnapshot::new().since(Timestamp::from_secs(u64::MAX))])
                 .unwrap(),
             [record]
         );
         assert!(
             backend
-                .read(&[Filter::new().until(Timestamp::from_secs(u64::MAX - 1))])
+                .read(&[FilterSnapshot::new().until(Timestamp::from_secs(u64::MAX - 1))])
                 .unwrap()
                 .is_empty()
         );
@@ -457,26 +460,26 @@ mod tests {
             );
         }
         put(&backend, records.clone());
-        let mut empty = Filter::new();
+        let mut empty = FilterSnapshot::new();
         empty.ids = Some(BTreeSet::new());
         empty.authors = Some(BTreeSet::new());
         empty.kinds = Some(BTreeSet::new());
-        let mut impossible = Filter::new();
+        let mut impossible = FilterSnapshot::new();
         impossible
             .generic_tags
             .insert(SingleLetterTag::LOWERCASE_T, BTreeSet::new());
         let letter = |letter| SingleLetterTag::from_char(letter).unwrap();
         let cases = vec![
             vec![],
-            vec![Filter::new()],
+            vec![FilterSnapshot::new()],
             vec![empty],
             vec![impossible],
             vec![
-                Filter::new().id(records[3].id()),
-                Filter::new().id(records[3].id()),
+                FilterSnapshot::new().id(records[3].id()),
+                FilterSnapshot::new().id(records[3].id()),
             ],
             vec![
-                Filter::new()
+                FilterSnapshot::new()
                     .authors([authors[0].public_key(), authors[2].public_key()])
                     .kind(Kind::TEXT_NOTE)
                     .since(Timestamp::from_secs(10))
@@ -484,19 +487,19 @@ mod tests {
                     .hashtags(["rust", "missing"]),
             ],
             vec![
-                Filter::new().hashtag("rust"),
-                Filter::new().author(authors[4].public_key()),
+                FilterSnapshot::new().hashtag("rust"),
+                FilterSnapshot::new().author(authors[4].public_key()),
             ],
-            vec![Filter::new().custom_tag(letter('x'), "only-y")],
+            vec![FilterSnapshot::new().custom_tag(letter('x'), "only-y")],
             vec![
-                Filter::new()
+                FilterSnapshot::new()
                     .custom_tag(letter('x'), "only-x")
                     .custom_tag(letter('y'), "only-y"),
             ],
-            vec![Filter::new().custom_tag(SingleLetterTag::UPPERCASE_T, "Upper")],
-            vec![Filter::new().custom_tag(letter('z'), "quote' _ ?")],
+            vec![FilterSnapshot::new().custom_tag(SingleLetterTag::UPPERCASE_T, "Upper")],
+            vec![FilterSnapshot::new().custom_tag(letter('z'), "quote' _ ?")],
             vec![
-                Filter::new()
+                FilterSnapshot::new()
                     .since(Timestamp::from_secs(60))
                     .until(Timestamp::from_secs(10)),
             ],
@@ -527,17 +530,26 @@ mod tests {
         put(&backend, [record.clone()]);
         let connection = backend.connection.lock().unwrap();
         for (filter, index) in [
-            (Filter::new().id(record.id()), "sqlite_autoindex_events_1"),
             (
-                Filter::new()
+                FilterSnapshot::new().id(record.id()),
+                "sqlite_autoindex_events_1",
+            ),
+            (
+                FilterSnapshot::new()
                     .author(author.public_key())
                     .kind(Kind::TEXT_NOTE),
                 "events_author_kind_time",
             ),
-            (Filter::new().kind(Kind::TEXT_NOTE), "events_kind_time"),
-            (Filter::new().since(Timestamp::from_secs(1)), "events_time"),
             (
-                Filter::new().hashtag("rust"),
+                FilterSnapshot::new().kind(Kind::TEXT_NOTE),
+                "events_kind_time",
+            ),
+            (
+                FilterSnapshot::new().since(Timestamp::from_secs(1)),
+                "events_time",
+            ),
+            (
+                FilterSnapshot::new().hashtag("rust"),
                 "event_tags USING PRIMARY KEY",
             ),
         ] {
@@ -573,9 +585,9 @@ mod tests {
                 .collect::<BTreeSet<_>>()
         };
         for filter in [
-            Filter::new().limit(2),
-            Filter::new().kind(Kind::TEXT_NOTE).limit(2),
-            Filter::new().hashtag("rust").limit(2),
+            FilterSnapshot::new().limit(2),
+            FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(2),
+            FilterSnapshot::new().hashtag("rust").limit(2),
         ] {
             assert_eq!(
                 ids(&backend.read(std::slice::from_ref(&filter)).unwrap()),
@@ -583,19 +595,25 @@ mod tests {
                 "{filter:?}"
             );
         }
-        assert_eq!(backend.read(&[Filter::new().limit(0)]).unwrap().len(), 0);
+        assert_eq!(
+            backend
+                .read(&[FilterSnapshot::new().limit(0)])
+                .unwrap()
+                .len(),
+            0
+        );
         let connection = backend.connection.lock().unwrap();
         for (filter, index) in [
             (
-                Filter::new().limit(2),
+                FilterSnapshot::new().limit(2),
                 "SCAN events USING INDEX events_time",
             ),
             (
-                Filter::new().kind(Kind::TEXT_NOTE).limit(2),
+                FilterSnapshot::new().kind(Kind::TEXT_NOTE).limit(2),
                 "events_kind_time",
             ),
             (
-                Filter::new()
+                FilterSnapshot::new()
                     .author(author.public_key())
                     .kind(Kind::TEXT_NOTE)
                     .limit(2),
@@ -643,11 +661,11 @@ mod tests {
         let excluded = event(&alice, Kind::METADATA, 3, vec![Tag::hashtag("other")]).await;
         put(&backend, [first.clone(), second.clone(), excluded]);
         let filters = [
-            Filter::new()
+            FilterSnapshot::new()
                 .author(alice.public_key())
                 .kind(Kind::TEXT_NOTE),
-            Filter::new().hashtag("rust"),
-            Filter::new().id(first.id()),
+            FilterSnapshot::new().hashtag("rust"),
+            FilterSnapshot::new().id(first.id()),
         ];
         backend
             .connection
@@ -698,7 +716,7 @@ mod tests {
         SELECTS.with(|count| count.set(0));
         assert_eq!(
             ids(&backend
-                .read(&[Filter::new().author(author.public_key())])
+                .read(&[FilterSnapshot::new().author(author.public_key())])
                 .unwrap()),
             ids(&records)
         );
@@ -765,11 +783,15 @@ mod tests {
                 Some(update_associations_after_candidates),
             )
             .unwrap();
-        let selected = backend.read(&[Filter::new().id(original.id())]).unwrap();
+        let selected = backend
+            .read(&[FilterSnapshot::new().id(original.id())])
+            .unwrap();
         assert_eq!(selected, [original]);
         let updated = task.join().unwrap();
         assert_eq!(
-            backend.read(&[Filter::new().id(updated.id())]).unwrap(),
+            backend
+                .read(&[FilterSnapshot::new().id(updated.id())])
+                .unwrap(),
             [updated]
         );
         drop(backend);
@@ -810,14 +832,14 @@ mod tests {
             .unwrap()
             .set_limit(Limit::SQLITE_LIMIT_VARIABLE_NUMBER, 16)
             .unwrap();
-        let by_author = Filter::new()
+        let by_author = FilterSnapshot::new()
             .authors(authors.iter().map(TestAccount::public_key))
             .kind(Kind::TEXT_NOTE)
             .hashtag("wanted")
             .since(Timestamp::from_secs(20));
         let mut values: Vec<_> = (0..70).map(|i| format!("not-{i}")).collect();
         values.push("wanted".into());
-        let by_tag = Filter::new()
+        let by_tag = FilterSnapshot::new()
             .author(authors[30].public_key())
             .hashtags(values)
             .kind(Kind::TEXT_NOTE);

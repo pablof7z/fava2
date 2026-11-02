@@ -6,7 +6,7 @@ use fava_event_model::{
     merge, pointer,
 };
 use fava_event_store::StoreBackend;
-use fava_primitives::{Coordinate, Event, EventId, Filter, PublicKey, matches_filter};
+use fava_primitives::{Coordinate, Event, EventId, FilterSnapshot, PublicKey, matches_filter};
 use lru::LruCache;
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -124,7 +124,7 @@ impl StoreBackend for MemoryStoreBackend {
         Ok(())
     }
 
-    fn read(&self, filters: &[Filter]) -> Result<Vec<EventWithRelays>, Infallible> {
+    fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Infallible> {
         let mut entries = self.entries.lock().expect("memory cache lock poisoned");
         let mut found = std::collections::BTreeMap::new();
         for filter in filters {
@@ -246,7 +246,7 @@ mod tests {
             ids.push(record.id());
             backend.write(&change(&record)).unwrap();
         }
-        let read = |filters: &[Filter]| {
+        let read = |filters: &[FilterSnapshot]| {
             let mut found: Vec<_> = backend
                 .read(filters)
                 .unwrap()
@@ -258,13 +258,16 @@ mod tests {
         };
         let mut newest = ids[3..].to_vec();
         newest.sort();
-        assert_eq!(read(&[Filter::new().limit(2)]), newest);
-        assert_eq!(read(&[Filter::new().limit(0)]), Vec::new());
-        assert_eq!(read(&[Filter::new()]).len(), 5);
+        assert_eq!(read(&[FilterSnapshot::new().limit(2)]), newest);
+        assert_eq!(read(&[FilterSnapshot::new().limit(0)]), Vec::new());
+        assert_eq!(read(&[FilterSnapshot::new()]).len(), 5);
         let mut union = vec![ids[0], ids[4]];
         union.sort();
         assert_eq!(
-            read(&[Filter::new().limit(1), Filter::new().id(ids[0])]),
+            read(&[
+                FilterSnapshot::new().limit(1),
+                FilterSnapshot::new().id(ids[0])
+            ]),
             union
         );
     }
@@ -291,7 +294,7 @@ mod tests {
         );
         assert!(
             backend
-                .read(&[Filter::new().id(new.id())])
+                .read(&[FilterSnapshot::new().id(new.id())])
                 .unwrap()
                 .is_empty()
         );
@@ -327,7 +330,7 @@ mod tests {
         assert_eq!(backend.latest(&coordinate).unwrap().latest, None);
         assert!(
             backend
-                .read(&[Filter::new().id(new.id())])
+                .read(&[FilterSnapshot::new().id(new.id())])
                 .unwrap()
                 .is_empty()
         );
