@@ -208,7 +208,7 @@ How to read it:
 
 **Wants:** each list concept is its own crate, owned by whoever consumes it (bookmarks, follow sets, mutes, the group list 10009 beside NIP-29); there is no NIP-51 crate. One shared edit primitive underneath: add and remove items, public or encrypted, decoding NIP-04 or NIP-44 and saving NIP-44, edits that apply to a newer version found later instead of replacing it.
 
-**Applies to fava2:** adapt. One crate per concept and no umbrella crate hold. The encrypted half builds on signer encryption, asked for on 2026-11-02 ([fava-signer](../specs/signer.md) A11–A14).
+**Applies to fava2:** adapt. One crate per concept holds. The shared edit primitive is `fava-nip51` (asked for on 2026-11-02, designed in [fava-nip51](../specs/nip51.md)); it owns no kind, so 10009 stays with simple groups. The encrypted half builds on signer encryption, asked for on 2026-11-02 ([fava-signer](../specs/signer.md) A11–A14).
 
 **Current availability (2026-10-18):** the group implementation and its saved-group helper are absent.
 The desired saved-group, bookmark and mute capabilities remain in scope as described above; removing

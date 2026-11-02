@@ -109,6 +109,12 @@ and the REPL's builder calls, the user said:
 2026-10-28, same session ([fava-scope](scope.md), [E2E apps](e2e-apps.md)). The constructors
 of A3 and A19 follow it.
 
+> … and yes, I would imagine this stuff to be built on top of event builder so it inherits all the properties like finalize and whatever else it needs; is that possible?
+
+2026-11-02 11:56, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`, of the list
+primitive. *Adjacent* ([fava-nip51](nip51.md)): a list produces an `EventBuilder` and adds nothing
+to this crate; the answer is in fava-nip51's Design.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on

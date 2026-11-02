@@ -718,7 +718,7 @@ fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
   <https://github.com/nostr-protocol/nips/blob/master/44.md>.
 - A14. **What the signer does not decide.** Which NIP to write with and how to tell a NIP-04 text
   from a NIP-44 one when reading belong to the code that encrypts or reads the content, such as a
-  list edit that reads either and saves with NIP-44 ([Protocols](protocols.md)). The signer
+  list edit that reads either and saves with NIP-44 ([fava-nip51](nip51.md) A5). The signer
   encrypts and decrypts the text it is given.
 
 ## Design

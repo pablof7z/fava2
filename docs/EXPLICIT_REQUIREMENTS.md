@@ -389,6 +389,37 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   Current Codex conversation; exact session and UTC time unavailable.
 
+## fava-nip51
+
+- On 2026-11-02 (11:56 UTC, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`), the user
+  asked for a list crate that list-based crates use as their primitive:
+
+  > lets' design a list crate that other list-based crates can use as a primitive.
+  >
+  > lists are nip51.
+  >
+  > one kind that uses lists is kind simple groups lists, kind 10009.
+  >
+  > so, whenever we're ready for it, we would have a fava-simple-groups that, among implementing nip29 it would implement supporting reading/writing 10009 lists.
+  >
+  > so maybe it would have something like fava_simple_groups::List::new() that would be built ontop of fava-nip51's primitive, so that not all lists need to implement the same things over and over like .add_item(\<tag>, encrypted: bool) .remove_item(\<tag>).
+  >
+  > for example simple group lists is for listing either groups or relays, so fava-simple-groups' list might have .add_relay("\<relay>") .add_group("\<group-id>", "\<relay>")
+  >
+  > or for example fava-mutes would define a list struct with .mute_pubkey(\<pubkey>, encrypted: bool) which would use fava-nip51's .add_item(["p", \<pubkey>], encrypted), .unmute_pubkey
+  >
+  > these are just proposals; I expect you to refine it. Obviously fava-nip51 should be able to operate on any given event kind in case I want to come up with a list using some random event kind for example
+  >
+  > let event = fava_nip51::new().kind(12345).add_item(["p", \<pubkey>], false)
+  >
+  > fava.publish(event)
+  >
+  > and yes, I would imagine this stuff to be built on top of event builder so it inherits all the properties like finalize and whatever else it needs; is that possible?
+
+  The code is the user's illustration, which he expects refined; he asked whether it can be built
+  on the event builder. This changes the 2026-08-24 "there MUST NOT BE A NIP-51 CRATE" (see
+  Protocols).
+
 ## fava-live
 
 - Queries are reactive: a feed whose input changes (the current account, the follow list, the kinds
@@ -2663,7 +2694,9 @@ fava-scope).
 - Crates are drawn around concepts, not NIP documents. Kind 10009 is the NIP-29 crate's; NIP-51 is
   "a dumping ground of completely unrealted concepts", so mutes, follow sets, bookmarks and pinned
   events would be independent crates "whenever we want to support them" (2026-08-12). "there MUST
-  NOT BE A NIP-51 CRATE" (2026-08-24). An agent wrote "NIP document numbering does not define crate
+  NOT BE A NIP-51 CRATE" (2026-08-24); changed on 2026-11-02, when the user asked for a
+  `fava-nip51` list primitive that those crates build on (see fava-nip51), with kind 10009 still
+  the simple-groups crate's. An agent wrote "NIP document numbering does not define crate
   boundaries"; the user adopted it as a rule and said to record it in the agent rules (2026-08-24).
   Simple groups alone should say "10009 edits? I got them", even without a composition crate above
   `fava` (2026-08-29).
