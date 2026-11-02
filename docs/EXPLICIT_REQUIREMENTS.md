@@ -347,6 +347,10 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   add them to event builder, ffs"), and agreed that its setters live once in a trait that wrappers
   such as a list implement, with list support kept out of the event builder itself (see
   fava-nip51 for his words and the proposal he agreed to).
+- On 2026-11-02 (12:35 UTC, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`), an agent
+  offered two namings for the new tag and content reads: B, rename the appending `tags(iter)`
+  setter to `add_tags(iter)` so the reader is plain `tags()`; or keep the setters and call the
+  readers `get_tags()`/`get_content()`. The user answered "I prefer option B".
 
 ## fava-nip19
 

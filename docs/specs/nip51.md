@@ -109,7 +109,7 @@ user answered "I agree with all this" (12:26, same session). *Adjacent*
   `List::from(&event)` (and from an owned `Event`) starts from an existing list through
   `EventBuilder::from`, so author, creation time, id and signature are unset. `List` implements
   `Draft` ([fava-event-builder](event-builder.md) A22), so every event-builder setter works on it
-  and returns the `List`. On a list, `content` sets the raw encrypted section: what it writes must
+  and returns the `List`. On a list, `set_content` sets the raw encrypted section: what it writes must
   be the encrypted payload `finalize` can decrypt (A5). It adds `add_item(tag, encrypted: bool)`,
   `remove_item(tag, encrypted: bool)` and `finalize` (A6). The user's `list.reset()` (2026-08-12)
   is not built: `List::new()` is the empty list.
@@ -119,7 +119,8 @@ user answered "I agree with all this" (12:26, same session). *Adjacent*
   so adding twice adds once. `remove_item` removes every item of its section that matches. Each
   call touches only the section `encrypted` names. Every other row, tags that are not items such as
   a set's `d` and rows nothing can read, keeps its place. A public edit is applied to the builder at
-  once, through its tag reads, `tag` and `retain_tags`.
+  once, through the builder's `tags()`, `tag` and `retain_tags`; the encrypted section is read
+  through `content()` ([fava-event-builder](event-builder.md) A22–A23).
 - A4. **A public edit does not read the content.** With `encrypted: false` the content is kept
   byte for byte, whatever it holds, and no encryption is used. `remove_item` takes the flag for
   this reason: removing from both sections would read the content on every removal.
@@ -183,7 +184,7 @@ event-builder setter, so it is used like an `EventBuilder` up to `finalize`.
 
 ```rust
 use std::sync::Arc;
-use fava_event_builder::Draft;
+use fava::Draft; // fava_event_builder::Draft, re-exported
 use fava_nip51::List;
 use fava_primitives::{Filter, Kind, Tag};
 

@@ -464,6 +464,10 @@ quoted). Answered by A25.
 
 ## Assumptions
 
+- A28. **`fava` re-exports `Draft` (2026-11-02, agent decision; designed, not built).** The
+  event-builder setters live in the `Draft` trait, so an app imports it to build events; `pub use
+  fava_event_builder::Draft` lets it write `use fava::Draft;` ([fava-event-builder](event-builder.md)
+  A24).
 - A27. **The subscribe builder is clonable, readable and accumulates hooks (2026-11-02, the
   user's "couldn't it just take subscriptions? like Feed::new([ fava.subscribe(<filter>),
   fava.scoped(....).subscribe(<filter>) ])"; implemented).** [fava-feed](feed.md) takes unstarted

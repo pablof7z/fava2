@@ -126,6 +126,12 @@ one trait here holding every setter once for `EventBuilder` and any wrapper, and
 out of `EventBuilder`; the user answered "I agree with all this" (12:26). The proposal in full is
 in [fava-nip51](nip51.md#requested). This crate's part is A22.
 
+> I prefer option B
+
+2026-11-02 12:35, same session. An agent offered two namings for the new reads: B renamed the
+appending `tags(iter)` setter to `add_tags(iter)` so the reader is plain `tags()`; the other kept
+the setters and named the readers `get_tags()`/`get_content()`. A23.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -388,20 +394,28 @@ in [fava-nip51](nip51.md#requested). This crate's part is A22.
   signature survives only on an event that is not signed afterwards, and a preset wrong id still
   fails with `Id` after signing, because `verify` checks the id first. Nothing in signing changes.
 - A22. **Designed 2026-11-02, not built: the `Draft` trait, reads and removal.** Every setter of
-  A2 and A10–A11 (`kind`, `content`, `tag`, `tags`, `tag_pubkey`, `tag_event`, `created_at`,
-  `id`, `pubkey`, `sig`) moves into `pub trait Draft: Sized` as a provided method over its one
+  A2 and A10–A11 (`kind`, `set_content`, `tag`, `add_tags`, `tag_pubkey`, `tag_event`, `created_at`,
+  `id`, `pubkey`, `sig`; the renames are A23) moves into `pub trait Draft: Sized` as a provided method over its one
   required method, `fn draft(&mut self) -> &mut EventBuilder`, and returns `Self`. `EventBuilder`
   implements it with `self`; a wrapper such as `fava_nip51::List` implements it by handing out its
   inner builder and gets every setter returning the wrapper. There is no second, inherent set of
   setters. A caller imports `fava_event_builder::Draft` to call them. The new setter
   `retain_tags(impl FnMut(&Tag) -> bool)` removes the rows it rejects, keeping the others in
-  order. `EventBuilder::get_tags(&self) -> &[Tag]` and `get_content(&self) -> &str` read the
-  draft; they are named apart from the `tags` and `content` setters because a getter of the same
-  name would win or lose against the setter depending on whether the receiver is owned or
-  borrowed. `draft()` is `#[doc(hidden)]`: it is for implementing the trait, not for callers. Constructors (`new`, `reply`, `from`, `try_from`) and `finalize`
-  stay inherent on `EventBuilder`: `finalize` belongs to each type, since a list's is async
-  ([fava-nip51](nip51.md) A6). No list support lives here: `fava-signer` depends on this crate, so
-  it cannot use a signer's encryption.
+  order. `EventBuilder::tags(&self) -> &[Tag]` and `content(&self) -> &str` read the draft.
+  `draft()` is `#[doc(hidden)]`: it is for implementing the trait, not for callers. Constructors
+  (`new`, `reply`, `from`, `try_from`) and `finalize` stay inherent on `EventBuilder`: `finalize`
+  belongs to each type, since a list's is async ([fava-nip51](nip51.md) A6). No list support
+  lives here: `fava-signer` depends on this crate, so it cannot use a signer's encryption.
+- A23. **Readers take the plain names (2026-11-02, the user's "option B").** A reader and a
+  setter of the same name would each win or lose depending on whether the receiver is owned or
+  borrowed, so the setters give way. The appending `tags(iter)` becomes `add_tags(iter)`, the
+  user's choice. The content setter becomes `set_content(impl Into<Content>)`, the agent's choice
+  by the same rule: it replaces the content, so `set_`, where `add_tags` appends. `tag(tag)`
+  keeps its name: no reader collides with it.
+- A24. **`Draft` comes with `fava` (2026-11-02, agent decision; the user did not object).** A
+  caller imports `fava_event_builder::Draft` to call any setter; `fava` re-exports it, so an app
+  writes `use fava::Draft;` with the rest of its `fava` imports ([fava](fava.md) A28). The
+  alternative, the setters on `EventBuilder` as well, would be a second set of setters.
 
 ## Design
 
