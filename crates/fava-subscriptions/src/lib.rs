@@ -1107,14 +1107,19 @@ mod tests {
         while !first.requests().snapshot()[0].progress.snapshot().eose {
             tokio::task::yield_now().await;
         }
-        let joiner = tokio::task::spawn_blocking(move || {
-            owner.subscribe(SubscribeInput {
+        // A plain thread, not `spawn_blocking`: a deadlocked one does not hold up the runtime's
+        // shutdown, so the timeout below fails the test instead of hanging it.
+        let (opened, joiner) = tokio::sync::oneshot::channel();
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::spawn(move || {
+            let _runtime = runtime.enter();
+            let _ = opened.send(owner.subscribe(SubscribeInput {
                 hooks: Hooks {
                     on_eose: Some(Arc::new(|handle, _| handle.close())),
                     ..Hooks::default()
                 },
                 ..SubscribeInput::new(filters.live(), scope)
-            })
+            }));
         });
         let second = tokio::time::timeout(Duration::from_secs(5), joiner)
             .await
