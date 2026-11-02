@@ -329,7 +329,7 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `SubscribeBuilder` (`accepted_staleness`, `groupable`, `start`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `signer`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `SubscribeBuilder` (`accepted_staleness`, `groupable`, `start`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |

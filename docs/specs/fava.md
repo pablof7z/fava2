@@ -557,7 +557,13 @@ quoted). Answered by A25.
   storing before the await); changed 2026-10-28 by the user's wish that the signer accept an event
   builder and the permission "that's fine signer.sign(event) can wipe those fields"
   ([fava-signer](signer.md) A10): `Scoped::sign(draft)` takes an `EventBuilder`, `Event` or
-  `&Event`, and `fava` depends on `fava-event-builder`.
+  `&Event`, and `fava` depends on `fava-event-builder`. Changed 2026-11-02 by the user: asked
+  to add `Scoped::signer()` (`Option<&Arc<dyn Signer>>`, forwarding `ResolvedScope::signer()`) so
+  crates such as `fava-follows` reach the signer's `nip04()` and `nip44()` parts
+  ([fava-signer](signer.md) A11 to A14), the user said "sure, and Scoped::account() should
+  probably go away?". Then a read-only scope gained an account without a signer
+  ([fava-scope](scope.md) A27), so `Scoped::account()` is no longer the signer's public key; the
+  user answered "sure" to keeping it. `signer()` was added and `account()` stays.
 
 - A21. **Publication progress forwarding (2026-10-24 agent API choice; implemented 2026-10-25).**
   `Scoped::publication(id)` forwards `Option<Live<PublicationState>>` from fava-publications

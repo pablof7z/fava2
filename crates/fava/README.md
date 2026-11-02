@@ -60,7 +60,9 @@ the `Signer::sign` contract of `fava-signer`. The scope alone chooses the signer
 `&Event` is re-signed as the scope's signer whoever authored it, and a builder with an explicit
 `pubkey` keeps it for the signer to accept or refuse. A scope without a signer, read-only
 `with_account` scopes included, fails with `SignError::NoSigner`.
-`Scoped::account()` returns the account (`None` for a scope without one).
+`Scoped::account()` returns the account (`None` for a scope without one). `Scoped::signer()`
+returns the scope's signer (`None` for a read-only scope); its `nip04()` and `nip44()` are the
+encryption parts.
 
 ```rust,ignore
 let scoped = fava.scoped(Scope::new().with_signer(signer));

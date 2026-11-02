@@ -202,6 +202,12 @@ impl Scoped {
         let signing = self.scope.signer().map(|signer| signer.sign(draft));
         async move { signing.ok_or(SignError::NoSigner)?.await }
     }
+    /// This handle's signer, `None` when the scope has none (a read-only scope). Its
+    /// `public_key()` is the account; its `nip04()` and `nip44()` are the encryption parts, when
+    /// it has them.
+    pub fn signer(&self) -> Option<&Arc<dyn Signer>> {
+        self.scope.signer()
+    }
     /// This handle's account: who its operations run as, `None` when the scope has none. A
     /// read-only scope has an account and no signer.
     pub fn account(&self) -> Option<PublicKey> {
@@ -650,9 +656,14 @@ mod tests {
         let alice = TestAccount::new("alice");
         let bob = TestAccount::new("bob");
         assert_eq!(fava.default().account(), None);
+        assert!(fava.default().signer().is_none());
 
         fava.apply(Scope::new().with_signer(alice.signer()));
         assert_eq!(fava.default().account(), Some(alice.public_key()));
+        assert_eq!(
+            fava.default().signer().map(|signer| signer.public_key()),
+            Some(alice.public_key())
+        );
         assert_eq!(
             fava.scoped(Scope::new()).account(),
             Some(alice.public_key())

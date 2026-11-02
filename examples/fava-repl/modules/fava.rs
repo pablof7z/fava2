@@ -244,6 +244,18 @@ fn scoped_type() -> TypeBinding {
                 },
             ),
             Function::sync(
+                "signer",
+                Some(Receiver::Ref),
+                params![],
+                "pub fn signer(&self) -> Option<&Arc<dyn Signer>>",
+                "This handle's signer, shown as its public key; null for a read-only scope.",
+                |call| {
+                    Ok(this!(call, Scoped).signer().map_or(Value::Null, |signer| {
+                        native!(PublicKey, signer.public_key())
+                    }))
+                },
+            ),
+            Function::sync(
                 "query",
                 Some(Receiver::Ref),
                 params![("filters", "&[Filter]")],
