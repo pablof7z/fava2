@@ -273,7 +273,7 @@ impl SubscribeBuilder {
     }
 
     /// Hears every `EVENT` frame on this subscription's requests, with the relay it came from:
-    /// repeats included, before verification. Runs after the event was handled.
+    /// repeats included, whether or not the event is valid. Runs after the event was handled.
     pub fn on_event_seen(
         mut self,
         callback: impl Fn(EventId, &RelayUrl) + Send + Sync + 'static,

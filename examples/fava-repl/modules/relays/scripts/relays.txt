@@ -26,7 +26,7 @@ assert_eq!($idle.0.subscriptions.count, 0)
 # A read on that relay puts one REQ on the account-less relay's wire. The same URL without an
 # account is another relay, and the pool lists it first. Once the relay has sent EOSE, the REQ
 # says so.
-$first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
+$first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]}).start()
 wait!($first.event_count == 1)
 wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
@@ -40,7 +40,7 @@ assert_eq!($one.0.subscriptions.0.progress.state, "Active")
 assert_eq!($one.0.subscriptions.0.progress.eose, true)
 
 # A second read with equal filters shares that REQ: one subscription, two holders.
-$second = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
+$second = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]}).start()
 wait!($second.event_count == 1)
 $shared = $fava.relays().relays().snapshot()
 assert_eq!($shared.0.subscriptions.count, 1)

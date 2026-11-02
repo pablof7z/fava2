@@ -94,7 +94,7 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     enter(
         &mut terminal,
         &format!(
-            "$fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"kinds\": [1]}})",
+            "$fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"kinds\": [1]}}).start()",
             relay.url
         ),
     );
@@ -109,7 +109,7 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
     enter(
         &mut terminal,
         &format!(
-            "$sub = $fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"kinds\": [1]}})",
+            "$sub = $fava.scoped(Scope::new().with_exclusive_relays([\"{}\"])).subscribe({{\"kinds\": [1]}}).start()",
             relay.url
         ),
     );

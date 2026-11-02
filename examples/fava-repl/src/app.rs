@@ -365,7 +365,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_subscription_is_not_clone_so_it_is_moved() {
         let outcome = script(&[
-            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
             "$copy = $sub",
             "$sub",
         ])
@@ -378,7 +378,7 @@ pub(crate) mod tests {
         );
         // A dropped subscription is gone, and a second drop fails: the variable is unbound.
         let outcome = script(&[
-            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
             "drop($sub)",
             "drop($sub)",
         ])
@@ -390,7 +390,7 @@ pub(crate) mod tests {
         );
         // A `Live` a subscription returned is a handle: it is copied, not moved.
         let outcome = script(&[
-            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
             "$requests = $sub.requests()",
             "$again = $requests",
             "assert_eq!($requests, [])",
@@ -647,7 +647,7 @@ pub(crate) mod tests {
             Bindings::default(),
             false,
             &[
-                "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+                "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
                 "$e = takes::by_ref($sub)",
                 "assert_eq!($e.error, true)",
                 "$e = takes::by_value($sub)",
@@ -915,7 +915,7 @@ pub(crate) mod tests {
         let outcome = script(&[
             "assert_eq!($fava.relays().relays(), [])",
             "assert_eq!($fava.relays().relays().snapshot(), [])",
-            "$sub = $fava.default().subscribe({\"kinds\": [1]})",
+            "$sub = $fava.default().subscribe({\"kinds\": [1]}).start()",
             "assert_eq!($sub.requests(), [])",
             "assert_eq!($sub.heard.eose, [])",
             "assert_eq!($sub.event_count, 0)",

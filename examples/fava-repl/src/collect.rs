@@ -13,7 +13,7 @@ use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl};
 /// What the relays said to a subscription, as its callbacks heard it.
 #[derive(Clone, Default)]
 pub struct Heard {
-    /// Relays whose request reached EOSE on its current connection.
+    /// Relays that sent EOSE; a reconnect does not clear it.
     pub eose: BTreeSet<RelayUrl>,
     /// Relays that closed a request, with their message.
     pub closed: BTreeMap<RelayUrl, String>,
@@ -57,13 +57,45 @@ impl Conversation {
 /// The subscription, its ordered events, and what its relays said.
 pub type Collection = (Subscription, Live<Arc<[Arc<Event>]>>, Arc<Conversation>);
 
+/// The settings of `fava`'s `SubscribeBuilder` the REPL sets on a collected subscription.
+#[derive(Clone)]
+pub struct CollectOptions {
+    /// How old a relay check may be for the relay not to be asked again.
+    pub accepted_staleness: Option<Duration>,
+    /// Whether the subscription's requests may share a relay `REQ` with equal ones.
+    pub groupable: bool,
+}
+
+impl Default for CollectOptions {
+    fn default() -> Self {
+        Self {
+            accepted_staleness: None,
+            groupable: true,
+        }
+    }
+}
+
+/// What `Scoped::subscribe` returns in the REPL: Rust's `SubscribeBuilder`, which `.start()`
+/// attaches the collector to.
+#[derive(Clone)]
+pub struct Subscribing {
+    pub scoped: Scoped,
+    pub filters: Vec<Filter>,
+    pub options: CollectOptions,
+}
+
+impl Subscribing {
+    pub fn start(&self) -> Collection {
+        collect_events(&self.scoped, self.filters.clone(), self.options.clone())
+    }
+}
+
 /// Collects this command's incremental subscription into an ordered view, and records what its
 /// relays say. The callback edits the ID map; ordering is computed when the command reads it.
-/// `accepted_staleness` is how old a relay check may be for the relay not to be asked again.
 pub fn collect_events(
     scope: &Scoped,
     filters: impl Into<FilterInput>,
-    accepted_staleness: Option<Duration>,
+    options: CollectOptions,
 ) -> Collection {
     let conversation = Arc::new(Conversation::new());
     let events = Arc::new(Mutex::new(BTreeMap::<EventId, Arc<Event>>::new()));
@@ -121,7 +153,8 @@ pub fn collect_events(
                 heard.skipped.insert(relay.clone());
             });
         });
-    if let Some(staleness) = accepted_staleness {
+    builder = builder.groupable(options.groupable);
+    if let Some(staleness) = options.accepted_staleness {
         builder = builder.accepted_staleness(staleness);
     }
     (builder.start(), output, conversation)

@@ -24,7 +24,7 @@ can read, and rows another app wrote. The screen shows it with a subscription:
 ```text
 $relay = $env.FAVA_E2E_RELAY_URL
 $fava.apply(Scope::new().with_on_relays([$relay]))
-$following = $fava.default().subscribe({"kinds": [3], "authors": [$alice]})
+$following = $fava.default().subscribe({"kinds": [3], "authors": [$alice]}).start()
 wait!($following.events == [$base])
 ```
 

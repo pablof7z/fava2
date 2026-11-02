@@ -153,7 +153,7 @@ let subscription = scoped
 
 Every chained call is optional. The callbacks are the conversation with the relays, one per kind of
 frame and per relay: `on_event_seen` hears every `EVENT` frame on the subscription's requests
-(repeats included, before the event is verified); `on_eose` a relay's `EOSE`; `on_closed` a relay
+(repeats included, whether or not the event is valid); `on_eose` a relay's `EOSE`; `on_closed` a relay
 closing a request, with its message; `on_skipped` a relay that was wanted but not asked because a
 recent check covers it. They all run on the event worker in one order: each after the event it
 concerns was handled, and `on_eose` after that relay's answer reached `on_change`. `EOSE` and

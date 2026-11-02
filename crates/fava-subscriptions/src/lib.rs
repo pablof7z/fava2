@@ -29,7 +29,7 @@ pub type ClosedHook = Arc<dyn Fn(&RelayRequests, &RelayUrl, &str) + Send + Sync>
 
 /// The conversation callbacks of one subscription. All run through the `settled` input of
 /// [`FavaSubscriptions::new`], so they arrive in one order with the event worker's work, and never
-/// under a lock of this crate. They live on the subscription's demand and are dropped when it
+/// under a lock of this crate. They live on the subscription's demand and are not called after it
 /// closes.
 #[derive(Clone, Default)]
 pub struct Hooks {
@@ -568,29 +568,53 @@ fn refresh(
         }
         keep
     });
+    // `set_filters` and `request` can run `fava-relay` callbacks inline (a late joiner's `on_eose`
+    // through an inline `settled`), and a callback may close this subscription, which takes the
+    // lock. They run unlocked: the moves and opens are decided here, then applied below.
+    let mut moves = Vec::new();
+    let mut opens = Vec::new();
     for (relay, filters) in wanted {
         if let Some(existing) = held.get_mut(&relay) {
             if existing.filters.as_ref() != filters.as_slice() {
                 release(&demand_set.checks, &relay, existing, now);
             }
-            existing.request.set_filters(filters.clone());
+            moves.push((Arc::clone(&existing.request), filters.clone()));
             existing.filters = filters.into();
         } else {
+            opens.push((relay, filters));
+        }
+    }
+    drop(guard);
+    for (request, filters) in moves {
+        request.set_filters(filters);
+    }
+    let opened = opens
+        .into_iter()
+        .map(|(relay, filters)| {
             let connection = relay_for(&relay, scope.account());
             let request = connection.request(
                 filters.clone(),
                 demand_set.callbacks.options(&relay, demand_set.groupable),
             );
-            held.insert(
+            (
                 relay,
                 HeldRequest {
                     relay: connection,
                     filters: filters.into(),
                     request: Arc::new(request),
                 },
-            );
-        }
-    }
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut guard = demand_set
+        .held
+        .lock()
+        .expect("subscription demands lock poisoned");
+    // Closed meanwhile: the new `Req`s drop here, so none is left open.
+    let Some(held) = guard.as_mut() else {
+        return;
+    };
+    held.extend(opened);
     let current = held
         .values()
         .map(|held| RelayRequest {
@@ -680,7 +704,7 @@ impl RelayRequests {
     /// holds.
     ///
     /// Every held `fava_relay::Req` is dropped (its relay is told to close the REQ), the refilter
-    /// task ends, the hooks are dropped (one still queued is not called), and `requests()`
+    /// task ends, no hook is called afterwards (one still queued is not called), and `requests()`
     /// publishes an empty set and closes. A refilter already running cannot open a REQ afterwards.
     /// Calling it again does nothing; dropping the last holder closes the same way. Safe to call
     /// from a hook.
@@ -1053,6 +1077,52 @@ mod tests {
         heard_len(&heard, 1).await;
         assert_eq!(*heard.lock().unwrap(), [format!("skipped {relay}")]);
     }
+    #[tokio::test]
+    async fn a_late_joiners_inline_on_eose_can_close_while_the_subscription_opens() {
+        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        let relay = Relay::new(
+            url("r1"),
+            Arc::new(Answered(connect)),
+            fava_event_model::EventInput {
+                record: Arc::new(|_| {}),
+                // Inline: a late joiner's `on_eose` runs inside `Relay::request`.
+                settled: Arc::new(|task| task()),
+            },
+        );
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            Arc::new(move |_, _| relay.clone()),
+            Arc::new(|task| task()),
+        );
+        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([url("r1")]));
+        let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let first = owner.subscribe(SubscribeInput::new(filters.live(), scope.clone()));
+        let (_, id, replies) = accept(&mut connections).await;
+        replies
+            .send(Ok(fava_relay::RelayMessage::Eose {
+                subscription_id: id,
+            }))
+            .await
+            .unwrap();
+        while !first.requests().snapshot()[0].progress.snapshot().eose {
+            tokio::task::yield_now().await;
+        }
+        let joiner = tokio::task::spawn_blocking(move || {
+            owner.subscribe(SubscribeInput {
+                hooks: Hooks {
+                    on_eose: Some(Arc::new(|handle, _| handle.close())),
+                    ..Hooks::default()
+                },
+                ..SubscribeInput::new(filters.live(), scope)
+            })
+        });
+        let second = tokio::time::timeout(Duration::from_secs(5), joiner)
+            .await
+            .expect("subscribe deadlocked on its own lock")
+            .unwrap();
+        assert!(second.requests().snapshot().is_empty());
+    }
+
     #[tokio::test]
     async fn close_releases_the_req_while_values_are_held_and_is_idempotent() {
         let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();

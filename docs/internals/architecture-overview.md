@@ -164,7 +164,7 @@ app: scoped.subscribe(request).on_change(on_change).start()
          later as routers learn more
               │
               ▼  for each relay in the scope's work set and each routed destination:
-         fava-relay → Relay::request(filters)
+         fava-relay → Relay::request(filters, options)
               a REQ demand on that one connection, plus a live progress value
                 │
                 ▼  connection up: the REQ is written; the relay replays its backlog

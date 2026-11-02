@@ -18,7 +18,7 @@ Nothing has used a relay at the start, and reading the pool creates and connects
 ```text
 assert_eq!($fava.relays().relays(), [])
 $id = $as_writer.publish($note)        # the writer's relay: idle, no REQ
-$first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
+$first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]}).start()
 wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
 assert_eq!($one.0.connected, true)
@@ -30,7 +30,7 @@ shares the REQ, so it has two holders; dropping one leaves one, and dropping the
 the REQ once its CLOSE is written:
 
 ```text
-$second = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
+$second = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]}).start()
 assert_eq!($fava.relays().relays().0.subscriptions.0.holders, 2)
 drop($second)
 wait!($fava.relays().relays().0.subscriptions.0.holders == 1)
@@ -51,7 +51,7 @@ that relay into `$relay_HOST` with its own chip, NIP-11 document and REQs
 ```text
 tools/cargow run -p fava-repl
 $pool = $fava.relays().relays()
-$sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5})
+$sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5}).start()
 $damus = $fava.relays().relay("wss://relay.damus.io", null)
 ```
 

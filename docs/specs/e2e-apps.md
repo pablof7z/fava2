@@ -1312,7 +1312,8 @@ A11.
     npub: <npub1....> as well as pubkey: <hex-pubkey>") and as hex inside another value;
     `LocalSigner` as `{ private_key, public_key, nsec, npub }` (A41); a `Live<T>` as its current
     `T`; an enum or a nested `Result` in serde's externally tagged form, so a unit variant is its
-    name (`"Received"`) and `Eose::Closed` is `{ "Closed": { "relay": .., "message": .. } }`.
+    name (`ReqState::Pending` is `"Pending"`) and `ReqState::Closed` is
+    `{ "Closed": "<message>" }`.
   - `.name` reads a field: the Rust value of a public field where the type has one (so
     `$p.snapshot().record.is_terminal()` calls a method on it), else the field of the rendering
     (`$k.nsec`, `$sub.events`). `.N` indexes a list and `.count` is a list's length (A50). A
@@ -1460,9 +1461,9 @@ A11.
     `on_relays` are `Option`, `null` where inherited; `signer` (its public key) and `exclusive_relays` are
     `Setting`, printed by A68's enum rule as `"Inherit"`, `{ "Set": .. }` or `"Clear"`. `$fava.apply($scope)` changes the defaults; `$fava.scoped($scope)` and
     `$fava.default()` return `Scoped` handles.
-  - `$scoped.subscribe(<filters>)` takes one argument where Rust takes two: `Scoped::subscribe`
-    also takes the `on_change` callback, the REPL has no closures, and the binding passes the
-    REPL's collector (`collect_events`). It is the one binding whose parameters differ from fava's
+  - `$scoped.subscribe(<filters>)` returns the `SubscribeBuilder` (A91), and its `.start()` takes
+    no callbacks: the REPL has no closures, and `start` attaches the REPL's collector
+    (`collect_events`). It is the one binding whose behavior differs from fava's
     (fava A20 keeps event collections with their consumers). Its value is the `Subscription` with
     the events collected: `requests()` is fava's; the fields `events` (the held
     `Event` values, newest first, so `$sub.events.0` passes where an `Event` is expected),
@@ -1565,7 +1566,7 @@ A11.
   | `/event validate $e`; `$v = /event validate $e` | `$e.verify()`; `$v = $e.verify()` |
   | `/scope apply --relay R` | `$fava.apply(Scope::new().with_on_relays([R]))` |
   | `$s = /scope new --exclusive-relay R --account K` | `$s = Scope::new().with_exclusive_relays([R]).with_signer($k_signer)` |
-  | `$sub = /subscribe --scope $s {..}`; without `--scope` | `$sub = $fava.scoped($s).subscribe({..})`; `$fava.default().subscribe({..})` |
+  | `$sub = /subscribe --scope $s {..}`; without `--scope` | `$sub = $fava.scoped($s).subscribe({..}).start()`; `$fava.default().subscribe({..}).start()` |
   | `/wait $sub` | `wait!($sub.heard.eose == [R])` |
   | `/wait $sub --event-count 2` | `wait!($sub.heard.eose == [R])`, then `wait!($sub.event_count == 2)` |
   | `/expect $sub.eose == true` | `assert_eq!($sub.heard.eose, [R])` |
@@ -1580,7 +1581,7 @@ A11.
   | `/publication publish ..` (`publication-progress`) | `$id = $s.publish(EventBuilder::new()..finalize(K))` with the author's signer in the scope: without it `publish` fails at once with `NoSigner` |
   | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
   | `/publication wait N` | `wait!` on the condition the next line checks |
-  | `/follow winner K E` (`replaceable-update`) | `$w = $fava.default().subscribe({"kinds": [3], "authors": [K]})` and `wait!($w.events == [$e])` (A82) |
+  | `/follow winner K E` (`replaceable-update`) | `$w = $fava.default().subscribe({"kinds": [3], "authors": [K]}).start()` and `wait!($w.events == [$e])` (A82) |
   | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = fava_follows::follow($w.events.0, [k1, k2])`; `fava_follows::unfollow($w.events.0, [k1])` |
   | `/follow publish N --relay R [--created-at T]` | sign and publish `$edit` as above; `--created-at T` is `$edit.created_at(T)` before `finalize` |
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
@@ -1588,7 +1589,7 @@ A11.
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5); `occurrences(X)` reads the relays the session's cache saw an event on |
   | `/router list`; `/router outbox add R` | `outbox().relays()`, `fallback().relays()`; `outbox().add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `wait!` on `$q.events` (explorer module, A75 item 4) |
-  | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..)`; `wait!` on its events, then `$sub.requests()` for the relays asked |
+  | `/route open ..`; `/route wait ..` | `$fava.default().subscribe(..).start()`; `wait!` on its events, then `$sub.requests()` for the relays asked |
   | `$e = ..` checks of the REPL's own messages (a draft passed as an event, a second `/close`, an unknown publication number, an account operand appended to a non-`tags` field) | deleted: under A49 the REPL's own errors end a script and are not captured, a moved `$sub` cannot be closed twice, and `$s.publication(..)` of an unknown id is `null`. The no-account cases stay capturable as fava's `NoSigner` from `sign` |
 - A77. **Implementation order (2026-10-28 design).** Each step lands with its scripts passing
   and deletes what it replaces. Apps not yet converted keep running through their own entry
@@ -1668,7 +1669,7 @@ A11.
     `Native::Once` is deleted.
   - `Event`, `PublicationId` (printed as its 32 hex digits), `PublicationState` (its `record` field
     is the `PublicationRecord`, whose `is_terminal()` and `accepted_relays()` are bound) and
-    `Eose` (printed `"Waiting"`, `"Received"` or `{"Closed": {"relay", "message"}}`) are the
+    `ReqState` (printed `"Pending"`, `"Active"` or `{"Closed": "<message>"}`) are the
     bound results; `requests()` prints each `RelayRequest` as `{ relay, connected, connect_error, filters,
     progress }` (`relay` the URL; `connected` and `connect_error` the status of the connection
     holding the REQ, [fava-subscriptions](subscriptions.md) A37) and
@@ -1732,7 +1733,7 @@ A11.
   - `fava_follows` is the new binding in `e2e-repl`: `follow(base, keys)` and
     `unfollow(base, keys)` as free functions of the module (`follow` is also `account::follow`, so it is
     written `fava_follows::follow`). `follow`'s `base` is `null` for a new list.
-  - `/follow winner K E` is `$list = $fava.default().subscribe({"kinds": [3], "authors": [K]})` and
+  - `/follow winner K E` is `$list = $fava.default().subscribe({"kinds": [3], "authors": [K]}).start()` and
     `wait!($list.events == [$e])`; the comparison replaces the old command's "exactly this one
     list, signed" check, and `wait!($list.events.0.id == E)` would fail on an empty list (A75 item
     11). `/follow add` and `remove` are `follow($list.events.0, [..])` and
@@ -2026,8 +2027,8 @@ A11.
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
     (`fava_follows`), `subscriptions` (the REPL's `subscriptions::query`; the old explorer's
-    `subscribe.txt` and `query.txt`; `staleness.txt` covers `.accepted_staleness(..)`, bound as
-    `subscribe_with_staleness(filters, seconds)` in the `fava` module (A66), and shows what was sent to which relay through `requests()` and the card, per
+    `subscribe.txt` and `query.txt`; `staleness.txt` covers `.accepted_staleness(..)`, bound on the `SubscribeBuilder` that
+    `subscribe(filters)` returns in the `fava` module (A66, A91), and shows what was sent to which relay through `requests()` and the card, per
     the user, 2026-10-29: "just show what was sent to which relays and that's it"),
     `relays` (`fava_relay_pools`, `fava_relay` and their cards; `relays.txt`) and `routing`
     (`fava_router_outbox`, `fava_router_fallback` and the `routing` module; `routing.txt`). The
@@ -2130,17 +2131,24 @@ A11.
   reports a relay's `EOSE`, `CLOSED` and skip through callbacks ([fava](fava.md) A23,
   [fava-subscriptions](subscriptions.md) A35, A45). Shared `e2e-repl` and the REPL's `collect`
   record what the callbacks hear, per relay, in a shared `Conversation`; `Subscription` values
-  print and expose it as `heard`: `eose` (relays whose request has `EOSE` on the current
-  connection), `closed` (relay to its `CLOSED` message), `skipped` (relays a recent check covers)
-  and `events_seen` (frames seen, repeats included, unverified). `wait_for_events` waits on the
+  print and expose it as `heard`: `eose` (relays that sent `EOSE`; a reconnect does not clear
+  it), `closed` (relay to its `CLOSED` message), `skipped` (relays a recent check covers)
+  and `events_seen` (frames seen, repeats included, valid or not). `wait_for_events` waits on the
   event predicate and fails with `<relay> closed the query: <message>` when a relay closed;
   it stays for the app-module functions that wait in Rust (`query`, `follow`, A75 item 4). Under
   A74 a script reads it as the REPL gives it, `wait!($sub.heard.eose == [$relay])`. With no relay
   request (a scope with no relay work, or routers that chose no relay) `heard` stays empty.
-  `subscribe_with_staleness(filters, seconds)` is the REPL's `subscribe` with
-  `.accepted_staleness(..)`; Rust closures do not exist in the REPL, so the binding passes its
-  collector callbacks. Per-relay displays (`$sub.requests()`, `event-samples`' per-relay outcome)
+  `subscribe(filters)` is the REPL's `SubscribeBuilder` (A91); Rust closures do not exist in the
+  REPL, so `.start()` passes the collector's callbacks. Per-relay displays (`$sub.requests()`, `event-samples`' per-relay outcome)
   read `requests()` and `heard`.
+- A91. **The REPL's `subscribe` is Rust's builder (2026-11-02, agent decision; replaces
+  `subscribe_with_staleness`).** The REPL mirrors fava's API, and `groupable(false)` needed a
+  second option next to `accepted_staleness`, which a second `subscribe_with_*` function per option
+  would not scale to. `$scoped.subscribe(filters)` returns a `SubscribeBuilder` value; its
+  `accepted_staleness(seconds)` and `groupable(bool)` return a changed copy, as the `Scope`
+  `with_*` methods do; `start()` attaches the collector and returns the `Subscription`. A
+  `subscribe` line without `.start()` starts nothing. An unbound `.start()` line is dropped
+  on the spot (A88).
 - A85. **Step 6 as built: the `nip19` app (2026-10-28).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
   own, needs no relay, and has two checked scripts (`events.txt`, `decode.txt`) and Cargo and
@@ -2155,8 +2163,8 @@ A11.
     `Function::record`, fields as its parameters) or a function, never both; `help!` shows a
     struct as `Name { field: Type, .. }`.
   - A `Nip19` is a value (`Native::Nip19`) printed in serde's externally tagged form (A68, A46).
-    `Nip19` has no `Serialize`; the REPL renders it by hand, as it does `Eose`, which `fava-nip19`
-    gains no dependency for.
+    `Nip19` has no `Serialize`; the REPL renders it by hand, as it does `ReqProgress`, which
+    `fava-nip19` gains no dependency for.
   - Errors are `fava-nip19`'s `Display` text (`NIP-19 text has invalid Bech32 encoding or
     checksum`), not the `Debug` form `Failure::call` would print (`Error("..")`), which names no
     variant for this one-string error type. A script captures them with `$e =` like fava's own.
@@ -2224,7 +2232,7 @@ $note.verify()
 $id = $as_alice.publish($note)
 wait!($as_alice.publication($id).snapshot().record.is_terminal() == true)
 
-$sub = $as_alice.subscribe({"authors": [$alice], "kinds": [1]})
+$sub = $as_alice.subscribe({"authors": [$alice], "kinds": [1]}).start()
 wait!($sub.event_count == 1)
 assert_eq!($sub.event_count, 1)
 assert_eq!($sub.events.0.id, $note.id)

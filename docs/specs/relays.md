@@ -1042,13 +1042,13 @@ blocks (A49).
   read.
 - A10. The relay mints subscription ids: `fava-<n>`,
   from one counter per `Relay`.
-- A11. A REQ's state is `ReqState { phase, eosed }`. The phase is `ReqPhase::Pending` (a relay
-  subscription it holds is not written on the current connection), `Active` (all are written), or
-  `Closed(message)` (the relay closed one of them; terminal). `eosed` is true when every relay
-  subscription it holds has sent `EOSE` on the current connection, and false in every other
-  phase. The relay derives both from the relay subscriptions the REQ holds, so a reader that
-  arrives late reads the same value. `Pending` and `Active` are the user's words
-  (2026-09-10 18:52); the phase names are otherwise the agent's. See A29.
+- A11. A REQ's progress is `ReqProgress { state, eose }`. `state` is `ReqState::Pending` (its
+  relay subscription is not written on the current connection), `Active` (written), or
+  `Closed(message)` (the relay closed it on the current connection; not terminal, A48). `eose`
+  is true when the relay subscription has sent `EOSE` on the current connection; both reset on
+  every reconnect. The relay derives both from the relay subscription the REQ holds, so a reader
+  that arrives late reads the same value. `Pending` and `Active` are the user's words
+  (2026-09-10 18:52); the other names are the agent's. See A29.
 - A12. A `Req` yields no events. Each event the relay sends on a relay subscription goes through
   that subscription's ordered pipeline to `FavaEvents::accept(events, Source::Relay(url))`, once per
   relay subscription however many REQs hold it, in batches of up to 30 events already queued. An
@@ -1219,9 +1219,10 @@ blocks (A49).
   subscription and no other `Req` joins it, also after `set_filters`. It is never a late joiner.
 - A48. **`CLOSED` and `EOSE` repeat per connection (2026-11-02 agent decision).** `Closed` is not
   terminal: a reconnect resets every retained request to `Pending` and writes its `REQ` again,
-  `Closed` included, and the request can hear `on_closed` or `on_eose` again. Known limit: the
-  reset request keeps its place next to a request opened with the same filters after it closed
-  (A46), so two subscriptions with equal filters can end up on the wire.
+  `Closed` included, and the request can hear `on_closed` or `on_eose` again. The reset also
+  merges: a groupable request whose filters equal an earlier groupable request's (one opened
+  with the same filters after the first closed, A46) hands its demands to the earlier one and is
+  removed, so one `REQ` per distinct filter set is written after a reconnect.
 - A49. **A callback that blocks (the user, 2026-11-02, quoted above).** `fava-relay` adds no
   timeout, no queue and no thread for callbacks; fixing the callback is the dev's job.
 

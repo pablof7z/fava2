@@ -161,13 +161,13 @@ A `Live<T>` (`Subscription::requests()`, `Scoped::publication(id)`, `Relay::nip1
 field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to one keeps the
 `Live`, so reading it again shows the new value. `wait!` is how a script waits for one.
 
-`$scoped.subscribe(filters)` is Rust's `subscribe(..)` builder with `.start()` implied: the REPL
-has no closures, so the callbacks are its collector. The `Subscription` it returns holds the
+`$scoped.subscribe(filters)` is Rust's `subscribe(..)` builder, with `.accepted_staleness(seconds)`,
+`.groupable(bool)` and `.start()`. The REPL has no closures, so the callbacks are the collector
+`.start()` attaches. The `Subscription` it returns holds the
 events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
 `$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
 relays not asked because a recent check covers them, `events_seen`: EVENT frames seen, repeats
-included), and fava's `requests()`. `$scoped.subscribe_with_staleness(filters, seconds)` adds
-`.accepted_staleness(..)`. A `Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds
+included), and fava's `requests()`. A `Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds
 `$sub`, and `drop($sub)` closes it once no `Live` taken from it is still bound. `$sub.close()`
 releases the relay REQs at once while such a `Live` is bound (events still reach `$sub` by other
 means), and `$sub.stop()` also stops delivery. A `Live` taken from it (`$sub.requests()`) keeps it
@@ -184,7 +184,7 @@ the chip is focused:
 ```text
 $s = $fava.scoped(Scope::new().with_signer($k).with_exclusive_relays(["ws://127.0.0.1:9"]))
 $p = $s.publication($s.publish(EventBuilder::new().kind(1).content("hello").finalize($k.public_key())))
-$sub = $s.subscribe({"kinds": [1], "limit": 5})
+$sub = $s.subscribe({"kinds": [1], "limit": 5}).start()
 $pool = $fava.relays().relays()
 ```
 
@@ -242,7 +242,7 @@ A `Subscription` is a card too. A `subscribe` line that binds nothing is dropped
 a script, and says so (`dropped: assign it to keep it open`); bind it to keep it open:
 
 ```text
-$sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5})
+$sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5}).start()
 ```
 
 ```text
@@ -318,7 +318,7 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `SubscribeBuilder` (`accepted_staleness`, `groupable`, `start`), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |

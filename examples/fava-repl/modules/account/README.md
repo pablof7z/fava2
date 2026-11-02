@@ -69,7 +69,7 @@ $relay = $env.FAVA_E2E_RELAY_URL
 $walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder::new().kind(1).content("Morning walk, 6 km"))
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
 $id = $on_relay.publish($walk)
-$back = $on_relay.subscribe({"ids": [$walk.id]})
+$back = $on_relay.subscribe({"ids": [$walk.id]}).start()
 wait!($back.event_count == 1)
 ```
 
@@ -115,7 +115,9 @@ let filters = FilterInput::live(
 );
 let mine = fava
     .scoped(Scope::new().with_exclusive_relays([relay]))
-    .subscribe(filters, on_change);
+    .subscribe(filters)
+    .on_change(on_change)
+    .start();
 ```
 
 It goes when fava has a reactive follows filter. `scripts/events.txt` is this column.

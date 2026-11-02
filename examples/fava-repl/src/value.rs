@@ -19,7 +19,7 @@ use fava_signer_local::LocalSigner;
 use serde_json::{Map, Number, json};
 
 use crate::bindings::Ending;
-use crate::collect::{Conversation, Heard};
+use crate::collect::{Conversation, Heard, Subscribing};
 
 /// A variable's value.
 #[derive(Clone)]
@@ -172,6 +172,8 @@ pub enum Native {
     Builder(EventBuilder),
     Event(Event),
     Nip19(Nip19),
+    /// `fava::SubscribeBuilder`: `.start()` attaches the REPL's collector.
+    SubscribeBuilder(Box<Subscribing>),
     /// `fava::Subscription` with the events the REPL collected for it. Not `Clone`: it is moved.
     Subscription(Arc<Collected>),
     Live(LiveView),
@@ -200,6 +202,7 @@ impl Native {
             Self::Builder(_) => "EventBuilder",
             Self::Event(_) => "Event",
             Self::Nip19(_) => "Nip19",
+            Self::SubscribeBuilder(_) => "SubscribeBuilder",
             Self::Subscription(_) => "Subscription",
             Self::Live(_) => "Live",
             Self::RelayPools(_) => "FavaRelayPools",
@@ -278,6 +281,11 @@ impl Native {
                 "heard": heard_json(&collected.conversation.heard()),
                 "event_count": collected.events.snapshot().len(),
                 "events": events_value(&collected.events.snapshot()).to_json(false),
+            }),
+            Self::SubscribeBuilder(builder) => json!({
+                "filters": builder.filters,
+                "accepted_staleness": builder.options.accepted_staleness.map(|age| age.as_secs()),
+                "groupable": builder.options.groupable,
             }),
             Self::Live(view) => view.read().to_json(whole),
             Self::RelayPools(_) => json!("FavaRelayPools"),

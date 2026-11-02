@@ -11,7 +11,7 @@ $profile = seed($alice_signer, $env.FAVA_E2E_RELAY_URL, EventBuilder::new().kind
 
 # A plain subscription asks relay A. A relay's check is recorded when its REQ, having received
 # EOSE, is released, so close() it.
-$first = $fava.scoped($on_a).subscribe({"authors": [$alice], "kinds": [0]})
+$first = $fava.scoped($on_a).subscribe({"authors": [$alice], "kinds": [0]}).start()
 wait!($first.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 assert_eq!($first.heard.skipped, [])
 assert_eq!($first.requests().count, 1)
@@ -21,7 +21,7 @@ $first.close()
 # The same read accepting a check up to an hour old (3600 seconds) asks no relay: requests() is
 # empty, relay A is listed in `heard.skipped` because no relay owes anything, and the profile
 # comes from the cache.
-$covered = $fava.scoped($on_a).subscribe_with_staleness({"authors": [$alice], "kinds": [0]}, 3600)
+$covered = $fava.scoped($on_a).subscribe({"authors": [$alice], "kinds": [0]}).accepted_staleness(3600).start()
 wait!($covered.heard.skipped == [$env.FAVA_E2E_RELAY_URL])
 assert_eq!($covered.heard.eose, [])
 assert_eq!($covered.requests().count, 0)
@@ -29,16 +29,16 @@ wait!($covered.event_count == 1)
 assert_eq!($covered.events.0.id, $profile.id)
 
 # Alice is covered and Bob was never checked: relay A is asked for Bob alone.
-$mixed = $fava.scoped($on_a).subscribe_with_staleness({"authors": [$alice, $bob], "kinds": [0]}, 3600)
+$mixed = $fava.scoped($on_a).subscribe({"authors": [$alice, $bob], "kinds": [0]}).accepted_staleness(3600).start()
 assert_eq!($mixed.requests().count, 1)
 assert_eq!($mixed.requests().0.filters.0.authors, [$bob])
 wait!($mixed.heard.eose == [$env.FAVA_E2E_RELAY_URL])
 
-# Without a staleness (plain `subscribe`) the check is ignored and relay A is asked for both.
-$always = $fava.scoped($on_a).subscribe({"authors": [$alice, $bob], "kinds": [0]})
+# Without `accepted_staleness` the check is ignored and relay A is asked for both.
+$always = $fava.scoped($on_a).subscribe({"authors": [$alice, $bob], "kinds": [0]}).start()
 assert_eq!($always.requests().count, 1)
 assert_eq!($always.requests().0.filters.0.authors.count, 2)
 
 # A filter that names a kind the check cannot vouch for (kind 1 is not replaceable) is sent whole.
-$notes = $fava.scoped($on_a).subscribe_with_staleness({"authors": [$alice], "kinds": [1]}, 3600)
+$notes = $fava.scoped($on_a).subscribe({"authors": [$alice], "kinds": [1]}).accepted_staleness(3600).start()
 assert_eq!($notes.requests().count, 1)

@@ -6,7 +6,7 @@ use fava::{Scope, Setting};
 use serde_json::json;
 
 use super::{SubscriptionCard, native, params, this};
-use crate::collect::collect_events;
+use crate::collect::{CollectOptions, Subscribing};
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{Collected, LiveView, Value, request_json};
@@ -18,9 +18,60 @@ pub fn fava() -> Module {
             fava_type(),
             scoped_type(),
             scope_type(),
+            subscribe_builder_type(),
             subscription_type(),
         ],
         functions: Vec::new(),
+    }
+}
+
+fn subscribe_builder_type() -> TypeBinding {
+    TypeBinding {
+        name: "SubscribeBuilder",
+        widget: None,
+        functions: vec![
+            Function::sync(
+                "accepted_staleness",
+                Some(Receiver::Value),
+                params![("accepted_staleness", "Duration")],
+                "pub fn accepted_staleness(self, accepted_staleness: Duration) -> Self",
+                "A relay whose recent check is at most this many seconds old (whole seconds) is not asked for the authors of replaceable events that check covers. A relay left with nothing to ask gets no REQ (requests() omits it) and appears in `heard.skipped`.",
+                |call| {
+                    let age = call.convert(0, convert::seconds)?;
+                    let mut builder = this!(call, SubscribeBuilder).clone();
+                    builder.options.accepted_staleness = Some(age);
+                    Ok(native!(SubscribeBuilder, builder))
+                },
+            ),
+            Function::sync(
+                "groupable",
+                Some(Receiver::Value),
+                params![("groupable", "bool")],
+                "pub fn groupable(self, groupable: bool) -> Self",
+                "Whether this subscription's requests may share a relay REQ with equal ones (default true). With false it has a REQ of its own: it joins nothing and nothing joins it.",
+                |call| {
+                    let groupable = call.convert(0, convert::boolean)?;
+                    let mut builder = this!(call, SubscribeBuilder).clone();
+                    builder.options.groupable = groupable;
+                    Ok(native!(SubscribeBuilder, builder))
+                },
+            ),
+            Function::sync(
+                "start",
+                Some(Receiver::Value),
+                params![],
+                "pub fn start(self) -> Subscription",
+                "Starts the live subscription. The REPL has no closures, so the callbacks are its collector: the Subscription holds the events collected (`events`, `event_count`) and what its relays said (`heard`: `eose` the relays that sent EOSE, `closed` relay to CLOSED message, `skipped` relays not asked, `events_seen` the EVENT frames seen, repeats included).",
+                |call| {
+                    let (subscription, events, conversation) =
+                        this!(call, SubscribeBuilder).start();
+                    Ok(native!(
+                        Subscription,
+                        Arc::new(Collected::new(subscription, events, conversation))
+                    ))
+                },
+            ),
+        ],
     }
 }
 
@@ -176,34 +227,16 @@ fn scoped_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![("filter_input", "impl Into<FilterInput>")],
                 "pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder",
-                "A started live subscription to the filters. The REPL has no closures, so `.start()` is implied and the callbacks are its collector: the Subscription holds the events collected (`events`, `event_count`) and what its relays said (`heard`: `eose` the relays that reached EOSE, `closed` relay to CLOSED message, `skipped` relays not asked, `events_seen` the EVENT frames seen, repeats included).",
+                "A SubscribeBuilder for the filters; `.start()` starts the live subscription. Nothing runs before `.start()`.",
                 |call| {
                     let filters = call.convert(0, convert::filters)?;
-                    let (subscription, events, conversation) =
-                        collect_events(this!(call, Scoped), filters, None);
                     Ok(native!(
-                        Subscription,
-                        Arc::new(Collected::new(subscription, events, conversation))
-                    ))
-                },
-            ),
-            Function::sync(
-                "subscribe_with_staleness",
-                Some(Receiver::Ref),
-                params![
-                    ("filter_input", "impl Into<FilterInput>"),
-                    ("accepted_staleness", "Duration")
-                ],
-                "pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder, then pub fn accepted_staleness(self, accepted_staleness: Duration) -> Self",
-                "Like subscribe with `.accepted_staleness(..)` set, in whole seconds: a relay is asked only for the authors of replaceable events not checked there within that long. A relay left with nothing to ask gets no REQ (requests() omits it) and appears in `heard.skipped`. requests() shows what was sent to which relay.",
-                |call| {
-                    let filters = call.convert(0, convert::filters)?;
-                    let staleness = call.convert(1, convert::seconds)?;
-                    let (subscription, events, conversation) =
-                        collect_events(this!(call, Scoped), filters, Some(staleness));
-                    Ok(native!(
-                        Subscription,
-                        Arc::new(Collected::new(subscription, events, conversation))
+                        SubscribeBuilder,
+                        Box::new(Subscribing {
+                            scoped: this!(call, Scoped).clone(),
+                            filters,
+                            options: CollectOptions::default(),
+                        })
                     ))
                 },
             ),

@@ -33,9 +33,7 @@ const BAR_HINT: &str = "⌥↓ status bar";
 fn start(binary: &Path) -> Terminal {
     let mut terminal = Terminal::spawn(binary, &[], ROWS, COLUMNS);
     terminal.wait_for("fava>");
-    for line in ["$k = LocalSigner::generate()"] {
-        enter(&mut terminal, line);
-    }
+    enter(&mut terminal, "$k = LocalSigner::generate()");
     terminal.wait_for("\"npub\"");
     terminal
 }

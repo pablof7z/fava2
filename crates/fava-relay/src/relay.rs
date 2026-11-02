@@ -1255,14 +1255,40 @@ fn has_session_work(inner: &Inner, connection: u64) -> bool {
 
 fn disconnect_requests(inner: &Inner) {
     let mut requests = inner.requests.lock().expect("relay requests lock poisoned");
-    requests.retain(|_, request| {
-        if request.demands.is_empty() {
-            return false;
+    requests.retain(|_, request| !request.demands.is_empty());
+    // A request that closed and a request opened with equal filters after it (A46) are equal
+    // again once both are reset: the later one's demands move to the earlier one.
+    let ids = requests.keys().cloned().collect::<Vec<_>>();
+    let mut merged = Vec::new();
+    for (index, id) in ids.iter().enumerate() {
+        if merged.contains(id) || requests[id].exclusive {
+            continue;
         }
+        for later in &ids[index + 1..] {
+            if requests[later].exclusive || requests[later].filters != requests[id].filters {
+                continue;
+            }
+            let moved = std::mem::take(
+                &mut requests
+                    .get_mut(later)
+                    .expect("relay request listed above")
+                    .demands,
+            );
+            requests
+                .get_mut(id)
+                .expect("relay request listed above")
+                .demands
+                .extend(moved);
+            merged.push(later.clone());
+        }
+    }
+    for id in &merged {
+        requests.remove(id);
+    }
+    for request in requests.values_mut() {
         request.sent_on = 0;
         set_progress(request, ReqProgress::default());
-        true
-    });
+    }
     publish_subscriptions(inner, &requests);
 }
 
@@ -2809,6 +2835,62 @@ mod tests {
                 .is_err()
         );
         drop(sent);
+    }
+
+    #[tokio::test]
+    async fn equal_requests_are_one_request_after_a_reconnect() {
+        let (connects, mut requested) = mpsc::unbounded_channel();
+        let relay = Relay::new(
+            RelayUrl::parse("wss://relay.example").unwrap(),
+            Arc::new(TestTransport { connects }),
+            discarded_records(),
+        );
+        let filters = vec![Filter::new().kind(Kind::TEXT_NOTE)];
+        let a = relay.request(filters.clone(), Default::default());
+        let connect = requested.recv().await.unwrap();
+        let (mut writes, incoming, first_session) = session();
+        assert!(connect.send(first_session).is_ok());
+        let closed_id = match writes.recv().await.unwrap() {
+            ClientMessage::Req {
+                subscription_id, ..
+            } => subscription_id,
+            message => panic!("expected REQ, got {message:?}"),
+        };
+        incoming
+            .send(Ok(RelayMessage::Closed {
+                subscription_id: closed_id,
+                message: "closed".into(),
+            }))
+            .await
+            .unwrap();
+        while !matches!(a.progress().snapshot().state, ReqState::Closed(_)) {
+            tokio::task::yield_now().await;
+        }
+        // An equal request opens its own subscription: the closed one is never joined.
+        let b = relay.request(filters, Default::default());
+        assert!(matches!(
+            writes.recv().await,
+            Some(ClientMessage::Req { .. })
+        ));
+        assert_eq!(relay.subscriptions().snapshot().len(), 2);
+
+        drop(incoming);
+        let reconnect = requested.recv().await.unwrap();
+        let (mut writes, _incoming, second_session) = session();
+        assert!(reconnect.send(second_session).is_ok());
+        assert!(matches!(
+            writes.recv().await,
+            Some(ClientMessage::Req { .. })
+        ));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), writes.recv())
+                .await
+                .is_err()
+        );
+        let listed = relay.subscriptions().snapshot();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].holders, 2);
+        drop((a, b));
     }
 
     #[tokio::test]

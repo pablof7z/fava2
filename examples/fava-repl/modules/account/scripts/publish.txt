@@ -8,7 +8,7 @@ $walk = $fava.scoped(Scope::new().with_signer($alice_signer)).sign(EventBuilder:
 assert_eq!($walk.verify(), null)
 $on_relay = $fava.scoped(Scope::new().with_exclusive_relays([$relay]))
 $id = $on_relay.publish($walk)
-$back = $on_relay.subscribe({"ids": [$walk.id]})
+$back = $on_relay.subscribe({"ids": [$walk.id]}).start()
 wait!($back.event_count == 1)
 assert_eq!($back.events.0.id, $walk.id)
 assert_eq!($back.events.0.pubkey, $alice.pubkey)
