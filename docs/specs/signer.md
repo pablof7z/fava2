@@ -697,7 +697,8 @@ fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
   that operation's own. Signing is not a part: every signer signs, and a scope without a signer is
   read-only (A7). The capability is the signer's fixed fact; it is not a live value. A remote
   signer that turns out to refuse a part answers `Err` from the operation. Agent reading of
-  "some kind of ".can_<x>?"", put to the user for confirmation.
+  "some kind of ".can_<x>?""; the user confirmed it and the names: "ok go with Option, names are
+  fine" (2026-11-02).
 - A13. **`LocalSigner` encrypts with its key.** `LocalSigner` returns `Some` for both parts; each
   future is ready at once. It holds a private NIP-04 part and a private NIP-44 part, each sharing
   its `Arc<Keypair>`, and `nip04()`/`nip44()` return references to them. Both NIPs use the
