@@ -57,31 +57,42 @@ impl Conversation {
 /// The subscription, its ordered events, and what its relays said.
 pub type Collection = (Subscription, Live<Arc<[Arc<Event>]>>, Arc<Conversation>);
 
-/// A list of filters read from JSON: data that never changes.
-pub fn fixed(filters: Vec<FilterSnapshot>) -> FilterInput {
-    FilterInput::live(Live::fixed(filters))
-}
-
 /// What `Fava::subscribe` returns in the REPL: Rust's `SubscribeBuilder`, which `.start()`
 /// attaches the collector to. The builder carries every setting chained on it; the filters, the
 /// staleness and `groupable` are also kept to show.
 #[derive(Clone)]
 pub struct Subscribing {
     builder: SubscribeBuilder,
-    filters: Vec<FilterSnapshot>,
+    filters: FilterInput,
     accepted_staleness: Option<Duration>,
     groupable: bool,
+    skip_cache: bool,
 }
 
 impl Subscribing {
     /// `fava.subscribe(filters)`.
-    pub fn new(fava: &Fava, filters: Vec<FilterSnapshot>) -> Self {
+    pub fn new(fava: &Fava, filters: impl Into<FilterInput>) -> Self {
+        let filters = filters.into();
         Self {
-            builder: fava.subscribe(fixed(filters.clone())),
+            builder: fava.subscribe(filters.clone()),
             filters,
             accepted_staleness: None,
             groupable: true,
+            skip_cache: false,
         }
+    }
+
+    /// The same description with `skip_cache` set.
+    #[must_use]
+    pub fn skip_cache(&self) -> Self {
+        Self {
+            skip_cache: true,
+            ..self.with(SubscribeBuilder::skip_cache)
+        }
+    }
+
+    pub const fn skips_cache(&self) -> bool {
+        self.skip_cache
     }
 
     /// The same description after `change` applied to its builder.
@@ -111,16 +122,22 @@ impl Subscribing {
         }
     }
 
-    pub fn filters(&self) -> &[FilterSnapshot] {
-        &self.filters
+    /// The filters now.
+    pub fn filters(&self) -> Arc<Vec<FilterSnapshot>> {
+        self.filters.filters().snapshot()
     }
 
+    /// `skip_cache` removes the staleness and makes the subscription not groupable.
     pub const fn staleness(&self) -> Option<Duration> {
-        self.accepted_staleness
+        if self.skip_cache {
+            None
+        } else {
+            self.accepted_staleness
+        }
     }
 
     pub const fn is_groupable(&self) -> bool {
-        self.groupable
+        self.groupable && !self.skip_cache
     }
 
     pub fn start(&self) -> Collection {

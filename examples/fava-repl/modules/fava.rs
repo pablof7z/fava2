@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
+use fava::Filter;
 use fava_primitives::RelayUrl;
 
 use super::{SubscriptionCard, native, params, this};
-use crate::collect::{Subscribing, fixed};
+use crate::collect::Subscribing;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
 use crate::value::{Collected, LiveView, Value, request_json};
@@ -19,6 +20,7 @@ pub fn fava() -> Module {
             publish_builder_type(),
             query_builder_type(),
             subscription_type(),
+            filter_type(),
         ],
         functions: Vec::new(),
     }
@@ -147,6 +149,19 @@ fn subscribe_builder_type() -> TypeBinding {
             },
         ),
         Function::sync(
+            "skip_cache",
+            Some(Receiver::Value),
+            params![],
+            "pub fn skip_cache(self) -> Self",
+            "Reads nothing stored, at start or when the filters change: the subscription starts empty and receives every matching event that arrives afterwards, repeats of cached events included. It asks its relays itself (not groupable, no accepted staleness).",
+            |call| {
+                Ok(native!(
+                    SubscribeBuilder,
+                    this!(call, SubscribeBuilder).skip_cache()
+                ))
+            },
+        ),
+        Function::sync(
             "start",
             Some(Receiver::Value),
             params![],
@@ -165,6 +180,46 @@ fn subscribe_builder_type() -> TypeBinding {
         name: "SubscribeBuilder",
         widget: None,
         functions,
+    }
+}
+
+fn filter_type() -> TypeBinding {
+    TypeBinding {
+        name: "Filter",
+        widget: None,
+        functions: vec![
+            Function::sync(
+                "new",
+                None,
+                params![],
+                "pub fn new() -> Self",
+                "A filter that matches every event. `$fava.subscribe($filter)` and `$fava.query($filter)` read it; its fields may be live.",
+                |_| Ok(native!(Filter, Filter::new())),
+            ),
+            Function::sync(
+                "kinds",
+                Some(Receiver::Ref),
+                params![("kinds", "impl Values<Kind>")],
+                "pub fn kinds(&self, kinds: impl Values<Kind>) -> Self",
+                "Accepted kinds: a number, a list of them, or a Live of them. Replaces the earlier kinds, and changes every subscription that reads this filter.",
+                |call| {
+                    let kinds = call.convert(0, |value| convert::values(value, convert::kind))?;
+                    Ok(native!(Filter, this!(call, Filter).kinds(kinds)))
+                },
+            ),
+            Function::sync(
+                "authors",
+                Some(Receiver::Ref),
+                params![("authors", "impl Values<PublicKey>")],
+                "pub fn authors(&self, authors: impl Values<PublicKey>) -> Self",
+                "Accepted authors: a key, a list of keys, or a Live of keys (`$fava.current_pubkey()`, `follows(..)`) that the filter follows: when it changes, every subscription that reads this filter changes its authors, events of an author that left go, and an empty set matches nothing. Replaces the earlier authors.",
+                |call| {
+                    let authors =
+                        call.convert(0, |value| convert::values(value, convert::public_key))?;
+                    Ok(native!(Filter, this!(call, Filter).authors(authors)))
+                },
+            ),
+        ],
     }
 }
 
@@ -266,10 +321,13 @@ fn fava_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn current_pubkey(&self) -> Live<Option<PublicKey>>",
-                "The logged-in key now, null when nobody is logged in.",
+                "The logged-in key, null when nobody is logged in. It reads as the key now and changes with `log_in` and `log_out`; a filter's `authors` and `follows` follow it.",
                 |call| {
-                    Ok((*this!(call, Fava).current_pubkey().snapshot())
-                        .map_or(Value::Null, |key| native!(PublicKey, key)))
+                    Ok(native!(
+                        Live,
+                        LiveView::new(this!(call, Fava).current_pubkey(), |key| key
+                            .map_or(Value::Null, |key| native!(PublicKey, key)))
+                    ))
                 },
             ),
             Function::sync(
@@ -279,11 +337,8 @@ fn fava_type() -> TypeBinding {
                 "pub fn query(&self, filters: impl Into<FilterInput>) -> QueryBuilder",
                 "A QueryBuilder for the known events matching any of filters; `.get()` reads them. A query requests no relay work. Nothing is read before `.get()`.",
                 |call| {
-                    let filters = call.convert(0, convert::filters)?;
-                    Ok(native!(
-                        QueryBuilder,
-                        this!(call, Fava).query(fixed(filters))
-                    ))
+                    let filters = call.convert(0, convert::filter_input)?;
+                    Ok(native!(QueryBuilder, this!(call, Fava).query(filters)))
                 },
             ),
             Function::sync(
@@ -293,7 +348,7 @@ fn fava_type() -> TypeBinding {
                 "pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder",
                 "A SubscribeBuilder for the filters; relay settings are chained on it and `.start()` starts the live subscription. Nothing runs before `.start()`.",
                 |call| {
-                    let filters = call.convert(0, convert::filters)?;
+                    let filters = call.convert(0, convert::filter_input)?;
                     Ok(native!(
                         SubscribeBuilder,
                         Box::new(Subscribing::new(this!(call, Fava), filters))

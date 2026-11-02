@@ -5,7 +5,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fava::{Fava, RelayRequest, Signer, Subscription};
+use fava::{Fava, Filter, FilterInput, RelayRequest, Signer, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
@@ -89,6 +89,9 @@ fn events_value(events: &Arc<[Arc<Event>]>) -> Value {
 pub struct LiveView {
     watch: Arc<dyn Fn() -> Vec<Changes> + Send + Sync>,
     read: Arc<dyn Fn() -> Value + Send + Sync>,
+    /// The `Live<T>` itself, so a call that takes a `Live` (a filter's `authors`, `follows`) gets
+    /// the live value and not what it holds now.
+    live: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl LiveView {
@@ -98,10 +101,17 @@ impl LiveView {
         read: impl Fn(&T) -> Value + Send + Sync + 'static,
     ) -> Self {
         let watched = live.clone();
+        let typed: Arc<dyn Any + Send + Sync> = Arc::new(live.clone());
         Self {
             watch: Arc::new(move || vec![watched.changes()]),
             read: Arc::new(move || read(&live.snapshot())),
+            live: Some(typed),
         }
+    }
+
+    /// The `Live<T>` this view shows, when it shows one of that type.
+    pub(crate) fn live<T: Send + Sync + 'static>(&self) -> Option<Live<T>> {
+        self.live.as_ref()?.downcast_ref::<Live<T>>().cloned()
     }
 
     /// The view of a value that is not a `Live` but changes through `Live`s of its own, such as
@@ -113,6 +123,7 @@ impl LiveView {
         Self {
             watch: Arc::new(watch),
             read: Arc::new(move || value.clone()),
+            live: None,
         }
     }
 
@@ -128,6 +139,7 @@ impl LiveView {
                 all
             }),
             read: self.read,
+            live: self.live,
         }
     }
 
@@ -173,6 +185,8 @@ pub enum Native {
     Nip19(Nip19),
     /// `fava::SubscribeBuilder`: `.start()` attaches the REPL's collector.
     SubscribeBuilder(Box<Subscribing>),
+    /// `fava::Filter`: fields that may be `Live`. A copy shares its fields, as Rust's does.
+    Filter(Filter),
     /// `fava::PublishBuilder`: `.start()` starts the publication.
     PublishBuilder(Box<fava::PublishBuilder>),
     /// `fava::QueryBuilder`: `.get()` reads the events.
@@ -205,6 +219,7 @@ impl Native {
             Self::Event(_) => "Event",
             Self::Nip19(_) => "Nip19",
             Self::SubscribeBuilder(_) => "SubscribeBuilder",
+            Self::Filter(_) => "Filter",
             Self::PublishBuilder(_) => "PublishBuilder",
             Self::QueryBuilder(_) => "QueryBuilder",
             Self::Subscription(_) => "Subscription",
@@ -291,9 +306,11 @@ impl Native {
             }),
             Self::SubscribeBuilder(builder) => json!({
                 "filters": builder.filters(),
+                "skip_cache": builder.skips_cache(),
                 "accepted_staleness": builder.staleness().map(|age| age.as_secs()),
                 "groupable": builder.is_groupable(),
             }),
+            Self::Filter(filter) => json!(FilterInput::from(filter).filters().snapshot()),
             Self::PublishBuilder(_) => json!("PublishBuilder"),
             Self::QueryBuilder(_) => json!("QueryBuilder"),
             Self::Live(view) => view.read().to_json(whole),
@@ -488,6 +505,7 @@ impl Value {
     pub(crate) fn compared(&self) -> serde_json::Value {
         match self {
             Self::Native(Native::PublicKey(key)) => json!(key.to_hex()),
+            Self::Native(Native::Live(view)) => view.read().compared(),
             other => other.to_json(true),
         }
     }

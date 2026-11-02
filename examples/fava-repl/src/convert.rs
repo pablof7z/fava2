@@ -1,7 +1,11 @@
 //! Arguments convert to the parameter's Rust type (`docs/specs/e2e-apps.md`, A70). No other
 //! conversion exists; a failed one names the parameter and its type and is the REPL's error.
 
+use std::collections::BTreeSet;
+
+use fava::{FilterInput, Values};
 use fava_event_builder::{Content, EventBuilder};
+use fava_live::Live;
 use fava_nip19::{Nip19, decode};
 use fava_primitives::{
     Event, EventId, FilterSnapshot, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag, Timestamp,
@@ -261,6 +265,45 @@ pub(crate) fn filter(value: &Value) -> Converted<FilterSnapshot> {
     Ok(filter)
 }
 
+/// What a `Filter` field takes (`impl Values<T>`): a value, a list of them, or a `Live` of them
+/// (a `Live<Option<T>>` such as `$fava.current_pubkey()`, or a `Live` set such as `follows(..)`).
+pub(crate) fn values<T>(
+    value: &Value,
+    item: impl Fn(&Value) -> Converted<T>,
+) -> Converted<Live<BTreeSet<T>>>
+where
+    T: Ord + Clone + Send + Sync + 'static,
+{
+    if let Value::Native(Native::Live(view)) = value {
+        return view
+            .live::<BTreeSet<T>>()
+            .or_else(|| view.live::<Option<T>>().map(Values::into_live))
+            .ok_or_else(|| "expected a Live of keys, kinds or ids of the field's type".to_owned());
+    }
+    let items = match value {
+        Value::List(_) => list(value, item)?,
+        other => vec![item(other)?],
+    };
+    Ok(Live::fixed(items.into_iter().collect()))
+}
+
+/// The `Fava` a call is given.
+pub(crate) fn fava(value: &Value) -> Converted<&fava::Fava> {
+    match value {
+        Value::Native(Native::Fava(fava)) => Ok(fava),
+        other => expected("Fava", other),
+    }
+}
+
+/// What `subscribe` and `query` take (`impl Into<FilterInput>`): a `Filter`, or a filter object
+/// or an array of them, which never change.
+pub(crate) fn filter_input(value: &Value) -> Converted<FilterInput> {
+    match value {
+        Value::Native(Native::Filter(filter)) => Ok(filter.into()),
+        other => filters(other).map(|filters| FilterInput::live(Live::fixed(filters))),
+    }
+}
+
 /// A filter object or an array of them.
 pub(crate) fn filters(value: &Value) -> Converted<Vec<FilterSnapshot>> {
     match value {
@@ -299,11 +342,6 @@ impl Call {
     /// Argument `index` as an `Event`.
     pub fn event(&self, index: usize) -> Result<&Event, Failure> {
         self.convert(index, event)
-    }
-
-    /// Argument `index` as a `Kind`.
-    pub fn kind(&self, index: usize) -> Result<Kind, Failure> {
-        self.convert(index, kind)
     }
 
     /// Argument `index` as an `EventId`.
