@@ -733,38 +733,6 @@ is unchanged.
 
 ## Assumptions
 
-- A31. **An app router that always returns the configured relays (proposed 2026-11-02, awaiting
-  the user).** The user: "there should be no "app-wide" relay defaults; that's the job of routers,
-  particularly of app router that always returns the configured relays as the router to be used"
-  ([fava-scope](scope.md) A28).
-  - **None exists.** `fava-router-fallback` "Covers request pubkeys no earlier router covers"
-    (lib.rs:11), adds a relay only with `add`, and has no removal (its `pub fn`s are `new`, `add`,
-    `relays`). The workspace has only the outbox and fallback routers (`ls crates | grep
-    router`).
-  - **`fava-router-app`, type `AppRelays`.** Every route, read or publication, gets the configured
-    set as destinations, whatever earlier routers chose.
-    - `AppRelays::new(relays)`, `add`, `remove`, `set` and `relays() -> Live<..>`. Clones share
-      one set, like `Fallback`.
-    - It answers each objection within his direction:
-      - *it only fills gaps*: this router covers every route, not the gaps;
-      - *relays can't be removed*: `remove` and `set` exist, and an open route drops a removed
-        relay on its next pass, as the outbox router's map changes do;
-      - *routers install once*: the router is installed once and its set changes inside it, live,
-        as `Fallback`'s and `Outbox`'s already do.
-    - An operation's `.only_on_relays(..)` skips every router, this one included. `.on_relays(..)`
-      adds to it.
-  - `Fallback` stays for apps that want relays only where an author has no known list. Whether
-    an app needs both is the app's choice of routers.
-
-  ```rust
-  let app = AppRelays::new([relay_main]);
-  fava.routing().install(Routers::new().with(Outbox::new(&fava, cfg)).with(app.clone()));
-  app.add(relay_extra);    // open routes gain it
-  app.remove(&relay_main); // open routes drop it
-  ```
-
-  Cost: one crate, about 120 lines with tests, mirroring `fava-router-fallback`.
-
 - A1. The engine is `fava-routing`; the built-in routers are one crate each: `fava-router-app`
   (`AppRelays`), `fava-router-hints` (`RelayHints`), `fava-router-outbox` (`Outbox`) and
   `fava-router-fallback` (`Fallback`). The user named the routers and asked for outbox naming; the
@@ -811,6 +779,15 @@ is unchanged.
   exists ([Requested, not met by master](#requested-not-met-by-master)).
 - A11. `AppRelays` puts its relays in every routed read, with all its filters, and every routed
   publication. It covers no one and never changes.
+  2026-11-02, the user: "there should be no "app-wide" relay defaults; that's the job of routers,
+  particularly of app router that always returns the configured relays as the router to be used"
+  ([fava-scope](scope.md) A28). This makes `AppRelays` the home of an app's configured relays. Its
+  crate, `fava-router-app`, existed until the 2026-10-13 rewrite that removed the earlier event
+  consumers (commit `c11cde96`; 41 lines) and was not restored with the outbox and fallback
+  routers. It comes back as designed here: fixed at `AppRelays::new(relays)`. A route only grows
+  (A7, the user's "route only grows, yes, that's fine", 2026-09-10), so a router cannot take a
+  relay back from open routes. Changing the configured set at run time is not proposed until an
+  app needs it.
 - A12. `RelayHints` offers the relay hints in a read's `nevent` references, the relay hints in a
   publication's `e` and `a` tags, and the relays where the event cache saw the events named by
   a read's `ids`, `#e` or `#q` values or a publication's `e` tags. It takes no relays of its own:

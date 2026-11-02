@@ -1005,6 +1005,7 @@ coordinating session:
   This settles the backend and adapter choice. On the same day the user removed the store-read
   bypass: "weather reads may bypass reading from the event store -> we can remove that", while
   requiring a relay query for current data even when it is cached (10:53 UTC, same session).
+  Changed on 2026-11-02 for reads: "skip_cache()" (see fava-scope).
 - On 2026-10-17 12:43 UTC, the same session, the user assigned received-record visibility to
   the cache: "It's the responsibility of the event cache to provide what it has been given,
   regardless of when/how often it writes to disk". Avoid a second large filter matcher in

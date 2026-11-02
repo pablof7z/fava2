@@ -279,8 +279,9 @@ boilerplate (the feed adds behavior: merging, order, paging).
   relay at the end of its history (A8) is not waited for. An in-flight page unblocks the relay
   only when it reached EOSE: a refused page (A8) does not trigger an immediate re-ask of the
   relay that refused it, and the app's next call does.
-- A20. **A filter change keeps the loaded window (proposed 2026-11-02, awaiting the user; "it
-  should remove what no longer applies and add what does apply").** Neither the head nor the pages
+- A20. **A filter change keeps the loaded window (2026-11-02, the user's "it should remove what no
+  longer applies and add what does apply", and "no" when asked whether a follow should reset the
+  pages; designed, not built).** Neither the head nor the pages
   of a changed filter end, and nothing is emptied. How a change affects paging is not designed
   further: the user said "let's not worry about how these changes affect pagination on
   fava-feed".
