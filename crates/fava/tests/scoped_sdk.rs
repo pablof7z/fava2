@@ -22,8 +22,20 @@ struct CollectedEvents {
     events: fava_live::Live<Arc<[Arc<Event>]>>,
 }
 
+type Selected = Arc<Mutex<BTreeMap<EventId, Arc<Event>>>>;
+
 fn collect_events(scope: &Scoped, filter: Filter) -> CollectedEvents {
-    let selected = Arc::new(Mutex::new(BTreeMap::<EventId, Arc<Event>>::new()));
+    collect_events_with(scope, filter, |builder, _| builder)
+}
+
+/// Collects the events of `filter`; `configure` adds hooks to the builder, given what was
+/// collected so far.
+fn collect_events_with(
+    scope: &Scoped,
+    filter: Filter,
+    configure: impl FnOnce(fava::SubscribeBuilder, Selected) -> fava::SubscribeBuilder,
+) -> CollectedEvents {
+    let selected = Selected::default();
     let revision = fava_live::Value::new(0_u64);
     let current = Arc::clone(&selected);
     let events = revision.live().map(move |_| {
@@ -31,21 +43,20 @@ fn collect_events(scope: &Scoped, filter: Filter) -> CollectedEvents {
         events.sort_by_key(|event| (std::cmp::Reverse(event.created_at), event.id));
         Arc::from(events)
     });
-    let subscription = scope.subscribe(
-        filter,
-        Arc::new(move |change| {
-            {
-                let mut events = selected.lock().unwrap();
-                for id in change.removed {
-                    events.remove(&id);
-                }
-                for event in change.added_or_updated {
-                    events.insert(event.id, event);
-                }
+    let collecting = Arc::clone(&selected);
+    let builder = scope.subscribe(filter).on_change(move |change| {
+        {
+            let mut events = collecting.lock().unwrap();
+            for id in change.removed {
+                events.remove(&id);
             }
-            revision.set(revision.snapshot().wrapping_add(1)).unwrap();
-        }),
-    );
+            for event in change.added_or_updated {
+                events.insert(event.id, event);
+            }
+        }
+        revision.set(revision.snapshot().wrapping_add(1)).unwrap();
+    });
+    let subscription = configure(builder, selected).start();
     CollectedEvents {
         _subscription: subscription,
         events,
@@ -741,6 +752,105 @@ async fn a_restart_binds_unsigned_publications_to_the_signers_given_to_fava_new(
     .await;
 }
 
+/// Release-only diagnostic: what `on_event_seen` adds per frame through the real event worker,
+/// signature check and cache included. Every frame is queued before the connection is handed
+/// over, so the clock runs from the first read to the last event delivered.
+/// `tools/cargow test -p fava --release --test scoped_sdk event_seen_cost -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "release-only diagnostic; run alone"]
+async fn event_seen_cost_through_the_worker() {
+    const FRAMES: usize = 20_000;
+    let author = TestAccount::new("author");
+    let mut notes = Vec::with_capacity(FRAMES);
+    for number in 0..FRAMES {
+        notes.push(
+            author
+                .sign(
+                    EventBuilder::new()
+                        .kind(Kind::TEXT_NOTE)
+                        .content(format!("note {number}"))
+                        .finalize(author.public_key())
+                        .unwrap(),
+                )
+                .await,
+        );
+    }
+    for round in 0..3 {
+        for hooked in [false, true] {
+            let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+            let fava = Fava::new(
+                MemoryStore::default(),
+                Arc::new(EventStore::new(MemoryCache::default())),
+                Arc::new(TestTransport { connects }),
+                [],
+            )
+            .unwrap();
+            let relay = RelayUrl::parse("wss://relay.example").unwrap();
+            fava.apply(Scope::new().with_exclusive_relays([relay]));
+            let delivered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (counting, hearing) = (Arc::clone(&delivered), Arc::clone(&seen));
+            let mut builder = fava
+                .default()
+                .subscribe(
+                    Filter::new()
+                        .kind(Kind::TEXT_NOTE)
+                        .author(author.public_key()),
+                )
+                .on_change(move |change| {
+                    counting.fetch_add(
+                        change.added_or_updated.len(),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                });
+            if hooked {
+                builder = builder.on_event_seen(move |_, _| {
+                    hearing.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                });
+            }
+            let _subscription = builder.start();
+            let session = awaiting_connection.recv().await.unwrap();
+            let (written, mut outbound) = mpsc::unbounded_channel();
+            let (incoming, received) = mpsc::channel(FRAMES + 1);
+            let started = std::sync::OnceLock::new();
+            assert!(
+                session
+                    .send(TransportSession {
+                        writer: Arc::new(TestWriter(written)),
+                        incoming: received,
+                    })
+                    .is_ok()
+            );
+            let ClientMessage::Req {
+                subscription_id, ..
+            } = outbound.recv().await.unwrap()
+            else {
+                panic!("expected REQ");
+            };
+            for event in &notes {
+                incoming
+                    .send(Ok(RelayMessage::Event {
+                        subscription_id: subscription_id.clone(),
+                        event: event.clone(),
+                    }))
+                    .await
+                    .unwrap();
+                started.get_or_init(std::time::Instant::now);
+            }
+            let wait = if hooked { &seen } else { &delivered };
+            while wait.load(std::sync::atomic::Ordering::Relaxed) < FRAMES {
+                tokio::time::sleep(Duration::from_micros(200)).await;
+            }
+            let elapsed = started.get().unwrap().elapsed();
+            println!(
+                "round {round} on_event_seen {}: {:.0} ns/frame ({FRAMES} frames, {elapsed:?})",
+                if hooked { "on " } else { "off" },
+                elapsed.as_nanos() as f64 / FRAMES as f64
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
@@ -757,8 +867,20 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
     let filter = Filter::new()
         .kind(Kind::TEXT_NOTE)
         .author(author.public_key());
-    let collected = collect_events(&fava.default(), filter);
-    let eose = collected._subscription.eose();
+    let (heard, mut hear) = mpsc::unbounded_channel();
+    let (seen, mut seeing) = mpsc::unbounded_channel();
+    let collected = collect_events_with(&fava.default(), filter, |builder, selected| {
+        let at_seen = Arc::clone(&selected);
+        builder
+            .on_event_seen(move |id, _| {
+                // The event was handled before the frame is reported.
+                let _ = seen.send(at_seen.lock().unwrap().contains_key(&id));
+            })
+            .on_eose(move |_, relay| {
+                // The events the relay sent before its EOSE have all been handled.
+                let _ = heard.send((relay.clone(), selected.lock().unwrap().len()));
+            })
+    });
 
     let session = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
         .await
@@ -804,13 +926,16 @@ async fn eose_is_seen_only_after_every_event_sent_before_it_reached_the_app() {
         .await
         .unwrap();
 
-    let mut changes = eose.changes();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while *eose.snapshot() != fava::Eose::Received {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
+    let (_, held_at_eose) = tokio::time::timeout(Duration::from_secs(5), hear.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held_at_eose, SENT);
+    let mut frames = 0;
+    while let Ok(handled) = seeing.try_recv() {
+        assert!(handled);
+        frames += 1;
+    }
+    assert_eq!(frames, SENT, "every frame was reported before the EOSE");
     assert_eq!(collected.events.snapshot().len(), SENT);
 }

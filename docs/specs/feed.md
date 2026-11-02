@@ -25,6 +25,28 @@ no closure; the user then asked for the build (below).
 2026-10-30. After an agent proposed the design in Design below (sources, merged list, per-relay
 older pages, app-side sorting) and the user did not change it.
 
+> the fava-relay ReqProgress::oldest_created_at is a hack specific for this particular case
+
+2026-11-02, Claude Code session (exact id and UTC time unavailable). This changes the 2026-10-30
+design that paged each relay from `ReqProgress::oldest_created_at`: the field is removed and the
+feed keeps its own cursor (A4).
+
+> fava-feed should proviade a "don't group me with other subsciptions" and that's it, something like subscribe(....).groupable(false) -- so fava-feed is never "late-joining"
+
+2026-11-02, same session. The feed's heads and pages are `groupable(false)` (A3).
+
+> fava-feed doen't need to look up each event to gets its time; only the last event before eose (relays respond in chronological order), then it should just query by its id which should be very fast (O(1), right?)
+
+2026-11-02, same session. A4.
+
+> let's KISS; no special treatment for late joiners; they get EOSE immediately
+
+2026-11-02, same session. [fava-relay and fava-relay-pools](relays.md) A46; the feed's requests never join (A3).
+
+> no more questions; any gaps solve them and implement, cleanly and completely and comprehensively ... don't let bikeshedding creep in, use common sense
+
+2026-11-02, same session.
+
 ### Earlier statements that bear on the feed
 
 > ah what we can do is aggregate two queries into a single feed I guess?
@@ -68,57 +90,74 @@ boilerplate (the feed adds behavior: merging, order, paging).
 - A1. `Feed` takes a list of `Source`s; a `Source` is a `Scoped` handle and a `FilterInput`.
   Sources are separate because a scope carries the relay set and account, so filters that need
   different relays are different sources, and filters that share a scope are one source (a
-  `FilterInput` holds several filters, whose union is one observation). This takes the
+  `FilterInput` holds several filters, each read by a head of its own, A3). This takes the
   2026-08-24 idea of a feed of per-relay-set queries.
 - A2. The list is one `Live<Vec<Arc<Event>>>`: newest `created_at` first, equal times by event id,
   each event once however many sources and pages select it. An event leaves the list when no
   source or page selects it. A removal does not refill the list (the 2026-10-19 ruling).
-- A3. `Feed::new` calls `Scoped::subscribe` once per source, with a callback that feeds the list.
-  The feed has no other read path and no state of its own beyond who selects which event.
-- A4. `load_older(count)` runs per source and, in it, per relay of the source's current
-  `Subscription::requests()`. The relay's cursor is the oldest `created_at` among the events that
-  relay returned to this source: on the head's request to it and on the source's earlier pages to
-  it, each reported as `ReqProgress::oldest_created_at` ([fava-relay and
-  fava-relay-pools](relays.md) A44, [Subscriptions](subscriptions.md) A44; 2026-10-30 agent
-  decision, pending the user's answer to question 18 in the `pads/questions` pad). The cache is
-  not read: it also holds what the relay showed other subscriptions and earlier sessions, and a
-  cursor taken from it can sit below events nobody asked the relay for (the cache holds the
-  relay's week-old notes, the head backfills them, the relay returns today's 20: the cursor would
-  be last week's and everything between would never be asked). A relay whose head request has not
-  reached EOSE has not answered and is not paged yet. One cursor shared by all relays would skip
-  events of a relay with a deeper history. The cursor is a second that can hold more events than
-  the previous page took, so the next page starts at it, not one second below it.
+- A3. `Feed::new` opens a head per filter of each source: `Scoped::subscribe(filter)` with
+  `groupable(false)` and a callback that feeds the list, so the head's request is its own and
+  never joins another reader's, and a page is likewise `groupable(false)`. A head's `EOSE` is
+  then always that request's, and the last frame before it is the last the relay sent for that
+  filter alone. A live `FilterInput` is followed: a filter that appears gets a head, a filter
+  that goes ends its head, its pages and the events only they selected. The feed has no other
+  read path and keeps, besides who selects which event, only what A4 needs.
+- A4. `load_older(count)` runs per head and, in it, per relay of the head's current
+  `Subscription::requests()`. A request's cursor is the `created_at` of the last event the relay
+  sent on it before its `on_eose` (the user: "only the last event before eose"), found from
+  `on_event_seen` ([Subscriptions](subscriptions.md) A45) and looked up in the feed's own
+  `State::entries`, where the event arrived through `on_change` first, in the one callback order;
+  the cache is not read. When that id is not held (rejected, deleted) the feed walks back to the
+  previous id seen on that answer. The ids of an open request are kept only until its `on_eose`;
+  a restart of the answer (the request's filters changed, A9) drops them. The cursor of a relay is
+  the lesser of its head's and its pages' cursors; each page contributes the last readable event
+  of its own answer.
+
+  The cache is not the source of the cursor: it also holds what the relay showed other
+  subscriptions and earlier sessions, and a cursor taken from it can sit below events nobody asked
+  the relay for (the cache holds the relay's week-old notes, the head backfills them, the relay
+  returns today's 20: the cursor would be last week's and everything between would never be
+  asked). A relay whose head request has not reached EOSE has not answered and is not paged yet.
+  One cursor shared by all relays would skip events of a relay with a deeper history. The cursor
+  is a second that can hold more events than the previous page took, so the next page starts at
+  it, not one second below it.
+
+  NIP-01 says "Newer events should appear first", a SHOULD. A relay that breaks it can only make
+  the cursor too new, so a page repeats events or the same page again; it never skips one, and the
+  end-of-history rule (A8) tolerates a repeating page. A request that asks several filters (routing
+  can put two on one relay) gets no cursor and is not paged: the last frame says nothing about the
+  other filters. A relay whose answer to a request had frames but none readable has no cursor
+  either and reads as exhausted; an empty answer reads the same.
 - A5. The page is a new `Scoped::subscribe` under the source's scope with
   `Scope::with_exclusive_relays([relay])` layered over it (`Scoped::scoped`, [fava](fava.md) A26),
-  so the source's signer and account stay. Its filters are the filters actually sent to that
-  relay (`RelayRequest::filters`) with `until` set to the cursor (the lesser of that
+  so the source's signer and account stay. Its filter is the one filter actually sent to that
+  relay (`RelayRequest::filters`, A4) with `until` set to the cursor (the lesser of that
   and the filter's own `until`) and `limit` set to `count` plus the number of events the source
   holds at the cursor second (read from the feed's own list, not the cache), which the page brings
   again and event ids merge; it can over-ask, never under-ask. A filter
-  whose `since` is above the cursor gets no page, and a relay left with no filter gets none. The
-  head subscription's REQ is not touched.
+  whose `since` is above the cursor gets no page. The head subscription's REQ is not touched.
 - A6. A page keeps what its observation selects. Events the cache already holds reach it from
   its backfill, and the source's head observation does not see them: a held event arriving again
   from the relay changes nothing it selects. An event both select is one entry, held by both.
-- A7. When a page's subscription reports EOSE (or `Closed`), the feed calls `close()` on it, not
-  `stop()`: the relay REQ ends, the observation stays, and a deletion of a paged event still
-  removes it. A relay whose page has not reached EOSE gets no further page until it has (A14). A
-  page that holds no relay request has no EOSE to wait for and counts as reached, but records
-  nothing: the next `load_older` builds the same page again.
+- A7. When a page's request hears `on_eose` or `on_closed`, the feed records the answer and calls
+  `close()` on the page's subscription, not `stop()`: the relay REQ ends, the observation stays,
+  and a deletion of a paged event still removes it. The page's cursor is the last readable event
+  of its answer (A4). `on_closed` records nothing as asked, so the next `load_older` builds the
+  same page again. A relay whose page has not answered gets no further page until it has (A14).
 - A8. Pages add up and are never removed except by A9. The feed does not report the end of
   history to the app. Internally a relay is not paged again once its latest page to this source
-  reached EOSE and returned no event. The `until` includes the cursor second, so a relay at the
+  reached EOSE and returned no readable event. The `until` includes the cursor second, so a relay at the
   end of its history returns the events at that second again; when the next page would repeat the
   previous one exactly (same `until` and `limit`), the feed asks once more with `until` one second
   below the cursor, because a relay that caps `limit` below the events it holds at that second
-  also repeats. That page returning nothing is the end of that relay's history for this source;
-  returning events moves the cursor on. The end is kept with the pages and reset by A9. A page's
-  `until` and `limit` count as asked only when every answer to it reached EOSE: a page the relay
+  also repeats. That page returning nothing readable is the end of that relay's history for this
+  source; returning events moves the cursor on. The end is kept with the pages and reset by A9. A
+  page's `until` and `limit` count as asked only when its answer reached EOSE: a page the relay
   refused (`CLOSED`, a rate limit, auth) is not the end and is not recorded, so the next call
   asks the same page again, from the oldest event the relay did return. If the previous page's
   events had not reached the feed's list yet, one `load_older` may skip the relay; the next asks
   it.
-- A9. When the head subscription's `requests()` change, the feed compares each page's relay and
+- A9. When a head's `requests()` change, the feed compares each of that head's pages' relay and
   the filters of the head's request it was built from with the new requests, and stops (`stop()`)
   the pages whose relay left or whose filters differ; the events only they selected leave the list.
   Other pages stay: the subscription sets `requests()` again on a route refresh whether or not
@@ -126,12 +165,13 @@ boilerplate (the feed adds behavior: merging, order, paging).
   feed watches the requests, not the filters, because a page is built from the requests and they
   follow the filters later. A `load_older` that read the requests before the change cannot add its
   page afterwards, and a change a stopped page delivers late is ignored, so no page of old filters
-  stays and no event stays held by a page that is gone. The head observation refilters itself. The
-  end of a dropped relay's history (A8) is forgotten with its pages, and the next `load_older`
-  starts again from what its new request shows.
+  stays and no event stays held by a page that is gone. A head's answer is tied to the filters of
+  its request: a request with other filters starts a new answer, and the cursor waits for that
+  answer's `on_eose`. The end of a dropped relay's history (A8) is forgotten with its pages, and
+  the next `load_older` starts again from what its new request shows.
 - A10. Dropping the last `Feed` clone and the last `events()` value stops every subscription the
-  feed opened. The crate requires a Tokio runtime: it spawns a task per page awaiting EOSE and one
-  per live source.
+  feed opened. The crate requires a Tokio runtime: it spawns a task per head watching its
+  requests and one per live source.
 - A11. Sorting other than by time is the app's. It derives a list from `Feed::events()` with
   `fava-live`'s `zip` and `map` and its own rank input; `Feed` takes no sort closure and has no
   `sorted_by`. The README shows the pattern.
@@ -143,7 +183,8 @@ boilerplate (the feed adds behavior: merging, order, paging).
   ([End-to-end apps](e2e-apps.md)).
 - A14. A `load_older(count)` that finds a relay not ready (A4: its head request has not reached
   EOSE, which also happens after a reconnect resets it; A7: its previous page is in flight) is not
-  lost: the feed remembers `count` for that relay and sends the page when the block clears. A
+  lost: the feed remembers `count` for that relay and sends the page when the block clears (the
+  head's `on_eose`, or the page's answer). A
   later call for the same relay replaces the remembered count, as it supersedes the earlier call
   (counts do not add: an app that calls on every scroll event would multiply them). A call that
   sends at once clears the remembered one. A relay that leaves the head's requests loses it. A

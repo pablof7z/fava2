@@ -21,9 +21,9 @@ fava-relay-pools.workspace = true
 fava-routing.workspace = true
 fava-scope.workspace = true
 fava-subscriptions.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
 fava-event-store-memory.workspace = true
 fava-event-store-sqlite.workspace = true
 fava-publications-store-json.workspace = true

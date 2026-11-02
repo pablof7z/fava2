@@ -40,7 +40,7 @@ handles at the same URL.
 # fn example(pools: FavaRelayPools, alice: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
 let url = "wss://relay.example".parse()?;
 let relay = pools.relay(url, Some(alice));
-let request = relay.request(vec![Filter::new().author(alice)]);
+let request = relay.request(vec![Filter::new().author(alice)], Default::default());
 println!("request progress: {:?}", request.progress().snapshot());
 # Ok(())
 # }

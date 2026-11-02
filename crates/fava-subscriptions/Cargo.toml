@@ -7,6 +7,7 @@ license.workspace = true
 description = "Routing and relay demand for live filters"
 
 [dependencies]
+fava-event-model.workspace = true
 fava-live.workspace = true
 fava-relay.workspace = true
 fava-routing.workspace = true
@@ -16,6 +17,6 @@ lru.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-fava-event-model.workspace = true
+fava-test-support.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

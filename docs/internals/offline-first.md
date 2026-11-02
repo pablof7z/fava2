@@ -20,17 +20,17 @@ keeps it only while some holder still has it.
 
 ```rust
 let offline = fava.scoped(Scope::new().with_use_relays(false));
-let drafts = offline.subscribe(
-    Filter::new().kind(Kind::TEXT_NOTE).author(me),
-    Arc::new(|change| {
+let drafts = offline
+    .subscribe(Filter::new().kind(Kind::TEXT_NOTE).author(me))
+    .on_change(|change| {
         for event in change.added_or_updated {
             show_event(event);
         }
         for id in change.removed {
             remove_event(id);
         }
-    }),
-);
+    })
+    .start();
 ```
 
 `query` takes the same scope and answers once, synchronously, with no REQ either:

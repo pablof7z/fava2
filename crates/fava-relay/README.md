@@ -71,7 +71,7 @@ attempt) — if the event had never actually been written, that view closes the 
 is called; if it had, releasing leaves it open a while longer, closing only once that answer is
 finally removed by an `OK`/`Refused`, a disconnect, or no longer being wanted.
 
-`relay.request(filters)` returns a `Req` at once; see [State](#state) for how REQs share a wire
+`relay.request(filters, ReqOptions::default())` returns a `Req` at once; see [State](#state) for how REQs share a wire
 subscription. `req.progress()` is a `Live<ReqProgress>`: `state` is `ReqState::Pending` (not yet on
 the wire for the current connection), `Active` (written), or `Closed(message)` (the relay closed
 this subscription with a `CLOSED` message). `Closed` is per-connection, not terminal for the `Req`:
@@ -84,13 +84,22 @@ state: it becomes `true` once the relay's `EOSE` arrives, after the events the r
 have been delivered or rejected (`Relay::new` takes `EventInput { record, settled }` from one
 `FavaEvents::input()`), and goes back to `false` on every
 reconnect; holding the `Req` after `EOSE` keeps asking for later matching events.
-`oldest_created_at` is the oldest `created_at` among the `EVENT` frames the relay sent on the
-subscription before its `EOSE`, `None` until it sends one: a timestamp only (the events themselves
-go to `record`, and include ones `fava-events` later rejects). It is published with the next
-progress change, which is the `EOSE` after the events. Events after the `EOSE` are live arrivals
-and do not lower it, so a rebroadcast old note leaves it alone. A reconnect keeps it, and the
-events the rewritten `REQ` replays before the new `EOSE` can lower it. Dropping the last
-`Req` on a subscription writes `CLOSE` for it only if that subscription's `REQ` had actually been
+`relay.request(filters, options)` takes `ReqOptions`: three optional callbacks, one per kind of frame,
+and `groupable`. `on_event_seen(id)` runs for every `EVENT` frame on the subscription, repeats
+included, whether or not the event is valid; `on_eose()` for its `EOSE`; `on_closed(message)` for its
+`CLOSED`. `on_eose` and `on_closed` can run again after a reconnect, which rewrites the `REQ`.
+Every callback runs through `EventInput::settled`: `on_event_seen` after the event it names was
+delivered or rejected, `on_eose` and `on_closed` after the events the relay sent before them, and
+`on_eose` after `progress()` reads `eose`. No callback runs under a lock of this crate. A frame is
+reported when its subscription is on the connection it was read from, even if the connection ends
+before the callback runs; an `EOSE` or `CLOSED` whose subscription is no longer on that connection
+when its turn comes is dropped. The callbacks belong to the demand: they follow it through
+`set_filters` and end with the `Req`. A `Req` that joins a subscription which already has its
+`EOSE` hears `on_eose` at once (through `settled`, if the subscription still has its `EOSE` on that
+connection) and then only the frames that arrive after it joined. A closed subscription is never
+joined: an equal request opens a subscription of its own. `groupable: false` gives a `Req` a `REQ`
+of its own: it joins no subscription and none joins its, also across `set_filters`. Dropping the
+last `Req` on a subscription writes `CLOSE` for it only if that subscription's `REQ` had actually been
 written on the current connection; one that never made it onto the wire — for example, the relay
 is not currently connected — is simply forgotten, since there is nothing on the wire to close. A
 `Req` yields no events itself — see [Accepted events](#accepted-events).
@@ -176,7 +185,7 @@ impl Relay {
     fn new(relay: RelayUrl, transport: Arc<dyn Transport>, input: EventInput) -> Relay
     fn url(&self) -> &RelayUrl
     fn send(&self, event: fava_primitives::Event) -> SendHandle
-    fn request(&self, filters: Vec<Filter>) -> Req
+    fn request(&self, filters: Vec<Filter>, options: ReqOptions) -> Req
     fn connected(&self) -> Live<bool>
     fn connect_error(&self) -> Live<Option<TransportError>>
     fn subscriptions(&self) -> Live<Arc<[RelaySubscription]>>
@@ -198,7 +207,13 @@ impl Req {
 
 enum SendOutcome { Accepted { message: String }, Refused { message: String } }
 struct SendProgress { attempts: u32 }
-struct ReqProgress { state: ReqState, eose: bool, oldest_created_at: Option<fava_primitives::Timestamp> }
+struct ReqProgress { state: ReqState, eose: bool }
+struct ReqOptions {                       // Default: groupable true, no callbacks
+    groupable: bool,
+    on_event_seen: Option<Arc<dyn Fn(EventId) + Send + Sync>>,
+    on_eose: Option<Arc<dyn Fn() + Send + Sync>>,
+    on_closed: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+}
 struct RelaySubscription { id: String, filters: Vec<Filter>, holders: usize, progress: ReqProgress }
 enum ReqState { Pending, Active, Closed(String) }
 struct RelayDocument { fields: serde_json::Value, self_key: Option<fava_primitives::PublicKey> }
@@ -403,7 +418,7 @@ async fn main() {
     );
 
     let notes = vec![Filter::new().kind(Kind::TEXT_NOTE)];
-    let first = relay.request(notes.clone());
+    let first = relay.request(notes.clone(), Default::default());
     assert_eq!(first.progress().snapshot().state, ReqState::Pending);
 
     let accept = connection_requests.recv().await.unwrap();
@@ -430,7 +445,7 @@ async fn main() {
     // next message this example reads — the refiltered REQ below — proves that:
     // a spurious second REQ for this join would arrive first and fail that
     // match instead.
-    let second = relay.request(notes.clone());
+    let second = relay.request(notes.clone(), Default::default());
     assert_eq!(second.progress().snapshot().state, ReqState::Active);
 
     incoming_tx
@@ -470,7 +485,7 @@ async fn main() {
     // old subscription's id sorts before this third one's, so if it had been
     // wrongly left closable, its `CLOSE` would be written first in this same
     // pass and show up here instead of the `REQ` this asserts on.
-    let third = relay.request(vec![Filter::new().kind(Kind::from(7))]);
+    let third = relay.request(vec![Filter::new().kind(Kind::from(7))], Default::default());
     let third_subscription_id = match written.recv().await.unwrap() {
         ClientMessage::Req { subscription_id, filters } => {
             assert_eq!(filters, vec![Filter::new().kind(Kind::from(7))]);
@@ -552,7 +567,7 @@ async fn main() {
 
     // This `Req` is the *other* demand that will keep the connection open
     // long enough, after release below, for the in-flight answer to arrive.
-    let _kept_open = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+    let _kept_open = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)], Default::default());
 
     let send = relay.send(event.clone());
 

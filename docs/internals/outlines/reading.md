@@ -31,8 +31,8 @@ the only one that can add relay demand, and only when the scope's `uses_relays()
 request's filters are non-empty.
 
 - Real signatures: `Scoped::query(&self, filters: &[Filter]) -> Vec<Arc<Event>>`,
-  `subscribe(&self, filter_input: impl Into<FilterInput>,
-  on_change: ObservationChangeCallback) -> Subscription`.
+  `subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder`, whose
+  `.start()` returns the `Subscription`.
 - Table: the two calls against what they take, whether they can add relay demand, and lifetime.
 
 ## 2. FilterInput: fixed or live

@@ -38,9 +38,9 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
             .copied()
             .collect()
     });
-    let subscription = scope.subscribe(
-        FilterInput::live(filters),
-        Arc::new(move |change| {
+    let subscription = scope
+        .subscribe(FilterInput::live(filters))
+        .on_change(move |change| {
             let changed = {
                 let mut lists = lists.lock().expect("follow lists poisoned");
                 let mut changed = false;
@@ -61,8 +61,8 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
                     .set(revision.snapshot().wrapping_add(1))
                     .expect("follow output is open");
             }
-        }),
-    );
+        })
+        .start();
     output.keep_alive(Arc::new(subscription))
 }
 

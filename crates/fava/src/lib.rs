@@ -9,7 +9,7 @@ use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_observations::{FavaObservations, Observation};
 pub use fava_observations::{FilterInput, Items, ObservationChange, ObservationChangeCallback};
-use fava_primitives::{Event, Filter, PublicKey, RelayUrl};
+use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
@@ -18,8 +18,8 @@ use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
 pub use fava_scope::{ResolvedScope, Scope, Setting};
 pub use fava_signer::{SignError, Signer, SignerError};
-use fava_subscriptions::FavaSubscriptions;
-pub use fava_subscriptions::{Eose, RelayRequest, SubscribeOptions};
+pub use fava_subscriptions::RelayRequest;
+use fava_subscriptions::{FavaSubscriptions, Hooks, SubscribeInput};
 
 struct Inner {
     observations: FavaObservations,
@@ -54,6 +54,7 @@ impl Fava {
         let events = FavaEvents::new(event_cache);
         let observations = FavaObservations::new(events.clone());
         let input = events.input();
+        let settled = Arc::clone(&input.settled);
         publications.on_event(Arc::clone(&input.record));
         publications.on_stop(events.stop_callback());
         let relays = FavaRelayPools::new(transport, input);
@@ -68,7 +69,7 @@ impl Fava {
             let relays = relays.clone();
             Arc::new(move |url: &RelayUrl, account| relays.relay(url.clone(), account))
         };
-        let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for);
+        let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for, settled);
         let relay_for = move |url, account| relays.relay(url, account);
         publications.start_delivery(signers, inner.routing.clone(), relay_for);
         Ok(Self {
@@ -164,42 +165,20 @@ impl Scoped {
         self.observations
             .query(filters, self.scope.exclusive_relays())
     }
-    /// Opens a live observation for `filter_input`, with relay demand on this scope's work
-    /// relays (and routers' incremental destinations, unless an exclusive set was supplied).
-    /// Initial events reach `on_change` before this returns; later added/updated events and
-    /// removed IDs use the same callback, serialized per observation.
-    pub fn subscribe(
-        &self,
-        filter_input: impl Into<FilterInput>,
-        on_change: ObservationChangeCallback,
-    ) -> Subscription {
-        self.subscribe_with_options(filter_input, SubscribeOptions::default(), on_change)
-    }
-    /// Like [`Self::subscribe`], accepting recent relay checks: with
-    /// `SubscribeOptions { accepted_staleness: Some(d) }` a relay is asked only for the authors
-    /// of replaceable events not checked there within `d`. See
-    /// `fava_subscriptions::FavaSubscriptions::subscribe_with_options`.
-    pub fn subscribe_with_options(
-        &self,
-        filter_input: impl Into<FilterInput>,
-        options: SubscribeOptions,
-        on_change: ObservationChangeCallback,
-    ) -> Subscription {
-        let observation = self.observations.observe(
-            filter_input,
-            self.scope.exclusive_relays().cloned(),
-            on_change,
-        );
-        let demand = self.subscriptions.subscribe_with_options(
-            observation.filters(),
-            self.scope.clone(),
-            options,
-        );
-        Subscription {
-            owner: Arc::new(SubscriptionOwner {
-                observation,
-                demand,
-            }),
+    /// Begins a live observation of `filter_input`, with relay demand on this scope's work relays
+    /// (and routers' incremental destinations, unless an exclusive set was supplied). Nothing
+    /// takes effect until [`SubscribeBuilder::start`].
+    pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder {
+        SubscribeBuilder {
+            scoped: self.clone(),
+            filter_input: filter_input.into(),
+            on_change: None,
+            on_event_seen: None,
+            on_eose: None,
+            on_closed: None,
+            on_skipped: None,
+            accepted_staleness: None,
+            groupable: true,
         }
     }
     /// Asks this scope's signer to finalize and sign `draft` ([`Signer::sign`]) and returns the
@@ -240,17 +219,227 @@ impl Scoped {
     }
 }
 
+type SeenHook = Arc<dyn Fn(EventId, &RelayUrl) + Send + Sync>;
+type RelayHook = Arc<dyn Fn(&Subscription, &RelayUrl) + Send + Sync>;
+type ClosedHook = Arc<dyn Fn(&Subscription, &RelayUrl, &str) + Send + Sync>;
+
+/// A subscription being described. Nothing takes effect until [`start`](Self::start): no
+/// observation opens, no relay is asked, no callback can run.
+///
+/// Every callback runs on the event worker, in one order: each after the event it concerns was
+/// handled, and `on_eose` after that relay's answer reached `on_change`. A callback may call
+/// [`Scoped::subscribe`] and [`Subscription::close`]; it runs inside the Tokio runtime that was
+/// current at `start`, if any. A callback that never returns stalls every callback and every
+/// event behind it.
+///
+/// ```no_run
+/// # use fava::{Fava, Scope};
+/// # use fava_primitives::Filter;
+/// # fn demo(fava: Fava, filter: Filter) {
+/// let subscription = fava
+///     .default()
+///     .subscribe(filter)
+///     .on_change(|change| println!("{} new", change.added_or_updated.len()))
+///     .on_event_seen(|id, relay| println!("{id} seen on {relay}"))
+///     .on_eose(|sub, relay| println!("{relay} is caught up"))
+///     .on_closed(|sub, relay, message| println!("{relay} closed it: {message}"))
+///     .on_skipped(|sub, relay| println!("{relay} was not asked"))
+///     .accepted_staleness(std::time::Duration::from_secs(3600))
+///     .start();
+/// # }
+/// ```
+#[must_use = "a subscription does nothing until `.start()`"]
+pub struct SubscribeBuilder {
+    scoped: Scoped,
+    filter_input: FilterInput,
+    on_change: Option<ObservationChangeCallback>,
+    on_event_seen: Option<SeenHook>,
+    on_eose: Option<RelayHook>,
+    on_closed: Option<ClosedHook>,
+    on_skipped: Option<RelayHook>,
+    accepted_staleness: Option<std::time::Duration>,
+    groupable: bool,
+}
+
+impl SubscribeBuilder {
+    /// Receives the events the observation selects: the initial ones before [`start`](Self::start)
+    /// returns, later added or updated events and removed ids afterwards, serialized.
+    pub fn on_change(
+        mut self,
+        callback: impl Fn(ObservationChange) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_change = Some(Arc::new(callback));
+        self
+    }
+
+    /// Hears every `EVENT` frame on this subscription's requests, with the relay it came from:
+    /// repeats included, before verification. Runs after the event was handled.
+    pub fn on_event_seen(
+        mut self,
+        callback: impl Fn(EventId, &RelayUrl) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_event_seen = Some(Arc::new(callback));
+        self
+    }
+
+    /// Hears a relay's `EOSE` on one of this subscription's requests. A request that joins one
+    /// that already had its `EOSE` hears it at once and only the frames after it. Can repeat after
+    /// a reconnect.
+    pub fn on_eose(
+        mut self,
+        callback: impl Fn(&Subscription, &RelayUrl) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_eose = Some(Arc::new(callback));
+        self
+    }
+
+    /// Hears a relay closing one of this subscription's requests, with its message. `CLOSED` is not
+    /// terminal: a reconnect rewrites the request and this can run again.
+    pub fn on_closed(
+        mut self,
+        callback: impl Fn(&Subscription, &RelayUrl, &str) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_closed = Some(Arc::new(callback));
+        self
+    }
+
+    /// Hears a relay that was wanted but not asked, because a recent check covers everything
+    /// wanted from it (see [`accepted_staleness`](Self::accepted_staleness)). Can repeat, and a
+    /// later refresh can overturn it by asking the relay.
+    pub fn on_skipped(
+        mut self,
+        callback: impl Fn(&Subscription, &RelayUrl) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_skipped = Some(Arc::new(callback));
+        self
+    }
+
+    /// A relay whose recent check is at most `staleness` old is not asked for the authors of
+    /// replaceable events that check covers. See
+    /// `fava_subscriptions::FavaSubscriptions::subscribe`.
+    pub fn accepted_staleness(mut self, staleness: std::time::Duration) -> Self {
+        self.accepted_staleness = Some(staleness);
+        self
+    }
+
+    /// Whether this subscription's requests may share a relay `REQ` with equal ones (default
+    /// `true`). With `false` it has a `REQ` of its own: it joins nothing and nothing joins it, so
+    /// it never starts as a late joiner.
+    pub fn groupable(mut self, groupable: bool) -> Self {
+        self.groupable = groupable;
+        self
+    }
+
+    /// Opens the observation and the relay demand, with everything described so far in effect from
+    /// the first request on. The returned handle is the one the callbacks receive.
+    pub fn start(self) -> Subscription {
+        let Self {
+            scoped,
+            filter_input,
+            on_change,
+            on_event_seen,
+            on_eose,
+            on_closed,
+            on_skipped,
+            accepted_staleness,
+            groupable,
+        } = self;
+        // The callbacks run on the event worker, a plain thread: they enter the runtime that was
+        // current here.
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        let on_change: ObservationChangeCallback = match on_change {
+            Some(callback) => {
+                let runtime = runtime.clone();
+                Arc::new(move |change| entered(&runtime, || callback(change)))
+            }
+            None => Arc::new(|_| {}),
+        };
+        let observation = Arc::new(scoped.observations.observe(
+            filter_input,
+            scoped.scope.exclusive_relays().cloned(),
+            on_change,
+        ));
+        // A hook gets the handle by joining the observation to the demand it is called with.
+        let handle = |observation: &Arc<Observation>,
+                      demand: &fava_subscriptions::RelayRequests| {
+            Subscription::of(Arc::clone(observation), demand.clone())
+        };
+        let hooks = Hooks {
+            on_event_seen: on_event_seen.map(|callback| {
+                let runtime = runtime.clone();
+                Arc::new(
+                    move |_: &fava_subscriptions::RelayRequests, id, relay: &RelayUrl| {
+                        entered(&runtime, || callback(id, relay));
+                    },
+                ) as _
+            }),
+            on_eose: on_eose.map(|callback| {
+                let (runtime, observation) = (runtime.clone(), Arc::clone(&observation));
+                Arc::new(
+                    move |demand: &fava_subscriptions::RelayRequests, relay: &RelayUrl| {
+                        entered(&runtime, || callback(&handle(&observation, demand), relay));
+                    },
+                ) as _
+            }),
+            on_closed: on_closed.map(|callback| {
+                let (runtime, observation) = (runtime.clone(), Arc::clone(&observation));
+                Arc::new(
+                    move |demand: &fava_subscriptions::RelayRequests,
+                          relay: &RelayUrl,
+                          message: &str| {
+                        entered(&runtime, || {
+                            callback(&handle(&observation, demand), relay, message);
+                        });
+                    },
+                ) as _
+            }),
+            on_skipped: on_skipped.map(|callback| {
+                let (runtime, observation) = (runtime.clone(), Arc::clone(&observation));
+                Arc::new(
+                    move |demand: &fava_subscriptions::RelayRequests, relay: &RelayUrl| {
+                        entered(&runtime, || callback(&handle(&observation, demand), relay));
+                    },
+                ) as _
+            }),
+        };
+        let demand = scoped.subscriptions.subscribe(SubscribeInput {
+            filters: observation.filters(),
+            scope: scoped.scope.clone(),
+            accepted_staleness,
+            groupable,
+            hooks,
+        });
+        Subscription::of(observation, demand)
+    }
+}
+
+/// Runs `f` inside `runtime`, when there is one.
+fn entered<R>(runtime: &Option<tokio::runtime::Handle>, f: impl FnOnce() -> R) -> R {
+    let _guard = runtime.as_ref().map(tokio::runtime::Handle::enter);
+    f()
+}
+
 struct SubscriptionOwner {
-    observation: Observation,
+    observation: Arc<Observation>,
     demand: fava_subscriptions::RelayRequests,
 }
 
-/// A live event observation and the relay demand that supplies it.
+/// A live event observation and the relay demand that supplies it, from
+/// [`SubscribeBuilder::start`]. The handle the callbacks receive controls the same subscription.
 pub struct Subscription {
     owner: Arc<SubscriptionOwner>,
 }
 
 impl Subscription {
+    fn of(observation: Arc<Observation>, demand: fava_subscriptions::RelayRequests) -> Self {
+        Self {
+            owner: Arc::new(SubscriptionOwner {
+                observation,
+                demand,
+            }),
+        }
+    }
+
     /// The relay demand this subscription opened, live. Keeping this handle keeps the demand
     /// open independently of the `Scoped` or `Fava` handle that opened it.
     pub fn requests(&self) -> Live<Arc<[RelayRequest]>> {
@@ -261,22 +450,9 @@ impl Subscription {
             .keep_alive(Arc::clone(&self.owner))
     }
 
-    /// Whether this subscription's relays have caught up, live: `Waiting` until every relay
-    /// request has received EOSE (and while it holds none), `Received` then, and `Closed` with
-    /// the relay and its message once a relay closes its request. The rule is
-    /// `fava_subscriptions::RelayRequests::eose`'s. Keeping this value keeps the demand open like
-    /// [`Self::requests`].
-    pub fn eose(&self) -> Live<Eose> {
-        self.owner
-            .demand
-            .eose()
-            .map(Clone::clone)
-            .keep_alive(Arc::clone(&self.owner))
-    }
-
-    /// Releases this subscription's relay demand now, even while a `requests()` or `eose()` value
-    /// is still held: the relay REQs close, `requests()` reads empty and `eose()` reads
-    /// `Waiting`, both closed. The observation keeps delivering matching events that reach the
+    /// Releases this subscription's relay demand now, even while a `requests()` value is still
+    /// held: the relay REQs close and `requests()` reads empty and closed; a callback still queued
+    /// is not called. The observation keeps delivering matching events that reach the
     /// event cache by other means (a publish, another subscription). Idempotent. See
     /// `fava_subscriptions::RelayRequests::close`.
     pub fn close(&self) {
@@ -285,8 +461,7 @@ impl Subscription {
 
     /// Ends the subscription entirely: closes the relay demand like [`Self::close`] and the
     /// observation, so `on_change` is given no further change. Idempotent, and valid after
-    /// `close()`. Dropping every holder of the subscription, `requests()` and `eose()` ends it the
-    /// same way.
+    /// `close()`. Dropping every holder of the subscription and `requests()` ends it the same way.
     pub fn stop(&self) {
         self.close();
         self.owner.observation.close();
@@ -448,12 +623,13 @@ mod tests {
         )
         .unwrap();
         let (output, mut received) = tokio::sync::mpsc::unbounded_channel();
-        let _subscription = fava.scoped(Scope::new().with_use_relays(false)).subscribe(
-            Filter::new().kind(Kind::TEXT_NOTE),
-            Arc::new(move |change| {
+        let _subscription = fava
+            .scoped(Scope::new().with_use_relays(false))
+            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .on_change(move |change| {
                 let _ = output.send(change);
-            }),
-        );
+            })
+            .start();
         let producer = fava.publications.clone();
         drop(fava);
         let event = TestAccount::new("alice").note("still observed", 1).await;
@@ -499,12 +675,13 @@ mod tests {
         tokio::sync::mpsc::UnboundedReceiver<ObservationChange>,
     ) {
         let (output, received) = tokio::sync::mpsc::unbounded_channel();
-        let subscription = fava.scoped(Scope::new().with_use_relays(false)).subscribe(
-            Filter::new().kind(Kind::TEXT_NOTE),
-            Arc::new(move |change| {
+        let subscription = fava
+            .scoped(Scope::new().with_use_relays(false))
+            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .on_change(move |change| {
                 let _ = output.send(change);
-            }),
-        );
+            })
+            .start();
         (subscription, received)
     }
 
@@ -522,7 +699,6 @@ mod tests {
     async fn close_keeps_the_observation_and_stop_ends_it() {
         let fava = quiet_fava();
         let (subscription, mut received) = local_subscription(&fava).await;
-        let status = subscription.eose();
         subscription.close();
         subscription.close();
         let first = TestAccount::new("alice").note("after close", 1).await;
@@ -548,7 +724,6 @@ mod tests {
         let next =
             tokio::time::timeout(std::time::Duration::from_millis(300), received.recv()).await;
         assert!(!matches!(next, Ok(Some(_))), "stop() ends delivery");
-        drop(status);
     }
 
     #[tokio::test]
@@ -564,7 +739,8 @@ mod tests {
 
         let subscription = fava
             .scoped(Scope::new().with_exclusive_relays([relay.clone()]))
-            .subscribe(Filter::new().kind(Kind::TEXT_NOTE), Arc::new(|_| {}));
+            .subscribe(Filter::new().kind(Kind::TEXT_NOTE))
+            .start();
 
         let requests = subscription.requests().snapshot();
         assert_eq!(requests.len(), 1);

@@ -1,26 +1,79 @@
 //! Relay demand for an observation's live filters.
 #![doc = include_str!("../README.md")]
 
+use fava_event_model::EventSettledCallback;
 use fava_live::{Live, Value};
-use fava_primitives::{Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
-use fava_relay::{Relay, Req, ReqProgress, ReqState};
+use fava_primitives::{EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag};
+use fava_relay::{Relay, Req, ReqOptions, ReqProgress};
 use fava_routing::{FavaRouting, Route, RouteRequest};
 use fava_scope::ResolvedScope;
 use lru::LruCache;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::time::Instant;
 
 /// How many recent relay checks `FavaSubscriptions` remembers unless told otherwise.
 pub const DEFAULT_RECENT_CHECK_CAPACITY: NonZeroUsize = NonZeroUsize::new(100_000).unwrap();
 
-/// Per-subscription options for [`FavaSubscriptions::subscribe_with_options`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SubscribeOptions {
+/// Hears an `EVENT` frame on one of the subscription's requests: the handle, the event's id and
+/// the relay it was seen on.
+pub type EventSeenHook = Arc<dyn Fn(&RelayRequests, EventId, &RelayUrl) + Send + Sync>;
+/// Hears the `EOSE` of one of the subscription's requests, or that a relay was skipped: the handle
+/// and the relay.
+pub type RelayHook = Arc<dyn Fn(&RelayRequests, &RelayUrl) + Send + Sync>;
+/// Hears the `CLOSED` of one of the subscription's requests: the handle, the relay and its message.
+pub type ClosedHook = Arc<dyn Fn(&RelayRequests, &RelayUrl, &str) + Send + Sync>;
+
+/// The conversation callbacks of one subscription. All run through the `settled` input of
+/// [`FavaSubscriptions::new`], so they arrive in one order with the event worker's work, and never
+/// under a lock of this crate. They live on the subscription's demand and are dropped when it
+/// closes.
+#[derive(Clone, Default)]
+pub struct Hooks {
+    /// A relay sent an `EVENT` frame on one of this subscription's requests, repeats included,
+    /// unverified. Runs after the event was handled.
+    pub on_event_seen: Option<EventSeenHook>,
+    /// A relay sent `EOSE` on one of this subscription's requests, on the current connection. A
+    /// request that joins one that already had it hears this at once. Can repeat per connection.
+    pub on_eose: Option<RelayHook>,
+    /// A relay closed one of this subscription's requests with this `CLOSED` message. Not terminal:
+    /// a reconnect rewrites the request, and this can run again.
+    pub on_closed: Option<ClosedHook>,
+    /// The relay was wanted but not asked: a recent check covers everything wanted from it (see
+    /// [`SubscribeInput::accepted_staleness`]). Can repeat, and a later refresh can overturn it by
+    /// asking the relay.
+    pub on_skipped: Option<RelayHook>,
+}
+
+/// Everything [`FavaSubscriptions::subscribe`] needs for one subscription.
+#[derive(Clone)]
+pub struct SubscribeInput {
+    /// The live filter set an observation exposes.
+    pub filters: Live<Vec<Filter>>,
+    /// A fixed snapshot, not itself live: a scope change means subscribing again.
+    pub scope: ResolvedScope,
     /// How old a relay check may be for that relay not to be asked again; `None` asks always.
     pub accepted_staleness: Option<Duration>,
+    /// Whether this subscription's requests may share a wire `REQ` with equal ones.
+    pub groupable: bool,
+    /// What the subscription hears of its requests.
+    pub hooks: Hooks,
+}
+
+impl SubscribeInput {
+    /// Input for `filters` under `scope`: always asks, shares requests, hears nothing.
+    pub fn new(filters: Live<Vec<Filter>>, scope: ResolvedScope) -> Self {
+        Self {
+            filters,
+            scope,
+            accepted_staleness: None,
+            groupable: true,
+            hooks: Hooks::default(),
+        }
+    }
 }
 
 /// One remembered relay check: a relay and a replaceable event's address.
@@ -200,9 +253,70 @@ struct Requests {
     /// `None` once closed.
     held: Mutex<Option<BTreeMap<RelayUrl, HeldRequest>>>,
     live: Value<Arc<[RelayRequest]>>,
-    /// Relay work is wanted and recent checks cover all of it, so no REQ is held.
-    covered: Value<bool>,
     checks: Arc<Checks>,
+    callbacks: Arc<Callbacks>,
+    settled: EventSettledCallback,
+    groupable: bool,
+}
+
+/// The subscription's hooks and the way back to its handle. The handle is held weakly, so a hook
+/// stored on a request does not keep the subscription alive.
+struct Callbacks {
+    hooks: Hooks,
+    owner: Weak<Owner>,
+    /// Set when the subscription closes: a hook still queued then is not called.
+    closed: AtomicBool,
+}
+
+impl Callbacks {
+    /// Calls `f` with the subscription's handle, unless it closed or was dropped meanwhile.
+    fn with_handle(&self, f: impl FnOnce(&RelayRequests, &Hooks)) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        f(&RelayRequests { owner }, &self.hooks);
+    }
+
+    /// The options of a request to `relay`: its hooks add the relay's URL and the handle.
+    fn options(self: &Arc<Self>, relay: &RelayUrl, groupable: bool) -> ReqOptions {
+        let hooks = &self.hooks;
+        ReqOptions {
+            groupable,
+            on_event_seen: hooks.on_event_seen.is_some().then(|| {
+                let (callbacks, relay) = (Arc::clone(self), relay.clone());
+                Arc::new(move |id| {
+                    callbacks.with_handle(|handle, hooks| {
+                        if let Some(hook) = &hooks.on_event_seen {
+                            hook(handle, id, &relay);
+                        }
+                    });
+                }) as _
+            }),
+            on_eose: hooks.on_eose.is_some().then(|| {
+                let (callbacks, relay) = (Arc::clone(self), relay.clone());
+                Arc::new(move || {
+                    callbacks.with_handle(|handle, hooks| {
+                        if let Some(hook) = &hooks.on_eose {
+                            hook(handle, &relay);
+                        }
+                    });
+                }) as _
+            }),
+            on_closed: hooks.on_closed.is_some().then(|| {
+                let (callbacks, relay) = (Arc::clone(self), relay.clone());
+                Arc::new(move |message: &str| {
+                    callbacks.with_handle(|handle, hooks| {
+                        if let Some(hook) = &hooks.on_closed {
+                            hook(handle, &relay, message);
+                        }
+                    });
+                }) as _
+            }),
+        }
+    }
 }
 
 /// Records a check for a REQ that had EOSE, then lets it go.
@@ -222,25 +336,33 @@ fn release(checks: &Checks, relay: &RelayUrl, held: &HeldRequest, at: Instant) {
 /// `FavaSubscriptions` holds no subscription state itself: each call to `subscribe` creates and owns
 /// its own demand. It does remember, in memory and for every subscription it opens, when each
 /// relay last finished showing a replaceable event's address (see
-/// [`FavaSubscriptions::subscribe_with_options`]).
+/// [`SubscribeInput::accepted_staleness`]).
 #[derive(Clone)]
 pub struct FavaSubscriptions {
     routing: FavaRouting,
     relay_for: Arc<RelayFor>,
+    settled: EventSettledCallback,
     checks: Arc<Checks>,
 }
 
 impl FavaSubscriptions {
-    /// Creates a subscription owner over `routing` (shared across every subscription it opens)
-    /// and `relay_for`, called to get or create the `fava_relay::Relay` for one `(relay,
-    /// account)` pair whenever a subscription actually needs to ask that relay for something.
+    /// Creates a subscription owner over `routing` (shared across every subscription it opens),
+    /// `relay_for`, called to get or create the `fava_relay::Relay` for one `(relay, account)`
+    /// pair whenever a subscription actually needs to ask that relay for something, and `settled`,
+    /// which orders a skipped relay's hook after the event worker's work, like the relays' own
+    /// `EventInput::settled`.
     ///
     /// See [`FavaSubscriptions::subscribe`]'s example, which constructs a `FavaSubscriptions` this way
     /// before using it.
-    pub fn new(routing: FavaRouting, relay_for: Arc<RelayFor>) -> Self {
+    pub fn new(
+        routing: FavaRouting,
+        relay_for: Arc<RelayFor>,
+        settled: EventSettledCallback,
+    ) -> Self {
         Self {
             routing,
             relay_for,
+            settled,
             checks: Arc::new(Checks::new(DEFAULT_RECENT_CHECK_CAPACITY)),
         }
     }
@@ -273,7 +395,7 @@ impl FavaSubscriptions {
     /// # use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
     /// # use fava_routing::FavaRouting;
     /// # use fava_scope::{ResolvedScope, Scope};
-    /// # use fava_subscriptions::FavaSubscriptions;
+    /// # use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
     /// # use fava_primitives::{Filter, Kind, RelayUrl};
     /// #
     /// # struct Offline;
@@ -290,11 +412,12 @@ impl FavaSubscriptions {
     /// let subscriptions = FavaSubscriptions::new(
     ///     FavaRouting::new(),
     ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
+    ///     Arc::new(|task| task()),
     /// );
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
     /// let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
     ///
-    /// let subscription = subscriptions.subscribe(filters.live(), scope);
+    /// let subscription = subscriptions.subscribe(SubscribeInput::new(filters.live(), scope));
     /// let requests = subscription.requests();
     /// assert_eq!(requests.snapshot()[0].relay.url(), &relay);
     /// assert_eq!(requests.snapshot()[0].filters.as_ref(), &[Filter::new().kind(Kind::TEXT_NOTE)]);
@@ -309,11 +432,6 @@ impl FavaSubscriptions {
     /// );
     /// # }
     /// ```
-    pub fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> RelayRequests {
-        self.subscribe_with_options(filters, scope, SubscribeOptions::default())
-    }
-
-    /// Like [`Self::subscribe`], accepting recent relay checks.
     ///
     /// With `accepted_staleness: Some(d)`, a relay is asked only for the authors whose
     /// replaceable address (`kind:author`, or `kind:author:d` for an addressable kind with `#d`)
@@ -321,25 +439,39 @@ impl FavaSubscriptions {
     /// or moves a relay's REQ that had EOSE, whether or not it accepts staleness. A filter that
     /// names anything else (`ids`, `limit`, `since`, `until`, other tags, a kind that is neither
     /// replaceable nor addressable with `#d`) is sent whole; a filter is never split. A relay left
-    /// with nothing to ask gets no REQ, and a subscription with nothing left to ask anywhere reads
-    /// [`Eose::Received`]. Nothing polls: a skipped pair is not asked later when its check ages.
-    pub fn subscribe_with_options(
-        &self,
-        filters: Live<Vec<Filter>>,
-        scope: ResolvedScope,
-        options: SubscribeOptions,
-    ) -> RelayRequests {
-        let staleness = options.accepted_staleness;
+    /// with nothing to ask gets no REQ and hears `on_skipped`. Nothing polls: a skipped pair is not
+    /// asked later when its check ages.
+    ///
+    /// The handle exists before any request opens, so `input.hooks` receive it from the first
+    /// call on.
+    pub fn subscribe(&self, input: SubscribeInput) -> RelayRequests {
+        let SubscribeInput {
+            filters,
+            scope,
+            accepted_staleness: staleness,
+            groupable,
+            hooks,
+        } = input;
         let mut filter_changes = filters.changes();
         let current = (*filters.snapshot()).clone();
         let mut route = (scope.uses_routers() && !current.is_empty())
             .then(|| self.routing.route(RouteRequest::read(current.clone())));
-        let demands = Arc::new(Requests {
-            held: Mutex::new(Some(BTreeMap::new())),
-            live: Value::new(Arc::from([])),
-            covered: Value::new(false),
-            checks: Arc::clone(&self.checks),
+        let owner = Arc::new_cyclic(|owner| Owner {
+            demands: Arc::new(Requests {
+                held: Mutex::new(Some(BTreeMap::new())),
+                live: Value::new(Arc::from([])),
+                checks: Arc::clone(&self.checks),
+                callbacks: Arc::new(Callbacks {
+                    hooks,
+                    owner: owner.clone(),
+                    closed: AtomicBool::new(false),
+                }),
+                settled: Arc::clone(&self.settled),
+                groupable,
+            }),
+            task: Mutex::new(None),
         });
+        let demands = Arc::clone(&owner.demands);
         refresh(
             &current,
             &scope,
@@ -366,12 +498,11 @@ impl FavaSubscriptions {
                 refresh(&current, &scope, route.as_ref(), &relay_for, &retained, staleness);
             }
         }));
-        RelayRequests {
-            owner: Arc::new(Owner {
-                demands,
-                task: Mutex::new(task),
-            }),
-        }
+        *owner
+            .task
+            .lock()
+            .expect("subscription refilter task lock poisoned") = task;
+        RelayRequests { owner }
     }
 }
 
@@ -408,7 +539,8 @@ fn refresh(
     let Some(held) = guard.as_mut() else {
         return;
     };
-    let wants_relay_work = !wanted.is_empty();
+    // Relays wanted but not asked because a recent check covers everything wanted from them.
+    let mut skipped = Vec::new();
     if let Some(staleness) = staleness {
         wanted = wanted
             .into_iter()
@@ -417,11 +549,15 @@ fn refresh(
                 let narrowed = demand_set
                     .checks
                     .narrow(&relay, filters, current, staleness);
-                (!narrowed.is_empty()).then_some((relay, narrowed))
+                if narrowed.is_empty() {
+                    skipped.push(relay);
+                    None
+                } else {
+                    Some((relay, narrowed))
+                }
             })
             .collect();
     }
-    let covered = wants_relay_work && wanted.is_empty();
     let now = Instant::now();
     // A relay no longer wanted drops its REQ; a held relay's REQ is moved to its new filters by
     // `fava-relay`, which decides what that means on the wire.
@@ -441,7 +577,10 @@ fn refresh(
             existing.filters = filters.into();
         } else {
             let connection = relay_for(&relay, scope.account());
-            let request = connection.request(filters.clone());
+            let request = connection.request(
+                filters.clone(),
+                demand_set.callbacks.options(&relay, demand_set.groupable),
+            );
             held.insert(
                 relay,
                 HeldRequest {
@@ -462,7 +601,20 @@ fn refresh(
         .collect::<Arc<[RelayRequest]>>();
     // Published under the lock, so a close cannot interleave between the check and this.
     let _ = demand_set.live.set(current);
-    let _ = demand_set.covered.set(covered);
+    drop(guard);
+    // Queued after the unlock, through the event worker, so a skip joins the one callback order.
+    if demand_set.callbacks.hooks.on_skipped.is_some() {
+        for relay in skipped {
+            let callbacks = Arc::clone(&demand_set.callbacks);
+            (demand_set.settled)(Box::new(move || {
+                callbacks.with_handle(|handle, hooks| {
+                    if let Some(hook) = &hooks.on_skipped {
+                        hook(handle, &relay);
+                    }
+                });
+            }));
+        }
+    }
 }
 fn add_filters(
     wanted: &mut BTreeMap<RelayUrl, Vec<Filter>>,
@@ -482,6 +634,8 @@ struct Owner {
 }
 impl Owner {
     fn close(&self) {
+        // Hooks still queued behind the event worker are not called after a close.
+        self.demands.callbacks.closed.store(true, Ordering::Release);
         if let Some(task) = self
             .task
             .lock()
@@ -504,8 +658,6 @@ impl Owner {
         }
         let _ = self.demands.live.set(Arc::from([]));
         self.demands.live.close();
-        let _ = self.demands.covered.set(false);
-        self.demands.covered.close();
     }
 }
 impl Drop for Owner {
@@ -519,6 +671,7 @@ impl Drop for Owner {
 ///
 /// Dropping every clone of its `requests()` value (and the `RelayRequests` itself) stops the
 /// background refilter task, if any, and drops every currently held `fava_relay::Req`.
+#[derive(Clone)]
 pub struct RelayRequests {
     owner: Arc<Owner>,
 }
@@ -527,9 +680,10 @@ impl RelayRequests {
     /// holds.
     ///
     /// Every held `fava_relay::Req` is dropped (its relay is told to close the REQ), the refilter
-    /// task ends, and `requests()` publishes an empty set and closes; `eose()` reads `Waiting` and
-    /// closes. A refilter already running cannot open a REQ afterwards. Calling it again does
-    /// nothing; dropping the last holder closes the same way.
+    /// task ends, the hooks are dropped (one still queued is not called), and `requests()`
+    /// publishes an empty set and closes. A refilter already running cannot open a REQ afterwards.
+    /// Calling it again does nothing; dropping the last holder closes the same way. Safe to call
+    /// from a hook.
     pub fn close(&self) {
         self.owner.close();
     }
@@ -549,100 +703,13 @@ impl RelayRequests {
             .live()
             .keep_alive(Arc::clone(&self.owner))
     }
-
-    /// Whether this subscription's relays have caught up, folded from [`Self::requests`] and
-    /// each request's `progress`, live.
-    ///
-    /// `Closed` names the first relay, in URL order, that closed its request, and wins over the
-    /// others; `Received` needs at least one request and every request's EOSE; anything else,
-    /// including holding no request at all, is `Waiting`. A reconnect resets a relay's progress,
-    /// so `Received` and `Closed` can return to `Waiting`. The returned value retains this
-    /// demand like `requests()` does. After [`Self::close`] it reads `Waiting` and is closed.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # use std::sync::Arc;
-    /// # use fava_live::Value;
-    /// # use fava_routing::FavaRouting;
-    /// # use fava_scope::{ResolvedScope, Scope};
-    /// # use fava_subscriptions::{Eose, FavaSubscriptions};
-    /// # use fava_primitives::{Filter, Kind};
-    /// let subscriptions = FavaSubscriptions::new(
-    ///     FavaRouting::new(),
-    ///     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
-    /// );
-    /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-    /// let local = ResolvedScope::from(Scope::new().with_use_relays(false));
-    /// // No relay request: there is no relay to catch up with.
-    /// let demand = subscriptions.subscribe(filters.live(), local);
-    /// assert_eq!(*demand.eose().snapshot(), Eose::Waiting);
-    /// ```
-    pub fn eose(&self) -> Live<Eose> {
-        let covered = self
-            .owner
-            .demands
-            .covered
-            .live()
-            .keep_alive(Arc::clone(&self.owner));
-        self.requests()
-            .map(|requests| {
-                requests
-                    .iter()
-                    .map(|request| {
-                        let relay = request.relay.url().clone();
-                        request
-                            .progress
-                            .map(move |progress| (relay.clone(), progress.clone()))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .all()
-            .zip(&covered)
-            .map(|(progress, covered)| {
-                if let Some((relay, message)) =
-                    progress.iter().find_map(|request| match &request.1.state {
-                        ReqState::Closed(message) => Some((request.0.clone(), message.clone())),
-                        _ => None,
-                    })
-                {
-                    Eose::Closed { relay, message }
-                } else if progress.is_empty() {
-                    if **covered {
-                        Eose::Received
-                    } else {
-                        Eose::Waiting
-                    }
-                } else if progress.iter().all(|request| request.1.eose) {
-                    Eose::Received
-                } else {
-                    Eose::Waiting
-                }
-            })
-    }
-}
-
-/// Whether a subscription's relays have caught up: [`RelayRequests::eose`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Eose {
-    /// The subscription holds no relay request, or a request still waits for its relay's EOSE.
-    Waiting,
-    /// Every relay request has received its relay's EOSE.
-    Received,
-    /// `relay` closed its request with a `CLOSED` message, carried here.
-    Closed {
-        /// The relay that closed the request.
-        relay: RelayUrl,
-        /// The relay's `CLOSED` message.
-        message: String,
-    },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use fava_primitives::Kind;
-    use fava_relay::{BoxFuture, Transport, TransportError, TransportSession};
+    use fava_relay::{BoxFuture, ReqState, Transport, TransportError, TransportSession};
     use fava_scope::Scope;
 
     struct Offline;
@@ -663,12 +730,13 @@ mod tests {
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
             Arc::new(|_, _| panic!("local read created relay")),
+            Arc::new(|task| task()),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_use_relays(false));
         assert!(
             owner
-                .subscribe(filters.live(), scope)
+                .subscribe(SubscribeInput::new(filters.live(), scope))
                 .requests()
                 .snapshot()
                 .is_empty()
@@ -687,11 +755,14 @@ mod tests {
             },
         );
         let handed_out = made.clone();
-        let owner =
-            FavaSubscriptions::new(FavaRouting::new(), Arc::new(move |_, _| handed_out.clone()));
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            Arc::new(move |_, _| handed_out.clone()),
+            Arc::new(|task| task()),
+        );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
-        let subscription = owner.subscribe(filters.live(), scope);
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
         let request = requests.snapshot()[0].clone();
         assert_eq!(request.relay.url(), &relay);
@@ -715,10 +786,11 @@ mod tests {
                     },
                 )
             }),
+            Arc::new(|task| task()),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
-        let subscription = owner.subscribe(filters.live(), scope);
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
         assert_eq!(requests.snapshot()[0].relay.url(), &relay);
         let before = Arc::as_ptr(
@@ -818,14 +890,47 @@ mod tests {
         }
     }
 
-    async fn until(eose: &mut Live<Eose>, wanted: &Eose) {
-        while *eose.snapshot() != *wanted {
-            eose.changed().await.unwrap();
+    type Heard = Arc<Mutex<Vec<String>>>;
+
+    /// Hooks that write what they hear, with the relay's host, into one list.
+    fn listening() -> (Heard, Hooks) {
+        let heard = Heard::default();
+        let (seen, eose, closed, skipped) = (
+            Arc::clone(&heard),
+            Arc::clone(&heard),
+            Arc::clone(&heard),
+            Arc::clone(&heard),
+        );
+        (
+            heard,
+            Hooks {
+                on_event_seen: Some(Arc::new(move |_, id, relay| {
+                    seen.lock().unwrap().push(format!("seen {id} {relay}"));
+                })),
+                on_eose: Some(Arc::new(move |_, relay| {
+                    eose.lock().unwrap().push(format!("eose {relay}"));
+                })),
+                on_closed: Some(Arc::new(move |_, relay, message| {
+                    closed
+                        .lock()
+                        .unwrap()
+                        .push(format!("closed {relay} {message}"));
+                })),
+                on_skipped: Some(Arc::new(move |_, relay| {
+                    skipped.lock().unwrap().push(format!("skipped {relay}"));
+                })),
+            },
+        )
+    }
+
+    async fn heard_len(heard: &Heard, len: usize) {
+        while heard.lock().unwrap().len() < len {
+            tokio::task::yield_now().await;
         }
     }
 
     #[tokio::test]
-    async fn eose_is_received_from_every_relay_and_closed_wins() {
+    async fn hooks_hear_each_relays_conversation_with_the_relay_url() {
         let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
@@ -840,6 +945,7 @@ mod tests {
                     },
                 )
             }),
+            Arc::new(|task| task()),
         );
         let first = RelayUrl::parse("wss://first.example").unwrap();
         let second = RelayUrl::parse("wss://second.example").unwrap();
@@ -847,34 +953,30 @@ mod tests {
         let scope = ResolvedScope::from(
             Scope::new().with_exclusive_relays([first.clone(), second.clone()]),
         );
-        let subscription = owner.subscribe(filters.live(), scope);
-        let mut eose = subscription.eose();
-        assert_eq!(*eose.snapshot(), Eose::Waiting);
+        let (heard, hooks) = listening();
+        let _subscription = owner.subscribe(SubscribeInput {
+            hooks,
+            ..SubscribeInput::new(filters.live(), scope)
+        });
 
         let one = accept(&mut connections).await;
         let other = accept(&mut connections).await;
-        let eose_frame = |id: &String| {
-            Ok(fava_relay::RelayMessage::Eose {
-                subscription_id: id.clone(),
-            })
-        };
-        one.2.send(eose_frame(&one.1)).await.unwrap();
-        let mut progress = subscription
-            .requests()
-            .snapshot()
-            .iter()
-            .find(|request| request.relay.url() == &one.0)
-            .unwrap()
-            .progress
-            .clone();
-        while !progress.snapshot().eose {
-            progress.changed().await.unwrap();
-        }
-        assert_eq!(*eose.snapshot(), Eose::Waiting, "one relay still owes EOSE");
-
-        other.2.send(eose_frame(&other.1)).await.unwrap();
-        until(&mut eose, &Eose::Received).await;
-
+        let note = fava_test_support::TestAccount::new("alice")
+            .note("hi", 1)
+            .await;
+        one.2
+            .send(Ok(fava_relay::RelayMessage::Event {
+                subscription_id: one.1.clone(),
+                event: note.clone(),
+            }))
+            .await
+            .unwrap();
+        one.2
+            .send(Ok(fava_relay::RelayMessage::Eose {
+                subscription_id: one.1.clone(),
+            }))
+            .await
+            .unwrap();
         other
             .2
             .send(Ok(fava_relay::RelayMessage::Closed {
@@ -883,14 +985,73 @@ mod tests {
             }))
             .await
             .unwrap();
-        until(
-            &mut eose,
-            &Eose::Closed {
-                relay: other.0.clone(),
-                message: "rate-limited: slow down".into(),
+        heard_len(&heard, 3).await;
+        let mut got = heard.lock().unwrap().clone();
+        assert_eq!(
+            got[..2],
+            [
+                format!("seen {} {}", note.id, one.0),
+                format!("eose {}", one.0)
+            ]
+        );
+        got.remove(0);
+        got.remove(0);
+        assert_eq!(got, [format!("closed {} rate-limited: slow down", other.0)]);
+    }
+
+    #[tokio::test]
+    async fn a_hook_can_close_the_subscription_and_the_check_is_still_recorded() {
+        let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
+        let transport = Arc::new(Answered(connect));
+        let owner = FavaSubscriptions::new(
+            FavaRouting::new(),
+            Arc::new(move |url, _| {
+                Relay::new(
+                    url.clone(),
+                    transport.clone(),
+                    fava_event_model::EventInput {
+                        record: Arc::new(|_| {}),
+                        settled: Arc::new(|task| task()),
+                    },
+                )
+            }),
+            Arc::new(|task| task()),
+        );
+        let relay = url("r1");
+        let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
+        let profile = Value::new(vec![Filter::new().kind(Kind::METADATA).author(key(1))]);
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        let _subscription = owner.subscribe(SubscribeInput {
+            hooks: Hooks {
+                on_eose: Some(Arc::new(move |handle, _| {
+                    handle.close();
+                    flag.store(true, Ordering::Release);
+                })),
+                ..Hooks::default()
             },
-        )
-        .await;
+            ..SubscribeInput::new(profile.live(), scope.clone())
+        });
+        let (_, id, replies) = accept(&mut connections).await;
+        replies
+            .send(Ok(fava_relay::RelayMessage::Eose {
+                subscription_id: id,
+            }))
+            .await
+            .unwrap();
+        while !closed.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+        // The close ran inside on_eose; the REQ had EOSE, so it counts as a check.
+        let (heard, hooks) = listening();
+        let probe = owner.subscribe(SubscribeInput {
+            accepted_staleness: Some(Duration::from_secs(3600)),
+            hooks,
+            ..SubscribeInput::new(profile.live(), scope)
+        });
+        assert!(probe.requests().snapshot().is_empty());
+        heard_len(&heard, 1).await;
+        assert_eq!(*heard.lock().unwrap(), [format!("skipped {relay}")]);
     }
     #[tokio::test]
     async fn close_releases_the_req_while_values_are_held_and_is_idempotent() {
@@ -908,13 +1069,13 @@ mod tests {
                     },
                 )
             }),
+            Arc::new(|task| task()),
         );
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
-        let subscription = owner.subscribe(filters.live(), scope);
+        let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         let requests = subscription.requests();
-        let eose = subscription.eose();
         let held = requests.snapshot()[0].clone();
 
         // Accept the connection by hand to read the messages written after the REQ.
@@ -947,8 +1108,6 @@ mod tests {
             requests.changes().changed().await.is_err(),
             "requests() is closed"
         );
-        assert_eq!(*eose.snapshot(), Eose::Waiting);
-        assert!(eose.changes().changed().await.is_err(), "eose() is closed");
         assert_eq!(held.relay.url(), &relay);
 
         // A refilter after close opens nothing.
@@ -1052,6 +1211,7 @@ mod tests {
                     },
                 )
             }),
+            Arc::new(|task| task()),
         );
         let profile = |author| Filter::new().kind(Kind::METADATA).author(author);
         let check = |relay: &RelayUrl, author| {
@@ -1072,16 +1232,16 @@ mod tests {
                 .authors([alice, bob, carol]),
         ]);
         let scope = ResolvedScope::default();
-        let options = SubscribeOptions {
+        let stale = owner.subscribe(SubscribeInput {
             accepted_staleness: Some(Duration::from_secs(3600)),
-        };
-        let stale = owner.subscribe_with_options(filters.live(), scope.clone(), options);
+            ..SubscribeInput::new(filters.live(), scope.clone())
+        });
         assert_eq!(sent(&stale, &r1), Some(BTreeSet::from([bob, carol])));
         assert_eq!(sent(&stale, &r2), Some(BTreeSet::from([bob])));
         assert_eq!(sent(&stale, &r3), Some(BTreeSet::from([carol])));
 
         // Without the option every relay is asked for everyone it serves.
-        let always = owner.subscribe(filters.live(), scope);
+        let always = owner.subscribe(SubscribeInput::new(filters.live(), scope));
         assert_eq!(
             sent(&always, &r1),
             Some(BTreeSet::from([alice, bob, carol]))
@@ -1089,7 +1249,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_released_req_with_eose_is_a_check_and_a_covered_subscription_reads_received() {
+    async fn a_released_req_with_eose_is_a_check_and_a_covered_relay_is_skipped() {
         let (connect, mut connections) = tokio::sync::mpsc::unbounded_channel();
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
@@ -1104,19 +1264,24 @@ mod tests {
                     },
                 )
             }),
+            Arc::new(|task| task()),
         );
         let relay = url("r1");
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
-        let accepting = SubscribeOptions {
-            accepted_staleness: Some(Duration::from_secs(3600)),
-        };
         let alice = key(1);
         let profile = Value::new(vec![Filter::new().kind(Kind::METADATA).author(alice)]);
+        let accepting = |hooks| SubscribeInput {
+            accepted_staleness: Some(Duration::from_secs(3600)),
+            hooks,
+            ..SubscribeInput::new(profile.live(), scope.clone())
+        };
 
         // No EOSE yet: closing records nothing.
-        let first = owner.subscribe(profile.live(), scope.clone());
+        let first = owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()));
         first.close();
-        let asked = owner.subscribe_with_options(profile.live(), scope.clone(), accepting);
+        let (heard, hooks) = listening();
+        let asked = owner.subscribe(accepting(hooks));
+        assert!(heard.lock().unwrap().is_empty(), "nothing was skipped");
         assert!(
             sent(&asked, &relay).is_some(),
             "an unfinished REQ is no check"
@@ -1126,7 +1291,7 @@ mod tests {
         while connections.try_recv().is_ok() {}
 
         // EOSE, then close: a check.
-        let second = owner.subscribe(profile.live(), scope.clone());
+        let second = owner.subscribe(SubscribeInput::new(profile.live(), scope.clone()));
         let (_, id, replies) = accept(&mut connections).await;
         replies
             .send(Ok(fava_relay::RelayMessage::Eose {
@@ -1140,19 +1305,27 @@ mod tests {
         }
         second.close();
 
-        let covered = owner.subscribe_with_options(profile.live(), scope.clone(), accepting);
+        let (heard, hooks) = listening();
+        let covered = owner.subscribe(accepting(hooks));
         assert!(
             covered.requests().snapshot().is_empty(),
             "no relay left to ask"
         );
-        assert_eq!(*covered.eose().snapshot(), Eose::Received);
+        assert_eq!(*heard.lock().unwrap(), [format!("skipped {relay}")]);
         // Aged past the accepted staleness, the relay is asked again.
         tokio::time::advance(Duration::from_secs(3601)).await;
-        let aged = owner.subscribe_with_options(profile.live(), scope.clone(), accepting);
+        let (heard, hooks) = listening();
+        let aged = owner.subscribe(accepting(hooks));
         assert!(sent(&aged, &relay).is_some());
-        assert_eq!(*aged.eose().snapshot(), Eose::Waiting);
+        assert!(heard.lock().unwrap().is_empty());
         // A subscription that accepts nothing asks regardless.
-        assert!(sent(&owner.subscribe(profile.live(), scope), &relay).is_some());
+        assert!(
+            sent(
+                &owner.subscribe(SubscribeInput::new(profile.live(), scope.clone())),
+                &relay
+            )
+            .is_some()
+        );
     }
 
     #[test]

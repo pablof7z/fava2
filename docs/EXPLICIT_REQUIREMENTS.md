@@ -865,6 +865,26 @@ reached it yet. The user answered (2026-10-30; exact session and UTC message tim
 
 > EOSE needs to be seen by apps in the right order, yes
 
+A REQ's conversation reaches the app per relay (2026-11-02, Claude Code session; exact id and UTC
+message time unavailable). The user called the oldest `created_at` that `fava-relay` added to a
+REQ's progress a hack:
+
+> the fava-relay ReqProgress::oldest_created_at is a hack specific for this particular case
+
+What holds now: it is removed, and a request hears its relay's event frames, `EOSE` and `CLOSED`
+(fava-subscriptions, below, has the callbacks). Naming the frame callback:
+
+> don't call it on_frame -- call it on_event_seen() which provides the event id and the relay it was seen on
+
+On a request that joins a REQ already past `EOSE`:
+
+> let's KISS; no special treatment for late joiners; they get EOSE immediately
+
+A callback that blocks is the developer's to fix, in the user's words as relayed by the
+coordinating session:
+
+> IF A CALLBACK BLOCKS FOREVER THE DEV SHOULD FUCKING FIX THE CALLBACK
+
 ## fava-event-store
 
 - On 2026-10-23, in the current Codex conversation (exact UTC message time unavailable), an
@@ -1811,6 +1831,42 @@ the per-item delivery of 2026-10-22 for replacement and for backfill.
 
   (to: an addressable kind without `#d` records nothing)
 
+Per-relay conversation instead of one `eose()` (2026-11-02, Claude Code session; exact id and UTC
+message time unavailable). The user, on a single rolled-up EOSE for a subscription:
+
+> I'm more and more inclined to think that a single eose() is not justified, as it masks things that shouldn't be masked
+
+and of a subscription that never reads as caught up:
+
+> eose() stuck at Waiting is NOT acceptable
+
+This changes the 2026-10-28 approval of `Subscription::eose()`: it is removed, and the subscription
+reports each relay's `EOSE` and `CLOSED` through callbacks. Of a callback for `CLOSED`, answering
+an agent: "on_closed -> yes". Of a callback for a relay that is not asked because a recent check
+covers it:
+
+> Maybe on_skipped?
+
+> worker; on_skipped can repeat
+
+(it runs on the worker and can run again). The shape of the call:
+
+> .start() determines that whatever was provided via all the chained-methods should start taking effect; nothing happens until .start() is called!
+
+What holds now: `subscribe` is a builder whose chained methods take effect at `start()`; the
+callbacks are `on_event_seen` (the event id and the relay), `on_eose`, `on_closed` and
+`on_skipped`; the staleness option is a method of the builder. Late joiners get no special
+treatment (see fava-relay and fava-relay-pools). For `fava-feed`:
+
+> fava-feed should proviade a "don't group me with other subsciptions" and that's it, something like subscribe(....).groupable(false) -- so fava-feed is never "late-joining"
+
+So a subscription can ask not to be grouped with others (`groupable(false)`; grouping stays the
+default).
+
+The user on gaps in this work (2026-11-02):
+
+> no more questions; any gaps solve them and implement, cleanly and completely and comprehensively ... don't let bikeshedding creep in, use common sense
+
 ## fava-publications
 
 - On 2026-10-24 the user answered **"go ahead"** to the proposal to add live publication
@@ -2506,6 +2562,13 @@ fava-scope).
   for it, ensure the DSL of fava-feed is good, ergonomic, and makes sense".
 - Related, from before: the 2026-08-24 idea to "aggregate two queries into a single feed", one
   query per relay set, was floated and not settled (see fava-subscriptions).
+- On 2026-11-02 (Claude Code session; exact id and UTC message time unavailable) the user, on
+  grouping: "fava-feed should proviade a \"don't group me with other subsciptions\" and that's it,
+  something like subscribe(....).groupable(false) -- so fava-feed is never \"late-joining\"" (see
+  fava-subscriptions). On how the feed finds a relay's position, which changes the 2026-10-30
+  design that used the relay's oldest `created_at`:
+
+  > fava-feed doen't need to look up each event to gets its time; only the last event before eose (relays respond in chronological order), then it should just query by its id which should be very fast (O(1), right?)
 
 ## Protocols
 
@@ -3120,6 +3183,10 @@ fava-scope).
   > yeah
 
   This changes the `use` of "the object-shaped REPL" (2026-10-28, above) and e2e-apps A72.
+- With a single `eose()` rejected (2026-11-02, see fava-subscriptions: "I'm more and more inclined
+  to think that a single eose() is not justified, as it masks things that shouldn't be masked"),
+  the REPL shows what each relay said instead of one verdict. This changes the 2026-10-28 approval
+  of moving the hand walk of a subscription's requests into one `eose()`.
 
 ## Verification
 

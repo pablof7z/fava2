@@ -28,7 +28,7 @@ assert_eq!($idle.0.subscriptions.count, 0)
 # says so.
 $first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]})
 wait!($first.event_count == 1)
-wait!($first.eose() == "Received")
+wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
 assert_eq!($one.count, 2)
 assert_eq!($one.0.relay, $relay)

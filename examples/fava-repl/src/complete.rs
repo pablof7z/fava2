@@ -276,8 +276,7 @@ mod tests {
                 "fava::Fava::",
                 "fava::Scoped::",
                 "fava::Scope::",
-                "fava::Subscription::",
-                "fava::SubscribeOptions("
+                "fava::Subscription::"
             ]
         );
         assert_eq!(

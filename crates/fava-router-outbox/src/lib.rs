@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Eose, Fava, ObservationChange, Scope, Subscription};
+use fava::{Fava, ObservationChange, Scope, Subscription};
 use fava_live::{Changes, Live, Value};
 use fava_primitives::{Event, EventId, Filter, Kind, PublicKey, RelayUrl, SingleLetterTag, Tag};
 use fava_routing::{Destination, RouteRequest, Router, RouterObservation, RouterWork, recipients};
@@ -123,12 +123,14 @@ impl Outbox {
         }
         for key in &unknown {
             let (send, mut changes) = mpsc::unbounded_channel();
-            let held = self.shared.local.subscribe(
-                Filter::new().kind(Kind::RELAY_LIST).author(*key),
-                Arc::new(move |change| {
+            let held = self
+                .shared
+                .local
+                .subscribe(Filter::new().kind(Kind::RELAY_LIST).author(*key))
+                .on_change(move |change| {
                     let _ = send.send(change);
-                }),
-            );
+                })
+                .start();
             let evicted = entries.push(
                 *key,
                 Entry {
@@ -251,12 +253,11 @@ struct Lookup {
     searches: Mutex<Searches>,
 }
 
-/// One lookup's questions to the indexers: a fixed-relay subscription per indexer, the task
-/// watching its end of stored events, and the indexers that have finished.
+/// One lookup's questions to the indexers: a fixed-relay subscription per indexer, and the
+/// indexers that have finished.
 #[derive(Default)]
 struct Searches {
     subscriptions: Vec<Subscription>,
-    tasks: Vec<AbortHandle>,
     done: BTreeSet<RelayUrl>,
 }
 
@@ -267,33 +268,21 @@ impl Lookup {
             .shared
             .fava
             .scoped(Scope::root().with_exclusive_relays([relay.clone()]));
-        let subscription = on_indexer.subscribe(
-            Filter::new().kind(Kind::RELAY_LIST).authors(keys),
-            Arc::new(|_| {}),
-        );
-        let eose = subscription.eose();
-        let lookup = Arc::downgrade(self);
-        let task = tokio::spawn(async move {
-            wait_for_answer(lookup, relay, eose).await;
-        })
-        .abort_handle();
+        // An indexer answers by sending EOSE or by closing the request; a closed request has no
+        // answer either.
+        let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
+        let subscription = on_indexer
+            .subscribe(Filter::new().kind(Kind::RELAY_LIST).authors(keys))
+            .on_eose(move |_, relay| answered(&on_eose, relay))
+            .on_closed(move |_, relay, _| answered(&on_closed, relay))
+            .start();
         let mut searches = self.searches.lock().expect("outbox searches poisoned");
         searches.subscriptions.push(subscription);
-        searches.tasks.push(task);
     }
 }
 
 impl Drop for Lookup {
     fn drop(&mut self) {
-        for task in self
-            .searches
-            .lock()
-            .expect("outbox searches poisoned")
-            .tasks
-            .drain(..)
-        {
-            task.abort();
-        }
         let mut removed = Vec::new();
         {
             let mut entries = self.shared.entries.lock().expect("outbox entries poisoned");
@@ -369,20 +358,15 @@ async fn run_held(
     }
 }
 
-/// An indexer answers a lookup by sending EOSE or by closing the request; a closed request has no
-/// answer. Once every indexer has answered, the lookup's authors still pending have no relay list.
-async fn wait_for_answer(lookup: Weak<Lookup>, relay: RelayUrl, mut eose: Live<Eose>) {
-    while matches!(*eose.snapshot(), Eose::Waiting) {
-        if eose.changed().await.is_err() {
-            break;
-        }
-    }
+/// Records that `relay` answered the lookup. Once every indexer has answered, the lookup's authors
+/// still pending have no relay list.
+fn answered(lookup: &Weak<Lookup>, relay: &RelayUrl) {
     let Some(lookup) = lookup.upgrade() else {
         return;
     };
     {
         let mut searches = lookup.searches.lock().expect("outbox searches poisoned");
-        searches.done.insert(relay);
+        searches.done.insert(relay.clone());
         let indexers = lookup.shared.indexers.snapshot();
         if !indexers
             .iter()

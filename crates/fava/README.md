@@ -123,9 +123,9 @@ assert!(fava.default().publication(id).unwrap().snapshot().record.stopped);
 ## Query and subscribe
 
 `Scoped::query(filters)` performs a one-shot stored selection and returns `Vec<Arc<Event>>`.
-`subscribe(filters, on_change)` combines a live observation with this scope's relay demand.
-Both select from the event cache; new publications enter that cache through the same
-event-processing path as relay arrivals.
+`subscribe(filters)` describes a live observation combined with this scope's relay demand; nothing
+takes effect until `.start()`. Both select from the event cache; new publications enter that cache
+through the same event-processing path as relay arrivals.
 
 ```rust,ignore
 let scoped = fava.default();
@@ -133,23 +133,42 @@ let filter = Filter::new().kind(Kind::TEXT_NOTE).limit(20);
 for event in scoped.query(std::slice::from_ref(&filter)) {
     println!("{}: {}", event.id, event.content);
 }
-let subscription = scoped.subscribe(filter, Arc::new(|change| {
-    for event in &change.added_or_updated {
-        println!("{}: {}", event.id, event.content);
-    }
-    for id in &change.removed {
-        println!("removed: {id}");
-    }
-}));
+let subscription = scoped
+    .subscribe(filter)                                  // #[must_use]: nothing happens yet
+    .on_change(|change| {
+        for event in &change.added_or_updated {
+            println!("{}: {}", event.id, event.content);
+        }
+        for id in &change.removed {
+            println!("removed: {id}");
+        }
+    })
+    .on_event_seen(|id, relay| println!("{id} seen on {relay}"))
+    .on_eose(|sub, relay| println!("{relay} sent everything it had"))
+    .on_closed(|sub, relay, message| println!("{relay} closed it: {message}"))
+    .on_skipped(|sub, relay| println!("{relay} was not asked"))
+    .accepted_staleness(std::time::Duration::from_secs(3600))
+    .start();
 ```
 
-`subscribe_with_options(filters, SubscribeOptions { accepted_staleness: Some(d) }, on_change)`
-asks each relay only for the authors of replaceable events (`kind:author`, or `kind:author:d`
-with `#d`) not checked there within `d`; other filters are sent whole. Checks come from earlier
-subscriptions' REQs that had EOSE, are kept in memory (100,000 keys, set with
+Every chained call is optional. The callbacks are the conversation with the relays, one per kind of
+frame and per relay: `on_event_seen` hears every `EVENT` frame on the subscription's requests
+(repeats included, before the event is verified); `on_eose` a relay's `EOSE`; `on_closed` a relay
+closing a request, with its message; `on_skipped` a relay that was wanted but not asked because a
+recent check covers it. They all run on the event worker in one order: each after the event it
+concerns was handled, and `on_eose` after that relay's answer reached `on_change`. `EOSE` and
+`CLOSED` are per connection, not final: after a reconnect they can arrive again. A subscription
+that shares a relay `REQ` with an equal one that already had its `EOSE` hears `on_eose` at once and
+only the frames after; `.groupable(false)` gives it a `REQ` of its own. The callbacks run inside the
+Tokio runtime that was current at `start()`, so one can start another subscription, and one can
+call `close()` on the handle it receives. A callback that never returns stalls the worker.
+
+`accepted_staleness(d)` asks each relay only for the authors of replaceable events (`kind:author`,
+or `kind:author:d` with `#d`) not checked there within `d`; other filters are sent whole. Checks
+come from earlier subscriptions' REQs that had EOSE, are kept in memory (100,000 keys, set with
 `Fava::with_recent_check_capacity`) and are lost on restart.
 
-The whole initial backfill arrives as one change before `subscribe` returns. Later event
+The whole initial backfill arrives as one change before `start()` returns. Later event
 membership and signature changes use the same callback, one change per store step (a replacement
 lists the new event as added and the old ID as removed), serialized per observation. The cache limits each filter's one-shot query
 result (500 when a filter has none). A subscription's limits bound only the stored backfill at opening or refiltering;
@@ -158,11 +177,8 @@ matching held events survive refiltering, and later arrivals can grow beyond the
 is the `Relay` connection holding the REQ, so its `connected()` and `connect_error()` say whether
 a `Pending` request is waiting for the relay to come online. EOSE reports that a
 relay finished its initial response; the subscription continues delivering later events.
-`eose()` folds that progress into one `Live<Eose>`: `Waiting` (also while no relay is asked),
-`Received` once every relay request has EOSE, or `Closed { relay, message }` once a relay closes
-its request.
 
-Keeping a subscription, its `requests()` or its `eose()` value retains its observation and demand
+Keeping a subscription or its `requests()` value retains its observation and demand
 independently of the original `Fava` handle, until the last holder drops. `close()` ends only the
 relay demand at once, even while such values are held; matching events that reach the event cache by
 other means (a publish, another subscription) still arrive. `stop()` also ends the observation.

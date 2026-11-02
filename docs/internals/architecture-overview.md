@@ -106,9 +106,9 @@ handle it gets back.
 ```rust
 let bob_on_relay1 = fava.scoped(Scope::new().with_account(bob).with_on_relays([relay1]));
 
-let reactions = bob_on_relay1.subscribe(request, on_change); // reads as Bob, on relay1 plus whatever the
-                                                    // routers add; the returned Subscription is
-                                                    // what holds the read open
+let reactions = bob_on_relay1.subscribe(request).on_change(on_change).start();
+                                  // reads as Bob, on relay1 plus whatever the routers add;
+                                  // the returned Subscription is what holds the read open
 ```
 
 `fava.default()` returns a handle over the scope the app configured as its defaults, so
@@ -151,14 +151,14 @@ A live read crosses the most crates. Following one subscribe from the call to th
 reaching the app:
 
 ```
-app: scoped.subscribe(request, on_change)
+app: scoped.subscribe(request).on_change(on_change).start()
   │
   ├─ fava-observations → FavaObservations::observe(request, admitted relays, on_change)
   │      backfills from fava-events' query, which combines matching records;
   │      fava-observations applies scoped admission and selection and
   │      keeps that view live
   │
-  └─ fava-subscriptions → FavaSubscriptions::subscribe(the observation's own filters, scope)
+  └─ fava-subscriptions → FavaSubscriptions::subscribe(SubscribeInput { the observation's own filters, scope, .. })
          relay demand for those same filters. When the scope leaves routers on, this calls
          FavaRouting::route(read request) for its destinations — answered from memory, growing
          later as routers learn more

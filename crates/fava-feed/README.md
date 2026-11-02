@@ -22,11 +22,12 @@ feed.load_older(20);                   // "load more": up to 20 older events per
 
 A `Source` is a `Scoped` handle plus filters. The handle decides which relays are asked and as
 which account, so sources can read from different relay sets. Filters that share a scope belong in
-one source as a list; their union is read once. Filters may be live (`FilterInput::live`): the
-source follows them as `Scoped::subscribe` does.
+one source as a list. Filters may be live (`FilterInput::live`): the source opens a request for a
+filter that appears and ends the one of a filter that goes.
 
-`Feed::new` opens every source with `Scoped::subscribe`. Events already known reach the list
-before it returns. It requires a Tokio runtime.
+`Feed::new` opens every filter of every source with `Scoped::subscribe`, ungrouped
+(`groupable(false)`). Events already known reach the list before it returns. It requires a Tokio
+runtime.
 
 ## The list
 
@@ -61,12 +62,19 @@ let ranked: Live<Vec<Arc<Event>>> = feed.events().zip(&closeness).map(|(events, 
 
 ## Loading older events
 
-`feed.load_older(count)` asks, for each source and each relay the source currently asks something
-of, for up to `count` events older than the oldest event that relay returned to this source (its
-first request and its earlier pages). Each relay has its own position, so a relay with a deeper
-history is not skipped past by a shallower one, and events the cache holds from the relay for other
-reasons do not move it, nor does an old note a relay rebroadcasts after its first request ended.
-Events join the list as they arrive.
+`feed.load_older(count)` asks, for each filter of each source and each relay the source currently
+asks something of, for up to `count` events older than the last event that relay sent before its
+EOSE on that filter's first request or on an earlier page. Relays send newest first, so the last
+one is the oldest. Each relay has its own position, so a relay with a deeper history is not skipped
+past by a shallower one, and events the cache holds from the relay for other reasons do not move
+it, nor does an old note a relay rebroadcasts after its first request ended. Events join the list
+as they arrive.
+
+Every filter of a source is its own request, and the feed's requests are never shared with another
+subscription's: what a relay sent on a request is the answer to that one filter. The feed finds the
+last event in its own list; when the last one was rejected or deleted it takes the one before. A
+relay whose request asks several filters at once (routing can add a narrowed filter to a relay)
+is not paged: the last frame says nothing about the others.
 
 - Pages add up: every call extends what the previous calls loaded.
 - A relay that has not reached EOSE on the source's first request (also after a reconnect) or on

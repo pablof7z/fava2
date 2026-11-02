@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use fava::{Scope, Setting, SubscribeOptions};
+use fava::{Scope, Setting};
 use serde_json::json;
 
 use super::{SubscriptionCard, native, params, this};
 use crate::collect::collect_events;
 use crate::convert;
 use crate::module::{Failure, Function, Module, Receiver, TypeBinding};
-use crate::value::{Collected, LiveView, Value, eose_json, request_json};
+use crate::value::{Collected, LiveView, Value, request_json};
 
 pub fn fava() -> Module {
     Module {
@@ -20,25 +20,8 @@ pub fn fava() -> Module {
             scope_type(),
             subscription_type(),
         ],
-        functions: vec![subscribe_options()],
+        functions: Vec::new(),
     }
-}
-
-fn subscribe_options() -> Function {
-    Function::record(
-        "SubscribeOptions",
-        params![("accepted_staleness", "Option<Duration>")],
-        "SubscribeOptions { accepted_staleness: Option<Duration> }",
-        "Per-subscription options. accepted_staleness is whole seconds (null asks every relay always): a relay checked within that long ago is not asked again for the same replaceable events.",
-        |call| {
-            let accepted_staleness =
-                call.convert(0, |value| convert::optional(value, convert::seconds))?;
-            Ok(native!(
-                SubscribeOptions,
-                SubscribeOptions { accepted_staleness }
-            ))
-        },
-    )
 }
 
 fn subscription_type() -> TypeBinding {
@@ -46,22 +29,6 @@ fn subscription_type() -> TypeBinding {
         name: "Subscription",
         widget: Some(Arc::new(SubscriptionCard)),
         functions: vec![
-            Function::sync(
-                "eose",
-                Some(Receiver::Ref),
-                params![],
-                "pub fn eose(&self) -> Live<Eose>",
-                "Whether this subscription's relays have caught up: Waiting, Received, or Closed with the relay and its message. Keeping it keeps the subscription alive until it drops, even after close().",
-                |call| {
-                    let collected = this!(call, Subscription);
-                    Ok(native!(
-                        Live,
-                        LiveView::new(collected.subscription.eose(), |eose| Value::from_json(
-                            eose_json(eose)
-                        ))
-                    ))
-                },
-            ),
             Function::sync(
                 "requests",
                 Some(Receiver::Ref),
@@ -102,7 +69,7 @@ fn subscription_type() -> TypeBinding {
                 Some(Receiver::Ref),
                 params![],
                 "pub fn close(&self)",
-                "Releases the relay REQs now, even while eose() or requests() is held; requests() reads empty and eose() Waiting. Events that reach the cache by other means still arrive.",
+                "Releases the relay REQs now, even while requests() is held; requests() reads empty. Events that reach the cache by other means still arrive.",
                 |call| {
                     this!(call, Subscription).subscription.close();
                     Ok(Value::Null)
@@ -208,35 +175,35 @@ fn scoped_type() -> TypeBinding {
                 "subscribe",
                 Some(Receiver::Ref),
                 params![("filter_input", "impl Into<FilterInput>")],
-                "pub fn subscribe(&self, filter_input: impl Into<FilterInput>, on_change: ObservationChangeCallback) -> Subscription",
-                "A live subscription to the filters. Takes one argument where Rust takes two: the REPL has no closures, so the callback is its collector, and the Subscription holds the events collected (`events`, `event_count`).",
+                "pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder",
+                "A started live subscription to the filters. The REPL has no closures, so `.start()` is implied and the callbacks are its collector: the Subscription holds the events collected (`events`, `event_count`) and what its relays said (`heard`: `eose` the relays that reached EOSE, `closed` relay to CLOSED message, `skipped` relays not asked, `events_seen` the EVENT frames seen, repeats included).",
                 |call| {
                     let filters = call.convert(0, convert::filters)?;
-                    let (subscription, events) =
-                        collect_events(this!(call, Scoped), filters, Default::default());
+                    let (subscription, events, conversation) =
+                        collect_events(this!(call, Scoped), filters, None);
                     Ok(native!(
                         Subscription,
-                        Arc::new(Collected::new(subscription, events))
+                        Arc::new(Collected::new(subscription, events, conversation))
                     ))
                 },
             ),
             Function::sync(
-                "subscribe_with_options",
+                "subscribe_with_staleness",
                 Some(Receiver::Ref),
                 params![
                     ("filter_input", "impl Into<FilterInput>"),
-                    ("options", "SubscribeOptions")
+                    ("accepted_staleness", "Duration")
                 ],
-                "pub fn subscribe_with_options(&self, filter_input: impl Into<FilterInput>, options: SubscribeOptions, on_change: ObservationChangeCallback) -> Subscription",
-                "Like subscribe, accepting recent relay checks: with accepted_staleness set, a relay is asked only for the authors of replaceable events not checked there within that many seconds. A relay left with nothing to ask gets no REQ (requests() omits it), and a subscription with nothing to ask anywhere reads eose() Received. requests() shows what was sent to which relay. Takes two arguments where Rust takes three: the callback is the REPL's collector.",
+                "pub fn subscribe(&self, filter_input: impl Into<FilterInput>) -> SubscribeBuilder, then pub fn accepted_staleness(self, accepted_staleness: Duration) -> Self",
+                "Like subscribe with `.accepted_staleness(..)` set, in whole seconds: a relay is asked only for the authors of replaceable events not checked there within that long. A relay left with nothing to ask gets no REQ (requests() omits it) and appears in `heard.skipped`. requests() shows what was sent to which relay.",
                 |call| {
                     let filters = call.convert(0, convert::filters)?;
-                    let options = call.convert(1, convert::subscribe_options)?;
-                    let (subscription, events) =
-                        collect_events(this!(call, Scoped), filters, options);
+                    let staleness = call.convert(1, convert::seconds)?;
+                    let (subscription, events, conversation) =
+                        collect_events(this!(call, Scoped), filters, Some(staleness));
                     Ok(native!(
                         Subscription,
-                        Arc::new(Collected::new(subscription, events))
+                        Arc::new(Collected::new(subscription, events, conversation))
                     ))
                 },
             ),

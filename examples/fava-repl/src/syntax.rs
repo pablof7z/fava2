@@ -399,7 +399,7 @@ fn shape(macro_name: &str, mut args: Vec<MacroArg>) -> ModalResult<Macro> {
         ("assert", _) => label("`assert!` takes one expression: `assert!($x == 1)`"),
         ("wait", 1) => match args.pop() {
             Some(MacroArg::Comparison(comparison)) => Ok(Macro::Wait(comparison)),
-            _ => label("`wait!` takes a comparison: `wait!($sub.eose() == \"Received\")`"),
+            _ => label("`wait!` takes a comparison: `wait!($sub.event_count == 1)`"),
         },
         ("wait", _) => label("`wait!` takes one comparison: `wait!(a == b)`"),
         ("help", 0) => Ok(Macro::Help(None)),
@@ -902,7 +902,7 @@ mod tests {
             Kind::Macro(Macro::Help(Some(HelpTarget::Value(_))))
         ));
         assert!(matches!(kind("help!()"), Kind::Macro(Macro::Help(None))));
-        let Kind::Macro(Macro::Wait(wait)) = kind("wait!($sub.eose() == \"Received\")") else {
+        let Kind::Macro(Macro::Wait(wait)) = kind("wait!($sub.event_count == 1)") else {
             panic!()
         };
         assert!(wait.equal);

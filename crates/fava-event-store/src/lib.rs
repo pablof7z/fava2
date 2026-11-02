@@ -305,7 +305,12 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
                     .iter()
                     .filter_map(|filter| filter.ids.as_ref())
                     .flatten()
-                    .filter_map(|id| pending.records.get(id).map(|(_, record)| (*id, record.clone())))
+                    .filter_map(|id| {
+                        pending
+                            .records
+                            .get(id)
+                            .map(|(_, record)| (*id, record.clone()))
+                    })
                     .collect()
             } else {
                 pending

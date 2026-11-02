@@ -705,6 +705,15 @@ Told that every app walked a subscription's relay requests by hand to learn whet
 up, the user approved making it a fava change. Answered by A66; it also governs the object-shaped
 REPL below (A67 to A77).
 
+> I'm more and more inclined to think that a single eose() is not justified, as it masks things that shouldn't be masked
+
+2026-11-02, Claude Code session (exact id and UTC time unavailable). This changes the approval
+above: the rolled-up `eose()` is removed and the REPL shows what each relay said (A66).
+
+> no more questions; any gaps solve them and implement, cleanly and completely and comprehensively ... don't let bikeshedding creep in, use common sense
+
+2026-11-02, same session.
+
 ### Ending a held subscription
 
 > I think subscriptions need a close() to be explicit, so that a demand on a subscription can close at any point, even if the thing is still refed in memory
@@ -788,7 +797,7 @@ REPL's own `winnow` grammar instead (A11).
 An agent explained that a plain function cannot work (`wait` must evaluate its condition again on
 every change of a live value, and an assertion must see both sides of a comparison) and proposed
 Rust-style macros: `assert_eq!($sub.event_count, 2)`, `assert_ne!($me.pubkey, $bob.public_key)`,
-`assert!($e.verify().is_ok())`, `wait!($sub.eose() == "Received")` and `help!(EventBuilder)`.
+`assert!($e.verify().is_ok())`, `wait!($sub.event_count == 2)` and `help!(EventBuilder)`.
 
 > what do you recommend?
 
@@ -1114,7 +1123,7 @@ A11.
   (`assert_eq!(..)`), a `call` of a `path` (`EventBuilder::new()`, or `fava_event_builder::EventBuilder::new()`; a first name that is not a module is looked up among the mounted modules' items, A72),
   and a method `name(...)` after `.`; a `.` with no parentheses reads a `field` (A68). A `macro`
   takes its arguments as unevaluated expressions: the parser reads each as an `expr`, optionally
-  compared with another (`assert!($a == $b)`, `wait!($sub.eose() == "Received")`), or as a bare
+  compared with another (`assert!($a == $b)`, `wait!($sub.event_count == 2)`), or as a bare
   `path` that is no call (`help!(EventBuilder)`), and the macro's name says how many arguments of
   which shape it takes (A71); another shape is a parse error naming the macro's form. A `macro` is
   a statement: it is not bound, chained, passed or a method, so `$x = assert!(..)` and
@@ -1326,7 +1335,7 @@ A11.
   - A value whose type is not `Clone` (a `Subscription`) is moved, as in Rust: the variable is
     then unbound, and using it fails `$sub was moved on line N`.
   - `drop($x)` moves `$x` and drops it. A subscription ends this way once no value it returned
-    that keeps it alive (`eose()`, `requests()`) is still bound. `$sub.close()` and
+    that keeps it alive (`requests()`) is still bound. `$sub.close()` and
     `$sub.stop()` end it while such values are still bound ([fava](fava.md) A24, A75 item 3).
   - `$y = $x` clones a `Clone` value and moves any other, as `let y = x` does. A clone of a
     handle (`Scoped`, a `Live`) shares its owner's state, as in Rust.
@@ -1455,15 +1464,16 @@ A11.
     also takes the `on_change` callback, the REPL has no closures, and the binding passes the
     REPL's collector (`collect_events`). It is the one binding whose parameters differ from fava's
     (fava A20 keeps event collections with their consumers). Its value is the `Subscription` with
-    the events collected: `eose()` and `requests()` are fava's; the fields `events` (the held
-    `Event` values, newest first, so `$sub.events.0` passes where an `Event` is expected) and
-    `event_count` read the collection's `Live`. It prints
-    `{ eose, event_count, events }`. `drop($sub)` closes it and releases its relay requests; the
+    the events collected: `requests()` is fava's; the fields `events` (the held
+    `Event` values, newest first, so `$sub.events.0` passes where an `Event` is expected),
+    `event_count` read the collection's `Live`, and `heard` reads what the subscription's
+    callbacks heard (A66). It prints
+    `{ heard, event_count, events }`. `drop($sub)` closes it and releases its relay requests; the
     variable is gone, so no closed state is read.
-  - A read is awaited with `wait!($sub.eose() == "Received")`, and a count with
+  - A relay's answer is awaited with `wait!($sub.heard.eose == [$relay])`, and a count with
     `wait!($sub.event_count == 2)`. `assert_eq!($sub.event_count, 0)` after the first proves
-    absence. After a relay's `CLOSED` the first waits to the deadline and shows
-    `{ "Closed": .. }`.
+    absence. After a relay's `CLOSED` the first waits to the deadline and shows the relay and
+    its message under `heard.closed`.
   - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
     URL then account, each `{ relay, account, connected, connect_error, subscriptions }` (`connect_error` is the
     failure text or null, [relays](relays.md) A41), with each subscription
@@ -1556,9 +1566,9 @@ A11.
   | `/scope apply --relay R` | `$fava.apply(Scope::new().with_on_relays([R]))` |
   | `$s = /scope new --exclusive-relay R --account K` | `$s = Scope::new().with_exclusive_relays([R]).with_signer($k_signer)` |
   | `$sub = /subscribe --scope $s {..}`; without `--scope` | `$sub = $fava.scoped($s).subscribe({..})`; `$fava.default().subscribe({..})` |
-  | `/wait $sub` | `wait!($sub.eose() == "Received")` |
-  | `/wait $sub --event-count 2` | `wait!($sub.eose() == "Received")`, then `wait!($sub.event_count == 2)` |
-  | `/expect $sub.eose == true` | `assert_eq!($sub.eose(), "Received")` |
+  | `/wait $sub` | `wait!($sub.heard.eose == [R])` |
+  | `/wait $sub --event-count 2` | `wait!($sub.heard.eose == [R])`, then `wait!($sub.event_count == 2)` |
+  | `/expect $sub.eose == true` | `assert_eq!($sub.heard.eose, [R])` |
   | `/expect a == b`; `/expect a != b` (any app) | `assert_eq!(a, b)`; `assert_ne!(a, b)` |
   | `/help`, `/help P`, `/help $x` | `help!()`, `help!(P)`, `help!($x)` |
   | `/close $sub` | `drop($sub)` |
@@ -2016,9 +2026,8 @@ A11.
     (`fava_signer_local`), `event_builder` (`fava_event_builder`), `nip19` (`fava_nip19`),
     `publication_progress` (`fava_publications` and its card), `replaceable_update`
     (`fava_follows`), `subscriptions` (the REPL's `subscriptions::query`; the old explorer's
-    `subscribe.txt` and `query.txt`; `staleness.txt` covers `Scoped::subscribe_with_options` and
-    `SubscribeOptions { accepted_staleness: <seconds | null> }`, bound as a struct literal in the
-    `fava` module, and shows what was sent to which relay through `requests()` and the card, per
+    `subscribe.txt` and `query.txt`; `staleness.txt` covers `.accepted_staleness(..)`, bound as
+    `subscribe_with_staleness(filters, seconds)` in the `fava` module (A66), and shows what was sent to which relay through `requests()` and the card, per
     the user, 2026-10-29: "just show what was sent to which relays and that's it"),
     `relays` (`fava_relay_pools`, `fava_relay` and their cards; `relays.txt`) and `routing`
     (`fava_router_outbox`, `fava_router_fallback` and the `routing` module; `routing.txt`). The
@@ -2115,17 +2124,23 @@ A11.
   masked with `*`. The 30 s deadline (A16) moves later by the time a command spent waiting
   for a password; the credit belongs to that command only. Export, a password flag, environment
   or configuration source and retry are not added.
-- A66. **Catching up is fava's answer (2026-10-28).** Under "The REPL as a model of fava's API"
-  (Requested), the hand walk of `requests()` and each request's `progress` moved into fava as
-  `Subscription::eose() -> Live<Eose>` ([fava-subscriptions](subscriptions.md) A35, [fava](fava.md)
-  A23). Shared `e2e-repl` deletes `wait_for_eose` and the subscription object's own fold;
-  `wait_for_events` waits on `eose()` and the event predicate, and fails with
-  `<relay> closed the query: <message>` on `Eose::Closed`; it stays for the app-module functions
-that wait in Rust (`query`, `follow`, A75 item 4). Under A74 a script reads it as fava
-  gives it, `wait!($sub.eose() == "Received")`. With no relay request (a scope with no relay work,
-  or routers that chose no relay) it reads `Waiting` and stays so. Per-relay displays
-  (`$sub.requests()`, `event-samples`' per-relay outcome) read `requests()`, since they show each
-  relay.
+- A66. **Each relay's answer is heard, not rolled up (2026-11-02, the user's "a single eose() is
+  not justified, as it masks things that shouldn't be masked"; replaces the 2026-10-28
+  `Subscription::eose()`).** Under "The REPL as a model of fava's API" (Requested), a subscription
+  reports a relay's `EOSE`, `CLOSED` and skip through callbacks ([fava](fava.md) A23,
+  [fava-subscriptions](subscriptions.md) A35, A45). Shared `e2e-repl` and the REPL's `collect`
+  record what the callbacks hear, per relay, in a shared `Conversation`; `Subscription` values
+  print and expose it as `heard`: `eose` (relays whose request has `EOSE` on the current
+  connection), `closed` (relay to its `CLOSED` message), `skipped` (relays a recent check covers)
+  and `events_seen` (frames seen, repeats included, unverified). `wait_for_events` waits on the
+  event predicate and fails with `<relay> closed the query: <message>` when a relay closed;
+  it stays for the app-module functions that wait in Rust (`query`, `follow`, A75 item 4). Under
+  A74 a script reads it as the REPL gives it, `wait!($sub.heard.eose == [$relay])`. With no relay
+  request (a scope with no relay work, or routers that chose no relay) `heard` stays empty.
+  `subscribe_with_staleness(filters, seconds)` is the REPL's `subscribe` with
+  `.accepted_staleness(..)`; Rust closures do not exist in the REPL, so the binding passes its
+  collector callbacks. Per-relay displays (`$sub.requests()`, `event-samples`' per-relay outcome)
+  read `requests()` and `heard`.
 - A85. **Step 6 as built: the `nip19` app (2026-10-28).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its
   own, needs no relay, and has two checked scripts (`events.txt`, `decode.txt`) and Cargo and
@@ -2210,12 +2225,12 @@ $id = $as_alice.publish($note)
 wait!($as_alice.publication($id).snapshot().record.is_terminal() == true)
 
 $sub = $as_alice.subscribe({"authors": [$alice], "kinds": [1]})
-wait!($sub.eose() == "Received")
+wait!($sub.event_count == 1)
 assert_eq!($sub.event_count, 1)
 assert_eq!($sub.events.0.id, $note.id)
 $reply = EventBuilder::reply($note).content("hi back")
 drop($sub)
-$sub.eose()
+$sub.heard
 # error: $sub was moved on line 18
 ```
 

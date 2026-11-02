@@ -83,7 +83,10 @@ impl FakeRelay {
             matching.truncate(filter.limit.unwrap_or(usize::MAX).min(cap));
             answer.extend(matching.into_iter().map(|event| (event.id, event)));
         }
-        for event in answer.into_values() {
+        // Newest first (NIP-01), the order the feed's cursor relies on.
+        let mut answer: Vec<Event> = answer.into_values().collect();
+        answer.sort_by_key(|event| (Reverse(event.created_at), event.id));
+        for event in answer {
             incoming
                 .send(Ok(RelayMessage::Event {
                     subscription_id: subscription_id.clone(),
@@ -603,9 +606,7 @@ async fn a_page_brings_in_events_the_cache_already_holds() {
         .relay("a")
         .store(harness.notes(&[105, 104, 103, 102, 101]).await);
     // Something else reads everything from the relay, so the cache holds all five.
-    let everything = harness
-        .on("a")
-        .subscribe(harness.alice_notes(), Arc::new(|_| {}));
+    let everything = harness.on("a").subscribe(harness.alice_notes()).start();
     let filters = [harness.alice_notes()];
     eventually("cache filled", || {
         harness.on("a").query(&filters).len() == 5
@@ -683,8 +684,8 @@ async fn a_late_change_from_a_dropped_page_is_ignored() {
     let harness = Harness::new();
     let note = harness.alice.note("late", 100).await;
     let mut state = State::default();
-    let key = Key { source: 0, page: 1 };
-    state.open_page(key);
+    let key = Key { source: 0, id: 1 };
+    state.open(key);
     state.drop_key(key);
 
     let changed = state.apply(
@@ -700,7 +701,7 @@ async fn a_late_change_from_a_dropped_page_is_ignored() {
 }
 
 #[tokio::test]
-async fn a_filter_that_starts_after_the_cursor_gets_no_page() {
+async fn each_filter_of_a_source_is_paged_from_its_own_cursor() {
     let harness = Harness::new();
     let bob = TestAccount::new("bob");
     harness
@@ -722,15 +723,24 @@ async fn a_filter_that_starts_after_the_cursor_gets_no_page() {
 
     feed.load_older(2);
 
-    eventually("page asked", || harness.world.page_requests().len() == 1).await;
-    let (_, _, filters) = harness.world.page_requests().remove(0);
-    assert_eq!(filters.len(), 1, "bob's filter starts after the cursor");
-    eventually("page done", || times(&events) == [1100, 110, 108, 106]).await;
-    feed.load_older(2);
-    eventually("the relay is asked again", || {
+    eventually("a page per filter", || {
         harness.world.page_requests().len() == 2
     })
     .await;
+    let mut pages = harness.world.page_requests();
+    pages.sort_by_key(|(_, _, filters)| filters[0].until);
+    assert!(pages.iter().all(|(_, _, filters)| filters.len() == 1));
+    assert_eq!(
+        pages[0].2[0].until,
+        Some(Timestamp::from_secs(108)),
+        "alice's filter pages from the last event the relay sent on it"
+    );
+    assert_eq!(
+        pages[1].2[0].until,
+        Some(Timestamp::from_secs(1100)),
+        "bob's filter has a cursor of its own"
+    );
+    eventually("pages done", || times(&events) == [1100, 110, 108, 106]).await;
 }
 
 #[tokio::test]
@@ -742,10 +752,10 @@ async fn a_relay_is_paged_from_what_it_returned_to_the_feed_not_from_older_cache
             .await,
     );
     // An earlier session read last week's notes from the relay: the cache holds them as shown by it.
-    let earlier = harness.on("a").subscribe(
-        harness.alice_notes().until(Timestamp::from_secs(105)),
-        Arc::new(|_| {}),
-    );
+    let earlier = harness
+        .on("a")
+        .subscribe(harness.alice_notes().until(Timestamp::from_secs(105)))
+        .start();
     let old = [harness.alice_notes().until(Timestamp::from_secs(105))];
     eventually("cache holds the old notes", || {
         harness.on("a").query(&old).len() == 2
@@ -897,13 +907,19 @@ async fn a_refused_page_is_asked_again_by_the_next_call() {
     let events = feed.events();
     eventually("head", || times(&events) == [110, 108]).await;
     head_answered(&feed).await;
-    let url = Harness::url("a");
     harness.world.refuse.store(true, Ordering::Release);
 
     feed.load_older(2);
     eventually("page asked", || harness.world.page_requests().len() == 1).await;
     eventually("page refused", || {
-        !feed.inner.sources[0].pages.in_flight(&url)
+        feed.inner.sources[0]
+            .pages
+            .0
+            .lock()
+            .unwrap()
+            .pages
+            .iter()
+            .all(|page| page.done.load(Ordering::Acquire))
     })
     .await;
     harness.world.refuse.store(false, Ordering::Release);
@@ -936,7 +952,10 @@ async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
     feed.load_older(2);
     eventually("a page per relay", || events.snapshot().len() == 8).await;
     let source = &feed.inner.sources[0];
-    let current = source.head.requests().snapshot();
+    let (head, current) = {
+        let heads = source.heads.lock().unwrap();
+        (heads[0].key, heads[0].subscription.requests().snapshot())
+    };
     let page_relays = |source: &OpenSource| -> Vec<RelayUrl> {
         let mut relays: Vec<_> = source
             .pages
@@ -945,7 +964,7 @@ async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
             .unwrap()
             .pages
             .iter()
-            .map(|page| page.relay.clone())
+            .map(|page| page.lane.relay.clone())
             .collect();
         relays.sort();
         relays
@@ -956,7 +975,7 @@ async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
     assert!(
         source
             .pages
-            .retain(&fava_live::Value::new(again).live())
+            .retain(head, &fava_live::Value::new(again).live())
             .is_empty()
     );
     assert_eq!(page_relays(source), [a.clone(), b.clone()]);
@@ -972,17 +991,23 @@ async fn only_the_pages_of_a_relay_whose_request_left_or_changed_are_dropped() {
             request
         })
         .collect();
-    let dropped = source.pages.retain(&fava_live::Value::new(rerouted).live());
+    let dropped = source
+        .pages
+        .retain(head, &fava_live::Value::new(rerouted).live());
     assert_eq!(
-        dropped.iter().map(|page| &page.relay).collect::<Vec<_>>(),
+        dropped
+            .iter()
+            .map(|page| &page.lane.relay)
+            .collect::<Vec<_>>(),
         [&b]
     );
     assert_eq!(page_relays(source), std::slice::from_ref(&a));
 
     // Relay a leaves: its page goes too.
-    let dropped = source
-        .pages
-        .retain(&fava_live::Value::new(Arc::<[RelayRequest]>::from([])).live());
+    let dropped = source.pages.retain(
+        head,
+        &fava_live::Value::new(Arc::<[RelayRequest]>::from([])).live(),
+    );
     assert_eq!(dropped.len(), 1);
     assert!(page_relays(source).is_empty());
 }
@@ -1052,13 +1077,107 @@ async fn a_call_while_a_page_is_in_flight_is_sent_when_it_answers_and_the_latest
     eventually("loaded", || times(&events) == [110, 108, 106, 104, 102]).await;
 }
 
+#[tokio::test]
+async fn a_head_is_never_a_late_joiner_of_an_equal_request() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106, 104]).await);
+    // Another reader asked the relay for the same filters and has had its EOSE.
+    let other = harness
+        .on("a")
+        .subscribe(harness.alice_notes().limit(2))
+        .start();
+    eventually("the other reader is answered", || {
+        other
+            .requests()
+            .snapshot()
+            .iter()
+            .all(|request| request.progress.snapshot().eose)
+    })
+    .await;
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(2),
+    )]);
+    let events = feed.events();
+    head_answered(&feed).await;
+
+    feed.load_older(2);
+
+    eventually("the page", || times(&events) == [110, 108, 106, 104]).await;
+}
+
+#[tokio::test]
+async fn the_cursor_passes_over_a_last_frame_the_feed_does_not_hold() {
+    let harness = Harness::new();
+    let mut notes = harness.notes(&[110, 108, 106, 104]).await;
+    // The relay's last frame before EOSE is an event the feed rejects: its id does not match.
+    notes[2].content = "tampered".into();
+    harness.relay("a").store(notes);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(3),
+    )]);
+    let events = feed.events();
+    head_answered(&feed).await;
+    eventually("head", || times(&events) == [110, 108]).await;
+
+    feed.load_older(1);
+
+    eventually("page asked", || harness.world.page_requests().len() == 1).await;
+    assert_eq!(
+        harness.world.page_requests()[0].2[0].until,
+        Some(Timestamp::from_secs(108)),
+        "from the last frame the feed holds"
+    );
+}
+
+#[tokio::test]
+async fn a_relay_whose_whole_answer_is_unreadable_reads_as_exhausted() {
+    let harness = Harness::new();
+    let mut notes = harness.notes(&[110, 108]).await;
+    for note in &mut notes {
+        note.content = "tampered".into();
+    }
+    harness.relay("a").store(notes);
+    let feed = Feed::new([Source::new(
+        &harness.on("a"),
+        harness.alice_notes().limit(2),
+    )]);
+    head_answered(&feed).await;
+
+    feed.load_older(2);
+
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(harness.world.page_requests().is_empty());
+    }
+}
+
 /// Waits until every source's head request has been answered: `load_older` pages from answers.
 async fn head_answered(feed: &Feed) {
     eventually("every head answered", || {
-        feed.inner
-            .sources
-            .iter()
-            .all(|source| matches!(*source.head.eose().snapshot(), Eose::Received))
+        feed.inner.sources.iter().all(|source| {
+            let heads = source.heads.lock().unwrap();
+            !heads.is_empty()
+                && heads.iter().all(|head| {
+                    let requests = head.subscription.requests().snapshot();
+                    !requests.is_empty()
+                        && requests.iter().all(|request| {
+                            request.progress.snapshot().eose
+                                && source
+                                    .answers
+                                    .lock()
+                                    .unwrap()
+                                    .get(&Lane {
+                                        head: head.key,
+                                        relay: request.relay.url().clone(),
+                                    })
+                                    .is_some_and(|answer| answer.resolved)
+                        })
+                })
+        })
     })
     .await;
 }

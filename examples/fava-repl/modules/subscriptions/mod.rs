@@ -94,7 +94,7 @@ fn open_query(
                 .chain(followed.iter().copied())
                 .collect::<BTreeSet<PublicKey>>()
         });
-    let (subscription, events) = collect_events(
+    let (subscription, events, _) = collect_events(
         &scope,
         live_author_filters(Kind::TEXT_NOTE, authors),
         Default::default(),

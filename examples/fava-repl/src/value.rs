@@ -5,9 +5,7 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use fava::{
-    Eose, Fava, RelayRequest, Scope, Scoped, Setting, Signer, SubscribeOptions, Subscription,
-};
+use fava::{Fava, RelayRequest, Scope, Scoped, Setting, Signer, Subscription};
 use fava_event_builder::EventBuilder;
 use fava_live::{Changes, Live};
 use fava_nip19::{Nip19, encode};
@@ -21,6 +19,7 @@ use fava_signer_local::LocalSigner;
 use serde_json::{Map, Number, json};
 
 use crate::bindings::Ending;
+use crate::collect::{Conversation, Heard};
 
 /// A variable's value.
 #[derive(Clone)]
@@ -40,22 +39,31 @@ pub enum Value {
 pub struct Collected {
     pub(crate) subscription: Subscription,
     pub(crate) events: Live<Arc<[Arc<Event>]>>,
+    /// What the subscription's relays said, as its callbacks heard it.
+    pub(crate) conversation: Arc<Conversation>,
     /// Tells the subscription's card that this value dropped, and what it last showed.
     pub(crate) ending: Arc<Ending>,
 }
 
 impl Drop for Collected {
     fn drop(&mut self) {
-        self.ending.finish(&self.subscription, &self.events);
+        self.ending
+            .finish(&self.subscription, &self.events, &self.conversation);
     }
 }
 
 impl Collected {
-    /// Wraps a subscription with the collection its `on_change` callback fills.
-    pub fn new(subscription: Subscription, events: Live<Arc<[Arc<Event>]>>) -> Self {
+    /// Wraps a subscription with the collection its `on_change` callback fills and the record
+    /// its other callbacks fill.
+    pub fn new(
+        subscription: Subscription,
+        events: Live<Arc<[Arc<Event>]>>,
+        conversation: Arc<Conversation>,
+    ) -> Self {
         Self {
             subscription,
             events,
+            conversation,
             ending: Arc::new(Ending::new()),
         }
     }
@@ -159,7 +167,6 @@ pub enum Native {
     Fava(Fava),
     Scoped(Scoped),
     Scope(Scope),
-    SubscribeOptions(SubscribeOptions),
     PublicKey(PublicKey),
     Signer(LocalSigner),
     Builder(EventBuilder),
@@ -188,7 +195,6 @@ impl Native {
             Self::Fava(_) => "Fava",
             Self::Scoped(_) => "Scoped",
             Self::Scope(_) => "Scope",
-            Self::SubscribeOptions(_) => "SubscribeOptions",
             Self::PublicKey(_) => "PublicKey",
             Self::Signer(_) => "LocalSigner",
             Self::Builder(_) => "EventBuilder",
@@ -217,7 +223,9 @@ impl Native {
     pub(crate) fn watch(&self) -> Vec<Changes> {
         match self {
             Self::Live(view) => view.changes(),
-            Self::Subscription(collected) => vec![collected.events.changes()],
+            Self::Subscription(collected) => {
+                vec![collected.events.changes(), collected.conversation.changes()]
+            }
             Self::Relay(relay) => relay_changes(relay),
             Self::App(object) => object.watch(),
             _ => Vec::new(),
@@ -267,7 +275,7 @@ impl Native {
     fn render(&self, whole: bool) -> serde_json::Value {
         match self {
             Self::Subscription(collected) => json!({
-                "eose": eose_json(&collected.subscription.eose().snapshot()),
+                "heard": heard_json(&collected.conversation.heard()),
                 "event_count": collected.events.snapshot().len(),
                 "events": events_value(&collected.events.snapshot()).to_json(false),
             }),
@@ -295,9 +303,6 @@ impl Native {
             Self::Fava(_) => json!("Fava"),
             Self::Scoped(scoped) => json!({ "account": scoped.account().map(|key| key.to_hex()) }),
             Self::Scope(scope) => render_scope(scope),
-            Self::SubscribeOptions(options) => json!({
-                "accepted_staleness": options.accepted_staleness.map(|d| d.as_secs()),
-            }),
             Self::PublicKey(key) if whole => account_record(*key),
             Self::PublicKey(key) => json!(key.to_hex()),
             Self::Signer(signer) => {
@@ -317,16 +322,19 @@ impl Native {
     }
 }
 
-/// `Eose` in serde's externally tagged form (A68): `"Waiting"`, `"Received"` or
-/// `{ "Closed": { "relay", "message" } }`.
-pub(crate) fn eose_json(eose: &Eose) -> serde_json::Value {
-    match eose {
-        Eose::Waiting => json!("Waiting"),
-        Eose::Received => json!("Received"),
-        Eose::Closed { relay, message } => {
-            json!({ "Closed": { "relay": relay.to_string(), "message": message } })
-        }
-    }
+/// What a subscription's relays said: `eose` (relays whose request reached EOSE), `closed`
+/// (relay URL to its `CLOSED` message), `skipped` (relays not asked) and `events_seen`.
+pub(crate) fn heard_json(heard: &Heard) -> serde_json::Value {
+    json!({
+        "eose": heard.eose.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "closed": heard
+            .closed
+            .iter()
+            .map(|(relay, message)| (relay.to_string(), json!(message)))
+            .collect::<Map<_, _>>(),
+        "skipped": heard.skipped.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "events_seen": heard.events_seen,
+    })
 }
 
 /// `ReqProgress` with its `ReqState` externally tagged.

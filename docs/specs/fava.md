@@ -398,6 +398,28 @@ of reshaping the e2e REPL to expose fava's public methods one to one. Told that 
 subscription's relay requests by hand to learn whether it had caught up, the user approved making
 it a fava change (A23; [fava-subscriptions](subscriptions.md) A35).
 
+> I'm more and more inclined to think that a single eose() is not justified, as it masks things that shouldn't be masked
+
+2026-11-02, Claude Code session (exact id and UTC time unavailable). This changes the earlier
+approval: `Subscription::eose()` is removed and the subscription's relays are heard through
+callbacks (A23).
+
+> .start() determines that whatever was provided via all the chained-methods should start taking effect; nothing happens until .start() is called!
+
+2026-11-02, same session. `Scoped::subscribe` returns a builder (A23).
+
+> don't call it on_frame -- call it on_event_seen() which provides the event id and the relay it was seen on
+
+2026-11-02, same session. A23.
+
+> fava-feed should proviade a "don't group me with other subsciptions" and that's it, something like subscribe(....).groupable(false) -- so fava-feed is never "late-joining"
+
+2026-11-02, same session. A23.
+
+> no more questions; any gaps solve them and implement, cleanly and completely and comprehensively ... don't let bikeshedding creep in, use common sense
+
+2026-11-02, same session.
+
 ### Signers belong to scopes
 
 > I would say most of those responsibilities are YAGNI; I'm not sure if there's a point of having a "fava-accounts" concept at all
@@ -442,49 +464,57 @@ quoted). Answered by A25.
   page to one relay while keeping the source's signer and account. It adds no operation: the new
   handle runs the same `query` and `subscribe`.
 
-- A25. **Subscribe options (2026-10-29, user's "second method"; implemented).**
-  `Scoped::subscribe` is unchanged. `Scoped::subscribe_with_options(filter_input, options,
-  on_change)` passes `SubscribeOptions` unchanged to `FavaSubscriptions::subscribe_with_options`;
-  `fava` re-exports the type. `Fava::with_recent_check_capacity(n)` sets the recent-check LRU
-  size (default 100,000). What `accepted_staleness` does is fava-subscriptions'
-  ([fava-subscriptions](subscriptions.md) A38–A43, A41).
-
-  ```rust
-  let sub = fava.default().subscribe_with_options(
-      Filter::new().kind(Kind::METADATA).authors([alice, bob, carol]),
-      SubscribeOptions { accepted_staleness: Some(Duration::from_secs(3600)) },
-      on_change,
-  );
-  ```
+- A25. **Accepted staleness (2026-10-29, user's "second method"; form changed by A23).**
+  `SubscribeBuilder::accepted_staleness(d)` sets what `SubscribeInput::accepted_staleness` carries.
+  `Fava::with_recent_check_capacity(n)` sets the recent-check LRU size (default 100,000). What
+  staleness does is fava-subscriptions' ([fava-subscriptions](subscriptions.md) A38–A43, A41).
 
 - A24. **Closing and stopping a held subscription (2026-10-28; implemented).**
   `Subscription::close(&self)` forwards `RelayRequests::close()` ([fava-subscriptions](subscriptions.md)
-  A36): the REQs are released, `requests()` reads empty and `eose()` `Waiting`, both closed, and
-  the observation keeps delivering matching events that reach the event cache by other means (a
+  A36): the REQs are released, hooks still queued are not called, `requests()` reads empty and
+  closed, and the observation keeps delivering matching events that reach the event cache by other means (a
   publish, another subscription). `Subscription::stop(&self)` closes the relay demand the same
   way and the fava-observations `Observation` (`Observation::close()`), so its callback is
   given no further change. Both are idempotent: `stop()` after `close()` ends the observation,
   `close()` after `stop()` does nothing.
 
   ```rust
-  let sub = fava.default().subscribe(filter, on_change);
-  let status = sub.eose();  // a widget keeps this
-  sub.close();              // REQs released now, events from the cache still arrive
-  sub.stop();               // events stop too
+  let sub = fava.default().subscribe(filter).on_change(on_change).start();
+  let requests = sub.requests();  // a widget keeps this
+  sub.close();                    // REQs released now, events from the cache still arrive
+  sub.stop();                     // events stop too
   ```
 
-  `requests()` and `eose()` keep the subscription owner on a derived value, so whoever holds
-  one keeps the observation alive until dropping it, after `close()` as before it. Dropping the
-  last holder still ends everything (A20). Each owner keeps its own part: demand in
+  `requests()` keeps the subscription owner on a derived value, so whoever holds it keeps the
+  observation alive until dropping it, after `close()` as before it. Dropping the last holder
+  still ends everything (A20). Each owner keeps its own part: demand in
   fava-subscriptions, the observation in fava-observations; fava only calls both.
 
-- A23. **Subscription EOSE forwarding (2026-10-28 agent API choice; implemented).**
-  `Subscription::eose()` returns `Live<Eose>`, forwarding `RelayRequests::eose()` from
-  fava-subscriptions with the subscription owner kept alive, as `requests()` does; `fava`
-  re-exports `Eose`. The rule (`Waiting`, `Received`, `Closed { relay, message }`) is
-  fava-subscriptions' ([fava-subscriptions](subscriptions.md) A35); the facade adds none. An app
-  reads one value instead of walking `requests()` and each request's `progress`
-  ([e2e-apps](e2e-apps.md) A66).
+- A23. **The subscribe builder (2026-11-02, the user's ".start() determines …"; implemented).**
+  `Scoped::subscribe(filter_input)` returns a `#[must_use]` `SubscribeBuilder`; nothing takes
+  effect until `.start()`, which returns the `Subscription`. `fava` owns the builder, and
+  `FavaSubscriptions::subscribe` takes one plain `SubscribeInput` ([fava-subscriptions](subscriptions.md)
+  A41). It replaces `subscribe(filter, on_change)`, both `subscribe_with_options` and
+  `SubscribeOptions`, and removes `Subscription::eose()` and `Eose`.
+
+  ```rust
+  let sub = scoped.subscribe(filter)
+      .on_change(|change| { })               // optional
+      .on_event_seen(|id, relay| { })        // every event frame on its requests, unverified
+      .on_eose(|sub, relay| { })
+      .on_closed(|sub, relay, message| { })
+      .on_skipped(|sub, relay| { })          // not asked: a recent check covers it; may repeat
+      .accepted_staleness(hour)
+      .groupable(true)                       // false: requests of their own, joined by none
+      .start();                              // Subscription: requests(), close(), stop()
+  ```
+
+  The hooks, their order and their lifetime are fava-subscriptions' (A45, A46 there). The worker
+  that runs them is a plain thread, so `start()` captures the current Tokio runtime handle, if
+  any, and enters it around every callback, `on_change` included: a callback can call
+  `Scoped::subscribe`, which spawns tasks. `start()` builds the `Subscription` before any request
+  opens, and the hooks receive a handle of it. `groupable(false)` is for a reader that needs its
+  own answer per request, such as [fava-feed](feed.md) (A3 there).
 
 - A22. **A handle reads its own account (2026-10-27 agent API choice).** `Scoped::account()`
   returns `Option<PublicKey>`, forwarding `ResolvedScope::account()` ([fava-scope](scope.md)) for
@@ -507,7 +537,7 @@ quoted). Answered by A25.
   copy or interpretation.
 
 - A20. **Subscription callback (2026-10-22 agent API decision).**
-  `Scoped::subscribe(filters, options, on_change)` (options from A25) forwards the
+  `Scoped::subscribe(filters).on_change(f).start()` (A23) forwards the
   creation-time observation callback unchanged. The returned `Subscription` retains the observation and network demand. Event
   collections, ordering and current-list snapshots belong to consumers that need them, not to
   this facade. Query remains a one-shot event list. Subscription request/progress handles remain
@@ -684,5 +714,5 @@ The app installs its routers on `fava.routing()` after construction. A router th
   them live (A6).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
-subscription types (`Subscription`, `FilterInput`, `SubscribeOptions`, `RelayRequest`, `Eose`) used by normal scoped operations (A11, A25). A `RelayRequest::relay` is the
+subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `RelayRequest`) used by normal scoped operations (A11, A25). A `RelayRequest::relay` is the
 `Relay` connection holding that REQ ([fava-subscriptions](subscriptions.md) A37).

@@ -156,18 +156,22 @@ asks for a missing argument.
 
 ## Live values and subscriptions
 
-A `Live<T>` (`Subscription::eose()`, `requests()`, `Scoped::publication(id)`, `Relay::nip11()`,
+A `Live<T>` (`Subscription::requests()`, `Scoped::publication(id)`, `Relay::nip11()`,
 `FavaRelayPools::relays()`) is its current `T`: a statement that is one prints it, `.name` reads a
 field of it, and `$live.snapshot()` is the `T` as it is now. A variable bound to one keeps the
 `Live`, so reading it again shows the new value. `wait!` is how a script waits for one.
 
-`$scoped.subscribe(filters)` takes one argument where Rust takes two: the REPL has no closures, so
-the callback is its collector. The `Subscription` it returns holds the events collected:
-`$sub.events` (newest first) and `$sub.event_count`, plus fava's `eose()` and `requests()`. A
-`Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds `$sub`, and `drop($sub)`
-closes it once no `Live` taken from it is still bound. `$sub.close()` releases the relay REQs at
-once while such a `Live` is bound (events still reach `$sub` by other means), and `$sub.stop()`
-also stops delivery. A `Live` taken from it (`$sub.eose()`) keeps it alive while that variable is bound.
+`$scoped.subscribe(filters)` is Rust's `subscribe(..)` builder with `.start()` implied: the REPL
+has no closures, so the callbacks are its collector. The `Subscription` it returns holds the
+events collected, `$sub.events` (newest first) and `$sub.event_count`, what its relays said,
+`$sub.heard` (`eose`: the relays that sent EOSE, `closed`: relay to its CLOSED message, `skipped`:
+relays not asked because a recent check covers them, `events_seen`: EVENT frames seen, repeats
+included), and fava's `requests()`. `$scoped.subscribe_with_staleness(filters, seconds)` adds
+`.accepted_staleness(..)`. A `Subscription` is not `Clone`, so it is moved: `$copy = $sub` unbinds
+`$sub`, and `drop($sub)` closes it once no `Live` taken from it is still bound. `$sub.close()`
+releases the relay REQs at once while such a `Live` is bound (events still reach `$sub` by other
+means), and `$sub.stop()` also stops delivery. A `Live` taken from it (`$sub.requests()`) keeps it
+alive while that variable is bound.
 
 ## Live widgets
 
@@ -250,7 +254,8 @@ $sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])
   kind 1     4a30235a…345a1a22  4s ago   gm
 ```
 
-The badge is the subscription's `eose()`; a row per relay shows its REQ's state, EOSE, connection
+The badge is where the relays stand (every request has EOSE, a relay closed one, recent checks
+covered the relays, or none is open); a row per relay shows its REQ's state, EOSE, connection
 error and the filters sent to it; the events are the ones `$sub.events` holds. `c` runs
 `$sub.close()`, `s` runs `$sub.stop()`, `d` runs `drop($sub)`, and `o` on a relay row opens that
 relay's chip. `drop($sub)` closes the REQs and ends the widget with its summary
@@ -313,7 +318,7 @@ is from.
 
 | Module | Bound |
 | --- | --- |
-| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`eose`, `requests`, `close`, `stop`, its card) |
+| `fava` | `Fava` (`apply`, `scoped`, `default`, `relays`), `Scoped` (`account`, `query`, `sign`, `subscribe`, `publish`, `publication`, `stop_publication`), `Scope` (`new`, `root`, the `with_*` and `clear_*` builders, the getters), `Subscription` (`heard`, `requests`, `close`, `stop`, its card) |
 | `fava_signer_local` | `LocalSigner` |
 | `fava_event_builder` | `EventBuilder` (`new`, `try_from`, `from`, `reply`, the setters, `finalize`) |
 | `fava_primitives` | `PublicKey` (`to_hex`), `Event` (`verify`, `compute_id`, `coordinate`) |

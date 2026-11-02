@@ -3,7 +3,7 @@
 //! events the REPL collected for it, newest first.
 //!
 //! A `Subscription`'s relay REQs close when its last holder drops, and a `Live` taken from it
-//! (`eose()`, `requests()`) is a holder. So the screen does not hold the subscription: `kept`
+//! (`requests()`) is a holder. So the screen does not hold the subscription: `kept`
 //! gives it a [`Facts`], which reads the subscription through a `Weak` and takes only
 //! short-lived `Live`s from it. Dropping the variable closes the REQs and ends the card;
 //! [`Ending`] is how the card learns of it and keeps what the subscription last showed.
@@ -11,7 +11,7 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex, Weak};
 
-use fava::{Eose, Subscription};
+use fava::Subscription;
 use fava_live::{Changes, Live, Value as Settable};
 use fava_primitives::{Event, RelayUrl};
 use fava_relay::ReqState;
@@ -26,6 +26,7 @@ use crate::bindings::card::{
     pad, row, styled,
 };
 use crate::bindings::relays::open_line;
+use crate::collect::{Conversation, Heard};
 use crate::value::{AppObject, Collected, Native, Value};
 use crate::widget::{Action, Pulse, Row, Widget};
 
@@ -47,13 +48,48 @@ struct RelayLine {
 /// What a subscription showed at one moment.
 #[derive(Clone)]
 struct Snapshot {
-    eose: Eose,
+    heard: Heard,
     relays: Vec<RelayLine>,
     events: Arc<[Arc<Event>]>,
 }
 
+/// Where the relays stand on catching up, from what the subscription's callbacks heard and what
+/// each request's progress says.
+enum Standing {
+    /// A relay closed its request.
+    Closed(RelayUrl, String),
+    /// Every request has its EOSE.
+    Received,
+    /// No request is open and recent checks covered the relays.
+    Skipped,
+    /// No request is open.
+    Idle,
+    /// A request still waits for its EOSE.
+    Waiting,
+}
+
 impl Snapshot {
-    fn of(subscription: &Subscription, events: &Live<Arc<[Arc<Event>]>>) -> Self {
+    fn standing(&self) -> Standing {
+        if let Some((relay, message)) = self.heard.closed.iter().next() {
+            Standing::Closed(relay.clone(), message.clone())
+        } else if self.relays.is_empty() {
+            if self.heard.skipped.is_empty() {
+                Standing::Idle
+            } else {
+                Standing::Skipped
+            }
+        } else if self.relays.iter().all(|line| line.eose) {
+            Standing::Received
+        } else {
+            Standing::Waiting
+        }
+    }
+
+    fn of(
+        subscription: &Subscription,
+        events: &Live<Arc<[Arc<Event>]>>,
+        conversation: &Conversation,
+    ) -> Self {
         let relays = subscription
             .requests()
             .snapshot()
@@ -74,7 +110,7 @@ impl Snapshot {
             })
             .collect();
         Self {
-            eose: (*subscription.eose().snapshot()).clone(),
+            heard: conversation.heard(),
             relays,
             events: events.snapshot().as_ref().clone(),
         }
@@ -82,7 +118,7 @@ impl Snapshot {
 
     fn empty() -> Self {
         Self {
-            eose: Eose::Waiting,
+            heard: Heard::default(),
             relays: Vec::new(),
             events: Arc::from([]),
         }
@@ -104,9 +140,14 @@ impl Ending {
     }
 
     /// The subscription is going away: keep what it shows and wake the card.
-    pub(crate) fn finish(&self, subscription: &Subscription, events: &Live<Arc<[Arc<Event>]>>) {
+    pub(crate) fn finish(
+        &self,
+        subscription: &Subscription,
+        events: &Live<Arc<[Arc<Event>]>>,
+        conversation: &Conversation,
+    ) {
         *self.last.lock().expect("subscription card poisoned") =
-            Some(Snapshot::of(subscription, events));
+            Some(Snapshot::of(subscription, events, conversation));
         let _ = self.dropped.set(true);
         self.dropped.close();
     }
@@ -126,7 +167,11 @@ impl Facts {
 
     fn snapshot(&self) -> Snapshot {
         match self.collected.upgrade() {
-            Some(collected) => Snapshot::of(&collected.subscription, &collected.events),
+            Some(collected) => Snapshot::of(
+                &collected.subscription,
+                &collected.events,
+                &collected.conversation,
+            ),
             None => self
                 .ending
                 .last
@@ -160,11 +205,12 @@ fn status(snapshot: &Snapshot, dropped: bool) -> (&'static str, Color) {
     if dropped {
         return ("dropped", DIM);
     }
-    match &snapshot.eose {
-        Eose::Closed { .. } => ("closed by relay", RED),
-        Eose::Received => ("eose received", GREEN),
-        Eose::Waiting if snapshot.relays.is_empty() => ("no relay requests", DIM),
-        Eose::Waiting => ("waiting for eose", AMBER),
+    match snapshot.standing() {
+        Standing::Closed(..) => ("closed by relay", RED),
+        Standing::Received => ("eose received", GREEN),
+        Standing::Skipped => ("recent check", GREEN),
+        Standing::Idle => ("no relay requests", DIM),
+        Standing::Waiting => ("waiting for eose", AMBER),
     }
 }
 
@@ -196,10 +242,10 @@ impl SubscriptionCard {
             selection.background(0, BAR),
         )];
         lines.push(blank(width));
-        if let Eose::Closed { relay, message } = &snapshot.eose {
+        if let Standing::Closed(relay, message) = snapshot.standing() {
             lines.push(row(
                 vec![styled(
-                    format!("  ✕ {} closed its request: {message}", host(relay)),
+                    format!("  ✕ {} closed its request: {message}", host(&relay)),
                     RED,
                 )],
                 Vec::new(),
@@ -209,8 +255,22 @@ impl SubscriptionCard {
             lines.push(blank(width));
         }
         if snapshot.relays.is_empty() {
+            let skipped = snapshot
+                .heard
+                .skipped
+                .iter()
+                .map(host)
+                .collect::<Vec<_>>()
+                .join(", ");
             lines.push(row(
-                vec![styled("  no relay requests", DIM)],
+                vec![styled(
+                    if skipped.is_empty() {
+                        "  no relay requests".to_owned()
+                    } else {
+                        format!("  no relay requests; recent checks cover {skipped}")
+                    },
+                    DIM,
+                )],
                 Vec::new(),
                 width,
                 BG,
@@ -291,11 +351,11 @@ impl Widget for SubscriptionCard {
     /// no relay requests.
     fn chip(&self, facts: &Facts, pulse: Pulse) -> Vec<Span<'static>> {
         let snapshot = facts.snapshot();
-        let (glyph, colour) = match &snapshot.eose {
-            Eose::Closed { .. } => ('✕', RED),
-            Eose::Received => ('●', GREEN),
-            Eose::Waiting if snapshot.relays.is_empty() => ('○', DIM),
-            Eose::Waiting => {
+        let (glyph, colour) = match snapshot.standing() {
+            Standing::Closed(..) => ('✕', RED),
+            Standing::Received | Standing::Skipped => ('●', GREEN),
+            Standing::Idle => ('○', DIM),
+            Standing::Waiting => {
                 let turn = usize::try_from(pulse.elapsed().as_millis() / 250).unwrap_or(0);
                 (['◐', '◓', '◑', '◒'][turn % 4], AMBER)
             }
@@ -353,11 +413,13 @@ impl Widget for SubscriptionCard {
 
     fn summary(&self, facts: &Facts) -> Vec<Span<'static>> {
         let snapshot = facts.snapshot();
-        let eose = match &snapshot.eose {
-            Eose::Waiting => "waiting for EOSE".to_owned(),
-            Eose::Received => "EOSE received".to_owned(),
-            Eose::Closed { relay, message } => {
-                format!("{} closed its request ({message})", host(relay))
+        let eose = match snapshot.standing() {
+            Standing::Waiting => "waiting for EOSE".to_owned(),
+            Standing::Received => "EOSE received".to_owned(),
+            Standing::Skipped => "covered by recent checks".to_owned(),
+            Standing::Idle => "no relay requests".to_owned(),
+            Standing::Closed(relay, message) => {
+                format!("{} closed its request ({message})", host(&relay))
             }
         };
         let state = if facts.dropped() { "dropped, " } else { "" };
@@ -376,6 +438,7 @@ impl Widget for SubscriptionCard {
             facts.ending.dropped.live().changes(),
         ];
         if let Some(collected) = facts.collected.upgrade() {
+            changes.push(collected.conversation.changes());
             let requests = collected.subscription.requests();
             changes.push(requests.changes());
             for request in requests.snapshot().iter() {

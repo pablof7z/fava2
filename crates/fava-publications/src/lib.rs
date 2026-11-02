@@ -2393,8 +2393,10 @@ mod tests {
             )
             .unwrap();
 
-        let keep_connection =
-            unreachable_runtime.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+        let keep_connection = unreachable_runtime.request(
+            vec![Filter::new().kind(Kind::TEXT_NOTE)],
+            Default::default(),
+        );
 
         for attempt in 1..=20 {
             let connection = tokio::time::timeout(

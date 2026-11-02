@@ -16,7 +16,7 @@ $hers_published = $as_alice.publish($hers)
 $announcement_published = $as_project.publish($announcement)
 
 $mine = account::follow(1, $relay)
-wait!($mine.eose() == "Received")
+wait!($mine.heard.eose == [$relay])
 wait!($mine.events == [$hers])
 assert_eq!($mine.events.0.pubkey, $alice.pubkey)
 $fava.apply(Scope::new().with_signer($project_signer))

@@ -877,6 +877,56 @@ of reshaping the e2e REPL's objects to expose fava's public methods one to one
 learn whether a subscription had caught up; told so, the user approved making it a fava change
 (A35).
 
+> I'm more and more inclined to think that a single eose() is not justified, as it masks things that shouldn't be masked
+
+2026-11-02, Claude Code session (exact id and UTC time unavailable). This changes the earlier
+approval of a single rolled-up `eose()` (A35, now removed): consumers hear each relay's
+conversation instead (A35, A43).
+
+> eose() stuck at Waiting is NOT acceptable
+
+2026-11-02, same session. Said of `eose()` (A35). A subscription whose relays are all skipped
+reports each through `on_skipped` (A43).
+
+> don't call it on_frame -- call it on_event_seen() which provides the event id and the relay it was seen on
+
+2026-11-02, same session.
+
+> on_closed -> yes
+
+2026-11-02, same session. The user's answer on a callback for a relay closing a request (A35).
+
+> Maybe on_skipped?
+
+2026-11-02, same session. Of a callback for a relay that is not asked because a recent check
+covers it (A43).
+
+> worker; on_skipped can repeat
+
+2026-11-02, same session. `on_skipped` runs on the `fava-events` worker and can run again (A43, A45).
+
+> let's KISS; no special treatment for late joiners; they get EOSE immediately
+
+2026-11-02, same session. A request that joins a relay subscription already past `EOSE` is told at
+once and sees only later frames ([fava-relay and fava-relay-pools](relays.md) A46).
+
+> .start() determines that whatever was provided via all the chained-methods should start taking effect; nothing happens until .start() is called!
+
+2026-11-02, same session. The subscribe call is a builder; see A41 and [fava](fava.md) A23.
+
+> fava-feed should proviade a "don't group me with other subsciptions" and that's it, something like subscribe(....).groupable(false) -- so fava-feed is never "late-joining"
+
+2026-11-02, same session. A41, [Feed](feed.md) A3.
+
+> IF A CALLBACK BLOCKS FOREVER THE DEV SHOULD FUCKING FIX THE CALLBACK
+
+2026-11-02, same session, as relayed by the coordinating session. No guard against a callback
+that blocks (A47).
+
+> no more questions; any gaps solve them and implement, cleanly and completely and comprehensively ... don't let bikeshedding creep in, use common sense
+
+2026-11-02, same session.
+
 ### Observation backfills and continued delivery
 
 > of course not!!! a limit:20 means "give me up to 20 stored events", but new events after EOSE continue to arrive!!!! FUCKING OF COURSE! the events that the observer is seeded with from events we already had when the observation started should respect that limit that was provided, but, as new events come in, the observe OF COURSE receives them and grows past fucking 20!!!!!
@@ -996,19 +1046,42 @@ rule: no splitting, a mixed filter is sent whole.
 
 ## Assumptions
 
-- A44. **Per-request oldest `created_at` (2026-10-30 agent decision, pending the user's answer to
-  question 18 in the `pads/questions` pad; implemented).** `RelayRequest::progress` is the
-  relay's `ReqProgress`, so it carries `oldest_created_at`, the oldest `created_at` among the
-  events that relay sent on that REQ ([fava-relay and fava-relay-pools](relays.md) A44). This
-  crate adds no field and no code for it: per-request facts already flow up as `progress`, and a
-  second copy on `RelayRequest` would be two doors for one fact. `fava-feed` reads it to page
-  each relay ([Feed](feed.md) A4).
+- A47. **A callback that blocks (the user, 2026-11-02, quoted above).** This crate adds no guard,
+  timeout or queue for hooks; a hook that never returns stalls the `fava-events` worker.
+- A46. **Hook lifetime (2026-11-02 agent decision; implemented).** The hooks live on the
+  subscription's demand and follow it through refilter and routing: each relay's `Req` is opened
+  with options that call them. They hold the subscription weakly (`Callbacks` keeps a `Weak` to
+  its owner), so no reference cycle exists, and a handle is made for a call by upgrading it; a
+  call after the owner is gone does nothing. `close()` sets a flag first, so a hook still queued
+  behind the worker is not called, and drops the `Req`s with their callbacks. A hook can call
+  `close()`; a check for a `Req` that had EOSE is still recorded then, because the relay sets the
+  progress and releases its locks before it calls the hook (relays A45). The handle exists
+  before the first request opens: the owner is built before `refresh` runs, so the hooks receive
+  it from the first call on.
+- A45. **Hooks, and who adds what (2026-11-02 agent decision; implemented).**
+  `on_event_seen(handle, id, relay)`, `on_eose(handle, relay)`, `on_closed(handle, relay,
+  message)` and `on_skipped(handle, relay)` run on the `fava-events` worker through `settled`,
+  all in one order: each after the event it concerns was handled, `on_eose` after that relay's
+  answer reached the observation's `on_change`. `fava-relay` records no answers
+  ([fava-relay and fava-relay-pools](relays.md) A44, A45), `fava-events` learns nothing about
+  requests, and this crate keeps no record: it adds the relay URL and the handle and calls the
+  hook. `on_event_seen` is unverified and repeats included; it is the frame the relay sent, not
+  an admitted event. `FavaSubscriptions::new` takes the `settled` callback of the same
+  `FavaEvents::input()` the relays got.
+- A44. **Per-request conversation instead of a rolled-up fact (2026-11-02, the user's quotes
+  above; implemented).** `RelayRequest::progress` is the relay's `ReqProgress { state, eose }`.
+  The oldest-`created_at` field is gone; consumers that need a position keep it themselves from
+  `on_event_seen` ([Feed](feed.md) A4). Per-request facts reach the app as hooks (A45) and as
+  `progress`; this crate adds no second copy of either.
 
-- A43. **EOSE when every pair is covered (2026-10-29 agent design; implemented).** When the
-  current request wants relay work and A40 covers every pair of it, the subscription holds no
-  `Req` and `eose()` reads `Received`: no relay owes it anything. This is the one exception to
-  A35's "No request is `Waiting`", which still holds while no router has given a relay.
-  `requests()` lists only the `Req`s held.
+- A43. **A skipped relay (2026-11-02, the user's "Maybe on_skipped?" and "worker; on_skipped can
+  repeat"; implemented).** A relay that is wanted but gets no `Req` because A40 covers everything
+  wanted from it is skipped. `refresh()` collects the skipped relays while it holds the demand
+  lock and, after unlocking, queues `on_skipped(handle, relay)` for each through `settled`, so it
+  joins the order of A45. It can repeat: every refresh that still skips the relay reports it
+  again, and a later refresh can ask the relay after all (a check aged, the filters changed). A
+  relay that is only partly covered is not skipped; it is asked for the rest. `requests()` lists
+  only the `Req`s held.
 
 - A42. **Open REQs and what the observer sees (2026-10-29 agent design; implemented).** A
   `Req` still held records nothing, even past EOSE (A39), so a subscription opened meanwhile asks
@@ -1021,32 +1094,30 @@ rule: no splitting, a mixed filter is sent whole.
   matching events from every source. A subscription that skips a pair whose event the store has
   lost shows nothing for it; the store is a cache ([fava-event-store](event-store.md)).
 
-- A41. **The option on a second `subscribe` method (2026-10-29, user's "second method";
-  implemented).** fava-subscriptions owns `SubscribeOptions`, since it owns per-relay demand;
-  `fava` re-exports it and `Scoped::subscribe_with_options` passes it through
-  ([fava](fava.md) A25). `subscribe` is unchanged and calls the new method with
-  `SubscribeOptions::default()`.
+- A41. **One plain input, and the builder in `fava` (2026-11-02, the user's ".start() determines
+  …"; implemented).** `FavaSubscriptions::subscribe` takes one plain `SubscribeInput`; `fava` owns
+  the builder ([fava](fava.md) A23). The user's staleness option is a field of it (2026-10-29,
+  "second method", replaced), and `groupable` is another.
 
   ```rust
-  #[derive(Clone, Copy, Debug, Default)]
-  pub struct SubscribeOptions {
+  pub struct SubscribeInput {
+      pub filters: Live<Vec<Filter>>,
+      pub scope: ResolvedScope,
       /// How old a relay check may be for that relay not to be asked again; `None` asks always.
       pub accepted_staleness: Option<Duration>,
+      /// `false`: every request has a relay `REQ` of its own (relays A47). `new` sets `true`.
+      pub groupable: bool,
+      pub hooks: Hooks, // on_event_seen, on_eose, on_closed, on_skipped (A45)
   }
 
   impl FavaSubscriptions {
-      pub fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> RelayRequests;
-      pub fn subscribe_with_options(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope, options: SubscribeOptions) -> RelayRequests;
+      pub fn new(routing: FavaRouting, relay_for: Arc<RelayFor>, settled: EventSettledCallback) -> Self;
+      pub fn subscribe(&self, input: SubscribeInput) -> RelayRequests;
   }
-
-  let profiles = fava.default().subscribe_with_options(
-      Filter::new().kind(Kind::METADATA).authors([alice, bob, carol]),
-      SubscribeOptions { accepted_staleness: Some(Duration::from_secs(3600)) },
-      on_change,
-  );
   ```
 
-  It is not a `Scope` field: the user ruled that out (2026-10-28 13:38, above), and a scope also
+  `SubscribeInput::new(filters, scope)` asks always, shares requests and hears nothing. Staleness
+  is not a `Scope` field: the user ruled that out (2026-10-28 13:38, above), and a scope also
   carries the signer and relay sets that publishing uses, where staleness means nothing.
 
 - A40. **Narrowing a relay's filters (2026-10-29 agent design; implemented).** With
@@ -1133,55 +1204,31 @@ rule: no splitting, a mixed filter is sent whole.
 
   There is no URL field and no new state: a REQ waiting for the relay to come online is
   `ReqState::Pending` while `relay.connected()` is false. `Relay::url()` is new in `fava-relay`.
-  `Eose::Closed` still names the relay by URL. Holding the `Relay` keeps the connection handle and
-  no demand, as before.
+  Holding the `Relay` keeps the connection handle and no demand.
 
 - A36. **Closing relay demand while it is held (2026-10-28 agent API choice; implemented).**
   `RelayRequests::close(&self)` releases the demand at once, however many of its values an app
   still holds: it drops every held `Req` (each drop detaches it and wakes its relay, the path a
   drop of the last holder takes), ends the refilter task, publishes an empty `requests()` and
-  closes it. `eose()` then reads `Waiting` by A35's rule and closes too; a closed value is the
-  end, so `Eose` has no ended variant (the user rejected an `Ended` state on 2026-09-10, quoted
-  above). Closing is idempotent, and dropping the last holder closes the same way. The held map
+  closes it. Hooks still queued are not called (A46). A closed value is the end; the user
+  rejected an `Ended` state on 2026-09-10, quoted above. Closing is idempotent, and dropping the
+  last holder closes the same way. The held map
   is `None` once closed, so a refilter already running cannot open a REQ again.
   `RelayRequest::progress` does not retain its `Req`: fava-subscriptions is the only owner of
   each `Req`, and a held progress reads closed, with its last value, once its `Req` is released.
   This replaces A28's sentence that a cloned progress observation retains its REQ.
 
-- A35. **Subscription EOSE (2026-10-28 agent API choice; implemented).**
-  `RelayRequests::eose()` returns `Live<Eose>`, folded from `requests()` and each request's
-  `progress`:
-
-  ```rust
-  pub enum Eose { Waiting, Received, Closed { relay: RelayUrl, message: String } }
-
-  match &*subscription.eose().snapshot() {
-      Eose::Received => {}                          // every relay request has EOSE
-      Eose::Closed { relay, message } => {}         // `relay` sent CLOSED with `message`
-      Eose::Waiting => {}                           // a request still owes EOSE, or none exists
-  }
-  ```
-
-  `Closed` names the first relay, in URL order, whose request reads `ReqState::Closed`, and wins
-  over the others. `Received` needs at least one request and every request's EOSE. Anything else
-  is `Waiting`. fava-subscriptions owns the rule because it owns per-relay demand and progress
-  ([Boundaries](boundaries.md#the-owner-map)); `fava::Subscription::eose()` forwards it
-  ([fava](fava.md) A23). The rule is the one the e2e apps already applied by hand
-  ([e2e-apps](e2e-apps.md) A66).
-  - Not a `bool`: a bool reads a closed request as `false`, the same as a relay still answering,
-    so a waiter cannot stop on it. The user asked to "know when the subscription has EOSEd or
-    been closed" (2026-09-14 15:18, above). One relay is named; the rest are in `requests()`.
-  - No request is `Waiting`: an empty request set is also what routers show before they choose a
-    relay, so reading it as caught up would end a wait before any relay is asked. A scope with no
-    relay work therefore never reads `Received`. A request whose every pair a recent check covers
-    is the exception (A43). This replaces A8's "true when the subscription
-    asks no relay", written for the deleted `Results` aggregate.
-  - `Closed` is per connection ([fava-relay and fava-relay-pools](relays.md)): a reconnect resets
-    the request to `Pending`, and `eose()` back to `Waiting`.
-  - On 2026-09-15 the user declined `eosed()` among accessors offered as a follow-up ("no, we can
-    keep the combinators thing out", above); on 2026-10-28 he approved this one.
-  - Open: `Received` does not wait for the route to finish (`RouteState::finished`). An
-    incremental router that adds a relay after `Received` turns it back to `Waiting`.
+- A35. **EOSE and CLOSED per relay (2026-11-02, the user's "a single eose() is not justified …";
+  implemented).** A subscription has no rolled-up EOSE. It hears each relay's `on_eose(handle,
+  relay)` and `on_closed(handle, relay, message)` (A45); the rest of a relay's state is in
+  `requests()` and each request's `progress`. Both are per connection ([fava-relay and
+  fava-relay-pools](relays.md) A48): a reconnect resets the request to `Pending` and the hooks
+  can run again, so neither is terminal. A request that joins one already past `EOSE` hears
+  `on_eose` at once and sees only the frames after it joined, unless the subscription is not
+  groupable (A41; relays A46, A47). A subscription with no request to a relay, because no router
+  has given one yet or a check covers it, hears nothing for that relay except `on_skipped` for
+  the covered case (A43). The user asked to "know when the subscription has EOSEd or been closed"
+  (2026-09-14 15:18, above); the hooks meet it per relay.
 
 - A34. **Per-symbol Rustdoc pilot (2026-10-18).** Every public item this crate exports — `Demand`
   and its three fields, `FavaSubscriptions`, `FavaSubscriptions::new`, `FavaSubscriptions::subscribe`,
@@ -1267,7 +1314,7 @@ rule: no splitting, a mixed filter is sent whole.
 - A7. `RelayReply` carries `filters`, `status`, `eosed`, `closed` and `invalid_events`. `closed` is the last CLOSED message from
   the relay even while another REQ is open there, which `status` does not carry. `invalid_events` is the
   relay's lifetime count of events that failed id or signature verification ([fava-relay and fava-relay-pools](relays.md) A36).
-- A8. **Historical aggregate, replaced by A35 for the no-request case.** The aggregate `eose` is true when the subscription asks no relay, false while its held
+- A8. **Historical aggregate, replaced by A35.** The aggregate `eose` is true when the subscription asks no relay, false while its held
   relay demand has not caught up with the current request, and otherwise true when every routed
   relay has eosed or is Closed. A relay's `Eose` item comes once it sent EOSE for every REQ the
   subscription holds there, after every event it sent before that EOSE. Every read of the
@@ -1391,6 +1438,11 @@ The live demand projection exposes each relay (the `Relay` connection holding th
 filters asked there and that REQ's own progress. EOSE and CLOSED are relay replies. Selected records and relay
 progress are sampled independently, without a cross-owner transaction.
 
+A subscription hears each relay's conversation through four hooks (A45): `on_event_seen`,
+`on_eose`, `on_closed` and `on_skipped`. They run on the `fava-events` worker in one order, live
+on the demand (A46) and receive the subscription's handle, which exists before the first request
+opens.
+
 ### Relay work
 
 fava-subscriptions obtains managed relays from the assembly using the resolved account. fava-relay owns
@@ -1402,10 +1454,10 @@ directly to the injected fava-events input, never back through fava-subscription
 `FavaSubscriptions` remembers, in memory, when each relay last finished showing
 a replaceable event's address: when a `Req` that had EOSE on its connection is released or moved
 to other filters, each `relay:kind:author` (or `relay:kind:author:d`) its filters name is
-recorded at that time (A38, A39). A subscription opened with `subscribe_with_options` and
-`SubscribeOptions { accepted_staleness: Some(d) }` asks a relay only for the authors not checked there within `d`;
+recorded at that time (A38, A39). A subscription opened with `accepted_staleness: Some(d)` asks a
+relay only for the authors not checked there within `d`;
 a filter that names anything else is sent whole (A40, A41). A relay left with nothing to ask
-gets no `Req`, and a subscription with nothing left to ask anywhere reads `Received` (A43). The
+gets no `Req` and hears `on_skipped` (A43). The
 cache supplies the skipped events as it supplies every backfill (A42).
 
 ### Release

@@ -196,7 +196,7 @@ async fn main() {
         },
     );
     // The REQ crosses the socket and the answer comes back as an inbound message.
-    let req = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+    let req = relay.request(vec![Filter::new().kind(Kind::TEXT_NOTE)], Default::default());
     let mut progress = req.progress();
     loop {
         if progress.snapshot().eose {

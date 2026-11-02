@@ -198,7 +198,7 @@ fn notes_from_followed(
             })
             .unwrap_or_default()
     });
-    let notes = scope.subscribe(FilterInput::live(filters), Arc::new(|_| {}));
+    let notes = scope.subscribe(FilterInput::live(filters)).start();
     (following, notes)
 }
 

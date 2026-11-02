@@ -391,10 +391,10 @@ pub(crate) mod tests {
         // A `Live` a subscription returned is a handle: it is copied, not moved.
         let outcome = script(&[
             "$sub = $fava.default().subscribe({\"kinds\": [1]})",
-            "$eose = $sub.eose()",
-            "$again = $eose",
-            "assert_eq!($eose, \"Waiting\")",
-            "assert_eq!($again, \"Waiting\")",
+            "$requests = $sub.requests()",
+            "$again = $requests",
+            "assert_eq!($requests, [])",
+            "assert_eq!($again, [])",
         ])
         .await;
         assert!(outcome.passed, "{}", outcome.err);
@@ -917,10 +917,10 @@ pub(crate) mod tests {
             "assert_eq!($fava.relays().relays().snapshot(), [])",
             "$sub = $fava.default().subscribe({\"kinds\": [1]})",
             "assert_eq!($sub.requests(), [])",
-            "assert_eq!($sub.eose(), \"Waiting\")",
+            "assert_eq!($sub.heard.eose, [])",
             "assert_eq!($sub.event_count, 0)",
             "assert_eq!($sub.events, [])",
-            "assert_eq!($sub, {\"eose\": \"Waiting\", \"event_count\": 0, \"events\": []})",
+            "assert_eq!($sub, {\"heard\": {\"eose\": [], \"closed\": {}, \"skipped\": [], \"events_seen\": 0}, \"event_count\": 0, \"events\": []})",
             "assert_eq!($fava.default().publication($fava.relays()), null)",
         ])
         .await;

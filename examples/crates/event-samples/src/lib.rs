@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use fava::{Eose, Fava, Scope};
+use fava::{Fava, Scope};
 use fava_event_builder::EventBuilder;
 use fava_primitives::{
     Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, Tag, Timestamp,
@@ -537,44 +537,61 @@ async fn fetch_until_done(
     limit: usize,
     timeout: Duration,
 ) -> (bool, BTreeMap<RelayUrl, String>) {
+    /// What a relay last said about its request.
+    enum Said {
+        Eose,
+        Closed(String),
+    }
     let (received, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let (spoke, mut speaking) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let verdicts = Arc::new(Mutex::new(BTreeMap::<RelayUrl, Said>::new()));
     let subscriptions: Vec<_> = relays
         .iter()
         .map(|relay| {
             let scoped = fava.scoped(Scope::new().with_exclusive_relays([relay.clone()]));
             let observed_on = relay.clone();
             let received = received.clone();
-            (
-                relay,
-                scoped.subscribe(
-                    filter.clone(),
-                    Arc::new(move |change| {
-                        for event in change.added_or_updated {
-                            let _ = received.send((observed_on.clone(), event));
-                        }
-                    }),
-                ),
-            )
+            let (eose_says, closed_says) = (Arc::clone(&verdicts), Arc::clone(&verdicts));
+            let (eose_spoke, closed_spoke) = (spoke.clone(), spoke.clone());
+            scoped
+                .subscribe(filter.clone())
+                .on_change(move |change| {
+                    for event in change.added_or_updated {
+                        let _ = received.send((observed_on.clone(), event));
+                    }
+                })
+                .on_eose(move |_, relay| {
+                    eose_says
+                        .lock()
+                        .expect("verdicts poisoned")
+                        .insert(relay.clone(), Said::Eose);
+                    let _ = eose_spoke.send(());
+                })
+                .on_closed(move |_, relay, message| {
+                    closed_says
+                        .lock()
+                        .expect("verdicts poisoned")
+                        .insert(relay.clone(), Said::Closed(message.to_owned()));
+                    let _ = closed_spoke.send(());
+                })
+                .start()
         })
         .collect();
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
 
-    let mut verdicts: Vec<_> = subscriptions
-        .iter()
-        .map(|(relay, subscription)| ((*relay).clone(), subscription.eose()))
-        .collect();
     let timed_out = loop {
-        let complete = verdicts
-            .iter()
-            .all(|(_, eose)| matches!(*eose.snapshot(), Eose::Closed { .. }));
+        let complete = {
+            let said = verdicts.lock().expect("verdicts poisoned");
+            relays
+                .iter()
+                .all(|relay| matches!(said.get(relay), Some(Said::Closed(_))))
+        };
         if appender.total() >= limit || complete {
             break false;
         }
         tokio::select! {
-            _ = futures_util::future::select_all(
-                verdicts.iter_mut().map(|(_, eose)| Box::pin(eose.changed())),
-            ) => {}
+            Some(()) = speaking.recv() => {}
             Some((relay, event)) = events.recv() => appender.append(&event, &relay),
             () = &mut deadline => break true,
         }
@@ -592,15 +609,14 @@ async fn fetch_until_done(
         .cloned()
         .map(|relay| (relay, default_outcome.to_owned()))
         .collect();
-    for (relay, eose) in &verdicts {
-        match &*eose.snapshot() {
-            Eose::Closed { message, .. } => {
+    for (relay, said) in verdicts.lock().expect("verdicts poisoned").iter() {
+        match said {
+            Said::Closed(message) => {
                 outcomes.insert(relay.clone(), format!("closed: {message}"));
             }
-            Eose::Received => {
+            Said::Eose => {
                 outcomes.insert(relay.clone(), "eose".to_owned());
             }
-            Eose::Waiting => {}
         }
     }
     drop(subscriptions);

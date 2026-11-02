@@ -938,6 +938,36 @@ answers part of them still ends with EOSE, so fava-subscriptions records every a
 fava-relay should split a REQ whose filter exceeds the relay's limit into several REQs. Not
 implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
 
+### The conversation of a request
+
+> the fava-relay ReqProgress::oldest_created_at is a hack specific for this particular case
+
+2026-11-02, Claude Code session (exact id and UTC time unavailable). Said of A44's
+previous form. It is removed, and the wire's per-request conversation (event frames, `EOSE`,
+`CLOSED`) reaches the consumer per relay instead (A44, A45).
+
+> don't call it on_frame -- call it on_event_seen() which provides the event id and the relay it was seen on
+
+2026-11-02, same session. The user's name for the per-frame callback ([fava-subscriptions](subscriptions.md) A45).
+
+> let's KISS; no special treatment for late joiners; they get EOSE immediately
+
+2026-11-02, same session. A request that joins a relay subscription already past its `EOSE` hears
+it at once and sees only the frames after it joined (A46).
+
+> fava-feed should proviade a "don't group me with other subsciptions" and that's it, something like subscribe(....).groupable(false) -- so fava-feed is never "late-joining"
+
+2026-11-02, same session. A request that is not groupable has a `REQ` of its own (A47).
+
+> IF A CALLBACK BLOCKS FOREVER THE DEV SHOULD FUCKING FIX THE CALLBACK
+
+2026-11-02, same session, as relayed by the coordinating session. No guard against a callback that
+blocks (A49).
+
+> no more questions; any gaps solve them and implement, cleanly and completely and comprehensively ... don't let bikeshedding creep in, use common sense
+
+2026-11-02, same session. Gaps in this work are decided by the agent and recorded as assumptions.
+
 ## Assumptions
 
 - A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
@@ -954,7 +984,8 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   `Fava::relays()` returns the shared owner; relay lookup is exposed only by that owner's
   `relay` method.
 
-- A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters)` is the
+- A37. **Thin restored REQ decision (2026-10-14).** A retained `Relay::request(filters, options)`
+  (`ReqOptions`, A44) is the
   relay owner's real read demand. It exposes one live `ReqProgress` with Pending, Active or
   Closed state plus an `eose` fact. The relay rewrites that REQ after reconnect and emits matching
   `EventWithRelays` (the event and this relay) on its ordinary event channel. EOSE changes progress only: it neither
@@ -1022,7 +1053,8 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   that subscription's ordered pipeline to `FavaEvents::accept(events, Source::Relay(url))`, once per
   relay subscription however many REQs hold it, in batches of up to 30 events already queued. An
   app that reads a REQ's `eosed` or `Closed` has already received every event the relay sent
-  before it, delivered or rejected (A43). `fava-relay`
+  before it, delivered or rejected (A43). A request's callbacks report the same frames in the
+  same order (A44, A45). `fava-relay`
   depends on `fava-events` and reads no store. The relay-facing receiver is responsible for any
   checks it decides are needed before handing an event to fava-events; the user illustrated, but did not
   lock, this placement as "somewhere around the fava-relay crate or something".
@@ -1153,18 +1185,45 @@ implemented; tracked as `fava2/fava-relay-splits-reqs-whose-filter`.
   later gets a new subscription id, so a queued `EOSE` finds nothing to mark. Events still take
   the one path of A12; the callback carries a task, not an event, and nothing polls.
 
-- A44. **A REQ reports the oldest `created_at` it returned (2026-10-30 agent decision, pending the
-  user's answer to question 18 in the `pads/questions` pad; implemented).**
-  `ReqProgress::oldest_created_at: Option<Timestamp>` is the oldest `created_at` among the
-  `EVENT` messages the relay sent on that REQ before its `EOSE`. A timestamp only: events still reach
-  the store only through `EventInput::record` (A12, "a REQ yields no events"), and a message
-  `fava-events` later rejects still counts. It rides the pattern of `eose`: `fava-relay` notes it
-  when the message arrives, which is before the `EOSE` that follows, and publishes it with the next
-  progress change. The `EOSE` message ends it for that connection: an event after it is a live
-  arrival, and a rebroadcast old note must not move a cursor that `fava-feed` pages from, so it
-  does not lower the value. A reconnect keeps the value, since the rewritten `REQ` asks the same
-  filters, and the events it replays before the new `EOSE` can lower it. Shared REQs share it like
-  every other progress fact. `fava-feed` pages each relay from it ([Feed](feed.md) A4).
+- A44. **A REQ hears its own conversation (2026-11-02, the user's "on_event_seen" and "on_closed -> yes";
+  implemented).** `Relay::request(filters, options)` takes `ReqOptions`:
+  `groupable` (default `true`, A47) and three optional callbacks, `on_event_seen(EventId)`,
+  `on_eose()` and `on_closed(&str)`. `ReqProgress` is `{ state, eose }`; the oldest-`created_at`
+  field and the code behind it (`note_oldest`, `end_history`, `Request.oldest`, `history_ended`)
+  are gone. `fava-relay` records no answers: it hands each frame to the demands that hold the
+  subscription and keeps nothing of what they heard. `on_event_seen` runs for every `EVENT` frame
+  on the subscription, repeats included, valid or not (the relay verifies nothing, A12), after
+  `fava-events` handled the event. The callbacks belong to the demand: they follow it through
+  `Req::set_filters` and end with the `Req`.
+- A45. **Callback order and where each check happens (2026-11-02 agent decision; implemented).**
+  All three callbacks run through `EventInput::settled`, on the `fava-events` worker, so they
+  arrive in one order with the event work: `on_event_seen` after its event (`record` is called
+  first, then the task is queued), `on_eose` and `on_closed` after every event sent before the
+  frame, and `on_eose` after the progress reads `eose`. `fava-events` learns nothing about
+  requests. No callback runs under a lock of `fava-relay`: the progress is set and the `requests`
+  lock released before the callback runs, so a callback can close its request, open another and
+  read the progress it was told about. A frame's request must be on the connection it was read
+  from: event frames are checked on the reader, when read, so a frame still queued when the
+  connection ends is reported; `EOSE` and `CLOSED` are checked again when their task runs (A13).
+  A callback that blocks stalls the worker (A49).
+- A46. **Late joiners (2026-11-02, the user's "no special treatment for late joiners; they get
+  EOSE immediately"; implemented).** A groupable `Req` that joins a relay subscription whose
+  progress already reads `eose` on the current connection has its `on_eose` queued through
+  `settled` by `request` and `set_filters` (both use `move_demand`), after the lock is released.
+  The task carries the connection the demand joined on and, when it runs, checks that the
+  subscription still has `eose` on it and still holds the demand; otherwise it does nothing. The
+  joiner sees only the frames that arrive after it joined. A subscription the relay closed is
+  never joined: an equal request opens a subscription of its own.
+- A47. **Not groupable (2026-11-02, the user's `groupable(false)`; implemented).** A `Req` with
+  `groupable: false` gets a subscription id and `REQ` of its own (`Request.exclusive`), joins no
+  subscription and no other `Req` joins it, also after `set_filters`. It is never a late joiner.
+- A48. **`CLOSED` and `EOSE` repeat per connection (2026-11-02 agent decision).** `Closed` is not
+  terminal: a reconnect resets every retained request to `Pending` and writes its `REQ` again,
+  `Closed` included, and the request can hear `on_closed` or `on_eose` again. Known limit: the
+  reset request keeps its place next to a request opened with the same filters after it closed
+  (A46), so two subscriptions with equal filters can end up on the wire.
+- A49. **A callback that blocks (the user, 2026-11-02, quoted above).** `fava-relay` adds no
+  timeout, no queue and no thread for callbacks; fixing the callback is the dev's job.
 
 - A36. A relay that sends an event whose id or signature fails verification is to be counted.
   `fava-relay` does not verify: `fava-events` does ([fava-events](events.md) A52) and drops the
@@ -1220,8 +1279,11 @@ connection, and one more per author whose send must authenticate as that author 
 
 ### REQ
 
-`relay.req(filters)` returns a `Req` at once. The relay decides what goes on the wire:
+`relay.request(filters, options)` returns a `Req` at once; `options` (`ReqOptions`, A44) carry
+the request's callbacks and whether it may share a `REQ`. The relay decides what goes on the wire:
 
+- **Sharing.** Groupable requests with equal filters share a relay subscription unless it is
+  closed (A46); a request that is not groupable has its own (A47).
 - **Before sending.** New relay subscriptions wait for a few milliseconds from the first one
   (A6). While they wait, compatible filters become one (A7). A REQ made after they were written
   is not added to them.

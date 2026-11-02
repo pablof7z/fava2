@@ -6,8 +6,11 @@ handle drops, deciding which relay gets asked for a filter and with what.
 
 ## State and ownership
 
-- `FavaSubscriptions::new(routing, relay_for)` takes a relay factory that supplies the
-  `fava_relay::Relay` for one `(relay, account)` pair.
+- `FavaSubscriptions::new(routing, relay_for, settled)` takes a relay factory that supplies the
+  `fava_relay::Relay` for one `(relay, account)` pair, and the `settled` input of the event worker
+  (`fava_event_model::EventInput::settled`), which orders a subscription's `on_skipped` after the
+  worker's own work. Every hook of a subscription is called through the same worker, so they arrive
+  in one order and never under a lock of this crate.
 
 ## `RelayRequest`
 
@@ -27,37 +30,57 @@ account; `Pending` progress with `connected()` false is a REQ waiting for the re
 the filters actually sent
 there (which can be narrower than the subscription's own filters — see Routing below) and that
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
-what EOSE means there). `progress.oldest_created_at` is the oldest `created_at` among the events
-that relay sent on this REQ, which `fava-feed` pages from.
+what EOSE means there).
 
-## `eose()`
+## Hearing the relays: `Hooks`
 
 ```text
-pub enum Eose { Waiting, Received, Closed { relay: RelayUrl, message: String } }
-impl RelayRequests {
-    fn eose(&self) -> Live<Eose>
-    fn close(&self)
+pub struct Hooks {
+    on_event_seen: Option<Arc<dyn Fn(&RelayRequests, EventId, &RelayUrl)>>,
+    on_eose:       Option<Arc<dyn Fn(&RelayRequests, &RelayUrl)>>,
+    on_closed:     Option<Arc<dyn Fn(&RelayRequests, &RelayUrl, &str)>>,
+    on_skipped:    Option<Arc<dyn Fn(&RelayRequests, &RelayUrl)>>,
 }
 ```
 
-Whether the subscription's relays have caught up, folded live from `requests()` and each
-request's `progress`. `Closed` names the first relay, in URL order, whose request reads
-`ReqState::Closed`, and wins over the rest. `Received` needs at least one request and every
-request's EOSE. Anything else is `Waiting`, including holding no request at all: a scope with no
-relay work, or routers that chose no relay yet. A reconnect resets a relay's progress, so
-`Received` and `Closed` can go back to `Waiting`. The per-relay detail stays in `requests()`.
+Each hook gets the subscription's handle and the relay's URL, which this crate adds to what
+`fava-relay` reports; it keeps no record of what it heard.
 
-## `subscribe(filters, scope)`
+- `on_event_seen`: an `EVENT` frame arrived on one of the subscription's requests, repeats
+  included, unverified, after the event was handled.
+- `on_eose`: a relay's `EOSE` on one of its requests, after the events sent before it were handled.
+  A request that joins one that already had its `EOSE` hears it at once and only the frames after.
+- `on_closed`: a relay closed one of its requests, with its message.
+- `on_skipped`: the relay was wanted but not asked, because recent checks cover everything wanted
+  from it (see below).
+
+`on_eose` and `on_closed` are per connection, not terminal: after a reconnect the request is
+rewritten and either can run again. `on_skipped` can repeat on every refresh, and a later refresh
+can overturn it by asking the relay. A hook still queued when the subscription closes is not called;
+the hooks hold the handle weakly, so they keep nothing alive.
+
+## `subscribe(input)`
 
 ```text
 impl FavaSubscriptions { // Clone
     fn new(
         routing: FavaRouting,
         relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
+        settled: EventSettledCallback,
     ) -> Self
-    fn subscribe(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope) -> RelayRequests
+    fn subscribe(&self, input: SubscribeInput) -> RelayRequests
+}
+pub struct SubscribeInput {
+    filters: Live<Vec<Filter>>,
+    scope: ResolvedScope,
+    accepted_staleness: Option<Duration>,
+    groupable: bool,   // SubscribeInput::new(filters, scope): true
+    hooks: Hooks,
 }
 ```
+
+`groupable: false` gives each of the subscription's requests a relay `REQ` of its own, which no
+other request joins.
 
 Changing the scope means calling `subscribe` again to start a new subscription. A relay-level failure surfaces inside one `RelayRequest`'s own `progress`, as
 `ReqState::Closed(message)` (see `fava-relay`'s README for `ReqState`).
@@ -75,12 +98,10 @@ On the calling thread, `subscribe`:
    a route, once opened, is re-opened from inside this task whenever the filters change and the
    scope still uses routers.
 
-## Recent relay checks: `subscribe_with_options`
+## Recent relay checks: `accepted_staleness`
 
 ```text
-pub struct SubscribeOptions { pub accepted_staleness: Option<Duration> }
 impl FavaSubscriptions {
-    fn subscribe_with_options(&self, filters: Live<Vec<Filter>>, scope: ResolvedScope, options: SubscribeOptions) -> RelayRequests
     fn with_recent_check_capacity(self, capacity: NonZeroUsize) -> Self // default 100,000 keys
 }
 ```
@@ -95,8 +116,7 @@ or tag other than `#d`.
 With `accepted_staleness: Some(d)`, each relay's filters lose the authors whose every key was
 checked there within `d` (an author the subscription already holds on that relay stays). A filter
 with a kind that yields no key is sent whole; a filter is never split. A relay left with no filter
-gets no REQ, and a subscription with nothing left to ask anywhere reads `Eose::Received`.
-Narrowing runs when demand is recomputed; nothing polls. Checks are evicted least recently used
+gets no REQ and hears `on_skipped`. Narrowing runs when demand is recomputed; nothing polls. Checks are evicted least recently used
 first and lost on restart. A relay that caps the authors it answers and then sends EOSE still
 records all of them; fava-relay will split such REQs later.
 
@@ -123,20 +143,21 @@ dropped. A held relay's `RelayRequest.progress` is the same live value across a 
 pub struct RelayRequests;
 impl RelayRequests {
     fn requests(&self) -> Live<Arc<[RelayRequest]>>
-    fn eose(&self) -> Live<Eose>
+    fn close(&self)
 }
+// RelayRequests: Clone
 ```
 
-`eose()` retains the demand the same way `requests()` does. Dropping every clone of a
-`RelayRequests`'s `requests()` and `eose()` `Live` values, and the `RelayRequests` value
-itself, is what actually ends the subscription: it aborts the background refilter task (if any),
+Dropping every clone of a `RelayRequests`'s `requests()` `Live` value, and the `RelayRequests`
+value itself, is what actually ends the subscription: it aborts the background refilter task (if any),
 drops every currently held `fava_relay::Req`, and closes the `requests()` `Live` value so an
 outstanding `changes()` waiter on it ends.
 
-`close()` ends the demand at once while an app still holds `requests()`, `eose()` or a
-`RelayRequest`: every `Req` is dropped (its relay is told to close the REQ), the refilter task
-ends and a refilter already running opens nothing, `requests()` publishes an empty set and closes,
-and `eose()` reads `Waiting` and closes. It is idempotent.
+`close()` ends the demand at once while an app still holds `requests()` or a `RelayRequest`: every
+`Req` is dropped (its relay is told to close the REQ), the refilter task ends and a refilter
+already running opens nothing, a hook still queued is not called, and `requests()` publishes an
+empty set and closes. It is idempotent, and a hook may call it. A REQ that had EOSE still records
+its recent check when `close()` runs inside `on_eose`.
 
 A `RelayRequest`'s `progress` does not retain its `Req`; this crate is the only owner. Once a
 refresh drops that relay's REQ, or `close()` or the last drop releases it, `progress` reads closed
@@ -150,17 +171,18 @@ use std::sync::Arc;
 use fava_live::Value;
 use fava_routing::FavaRouting;
 use fava_scope::{ResolvedScope, Scope};
-use fava_subscriptions::FavaSubscriptions;
+use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
 use fava_primitives::{Filter, Kind};
 
 // A local-only scope never calls the relay factory.
 let subscriptions = FavaSubscriptions::new(
     FavaRouting::new(),
     Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
+    Arc::new(|task| task()),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
 let local = ResolvedScope::from(Scope::new().with_use_relays(false));
-let demand = subscriptions.subscribe(filters.live(), local);
+let demand = subscriptions.subscribe(SubscribeInput::new(filters.live(), local));
 assert!(demand.requests().snapshot().is_empty());
 ```
 
@@ -172,7 +194,7 @@ use fava_live::Value;
 use fava_relay::{BoxFuture, Relay, Transport, TransportError, TransportSession};
 use fava_routing::FavaRouting;
 use fava_scope::{ResolvedScope, Scope};
-use fava_subscriptions::FavaSubscriptions;
+use fava_subscriptions::{FavaSubscriptions, SubscribeInput};
 use fava_primitives::{Filter, Kind, RelayUrl};
 
 struct Offline;
@@ -189,11 +211,12 @@ let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let owner = FavaSubscriptions::new(
     FavaRouting::new(),
     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
+    Arc::new(|task| task()),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
 let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([relay.clone()]));
 
-let subscription = owner.subscribe(filters.live(), scope);
+let subscription = owner.subscribe(SubscribeInput::new(filters.live(), scope));
 let demands = subscription.requests();
 assert_eq!(demands.snapshot()[0].relay.url(), &relay);
 let mut changes = demands.changes();

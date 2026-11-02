@@ -194,13 +194,6 @@ pub(crate) fn publication_id(value: &Value) -> Converted<fava_publications::Publ
     }
 }
 
-pub(crate) fn subscribe_options(value: &Value) -> Converted<fava::SubscribeOptions> {
-    match value {
-        Value::Native(Native::SubscribeOptions(options)) => Ok(*options),
-        other => expected("SubscribeOptions", other),
-    }
-}
-
 /// Whole seconds, as a `Duration`.
 pub(crate) fn seconds(value: &Value) -> Converted<std::time::Duration> {
     unsigned(value).map(std::time::Duration::from_secs)
