@@ -878,21 +878,25 @@ takes relay settings). Proposed answer: A28.
   *The shape.* Every operation is a builder, and its settings are chained on it:
 
   ```rust
-  fava.subscribe(&filter).on_relays([relay1, relay2]).start();
+  let sub = fava.subscribe(&filter).on_relays([relay1, relay2]).start(); // dropping it closes it
   fava.publish(event).only_on_relays([relay1]).start()?;
-  fava.query(&filter).only_on_relays([relay1]).get();
-  fava.sign(draft).with_session(bob).await?;
+  let events = fava.query(&filter).only_on_relays([relay1]).get();
+  let signed = fava.sign(draft).await?;  // as the logged-in session
   ```
 
-  - **Relay setters**, the same on `subscribe`, `publish` and `query` (`query` uses only the
-    admission part):
+  - **Relay setters**, on `subscribe` and `publish`:
     - `.on_relays(..)`: today's `on_relays`, additive to routers;
-    - `.only_on_relays(..)`: today's `exclusive_relays`, no routers;
+    - `.only_on_relays(..)`: today's `exclusive_relays`, no routers. When it is set, `on_relays`
+      is ignored, whatever the order of the calls;
     - `.use_relays(false)`: no relay work.
-  - **Who acts**: `.with_session(s)`, on all four. Without it, the operation runs as the session
-    logged in when it starts.
+    `query` reads only admission (fava lib.rs:174–177), so it gets only `.only_on_relays(..)`.
+  - **Who acts**: `.with_session(s)`, on `subscribe` and `publish` only. Without it, the
+    operation runs as the session logged in when it starts.
+  - `fava.sign(draft)` stays a plain future, as the logged-in session. Signing as another
+    signer is `signer.sign(draft)`, which the app already holds (fava-signer lib.rs:57), so a
+    `with_session` there would be a second door.
   - `subscribe` keeps `.start()`. `publish` gains a terminal `.start()`, since a Rust builder
-    needs one; his sample left it out. `query` ends in `.get()`. `sign` resolves by `.await`.
+    needs one; his sample left it out. `query` ends in `.get()`.
   - `fava.publication(id)` and `fava.stop_publication(id)` take no settings and move to `Fava`.
 
   *What goes, and who resolves.*
@@ -910,11 +914,25 @@ takes relay settings). Proposed answer: A28.
     - a publish racing a log-in signs nothing as the wrong key (`sign` replaces the author, and an
       unsigned event with the old author fails with `SignerMismatch`);
     - a held subscription keeps its starting session.
-  - **No app-wide relay defaults.** `fava.apply(Scope::new().with_on_relays(..))` has no
-    replacement. Every app-wide relay choice is a router's job: `fava-router-fallback` holds the
-    app's relays. On master `apply` with relays is used only in `fava/tests/scoped_sdk.rs` (three
-    calls) and the REPL script `replaceable_update/scripts/update.txt` (searched
-    `.apply(Scope` without a signer or account in `crates` and `examples`).
+  - **App-wide relay defaults: a question for the user, not decided.** On 2026-09-17 he asked for
+    them: "treat "FavaHandle" as "current configuration", and maybe the app can change it easily
+    like fava.default.use_relays = false"; then he agreed to `fava.apply(overrides)` for future
+    defaults. Routers cannot take this over:
+    - `fava-router-fallback` covers only authors no earlier router covered, and an authorless
+      filter only when no earlier destination already has it (lib.rs:69–108);
+    - it can add relays but not remove them (its `pub fn`s are `new`, `add`, `relays`);
+    - routers install once (fava-routing lib.rs:469).
+    Without `apply`, an app loses app-wide offline (`use_relays(false)`), app-wide read admission,
+    an always-added relay, and dropping one. Offline would not reach `follows`, which has no
+    settings.
+
+    ```rust
+    // (a) keep app-wide relay defaults, without handles: chained settings override them
+    fava.set_relays(RelayDefaults { use_relays: false, ..Default::default() });
+    // (b) none: every operation chains its own; app-wide offline is not expressible
+    ```
+
+    (a) keeps his 2026-09-17 wish at the cost of one setter and one stored value.
 
   *Sessions, not accounts.* The user: "I really dislike "accounts"", and on 2026-09-07 "Keys are
   NOT accounts … `fava.sessions.login(Fava::Signer::PrivateKey.new('nsec1.....'))` or
@@ -938,18 +956,26 @@ takes relay settings). Proposed answer: A28.
   - **Name collision:** `fava-relay` exports `TransportSession`, a WebSocket connection's writer
     and stream, and `fava-transport-websocket` has a private `Session`. Different crates and fully
     named, so no Rust clash, but in prose "session" then means two things. The alternative that
-    avoids it is `Identity`, with `with_identity`; it is not his word.
+    avoids it is `Identity`, with `with_identity`; it is not his word. The REPL also has a
+    `pub(crate) struct Session` (examples/fava-repl/src/module.rs:94).
   - Every account-named app API is renamed: `ResolvedScope::account()` becomes
-    `Scope::session()`, and `SignError` and `PublishError` keep their variants. Publication records
-    keep the author key they store today.
+    `Scope::session()`, and `PublicationRecord.account` (fava-publications lib.rs:105, which apps
+    reach through `fava.publication(id)`) becomes `session` or `author`. `SignError` and
+    `PublishError` keep their variants.
 
   *Signers reach delivery through sessions, not `Fava::new`.* The user: "yes, fava::new should stop
   taking signers".
   - `Fava::new(publication_store, event_cache, transport)` has no `signers`.
-  - `log_in(Session::Signer(s))` and an operation's `with_session(Session::Signer(s))` hand `s` to
-    fava-publications, which binds it to every waiting unsigned publication whose author is
-    `s.public_key()`. A publication restored at start-up waits with `SignerUnavailable` until then,
-    so logging in resumes it.
+  - Only `log_in(Session::Signer(s))` hands `s` to fava-publications for restored work. It binds
+    `s` to every unsigned, unfinished publication by `s.public_key()` that has no per-publication
+    signer and no `Signer(..)` refusal, then resumes each one. `resume` is private today
+    (fava-publications lib.rs:667) and returns early when a task is running (lib.rs:681), so the
+    call is safe to repeat and covers tasks that have not yet recorded `SignerUnavailable`. A
+    failed signing ends the delivery task (lib.rs:765), so resuming is required.
+  - `with_session(signer)` on one publish binds that signer to that publication only, through
+    today's per-publication map (lib.rs:508–512). Binding it to other publications by the same
+    author would make the signer a registry chosen by author, which the user ruled out on
+    2026-10-28 ("there's no "lookup"").
   - `log_out` takes back nothing: a publication already bound keeps its signer and finishes.
     That matches today, where a publication keeps the signer of the scope it was published under.
 
@@ -968,7 +994,8 @@ takes relay settings). Proposed answer: A28.
   *`Feed::new` composes.* It already takes `SubscribeBuilder`s (fava-feed lib.rs:83), so chained
   settings ride on them: `Feed::new([fava.subscribe(&f).only_on_relays([r])])`. Its page pinning,
   `SubscribeBuilder::scoped(pinned)` at lib.rs:741, becomes `.only_on_relays([relay])` on the
-  cloned builder; the session rides along.
+  cloned builder. A page started after a `log_in` runs as the new session, not the head's; this
+  matters only once AUTH is built (fava-relay wire.rs:145, 166).
 
   *What an app loses.* "Everything this component does goes to relay X" was a held `Scoped`
   passed to the component. On master that pattern exists only as `follows(&Scoped, ..)`, which the
@@ -980,7 +1007,9 @@ takes relay settings). Proposed answer: A28.
   *`use_cache(false)`: a question for the user, not decided.* On 2026-10-17 he removed the
   cache-read choice: "weather reads may bypass reading from the event store -> we can remove that,
   but we must have a way of saying that querying the relay for live data must be done" (A20).
-  Every read now includes the cache, and relay work runs whatever the cache holds. His sample
+  His example in that message: "an app might say "give me alice's **current** kind:0" which must
+  query the relay regardless of whether we already have alice's kind:0 in the cache". Every read
+  now includes the cache, and relay work runs whatever the cache holds. His sample
   could mean:
 
   ```rust
@@ -998,7 +1027,7 @@ takes relay settings). Proposed answer: A28.
   ([Protocols](protocols.md) A28).
 
   ```rust
-  // Alice logs in with an nsec and opens her follows feed
+  // Alice logs in with an nsec and opens her follows feed (Feed holds its subscriptions)
   fava.log_in(Arc::new(LocalSigner::try_from(fava_nip19::decode(nsec)?)?));
   let notes = Filter::new().kinds(Kind::TEXT_NOTE).authors(follows(&fava, fava.current_pubkey()));
   let feed = Feed::new([fava.subscribe(&notes)]);
@@ -1012,29 +1041,36 @@ takes relay settings). Proposed answer: A28.
   fava.log_in(bob);          // a PublicKey: the app reads as Bob, publishing fails NoSigner
 
   // Several sessions at once: one logged in, the others named per operation
-  fava.publish(memo).with_session(alice_work).start()?;
+  fava.publish(memo).with_session(alice_work).start()?; // memo: Arc<Event> by work's key
 
   // Relay settings only, as whoever is logged in
-  fava.subscribe(&notes).only_on_relays([relay_x]).start();
-  fava.subscribe(&notes).use_relays(false).start();   // cache only
+  let pinned = fava.subscribe(&notes).only_on_relays([relay_x]).start();
+  let cached = fava.subscribe(&notes).use_relays(false).start();   // cache only
 
   // Publish as Bob to relay X, one line
-  fava.publish(draft).with_session(bob_signer).only_on_relays([relay_x]).start()?;
+  fava.publish(unsigned_by_bob).with_session(bob_signer).only_on_relays([relay_x]).start()?;
   ```
 
   - `with_session(bob)` on Bob's read-only feed only matters for AUTH once that is built.
     `follows(&fava, [bob])` already reads Bob's list.
-  - The last line publishes an unsigned draft, which fava-publications signs with the session's
-    signer.
+  - The last line publishes an unsigned `Arc<Event>` whose author is Bob, which
+    fava-publications signs with the session's signer. Another author fails with
+    `SignerMismatch`.
 
   *Cost.*
   - **Call sites.**
-    - `.scoped(` has 121 uses in `crates` and `examples` on master, and `.with_signer(` 91 in 32
-      `.rs` files. Each `x.scoped(Scope::new().with_signer(s).with_on_relays(r)).subscribe(f)`
-      becomes `fava.subscribe(f).with_session(s).on_relays(r)`.
-    - `apply(Scope::new().with_signer(s))` becomes `log_in(s)`.
-    - Mechanical, about 250 edits, most in `fava/tests/scoped_sdk.rs`, fava-publications tests, the
-      REPL and the e2e scripts.
+    - `.scoped(`: 121 matches in `crates` and `examples` (37 in `.rs`, 52 in REPL `.txt`
+      scripts, 32 in `.md`). `.with_signer(`: 91 (37 in 10 `.rs` files, 35 `.txt`, 19 `.md`).
+      Each `x.scoped(Scope::new().with_signer(s).with_on_relays(r)).subscribe(f)` becomes
+      `fava.subscribe(f).with_session(s).on_relays(r)`. `apply(Scope::new().with_signer(s))`
+      becomes `log_in(s)`.
+    - Every `fava` publish gains `.start()` (`.publish(`: 48 `.rs`, 26 `.txt`, 18 `.md`, some
+      not fava's), and query sites gain `.get()`.
+    - `Fava::new(` loses its `signers` argument: 25 `.rs`, 6 `.md`.
+    - Tests that build `ResolvedScope::from(Scope::new()..)` move to the plain `Scope`'s
+      constructor: fava-subscriptions (10), fava-publications (21),
+      fava-publications-store-json (2), fava-events (6).
+    - Most edits are in the REPL scripts and READMEs. Roughly 300, all mechanical.
   - **`fava`.**
     - Out: `Scoped` and the defaults machinery.
     - In: setters on `SubscribeBuilder`, and new `PublishBuilder`, `QueryBuilder` and a `sign`
@@ -1042,11 +1078,14 @@ takes relay settings). Proposed answer: A28.
     - In: `log_in`, `log_out` and `current_pubkey`.
     - `Fava::new` loses `signers`.
     - About +250 / −300 lines.
-  - **`fava-scope`.** About −350 lines: the partial `Scope`, `Setting`, `apply`, `root` and their
-    tests go. `ResolvedScope` is renamed `Scope`, and `Account` becomes the public `Session`.
-  - **`fava-publications`.** One method that binds a provided signer to waiting publications by
-    author, replacing `start_delivery`'s `signers`. About 40 lines with tests.
-  - **`fava-follows`.** `follows(&Fava, ..)`; its tests drop the scope.
+  - **`fava-scope`.** About −300 lines: the partial `Scope`, `Setting`, `apply`, `root` and their
+    tests go. `ResolvedScope` is renamed `Scope` and keeps a constructor, and `Account` becomes the
+    public `Session`.
+  - **`fava-publications`.** One method, called by `log_in`, that binds a signer to restored
+    publications by author and resumes them, replacing `start_delivery`'s `signers`. The record
+    field rename. About 60 lines with tests.
+  - **`fava-follows`.** `follows(&Fava, ..)`. Its tests pin a relay with `scoped` today
+    (lib.rs:290), so they gain a `Fallback` router dev-dependency.
   - **`fava-feed`.** The page pin becomes `.only_on_relays`.
   - **`fava-router-outbox`.** Two sites change.
   - **REPL.** The `Scope` bindings and every `$scope` script are rewritten.
