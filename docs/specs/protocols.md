@@ -959,14 +959,15 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   `follows` takes any live collection of keys:
 
   ```rust
-  pub fn follows<A>(scope: &Scoped, authors: Live<A>) -> Live<BTreeSet<PublicKey>>
-  where
-      A: Send + Sync + 'static,
-      for<'a> &'a A: IntoIterator<Item = &'a PublicKey>,
+  pub fn follows(scope: &Scoped, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
   ```
 
+  `Values` is the input trait of `LiveFilter`'s setters ([fava-observations](observations.md)
+  A17), so `follows` takes what `.authors(..)` takes; its own kind-3 read becomes
+  `LiveFilter::new().kind(Kind::CONTACT_LIST).authors(authors)`.
+
   `Live<Option<PublicKey>>` from `Fava::current_account()` ([fava](fava.md) A28) goes in as it is;
-  so do a `Live<BTreeSet<PublicKey>>`, `Live::fixed([alice, bob])` and a `Vec`. No account reads
+  so do a `Live<BTreeSet<PublicKey>>`, a plain `[alice, bob]` and a `Vec`. No account reads
   as no authors: no filter, no REQ (A25), as the user agreed on 2026-09-06 that no selected account
   means no matching authors. A2 holds: the account reaches the crate as an ordinary live value, and
   the crate has no current-account input of its own. Only A25's signature changes.
