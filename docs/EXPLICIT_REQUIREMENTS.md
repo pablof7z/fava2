@@ -2727,8 +2727,7 @@ fava-scope).
   >
   > feed = Feed::new(fava.subscribe({ kinds:[1], authors: follows))
 
-  A wish, in pseudocode: the spelling is an example, not settled syntax. It bears on fava (a live
-  current account) and fava-observations (a filter field fed by a live set) as well.
+  The words bear on fava and fava-observations as well.
 - An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
   apps can compose the underlying live query; that asking for the groups some people saved
   authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed

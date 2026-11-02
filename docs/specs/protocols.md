@@ -986,13 +986,16 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   // proposed: follows an account switch and a new kind 3 from another device
   let followed = follows(&fava.default(), fava.current_account());
   let feed = Feed::new([fava.subscribe(
-      followed.map(|keys| Filter::new().kind(Kind::TEXT_NOTE).authors(keys.iter().copied())),
+      LiveFilter::from(Filter::new().kind(Kind::TEXT_NOTE)).authors(followed),
   )]);
   ```
 
-  The filter is still a `map` closure ([fava-observations](observations.md) A17); the empty case
-  needs no branch because an empty author set matches nothing ([fava-primitives](primitives.md)
-  A19). `Feed::new` keeps its list: a feed is a union of subscriptions ([fava-feed](feed.md)).
+  `authors(followed)` is the filter-field marker of [fava-observations](observations.md) A17. No
+  empty-set branch: an empty set matches nothing ([fava-primitives](primitives.md) A19), so
+  `follows` loses its own `if authors.is_empty()` branch too. `Feed::new` keeps its list: a feed is
+  a union of subscriptions ([fava-feed](feed.md)). Deleted with this: the REPL's
+  `live_author_filters` (`examples/fava-repl/src/collect.rs`, callers in its `account` and
+  `subscriptions` modules) and the `account` module's `defaults().map(..)`.
 
 ## Design
 

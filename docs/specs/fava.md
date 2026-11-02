@@ -481,20 +481,12 @@ boilerplate... I wish it were something more like". The full message is quoted i
   general door; this names the one view of it that every read of "my follows" or "my mentions"
   needs, now that the user asked for it (A8: conveniences wait until the user asks).
   Rejected: a live account on `Scoped`, which would give one handle two accounts that can disagree;
-  a current-account input in a protocol crate (Protocols A2). A feed built this way follows a
-  switch in its authors; the subscriptions themselves keep the scope they started with, which is
-  an open question for the user (A29).
-- A29. **Open: what a held subscription does when the account switches.** `fava.subscribe(..)` is
-  `fava.default().subscribe(..)` (A8), and `fava.default()` is a snapshot, so a subscription
-  started while Alice was signed in keeps Alice's scope after
-  `fava.apply(Scope::new().with_signer(bob))`: its authors follow Bob through
-  `current_account()`, but a relay asking for AUTH on that REQ is answered as Alice. No ruling was
-  found on this (searched "switch" in the fava, fava-scope, fava-subscriptions and Authentication
-  specs; the user's "queries get automatically recompiled when the account switches if it's using
-  a $currentPubkey reactive in the filter" concerns the filter, not the scope). Either it stays so
-  (an app that wants Bob's AUTH starts the subscription again), or a subscription started from
-  `fava` follows `defaults()` live. The second changes fava-subscriptions' fixed `ResolvedScope`
-  input and is not proposed without his answer.
+  a current-account input in a protocol crate (Protocols A2). A subscription keeps the scope it
+  started with; on a switch only its live filter moves, which is all the user asked ("queries get
+  automatically recompiled when the account switches if it's using a $currentPubkey reactive in
+  the filter"). No read uses the scope's account today: fava-subscriptions never reads it
+  (searched `.account()` and `.signer()` in its `src`: no hit) and fava-relay does not answer
+  `AUTH` (wire.rs decodes it to `None`).
 
 - A27. **The subscribe builder is clonable, readable and accumulates hooks (2026-11-02, the
   user's "couldn't it just take subscriptions? like Feed::new([ fava.subscribe(<filter>),

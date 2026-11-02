@@ -1507,8 +1507,9 @@ A11.
      the reactive filter the user asked for ("authors: the current user's follows",
      `docs/notes/wanted-capabilities.md`). Proposed 2026-11-02 ([fava](fava.md) A28,
      [Protocols](protocols.md) A27, [fava-observations](observations.md) A17): the account
-     module's `defaults().map(..)` becomes `fava.current_account()`, and `follows` takes it as it
-     is; the filter stays a `map` closure, so this item stays open for REPL lines only. Found
+     module's `defaults().map(..)` becomes `fava.current_account()`, `follows` takes it as it is,
+     and `LiveFilter::from(filter).authors(live)` is a method chain a REPL line can bind, so
+     `live_author_filters` goes and this item closes when that lands. Found
      then: `live_author_filters` builds `authors: []` for a signed-out account, which today reads
      every author ([fava-primitives](primitives.md) A19).
   5. Which relays showed an event: `Scoped` returns no `EventWithRelays`; the explorer's

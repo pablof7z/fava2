@@ -192,24 +192,43 @@ message is quoted in [Protocols](protocols.md#composing-protocol-values). Propos
 
 ## Assumptions
 
-- A17. **A live filter is any `Live` of filters (proposed 2026-11-02, awaiting the user).**
-  `FilterInput` gains `From<Live<Filter>>` and `From<Live<Vec<Filter>>>`, and `FilterInput::live`
-  is deleted: the conversion is the one door, as `From<Filter>` and `From<Vec<Filter>>` already
-  are. A filter field fed by a live value is `Live::map` from that value to the filter:
+- A17. **A filter field fed by a live value (proposed 2026-11-02, awaiting the user).** The user
+  asked for this as a marker in the filter, not as a new door: "the goal was to have some kind of
+  marker like authors: [$PEOPLE_I_FOLLOW] -- and $PEOPLE_I_FOLLOW would be a reactive value that
+  recompiles the filter on changes" (2026-06-25, quoted in [Boundaries](boundaries.md)), and again
+  as `authors:[current-users-follows]` (2026-05-19), `fava.subscribe({ authors: [
+  fava.session().currentPubkey() ] })` (2026-09-15) and `{ kinds:[1], authors: follows }`
+  (2026-11-02). `LiveFilter`, owned here beside `FilterInput`, is that marker:
 
   ```rust
-  fava.subscribe(followed.map(|keys| Filter::new().kind(Kind::TEXT_NOTE).authors(keys.iter().copied())))
+  pub struct LiveFilter { /* a Filter plus the live fields set on it */ }
+  impl From<Filter> for LiveFilter { .. }
+  impl LiveFilter {
+      pub fn authors<A>(self, authors: Live<A>) -> Self
+      where A: Send + Sync + 'static, for<'a> &'a A: IntoIterator<Item = &'a PublicKey>;
+      pub fn kinds<A>(self, kinds: Live<A>) -> Self
+      where A: Send + Sync + 'static, for<'a> &'a A: IntoIterator<Item = &'a Kind>;
+  }
+  impl From<LiveFilter> for FilterInput { .. } // FilterInput::Live(one Live::derived over the fields)
+
+  fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::TEXT_NOTE)).authors(followed))
+  fava.subscribe(LiveFilter::from(Filter::new().kind(Kind::TEXT_NOTE)).authors(fava.current_account()))
   ```
 
-  The map is the binding. It covers any field and any combination (`kinds.zip(&followed)`) with
-  no second vocabulary for building filters. An empty set needs no branch in it, because an empty
-  set matches nothing ([fava-primitives](primitives.md) A19).
-  Not proposed: restoring a live-field filter type, `LiveFilter::from(filter).authors(followed)`.
-  One existed in fava-subscriptions until the 2026-10-13 rewrite that removed the earlier event
-  consumers; no ruling of the user's on it was found (searched `LiveFilter` in the ledger: no
-  hit), and fava-subscriptions A9–A10 still describe it. It mirrors `Filter`'s fields and does
-  what `map` does; its one real job, making an empty live set match nothing, belongs to `Filter`.
-  Whether the field spelling is worth a second way to build a live filter is the user's call.
+  A live field replaces that field of the filter. It is built on `Live::derived`, so it adds no
+  new reactive machinery, and the filter list a `FilterInput` carries stays `Live<Vec<Filter>>`.
+  `authors` and `kinds` are the fields the user has named for feeds (kinds: "the TUI app can allow
+  the user to choose the kind numbers", 2026-09-07). He has also written live tag values
+  (`"#p": [$currentPubkey]`, 2026-07-29, of NMP); a `tag(letter, live)` setter joins when an app
+  needs it, and `ids` likewise. An empty live
+  set needs no rule here: an empty set matches nothing ([fava-primitives](primitives.md) A19).
+  `FilterInput::live(Live<Vec<Filter>>)` becomes `From<Live<Vec<Filter>>>`, the conversion door
+  `From<Filter>` and `From<Vec<Filter>>` already are; it stays for what no field setter says (a
+  filter list whose length changes, a `zip` of several values into different filters).
+  A `LiveFilter` with these fields existed in fava-subscriptions until the 2026-10-13 rewrite that
+  removed the earlier event consumers (commit `c11cde96`); no ruling of the user's removed it, and
+  fava-subscriptions A9 still described it. This brings it back in the crate that owns
+  `FilterInput`, with the two named fields.
 
 - A15. **One change per store step (2026-10-28, replaces the 2026-10-22 per-item delivery).**
   `observe(filters, admitted_relays, on_change)` installs an `ObservationChangeCallback` before
