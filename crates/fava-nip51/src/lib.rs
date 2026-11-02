@@ -159,8 +159,11 @@ fn entry_matches(entry: &Value, tag: &Tag) -> bool {
 }
 
 /// One matching rule for both sections: the values of one start with all the values of the other.
+/// A row that is only a tag name, such as a stray `["p"]`, is not an item of that name: it matches
+/// only an identical tag, so it neither blocks an add nor goes with a removal.
 fn matches(item: &Tag, tag: &Tag) -> bool {
-    item.as_slice().starts_with(tag.as_slice()) || tag.as_slice().starts_with(item.as_slice())
+    let (item, tag) = (item.as_slice(), tag.as_slice());
+    item.starts_with(tag) || (item.len() > 1 && tag.starts_with(item))
 }
 
 /// Why a list could not be finalized or read.

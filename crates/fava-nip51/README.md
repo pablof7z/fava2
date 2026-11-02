@@ -29,7 +29,8 @@ unset. `List::new()` is the empty list, so the first edit of a list that does no
 same call.
 
 - An item matches a tag when the values of one start with all the values of the other:
-  `["p", alice]` and `["p", alice, "wss://hint"]` match each other. `add_item` does nothing when
+  `["p", alice]` and `["p", alice, "wss://hint"]` match each other. A row that is only a tag
+  name, such as a stray `["p"]`, matches only an identical tag. `add_item` does nothing when
   its section already has a match; `remove_item` removes every match. Each call touches only the
   section `encrypted` names; other tags, such as a set's `d`, stay.
 - A public edit does not read the content: it stays byte for byte, whatever it holds.

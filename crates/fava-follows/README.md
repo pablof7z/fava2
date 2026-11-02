@@ -1,9 +1,9 @@
 # fava-follows
 
-Interprets NIP-02 contact-list events as a live set of followed public keys, and builds the
-`EventBuilder`s to add or remove keys from one. `follows` retains each selected event's followed
-keys and derives their union as a live set. `followed_keys`, `follow` and `unfollow` are pure
-functions over `fava-event-model::Event`.
+Interprets NIP-02 contact-list events as a live set of followed public keys, and edits one with
+`FollowList`. `follows` retains each selected event's followed keys and derives their union as a
+live set. `followed_keys` is a pure function over `fava_primitives::Event`. `FollowList` is the
+kind-3 list of [`fava-nip51`](../fava-nip51/README.md) with `follow` and `unfollow`.
 
 ## `follows`: a live set of followed keys
 
@@ -297,41 +297,52 @@ let note: Event = EventBuilder::new().kind(Kind::TEXT_NOTE).set_content("hello")
 assert!(followed_keys(&note).is_empty()); // wrong kind: no contact-list rows to read
 ```
 
-## `follow` and `unfollow`: building the next contact list
+## `FollowList`: building the next contact list
 
 ```text
-pub fn follow(base: Option<&Event>, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder
-pub fn unfollow(base: &Event, keys: impl IntoIterator<Item = PublicKey>) -> EventBuilder
+pub struct FollowList(/* fava_nip51::List */);
+impl FollowList {
+    pub fn new() -> Self;
+    pub fn follow(self, key: PublicKey) -> Self;
+    pub fn unfollow(self, key: PublicKey) -> Self;
+    pub async fn finalize(&self, signer: Option<&Arc<dyn Signer>>) -> Result<Event, fava_nip51::Error>;
+}
+impl From<&Event> for FollowList { .. }   // also From<Event>
+impl Draft for FollowList { .. }          // created_at, tag and the other event-builder setters
 ```
 
-`follow` with `base: None` starts a fresh, empty kind-3 list; with a `base`, it
-preserves that event's content and every one of its tags, *in order*, including rows this crate
-can't itself read (malformed `p` rows, hinted ones, unrelated tag kinds), and appends each of `keys`
-that isn't already in the base's *readable* set, once each, at the end. `unfollow` removes
-only the readable `p` rows matching `keys`, preserving every other row (malformed, hinted, unrelated)
-and the original order.
+`FollowList` is the typed kind-3 list of [`fava-nip51`](../fava-nip51/README.md). `new()` is the
+empty list, the first contact list when none exists. `FollowList::from(&event)` edits an existing
+one, normally the newest the scope knows (`Scoped::query`); its content and every tag stay, in
+order, including unreadable `p` rows, hinted rows and duplicate unrelated rows.
+
+- `follow(key)` appends `["p", key]` at the end unless the list already has a row for `key`.
+- `unfollow(key)` removes every row for `key`, hinted ones included.
+- A row is "for `key`" when it is `["p", key]` or starts with those two values. The key is compared
+  as lowercase hex text, the form NIP-01 writes; `followed_keys` and `follows` read only that form,
+  so a row the edits cannot name is not a followed key either.
+- `finalize(scope.signer())` builds the unsigned kind-3 event authored by the signer's key (a
+  `pubkey` set on the list wins) and publishing it is `Scoped::publish`. Kind 3 is never
+  encrypted: the signer only gives the author, and the edits are always public.
 
 ```rust
-use fava_primitives::Event;
-use fava_follows::{follow, followed_keys, unfollow};
+use std::sync::Arc;
+
+use fava::Signer;
+use fava_follows::{FollowList, followed_keys};
 use fava_test_support::TestAccount;
-use fava_primitives::PublicKey;
 
-fn toggle_follow(base: Option<&Event>, target: PublicKey, author: PublicKey, now_following: bool) -> Event {
-    let builder = if now_following {
-        follow(base, [target])
-    } else {
-        unfollow(base.expect("unfollowing requires an existing list"), [target])
-    };
-    builder.finalize(author).unwrap()
-}
-
-let author = TestAccount::new("author").public_key();
+# #[tokio::main]
+# async fn main() {
+let author = TestAccount::new("author");
 let alice = TestAccount::new("alice").public_key();
+let signer: Arc<dyn Signer> = author.signer();
 
-let followed = toggle_follow(None, alice, author, true);
-assert_eq!(followed_keys(&followed), vec![alice]);
+// With `scope.signer()` in an app; here the signer is passed directly.
+let first = FollowList::new().follow(alice).finalize(Some(&signer)).await.unwrap();
+assert_eq!(followed_keys(&first), vec![alice]);
 
-let unfollowed = toggle_follow(Some(&followed), alice, author, false);
-assert!(followed_keys(&unfollowed).is_empty());
+let next = FollowList::from(&first).unfollow(alice).finalize(Some(&signer)).await.unwrap();
+assert!(followed_keys(&next).is_empty());
+# }
 ```

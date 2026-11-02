@@ -4,7 +4,7 @@ A follow list is one replaceable event: following someone means publishing the w
 with one more row. A client's "Following" screen edits the list it shows. Here Alice follows Dave
 and keeps everything another client left in her list, and Carol's unfollow, built on her laptop
 before her phone replaced her list, does not overwrite the newer list. `modules/replaceable_update`
-binds `fava_follows` (`follow`, `unfollow`).
+binds `fava_follows` (`FollowList`).
 
 The lines are [`fava-repl`](../../README.md)'s language; the rules for the edits are in
 [`fava-follows`' README](../../../../crates/fava-follows/README.md). The script runs against the
@@ -28,17 +28,18 @@ $following = $fava.default().subscribe({"kinds": [3], "authors": [$alice]}).star
 wait!($following.events == [$base])
 ```
 
-She taps Follow on Dave. `follow` takes the list on screen and returns the next one as a draft:
-Dave's row is added, Bob is followed already, and every other row and the content stay as they
-were. Signing stamps it now, so it replaces the list it edits:
+She taps Follow on Dave. `FollowList` starts from the list on screen and `finalize` returns the
+next one as an unsigned event: Dave's row is added, Bob is followed already, and every other row
+and the content stay as they were. No time was chosen, so it is stamped now and replaces the list
+it edits; publishing has the scope sign it:
 
 ```text
-$edit = fava_follows::follow($following.events.0, [$bob, $dave])
-assert_eq!($edit.tags.0.3, "bob")
-assert_eq!($edit.tags.4.1, $dave.pubkey)
-$update = $as_alice.sign($edit)
+$edit = FollowList::from($following.events.0).follow($bob).follow($dave)
+$update = $edit.finalize($alice_signer)
+assert_eq!($update.tags.0.3, "bob")
+assert_eq!($update.tags.4.1, $dave.pubkey)
 $update_id = $as_alice.publish($update)
-wait!($following.events == [$update])
+wait!($following.events.0.id == $update.id)
 ```
 
 ## An edit that arrives late
@@ -47,12 +48,11 @@ Carol unfollows Mallory on her laptop, and the edit is stamped when she tapped. 
 publishes it, her phone replaces the list with a newer one:
 
 ```text
-$unfollow = unfollow($carols_following.events.0, [$mallory]).created_at(1700000001)
+$unfollow = FollowList::from($carols_following.events.0).unfollow($mallory).created_at(1700000001).finalize($carol_signer)
 $from_phone = $as_carol.sign(EventBuilder::new().kind(3).set_content("").created_at(1700000002).add_tags([["p", $erin.pubkey], ["client", "phone-state"]]))
 $from_phone_id = $as_carol.publish($from_phone)
 wait!($carols_following.events == [$from_phone])
-$late = $as_carol.sign($unfollow)
-$late_id = $as_carol.publish($late)
+$late_id = $as_carol.publish($unfollow)
 wait!($as_carol.publication($late_id).snapshot().record.is_terminal() == true)
 assert_eq!($carols_following.events, [$from_phone])
 ```

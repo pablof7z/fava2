@@ -136,7 +136,7 @@ How to read it:
 
 **Applies to fava2:** yes for follows; adapt for web of trust (wanted for NMP v2, not requested in fava2 yet).
 
-**On master today:** `fava-follows`: NIP-02 follow lists as live values, `follows(&fava, authors)` follows every list change, `follow`/`unfollow` edits keep unknown tags, and an unsigned local list counts at once. Web of trust: no crate, searched `web.of.trust|wot|score` in `crates/`, no hit.
+**On master today:** `fava-follows`: NIP-02 follow lists as live values, `follows(&fava, authors)` follows every list change, `FollowList` follow/unfollow edits keep unknown tags, and an unsigned local list counts at once. Web of trust: no crate, searched `web.of.trust|wot|score` in `crates/`, no hit.
 
 ## Lists (NIP-51 and friends)
 

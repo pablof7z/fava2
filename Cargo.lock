@@ -964,6 +964,7 @@ dependencies = [
  "fava-event-store",
  "fava-event-store-memory",
  "fava-live",
+ "fava-nip51",
  "fava-primitives",
  "fava-publications",
  "fava-relay",

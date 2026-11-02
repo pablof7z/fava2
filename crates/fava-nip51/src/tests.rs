@@ -342,3 +342,16 @@ async fn a_list_from_an_event_keeps_kind_tags_and_content_and_drops_the_rest() {
     assert_eq!(again.tags, event.tags);
     assert_ne!(again.created_at, Timestamp::from_secs(7));
 }
+
+#[tokio::test]
+async fn a_row_that_is_only_a_tag_name_matches_no_item() {
+    let bare = Tag::parse(["p".to_owned()]).unwrap();
+    let signer = signer();
+    let base = finalized(&list().add_item(bare.clone(), false), &signer).await;
+
+    let added = finalized(&List::from(&base).add_item(p(1), false), &signer).await;
+    assert_eq!(rows(&added), vec![bare.clone(), p(1)]);
+
+    let removed = finalized(&List::from(&added).remove_item(p(1), false), &signer).await;
+    assert_eq!(rows(&removed), vec![bare]);
+}

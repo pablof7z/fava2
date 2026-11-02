@@ -1582,8 +1582,8 @@ A11.
   | `/publication show N`; `/publication stop N` | `$s.publication($id)`; `$s.stop_publication($id)` |
   | `/publication wait N` | `wait!` on the condition the next line checks |
   | `/follow winner K E` (`replaceable-update`) | `$w = $fava.default().subscribe({"kinds": [3], "authors": [K]}).start()` and `wait!($w.events == [$e])` (A82) |
-  | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = fava_follows::follow($w.events.0, [k1, k2])`; `fava_follows::unfollow($w.events.0, [k1])` |
-  | `/follow publish N --relay R [--created-at T]` | sign and publish `$edit` as above; `--created-at T` is `$edit.created_at(T)` before `finalize` |
+  | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = FollowList::from($w.events.0).follow(k1).follow(k2)`; `FollowList::from($w.events.0).unfollow(k1)` (A94) |
+  | `/follow publish N --relay R [--created-at T]` | `$e = $edit.finalize($signer)`, `$s.publish($e)`; `--created-at T` is `$edit.created_at(T)` before `finalize` (A94) |
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
   | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5); `occurrences(X)` reads the relays the session's cache saw an event on |
@@ -2094,7 +2094,8 @@ A11.
   - Collisions today (search: every `Module::new` item listed by `help!(<module>)` for each of
     the 16 mounted modules of `bindings::Repl`, compared for equal names): `follow` (`account` and
     `fava_follows`). The showcases write `account::follow(..)` and `fava_follows::follow(..)`.
-    No other item name is exported by two modules.
+    No other item name is exported by two modules. (`fava_follows` exports `FollowList` since
+    A94, so `follow` is no longer a collision.)
   - Modules that are not mounted stay unreachable.
 - A59. **Interpolation is a grammar rule, not a crate.** The user wanted interpolation and
   allowed a crate (2026-10-27). The interpolation crates (`subst`, `shellexpand`, `strfmt`)
@@ -2177,6 +2178,14 @@ A11.
     `limit` below the page, and the end of history. A relay that caps below the events it holds at
     one second loses the extra ones (the feed moves on after asking that second again and one
     second below it, [fava-feed](feed.md) A8); the script asserts four of five events.
+- A94. **`fava_follows` binds `FollowList` (2026-11-02, agent decision; replaces the free
+  `follow` and `unfollow`, [fava-nip51](nip51.md) A12).** `FollowList::new()`,
+  `FollowList::from(event)`, `.follow(key)`, `.unfollow(key)`, `.created_at(t)` and the async
+  `.finalize(signer)`, which takes a `LocalSigner` (or `null`: `NoSigner`) where Rust takes
+  `Option<&Arc<dyn Signer>>`, as `Scoped::signer` shows only a public key here. `finalize`
+  returns the unsigned event, so the script stamps no time at `Scoped::sign` (which restamps an
+  event) and publishes the finalized event: the scope's signer signs it and keeps its time. The
+  list is an `AppObject`; one key per call, chained for several.
 - A93. **Step 6 as built: the `nip19` app (2026-10-28; numbered A85 until 2026-11-02, which
   duplicated the live widgets' number).** It mounts `fava`, `fava_signer_local`,
   `fava_event_builder`, `fava_primitives` and the new `fava_nip19`, defines no function of its

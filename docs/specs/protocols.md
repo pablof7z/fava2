@@ -435,7 +435,7 @@ content as it is.
 > Just as a reminder, kind:3 is just ONE example, this is NOT just about kind:3. …
 
 2026-08-14 07:02, Codex session `019ffd16-bba9-78e0-a3b3-3cca78affd60`, answering an agent's open
-question: how the very first contact list or group list is created when none exists yet. Met by `fava_follows::follow(None, keys)`; `fava-simple-groups` has no list-editing helper yet, so the group list has nothing to meet.
+question: how the very first contact list or group list is created when none exists yet. Met by `FollowList::new().follow(key)`; `fava-simple-groups` has no list-editing helper yet, so the group list has nothing to meet.
 Adding the follow to a newer list found later is changed on 2026-09-04 below.
 
 > reconciling an existing kind:3 with adding a follow (i.e. a new p-tag) is literaly not more than pushing a fucking new item into an array and perhaps walking the previous array or something; spawning an os thread for what should basically be a existingTags.push(...) IS FUCKING RETARDED!
@@ -873,18 +873,27 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   to the defaults they
   run under. How protocol reads meet the user's scope requirement is in
   [Requested, not met by master](#requested-not-met-by-master).
-- A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys. A `p` row whose second value is not a hex key is skipped.
-- A5. `follow` and `unfollow` take the list the app passes, as an ordinary `fava-primitives`
-  `Event` (`follow` takes `Option<&Event>`, with `None` starting a fresh list), and return a plain
-  `fava_event_builder::EventBuilder` with `created_at` left unset in every case; the caller or the
-  creating/signing edge that finalizes the event sets it (fava-publications A3). The earlier
+- A4. `followed_keys` decodes kind 3 only. Any other kind gives no keys. A `p` row whose second value is not lowercase hex of a key is skipped (A5a).
+- A5. `FollowList` is the typed kind-3 list on `fava_nip51::List` ([fava-nip51](nip51.md) A11,
+  A12; the free `follow` and `unfollow` that returned an `EventBuilder` are deleted).
+  `FollowList::new()` is the empty list; `FollowList::from(&event)` edits the list the app passes,
+  an ordinary `fava-primitives` `Event`, and forces kind 3. `follow(key)` is `add_item` and
+  `unfollow(key)` is `remove_item` of the public `["p", key]` item. It never encrypts: kind 3 has
+  no encrypted section here. `FollowList` is a `Draft`, so `created_at` stays unset unless the app
+  sets it, and `finalize(scope.signer())` (async, the one finish) sets the author and, when unset,
+  the time; `Scoped::publish` signs it (fava-publications A3). The earlier
   `max(now, base.created_at + 1)` stamp was an agent mechanism carried from an earlier question,
   not a settled human requirement, and is withdrawn (2026-10 review): leaving `created_at` unset
-  is an ordinary implementation decision, not a human demand needing its own gate. `follow`
-  compares keys already present semantically and adds only new ones, once each, at the end;
-  `unfollow` removes only readable matching rows. Content, unreadable rows, unrelated tags and
-  their order are kept. Nothing rebases the edit
-  onto a newer list later.
+  is an ordinary implementation decision, not a human demand needing its own gate. Rows match by
+  the nip51 rule (A3 there): `follow` adds only a key with no row, once each, at the end, and
+  `unfollow` removes every row for the key, hinted ones too. Content, other rows and their order
+  are kept, including unreadable `p` rows. Nothing rebases the edit onto a newer list later.
+- A5a. **One matching rule, text not parsed keys (2026-11-02, agent decision).** The old edits
+  compared parsed keys; `FollowList` compares text, as the nip51 rule does. The only rows the two
+  disagree on are `p` rows whose key is valid hex in uppercase, which NIP-01 does not allow. So
+  `followed_keys` and `follows` read only lowercase 64-digit hex: a row the edits cannot name is
+  not a followed key either, and every followed key can be unfollowed. Before, `follow(alice)`
+  against an uppercase row for Alice added nothing and `unfollow(alice)` removed it.
 - A7. `saved_by` reads the `group` rows `["group", id, relay]` of kind 10009 and skips rows with an
   empty id or an unparsable relay. It ignores every other row and the list's content.
 - A9. A group context selects one group ID across a fixed relay array. Each host has its own
@@ -960,8 +969,8 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   `fava-primitives` and `bech32` and uses no subscription, publication or runtime owner.
 - A27. A list concept's crate edits and reads its list through `fava-nip51`: it wraps
   `fava_nip51::List` in its own type, sets its kind and writes its rows as `add_item` and
-  `remove_item` calls ([fava-nip51](nip51.md) A11). `fava-follows` predates it; its `follow` and
-  `unfollow` should move onto it ([fava-nip51](nip51.md) A12).
+  `remove_item` calls ([fava-nip51](nip51.md) A11). `fava-follows` is such a crate: `FollowList`
+  (A5).
 
 ## Design
 
@@ -992,10 +1001,10 @@ NIP-02 follow sets. The supported vertical is
 `follows(&scoped, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists under
 the caller's scope, ignores malformed and non-`p` rows, and can feed a live `Request` field (A25).
 
-`followed_keys`, `follow`, and `unfollow` are pure editing and decoding helpers on the ordinary
-`fava_primitives::Event`, specified by A4-A5: `followed_keys` shares its `p`-row decoder with
-`follows`, and `follow`/`unfollow` return a plain `fava_event_builder::EventBuilder` that preserves the base
-event's content and tag order and never signs, selects or rebases. `follow_lists`
+`followed_keys` is a pure decoder on the ordinary `fava_primitives::Event` and shares its `p`-row
+decoder with `follows` (A4). `FollowList` edits a list (A5): `follow` and `unfollow` preserve the
+base event's content and tag order, and `finalize(scope.signer())` builds the unsigned event; it
+never selects or rebases. `follow_lists`
 remains unspecified.
 
 ### fava-simple-groups

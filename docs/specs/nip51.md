@@ -114,7 +114,9 @@ user answered "I agree with all this" (12:26, same session). *Adjacent*
   `remove_item(tag, encrypted: bool)` and `finalize` (A6). The user's `list.reset()` (2026-08-12)
   is not built: `List::new()` is the empty list.
 - A3. **One matching rule.** An item matches a tag when the values of one start with all the
-  values of the other: `["p", alice]` and `["p", alice, "wss://hint"]` match each other.
+  values of the other: `["p", alice]` and `["p", alice, "wss://hint"]` match each other. A row that
+  is only a tag name, such as a stray `["p"]`, is not an item of that name and matches only an
+  identical tag: otherwise it would block an add and go with a removal of every row of its name.
   `add_item` appends the tag at the end of its section unless an item in that section matches it,
   so adding twice adds once. `remove_item` removes every item of its section that matches. Each
   call touches only the section `encrypted` names. Every other row, tags that are not items such as
@@ -164,12 +166,16 @@ user answered "I agree with all this" (12:26, same session). *Adjacent*
   list's builder, its domain edits written as `add_item` and `remove_item` calls, and a
   `finalize` that forwards. It adds no error of its own and reads with `private_items`. It takes
   the `encrypted` choice from the caller and passes it on.
-- A12. **`fava-follows`.** Its `follow` and `unfollow` are `add_item` and `remove_item` of public
-  `p` items on kind 3, and its matching differs only in comparing parsed keys where A3 compares
-  text. It should move onto `List`. The price: `follow` and `unfollow` are synchronous and take no
-  signer today; on `List` the app finishes them with the async `finalize(scope.signer())`, though
-  kind 3 never encrypts. A synchronous public-only finish would be a second door, so there is
-  none. Not done in this design.
+- A12. **`fava-follows`. Done (2026-11-02).** `FollowList` is the typed kind-3 list of A11:
+  `follow(key)` and `unfollow(key)` are `add_item` and `remove_item` of the public
+  `Tag::public_key(key)`, and the old free `follow` and `unfollow` are deleted. The price is paid:
+  the app finishes with the async `finalize(scope.signer())`, though kind 3 never encrypts. A
+  synchronous public-only finish would be a second door, so there is none. Matching is A3's, on
+  text: the old edits compared parsed keys, which differed only for an uppercase hex `p` row (not
+  valid in NIP-01). `fava-follows` now reads only lowercase hex, so a followed key is always one
+  the edits can name ([Protocols](protocols.md) A5a). Moving it showed that A3 as first written
+  let a stray `["p"]` row block every follow and go with every unfollow; a row that is only a tag
+  name now matches only an identical tag (A3).
 - A13. **Local first.** An edit with encrypted items cannot become an event until the signer has
   decrypted and encrypted, so with an offline remote signer the app sees it only once the signer
   answers. Public edits show at once, as any publication does.

@@ -1652,7 +1652,7 @@ signer to use is the signer of that key; a publication whose author has no signe
   routing request type is a design choice; the 2026-10-01 ruling calls for removing duplication,
   not a new routing feature.
 - A24. An edit of a replaceable event is a complete builder made from the best version known at
-  the time (for example `fava_follows::follow`) and published like any event; a newer version
+  the time (for example `fava_follows::FollowList`) and published like any event; a newer version
   found later is not merged into it. Merging concurrent edits is out of scope.
 - A25. Publishing an event again, including an already signed event of any author, is a new
   publication with a new id and its own sends. There is no retry call on a publication.
