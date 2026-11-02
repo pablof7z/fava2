@@ -5,8 +5,11 @@ use std::sync::Arc;
 
 use fava_nip19::Nip19;
 use fava_primitives::{Event, PublicKey, Signature};
-use fava_signer::{SignFuture, Signer, SignerError};
+use fava_signer::{Encryption, Signer, SignerError, SignerFuture};
 use secp256k1::{Keypair, SecretKey};
+
+mod nip04;
+mod nip44;
 
 /// Signer backed by an in-process Nostr private key.
 ///
@@ -17,6 +20,8 @@ use secp256k1::{Keypair, SecretKey};
 pub struct LocalSigner {
     keypair: Arc<Keypair>,
     public_key: PublicKey,
+    nip04: Nip04,
+    nip44: Nip44,
 }
 
 impl std::fmt::Debug for LocalSigner {
@@ -41,9 +46,12 @@ impl LocalSigner {
 
     fn from_keypair(keypair: Keypair) -> Self {
         let (x_only, _) = keypair.x_only_public_key();
+        let keypair = Arc::new(keypair);
         Self {
             public_key: PublicKey::from_byte_array(x_only.to_byte_array()),
-            keypair: Arc::new(keypair),
+            nip04: Nip04(keypair.clone()),
+            nip44: Nip44(keypair.clone()),
+            keypair,
         }
     }
 }
@@ -97,7 +105,7 @@ impl Signer for LocalSigner {
     ///
     /// * `event` - finalized event whose author matches the wrapped public key; a different
     ///   author is refused
-    fn signature(&self, event: &Event) -> SignFuture {
+    fn signature(&self, event: &Event) -> SignerFuture<Signature> {
         let result = if event.pubkey != self.public_key {
             Err(SignerError::new(format!(
                 "pubkey mismatch: signer is {}, event is authored by {}",
@@ -107,6 +115,68 @@ impl Signer for LocalSigner {
             let signature = secp256k1::schnorr::sign(event.id.as_bytes(), &self.keypair);
             Ok(Signature::from_byte_array(signature.to_byte_array()))
         };
+        Box::pin(std::future::ready(result))
+    }
+
+    /// Returns the NIP-04 encryption under this key.
+    fn nip04(&self) -> Option<&dyn Encryption> {
+        Some(&self.nip04)
+    }
+
+    /// Returns the NIP-44 version 2 encryption under this key.
+    fn nip44(&self) -> Option<&dyn Encryption> {
+        Some(&self.nip44)
+    }
+}
+
+/// The x coordinate of the ECDH point between `keypair` and `peer`, unhashed, as both NIPs use it.
+fn shared_x(keypair: &Keypair, peer: PublicKey) -> Result<[u8; 32], SignerError> {
+    let peer = peer
+        .xonly()
+        .map_err(|_| SignerError::new("peer public key is not a point on the curve"))?;
+    let peer = secp256k1::PublicKey::from_x_only_public_key(peer, secp256k1::Parity::Even);
+    let point = secp256k1::ecdh::shared_secret_point(&peer, &keypair.secret_key());
+    Ok(point[..32].try_into().expect("slice is 32 bytes"))
+}
+
+fn random<const N: usize>() -> Result<[u8; N], SignerError> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| SignerError::new("operating system entropy is unavailable"))?;
+    Ok(bytes)
+}
+
+/// NIP-04 under a local key.
+#[derive(Clone)]
+struct Nip04(Arc<Keypair>);
+
+impl Encryption for Nip04 {
+    fn encrypt(&self, peer: PublicKey, plaintext: &str) -> SignerFuture<String> {
+        let result =
+            shared_x(&self.0, peer).and_then(|key| Ok(nip04::encrypt(&key, random()?, plaintext)));
+        Box::pin(std::future::ready(result))
+    }
+
+    fn decrypt(&self, peer: PublicKey, ciphertext: &str) -> SignerFuture<String> {
+        let result = shared_x(&self.0, peer).and_then(|key| nip04::decrypt(&key, ciphertext));
+        Box::pin(std::future::ready(result))
+    }
+}
+
+/// NIP-44 version 2 under a local key.
+#[derive(Clone)]
+struct Nip44(Arc<Keypair>);
+
+impl Encryption for Nip44 {
+    fn encrypt(&self, peer: PublicKey, plaintext: &str) -> SignerFuture<String> {
+        let result = shared_x(&self.0, peer)
+            .and_then(|key| nip44::encrypt(&nip44::conversation_key(&key), random()?, plaintext));
+        Box::pin(std::future::ready(result))
+    }
+
+    fn decrypt(&self, peer: PublicKey, ciphertext: &str) -> SignerFuture<String> {
+        let result = shared_x(&self.0, peer)
+            .and_then(|key| nip44::decrypt(&nip44::conversation_key(&key), ciphertext));
         Box::pin(std::future::ready(result))
     }
 }

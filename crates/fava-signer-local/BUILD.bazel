@@ -25,6 +25,6 @@ rust_library(
         "//crates/fava-nip19:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
-    compile_data = ["Cargo.toml", "README.md"],
+    compile_data = ["Cargo.toml", "README.md"] + glob(["src/vectors/*.json"]),
     visibility = ["//visibility:public"],
 )

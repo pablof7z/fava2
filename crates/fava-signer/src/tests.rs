@@ -29,7 +29,7 @@ impl Signer for Stub {
         self.key
     }
 
-    fn signature(&self, _: &Event) -> SignFuture {
+    fn signature(&self, _: &Event) -> SignerFuture<Signature> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let result = if self.refuse {
             Err(SignerError::new("declined"))
@@ -131,4 +131,56 @@ fn an_arc_of_a_dyn_signer_forwards_to_the_signer() {
     assert_eq!(event.pubkey, stub.public_key());
     assert_eq!(event.sig, Some(Signature::from_byte_array(FIXED)));
     assert_eq!(stub.calls.load(Ordering::SeqCst), 1);
+}
+
+/// Reverses the text, so a test can tell which part answered.
+struct Reverse;
+
+impl Encryption for Reverse {
+    fn encrypt(&self, _: PublicKey, plaintext: &str) -> SignerFuture<String> {
+        Box::pin(std::future::ready(Ok(plaintext.chars().rev().collect())))
+    }
+
+    fn decrypt(&self, _: PublicKey, _: &str) -> SignerFuture<String> {
+        Box::pin(std::future::ready(Err(SignerError::new("declined"))))
+    }
+}
+
+/// A signer with NIP-44 only.
+struct WithNip44(Stub);
+
+impl Signer for WithNip44 {
+    fn public_key(&self) -> PublicKey {
+        self.0.public_key()
+    }
+
+    fn signature(&self, event: &Event) -> SignerFuture<Signature> {
+        self.0.signature(event)
+    }
+
+    fn nip44(&self) -> Option<&dyn Encryption> {
+        Some(&Reverse)
+    }
+}
+
+#[test]
+fn a_signer_has_no_encryption_unless_it_provides_it() {
+    let plain: Arc<dyn Signer> = Arc::new(Stub::new(1));
+
+    assert!(plain.nip04().is_none());
+    assert!(plain.nip44().is_none());
+}
+
+#[test]
+fn an_arc_forwards_the_encryption_parts() {
+    let signer: Arc<dyn Signer> = Arc::new(WithNip44(Stub::new(1)));
+    let peer = PublicKey::from_byte_array([2; 32]);
+
+    assert!(signer.nip04().is_none());
+    let nip44 = signer.nip44().unwrap();
+    assert_eq!(ready(nip44.encrypt(peer, "abc")).unwrap(), "cba");
+    assert_eq!(
+        ready(nip44.decrypt(peer, "x")),
+        Err(SignerError::new("declined"))
+    );
 }

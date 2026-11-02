@@ -2,7 +2,7 @@
 
 `LocalSigner` is a secp256k1 private key held in process memory. Generate a key or import one, read
 its private-key bytes for storage or display, and sign Nostr events with it: BIP-340 Schnorr
-signatures over an event's `id`. It suits an application that intentionally owns its key material.
+signatures over an event's `id`, and NIP-04 and NIP-44 encryption. It suits an application that intentionally owns its key material.
 
 ## Key lifecycle
 
@@ -41,3 +41,23 @@ println!("{} signed by {}", signed.id, signer.public_key());
 - `signature(&event)` returns the BIP-340 signature over `event.id`, for an event whose id and
   author stay fixed. Supply an event whose `pubkey` equals `public_key()`; the signature covers its
   `id` as given, and the caller attaches it to `sig`.
+
+## Encryption
+
+`LocalSigner` has both encryption parts of the `Signer` trait; the futures are ready on their first
+poll.
+
+```rust,ignore
+let sealed = signer.nip44().unwrap().encrypt(peer, "hello").await?;
+let opened = signer.nip44().unwrap().decrypt(peer, &sealed).await?;
+let legacy = signer.nip04().unwrap().encrypt(peer, "hello").await?;
+```
+
+- `nip44()` is NIP-44 version 2: HKDF-SHA256 conversation key, padded ChaCha20, HMAC-SHA256,
+  base64 payload. Plaintext is 1 to 65535 bytes; anything else is refused. The implementation
+  passes the official NIP-44 test vectors.
+- `nip04()` is NIP-04: AES-256-CBC under the ECDH x coordinate, text
+  `base64(ciphertext)?iv=base64(iv)`. It interoperates with other NIP-04 implementations.
+- `peer` is the other party's public key; pass `signer.public_key()` for content only this key
+  reads. A peer key that is not a point on the curve is refused.
+- Nonces and IVs come from operating system entropy. No conversation key is cached.

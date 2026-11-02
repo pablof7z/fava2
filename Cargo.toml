@@ -49,6 +49,12 @@ sha2 = "0.11.1"
 bech32 = "0.12.0"
 chacha20poly1305 = "0.11.0"
 getrandom = "0.4.3"
+aes = "0.9.3"
+cbc = { version = "0.2.1", features = ["alloc"] }
+chacha20 = "0.10.2"
+hmac = "0.13.0"
+hkdf = "0.13.0"
+base64 = "0.23.1"
 scrypt = { version = "0.12.0", default-features = false }
 unicode-normalization = "0.1.26"
 url = "2.5.8"

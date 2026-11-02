@@ -1,8 +1,8 @@
 # fava-signer
 
 The `Signer` trait: a Nostr signing identity. Call `sign` on any signer to turn an event builder or
-an event into a signed `Event`; implement the trait to put a remote, hardware or in-process key
-behind the same call.
+an event into a signed `Event`, and `nip04()` or `nip44()` to encrypt and decrypt with it; implement
+the trait to put a remote, hardware or in-process key behind the same calls.
 
 ## Sign an event
 
@@ -37,6 +37,27 @@ event.sig = Some(signer.signature(&event).await?);
 
 `signature` returns a `Signature` over the supplied `event.id`, or the signer's `SignerError`.
 
+## Encrypt and decrypt
+
+A signer's NIP-04 and NIP-44 (version 2) encryption are parts it has or lacks. `nip04()` and
+`nip44()` return `Option<&dyn Encryption>`; asking is the capability check.
+
+```rust,ignore
+let nip44 = signer.nip44().ok_or(EditError::NoNip44)?; // refuse before building anything
+let content = nip44.encrypt(signer.public_key(), &private_items).await?;
+let items = nip44.decrypt(signer.public_key(), &event.content).await?;
+```
+
+- `encrypt(peer, plaintext)` and `decrypt(peer, ciphertext)` return a `SignerFuture<String>`. The
+  peer is the other party; use the signer's own public key for content only its owner reads. The
+  text is the NIP's own payload text.
+- A signer without encryption returns `None` and nothing else is needed. `Arc<dyn Signer>` forwards
+  both parts.
+- `Err` is a final refusal, including a ciphertext that does not decrypt. A signer that cannot
+  answer right now keeps the future pending, as with `signature`.
+- The signer encrypts and decrypts the text it is given. Which NIP to write with and which one an
+  existing text uses are the caller's to decide.
+
 ## Implement a signer
 
 ```rust,ignore
@@ -47,7 +68,7 @@ impl Signer for Refuser {
         self.0
     }
 
-    fn signature(&self, _event: &Event) -> SignFuture {
+    fn signature(&self, _event: &Event) -> SignerFuture<Signature> {
         Box::pin(async { Err(SignerError::new("declined")) })
     }
 }
@@ -60,3 +81,6 @@ impl Signer for Refuser {
 - A signer that cannot answer right now (a remote signer that is offline) keeps its future pending
   and owns that waiting; `Err` is a final refusal. Dropping the future abandons the request.
 - `sign` is provided by the trait.
+- `nip04()` and `nip44()` are provided and return `None`. A signer with encryption returns
+  `Some(&dyn Encryption)` from them; implement `Encryption`'s `encrypt` and `decrypt` as
+  `SignerFuture<String>` with the same pending-or-final-refusal rule as `signature`.

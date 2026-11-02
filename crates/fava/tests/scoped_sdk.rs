@@ -619,7 +619,7 @@ impl Signer for GatedSigner {
     fn public_key(&self) -> PublicKey {
         self.inner.public_key()
     }
-    fn signature(&self, event: &Event) -> fava_signer::SignFuture {
+    fn signature(&self, event: &Event) -> fava_signer::SignerFuture<fava_primitives::Signature> {
         let (inner, mut gate) = (Arc::clone(&self.inner), self.gate.clone());
         let signing = inner.signature(event);
         Box::pin(async move {
@@ -649,7 +649,7 @@ impl Signer for CountingSigner {
     fn public_key(&self) -> PublicKey {
         self.key
     }
-    fn signature(&self, _: &Event) -> fava_signer::SignFuture {
+    fn signature(&self, _: &Event) -> fava_signer::SignerFuture<fava_primitives::Signature> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(std::future::ready(Ok(
             fava_primitives::Signature::from_byte_array([1; 64]),

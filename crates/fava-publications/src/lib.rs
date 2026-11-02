@@ -1160,7 +1160,7 @@ mod tests {
         fn public_key(&self) -> PublicKey {
             self.0
         }
-        fn signature(&self, _: &Event) -> fava_signer::SignFuture {
+        fn signature(&self, _: &Event) -> fava_signer::SignerFuture<fava_primitives::Signature> {
             Box::pin(async { Err(SignerError::new("signing declined by Alice")) })
         }
     }
@@ -1171,7 +1171,7 @@ mod tests {
         fn public_key(&self) -> PublicKey {
             self.0
         }
-        fn signature(&self, _: &Event) -> fava_signer::SignFuture {
+        fn signature(&self, _: &Event) -> fava_signer::SignerFuture<fava_primitives::Signature> {
             Box::pin(std::future::pending())
         }
     }
