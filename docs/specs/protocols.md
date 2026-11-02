@@ -176,7 +176,9 @@ changed on 2026-09-04 (see [Follows and list edits](#follows-and-list-edits)).
 > NO! bullshit! there MUST NOT BE A NIP-51 CRATE
 
 2026-08-24 13:43, Pi session `01a03010-045c-7aeb-b3c1-9c0876893281`, rejecting an agent's move of
-kind 10009 out of the simple-groups crate.
+kind 10009 out of the simple-groups crate. Changed on 2026-11-02 (quoted under
+[Follows and list edits](#follows-and-list-edits)): there is a `fava-nip51` list primitive; kind
+10009 stays with simple groups.
 
 > "NIP document numbering does not define crate boundaries." => fucking tattoo this shit on the fucking agents.md
 
@@ -393,11 +395,11 @@ values): a follow set feeding another subscription follows every change.
 2026-11-02, Claude Code session; exact id and UTC time unavailable. Said on seeing today's
 `follows(&scope, Live::fixed(BTreeSet::from([me])))`, the `map` to kind-1 filters and
 `Feed::new([scope.subscribe(FilterInput::live(filters))])`. A wish in pseudocode. *Adjacent*
-([fava](fava.md), [fava-observations](observations.md)). Proposed answer: A27.
+([fava](fava.md), [fava-observations](observations.md)). Proposed answer: A28.
 
 > What if alice follows someone outside of the app? We should react to outside follows too
 
-2026-11-02, same session. Answered by A28.
+2026-11-02, same session. Answered by A29.
 
 ### Follows and list edits
 
@@ -509,6 +511,19 @@ list when published, and not rebased later. This holds now.
 
 2026-09-07 10:12, Pi session `01a07702-4d7e-749b-8a2d-d4933d976e56`, answering an agent's list of
 remaining wrinkles.
+
+> lets' design a list crate that other list-based crates can use as a primitive.
+> …
+> so maybe it would have something like fava_simple_groups::List::new() that would be built ontop of fava-nip51's primitive, so that not all lists need to implement the same things over and over like .add_item(\<tag>, encrypted: bool) .remove_item(\<tag>).
+>
+> for example simple group lists is for listing either groups or relays, so fava-simple-groups' list might have .add_relay("\<relay>") .add_group("\<group-id>", "\<relay>")
+>
+> or for example fava-mutes would define a list struct with .mute_pubkey(\<pubkey>, encrypted: bool) which would use fava-nip51's .add_item(["p", \<pubkey>], encrypted), .unmute_pubkey
+> …
+
+2026-11-02 11:56, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`. The full message is
+in [fava-nip51](nip51.md). This changes the 2026-08-24 "there MUST NOT BE A NIP-51 CRATE": list
+semantics are one crate, `fava-nip51`, and each list concept's crate builds its typed list on it.
 
 ### Simple groups
 
@@ -942,8 +957,9 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   tagging door ([fava-publications](publications.md)).
 - A21. Open: which further protocol crates to build. fava-follows and fava-nip19 are implemented and fava-simple-groups is pending; the user has
   named bookmarks, follow sets, mutes, profiles, reactions, articles and long-form, relay lists,
-  media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items uses the signer's `nip04()` and `nip44()` parts, reading
-  either and writing NIP-44 ([fava-signer](signer.md) A11–A14).
+  media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items
+  goes through `fava-nip51`, which uses the signer's `nip04()` and `nip44()` parts, reading
+  either and writing NIP-44 ([fava-nip51](nip51.md), [fava-signer](signer.md) A11–A14).
 - A22. A protocol crate needs no registration or startup configuration: using it is calling its
   functions. The user's words on registration concern the first Fava's edit handlers, which fava2
   does not have (2026-08-29: self-registration, then an explicit builder call).
@@ -960,7 +976,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   `authors: []` filter. Its returned `Live` retains that subscription.
 - A26. `fava-nip19` is the pure codec owner specified in [fava-nip19](nip19.md). It depends on
   `fava-primitives` and `bech32` and uses no subscription, publication or runtime owner.
-- A27. **A feed of the current account's follows (proposed 2026-11-02, awaiting the user).**
+- A28. **A feed of the current account's follows (proposed 2026-11-02, awaiting the user).**
   `follows` takes any live collection of keys:
 
   ```rust
@@ -971,7 +987,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   A17), so `follows` takes what `.authors(..)` takes; its own kind-3 read becomes
   `Filter::new().kinds(Kind::CONTACT_LIST).authors(authors)`.
 
-  `Live<Option<PublicKey>>` from `Scoped::account()` ([fava](fava.md) A28) goes in as it is;
+  `Live<Option<PublicKey>>` from `Scoped::account()` ([fava](fava.md) A29) goes in as it is;
   so do a `Live<BTreeSet<PublicKey>>`, a plain `[alice, bob]` and a `Vec`. No account reads
   as no authors: no filter, no REQ (A25), as the user agreed on 2026-09-06 that no selected account
   means no matching authors. A2 holds: the account reaches the crate as an ordinary live value, and
@@ -1005,7 +1021,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   `live_author_filters` (`examples/fava-repl/src/collect.rs`, callers in its `account` and
   `subscriptions` modules) and the `account` module's `defaults().map(..)`.
 
-- A28. **Follows made outside the app (2026-11-02, the user's "We should react to outside follows
+- A29. **Follows made outside the app (2026-11-02, the user's "We should react to outside follows
   too").** `follows` already reacts: its kind-3 read is a held live subscription, and a newer list
   that reaches the event cache replaces the older one, which `fava-observations` delivers as one
   change removing the old id and adding the new event ([fava-observations](observations.md) A15),
@@ -1030,6 +1046,10 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   version at the time of publishing and hope for the best" (quoted under Follows and list edits).
   An app that builds from `followed`'s current list gets the best-known version; nothing checks
   that it did.
+- A27. A list concept's crate edits and reads its list through `fava-nip51`: it wraps
+  `fava_nip51::List` in its own type, sets its kind and writes its rows as `add_item` and
+  `remove_item` calls ([fava-nip51](nip51.md) A11). `fava-follows` predates it; its `follow` and
+  `unfollow` should move onto it ([fava-nip51](nip51.md) A12).
 
 ## Design
 
@@ -1045,7 +1065,9 @@ Its live values are subscriptions it opened through `fava`, mapped to protocol v
 itself.
 
 A crate is drawn around one concept, not around the NIP document that defines its kinds: kind
-10009 belongs to simple groups, not to a lists crate, and there is no NIP-51 crate.
+10009 belongs to simple groups. What every list shares, public and encrypted items and their
+edits, is `fava-nip51` ([fava-nip51](nip51.md)), which owns no kind; a list concept's crate wraps
+its `List` in a typed list with domain methods (A27).
 
 `fava-follows` and `fava-nip19` exist. The specified NIP-29 implementation is absent; removing its obsolete example
 does not withdraw that capability. Other protocols are open
@@ -1056,7 +1078,7 @@ it is a product question ([Product](product.md)).
 
 NIP-02 follow sets. The supported vertical is
 `follows(&scoped, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists under
-the caller's scope, ignores malformed and non-`p` rows, and can feed a live `FilterInput` (A25, A27).
+the caller's scope, ignores malformed and non-`p` rows, and can feed a live `FilterInput` (A25, A28).
 
 `followed_keys`, `follow`, and `unfollow` are pure editing and decoding helpers on the ordinary
 `fava_primitives::Event`, specified by A4-A5: `followed_keys` shares its `p`-row decoder with
@@ -1107,6 +1129,10 @@ fava.scoped(scope([&a, &b]))?.publish(event)?;
 `create_group`, `delete_group`, `create_invite`, `update_pin_list`, `join_request` and
 `leave_request` build the NIP-29 moderation and membership events (A19).
 
-**Not built.** Changing a saved-group list, NIP-29 `previous` tags, and LiveKit work.
+**Saved-group list edits.** `fava_simple_groups::List` is kind 10009 on `fava_nip51::List`:
+`add_group`, `remove_group`, `add_relay` and `remove_relay`, each public or encrypted, writing
+`["group", id, relay]` rows (one per host) and `["r", relay]` rows ([fava-nip51](nip51.md) A11).
+
+**Not built.** NIP-29 `previous` tags and LiveKit work.
 
 The requested group REPL remains pending with the implementation ([E2E apps](e2e-apps.md)).

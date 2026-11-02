@@ -937,7 +937,7 @@ Proposed answer: A28.
   - There is no cache-off setting (A20).
 
   *Proposed API, scenarios.* These assume the `Filter` handle ([fava-observations](observations.md) A17)
-  and `follows(_, impl Values<PublicKey>)` ([Protocols](protocols.md) A27) from this branch.
+  and `follows(_, impl Values<PublicKey>)` ([Protocols](protocols.md) A28) from this branch.
 
   Alice logs in with an nsec, opens her follows feed, switches to work, logs out:
 

@@ -116,7 +116,7 @@ changes the filter later, is quoted in [fava-observations](observations.md#a-fil
   never an unrestricted query (ledger, fava-signer). `matches_nothing()` reports such a
   filter for fava-subscriptions (A48 there). The SQLite backend turns an empty set into a false
   condition, and the store conformance case built from empty sets expects no events.
-  Proposed with [Protocols](protocols.md) A27 and [fava-observations](observations.md) A17, which
+  Proposed with [Protocols](protocols.md) A28 and [fava-observations](observations.md) A17, which
   rely on it.
 - A20. **The one-instant filter is `FilterSnapshot` (proposed 2026-11-02, awaiting the user).**
   `fava-primitives`' `Filter` is renamed `FilterSnapshot`; its fields, setters, `Serialize`,

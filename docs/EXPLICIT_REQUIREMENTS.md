@@ -343,6 +343,15 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   field already set on the draft is kept, so `finalize` sets the pubkey and computes the id only
   when the draft has none (the creation time already worked this way).
 
+- On 2026-11-02 the user asked for tag reads and tag removal on the event builder ("just fucking
+  add them to event builder, ffs"), and agreed that its setters live once in a trait that wrappers
+  such as a list implement, with list support kept out of the event builder itself (see
+  fava-nip51 for his words and the proposal he agreed to).
+- On 2026-11-02 (12:35 UTC, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`), an agent
+  offered two namings for the new tag and content reads: B, rename the appending `tags(iter)`
+  setter to `add_tags(iter)` so the reader is plain `tags()`; or keep the setters and call the
+  readers `get_tags()`/`get_content()`. The user answered "I prefer option B".
+
 ## fava-nip19
 
 - On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all
@@ -388,6 +397,54 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > implement
 
   Current Codex conversation; exact session and UTC time unavailable.
+
+## fava-nip51
+
+- On 2026-11-02 (11:56 UTC, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`), the user
+  asked for a list crate that list-based crates use as their primitive:
+
+  > lets' design a list crate that other list-based crates can use as a primitive.
+  >
+  > lists are nip51.
+  >
+  > one kind that uses lists is kind simple groups lists, kind 10009.
+  >
+  > so, whenever we're ready for it, we would have a fava-simple-groups that, among implementing nip29 it would implement supporting reading/writing 10009 lists.
+  >
+  > so maybe it would have something like fava_simple_groups::List::new() that would be built ontop of fava-nip51's primitive, so that not all lists need to implement the same things over and over like .add_item(\<tag>, encrypted: bool) .remove_item(\<tag>).
+  >
+  > for example simple group lists is for listing either groups or relays, so fava-simple-groups' list might have .add_relay("\<relay>") .add_group("\<group-id>", "\<relay>")
+  >
+  > or for example fava-mutes would define a list struct with .mute_pubkey(\<pubkey>, encrypted: bool) which would use fava-nip51's .add_item(["p", \<pubkey>], encrypted), .unmute_pubkey
+  >
+  > these are just proposals; I expect you to refine it. Obviously fava-nip51 should be able to operate on any given event kind in case I want to come up with a list using some random event kind for example
+  >
+  > let event = fava_nip51::new().kind(12345).add_item(["p", \<pubkey>], false)
+  >
+  > fava.publish(event)
+  >
+  > and yes, I would imagine this stuff to be built on top of event builder so it inherits all the properties like finalize and whatever else it needs; is that possible?
+
+  The code is the user's illustration, which he expects refined; he asked whether it can be built
+  on the event builder. This changes the 2026-08-24 "there MUST NOT BE A NIP-51 CRATE" (see
+  Protocols).
+
+- On 2026-11-02 (12:22 UTC, same session), answering an agent's design that kept the list beside
+  the event builder because the builder gave "no way to read or remove its tags":
+
+  > "give no way to read or remove its tags." .... just fucking add them to event builder, ffs
+  >
+  > couldn't List inherit/extend EventBuilder, something like having its own finalize that does the relevant encryption if needed and then calls `super()` or something like that?
+  >
+  > the other option would be to simply have all this list support thing in the event builder itself
+
+  The agent then proposed: tag and content reads and tag removal on the event builder; one trait
+  in fava-event-builder holding every setter once, which the builder and any wrapper implement
+  through one accessor; a fava-nip51 `List` holding a builder and its pending encrypted edits, with
+  `add_item(tag, encrypted)`, `remove_item(tag, encrypted)` and its own async `finalize` that
+  encrypts when needed and then finalizes the builder; typed lists wrapping `List` the same way;
+  and list support kept out of the event builder itself. The user answered "I agree with all
+  this" (12:26).
 
 ## fava-live
 
@@ -2693,7 +2750,9 @@ fava-scope).
 - Crates are drawn around concepts, not NIP documents. Kind 10009 is the NIP-29 crate's; NIP-51 is
   "a dumping ground of completely unrealted concepts", so mutes, follow sets, bookmarks and pinned
   events would be independent crates "whenever we want to support them" (2026-08-12). "there MUST
-  NOT BE A NIP-51 CRATE" (2026-08-24). An agent wrote "NIP document numbering does not define crate
+  NOT BE A NIP-51 CRATE" (2026-08-24); changed on 2026-11-02, when the user asked for a
+  `fava-nip51` list primitive that those crates build on (see fava-nip51), with kind 10009 still
+  the simple-groups crate's. An agent wrote "NIP document numbering does not define crate
   boundaries"; the user adopted it as a rule and said to record it in the agent rules (2026-08-24).
   Simple groups alone should say "10009 edits? I got them", even without a composition crate above
   `fava` (2026-08-29).

@@ -261,7 +261,7 @@ renamed; it named the cost as one task per subscription. Proposed answer: A17. *
   set the same field.
 
   Set fields take one input trait owned here, `Values<V>` (re-exported by `fava`), which
-  `fava-follows`' `follows` takes too ([Protocols](protocols.md) A27). A plain
+  `fava-follows`' `follows` takes too ([Protocols](protocols.md) A28). A plain
   `impl Into<Live<A>>` does not work: for a `Live<BTreeSet<PublicKey>>` argument both
   `From<T> for T` and `fava-live`'s `From<T> for Live<T>` apply, and rustc stops with E0283
   (reproduced by an earlier review, with `Live<Option<PublicKey>>` failing the same way; `[alice]`,

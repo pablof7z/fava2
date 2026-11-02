@@ -11,6 +11,7 @@ What the user asked for is recorded in `docs/EXPLICIT_REQUIREMENTS.md`.
 - [fava-event-builder](event-builder.md): the event-construction DSL, JSON drafts and finalization.
 - [fava-nip19](nip19.md): encoding and decoding every NIP-19 key, id and shareable reference.
 - [fava-nip49](nip49.md): password encryption and decryption of private keys as `ncryptsec`.
+- [fava-nip51](nip51.md): the list primitive, public and encrypted items of any kind, that list crates build on.
 - [fava-live](live-values.md): `Live<T>`, the changed-then-reread signal, and derived values.
 - [fava-signer](signer.md): the `Signer` trait and its errors; scopes carry the signer.
 - [Authentication](authentication.md): NIP-42 AUTH, the app's policy, and which account a connection is authenticated as.

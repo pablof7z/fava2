@@ -109,6 +109,29 @@ and the REPL's builder calls, the user said:
 2026-10-28, same session ([fava-scope](scope.md), [E2E apps](e2e-apps.md)). The constructors
 of A3 and A19 follow it.
 
+> … and yes, I would imagine this stuff to be built on top of event builder so it inherits all the properties like finalize and whatever else it needs; is that possible?
+
+2026-11-02 11:56, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`, of the list
+primitive.
+
+> "give no way to read or remove its tags." .... just fucking add them to event builder, ffs
+>
+> couldn't List inherit/extend EventBuilder, something like having its own finalize that does the relevant encryption if needed and then calls `super()` or something like that?
+>
+> the other option would be to simply have all this list support thing in the event builder itself
+
+2026-11-02 12:22, same session, answering an agent's design that kept the list beside the builder
+because `EventBuilder` has no tag reads or removal. The agent proposed the reads and removal here,
+one trait here holding every setter once for `EventBuilder` and any wrapper, and list support kept
+out of `EventBuilder`; the user answered "I agree with all this" (12:26). The proposal in full is
+in [fava-nip51](nip51.md#requested). This crate's part is A22.
+
+> I prefer option B
+
+2026-11-02 12:35, same session. An agent offered two namings for the new reads: B renamed the
+appending `tags(iter)` setter to `add_tags(iter)` so the reader is plain `tags()`; the other kept
+the setters and named the readers `get_tags()`/`get_content()`. A23.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -370,6 +393,29 @@ of A3 and A19 follow it.
   stands and refuses an event of another author ([fava-signer](signer.md)). So a preset
   signature survives only on an event that is not signed afterwards, and a preset wrong id still
   fails with `Id` after signing, because `verify` checks the id first. Nothing in signing changes.
+- A22. **Designed 2026-11-02, not built: the `Draft` trait, reads and removal.** Every setter of
+  A2 and A10–A11 (`kind`, `set_content`, `tag`, `add_tags`, `tag_pubkey`, `tag_event`, `created_at`,
+  `id`, `pubkey`, `sig`; the renames are A23) moves into `pub trait Draft: Sized` as a provided method over its one
+  required method, `fn draft(&mut self) -> &mut EventBuilder`, and returns `Self`. `EventBuilder`
+  implements it with `self`; a wrapper such as `fava_nip51::List` implements it by handing out its
+  inner builder and gets every setter returning the wrapper. There is no second, inherent set of
+  setters. A caller imports `fava_event_builder::Draft` to call them. The new setter
+  `retain_tags(impl FnMut(&Tag) -> bool)` removes the rows it rejects, keeping the others in
+  order. `EventBuilder::tags(&self) -> &[Tag]` and `content(&self) -> &str` read the draft.
+  `draft()` is `#[doc(hidden)]`: it is for implementing the trait, not for callers. Constructors
+  (`new`, `reply`, `from`, `try_from`) and `finalize` stay inherent on `EventBuilder`: `finalize`
+  belongs to each type, since a list's is async ([fava-nip51](nip51.md) A6). No list support
+  lives here: `fava-signer` depends on this crate, so it cannot use a signer's encryption.
+- A23. **Readers take the plain names (2026-11-02, the user's "option B").** A reader and a
+  setter of the same name would each win or lose depending on whether the receiver is owned or
+  borrowed, so the setters give way. The appending `tags(iter)` becomes `add_tags(iter)`, the
+  user's choice. The content setter becomes `set_content(impl Into<Content>)`, the agent's choice
+  by the same rule: it replaces the content, so `set_`, where `add_tags` appends. `tag(tag)`
+  keeps its name: no reader collides with it.
+- A24. **`Draft` comes with `fava` (2026-11-02, agent decision; the user did not object).** A
+  caller imports `fava_event_builder::Draft` to call any setter; `fava` re-exports it, so an app
+  writes `use fava::Draft;` with the rest of its `fava` imports ([fava](fava.md) A28). The
+  alternative, the setters on `EventBuilder` as well, would be a second set of setters.
 
 ## Design
 
@@ -387,6 +433,9 @@ identifies the missing `kind` and leaves the draft available to complete and fin
 Semantic helpers such as `tag_pubkey`, `tag_event` and `reply` skip a row the draft already
 references; raw `tag`, `tags`, `try_from` and `from(&Event)` keep every row as written (A9 to
 A14).
+
+The setters are written once, in the `Draft` trait, so a type that wraps a builder, such as a
+list, takes all of them by handing out its builder (A22, designed and not built).
 
 `EventBuilder` is exported only by `fava-event-builder`; `fava-primitives` has no builder module
 or re-export. Apps and protocol construction import the DSL from its owning crate.
