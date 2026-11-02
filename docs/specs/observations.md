@@ -247,7 +247,7 @@ setters.
   in call order, as one `Live::derived`, so a field means what it means on `Filter` and no filter
   logic is written twice. These must compile, kept as a compile test:
   `.authors([alice])`, `.authors(keys_vec)`, `.authors(followed)`,
-  `.authors(fava.current_account())` (a `Live<Option<PublicKey>>`), `.kind(chosen_kind)`,
+  `.authors(scope.account())` (a `Live<Option<PublicKey>>`), `.kind(chosen_kind)`,
   `.since(Timestamp::now())`, `.limit(50)`, `.hashtag("nostr")`. An empty set needs no rule here: it matches nothing
   ([fava-primitives](primitives.md) A19). No `search` setter: `Filter` has no `search` field
   ([fava-primitives](primitives.md) A12) because the user had NIP-50 search removed on 2026-09-15

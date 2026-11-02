@@ -480,39 +480,37 @@ boilerplate... I wish it were something more like". The full message is quoted i
 
 ## Assumptions
 
-- A28. **The live current account is `Fava`'s (proposed 2026-11-02, awaiting the user).**
-  `Fava::current_account() -> Live<Option<PublicKey>>` is `self.defaults().map(|d| d.account())`:
-  it changes with every `apply` that changes the default account (A6) and reads `None` with none.
-  It is on `Fava`, not on `Scoped`, because a `Scoped` is a snapshot whose account never changes;
-  A22 relies on that so a handle signs as the account it reports. The user's
-  `scope.current_account` names the right value on the wrong owner. `Fava::defaults()` stays the
-  general door; this names the one view of it that every read of "my follows" or "my mentions"
-  needs, now that the user asked for it (A8: conveniences wait until the user asks).
-  Rejected: a live account on `Scoped`, which would give one handle two accounts that can disagree;
-  a current-account input in a protocol crate (Protocols A2).
+- A28. **The live current account is the handle's (proposed 2026-11-02, awaiting the user;
+  revised by [fava-scope](scope.md) A28).** `Scoped::account()` returns
+  `Live<Option<PublicKey>>`. A handle whose scope leaves the account to inherit follows `Fava`'s
+  default account, as `fava.defaults().map(|d| d.account())`. A handle that names or clears one
+  returns it fixed. This is the user's own `follows(&scope, scope.current_account)`, so there is no
+  separate `Fava::current_account()`, and a protocol crate still has no current-account input of
+  its own (Protocols A2). An earlier draft put the live account on `Fava` and rejected it on
+  `Scoped`, because a `Scoped` was a snapshot; fava-scope A28 replaces that snapshot rule.
   How it behaves, read from the code:
-  - `defaults` is one `Value<ResolvedScope>` per `Fava` (lib.rs:30); only `apply` writes it, under
-    `apply_lock` (lib.rs:102–114). `apply` merges: each `Scope` setting is `Inherit`, `Set` or
-    `Clear` (fava-scope lib.rs:241–256), so `apply(Scope::new())` changes nothing.
+  - `defaults` is one `Value<ResolvedScope>` per `Fava` (lib.rs:30). Only `apply` writes it, under
+    `apply_lock` (lib.rs:102–114).
+  - `apply` merges: each `Scope` setting is `Inherit`, `Set` or `Clear` (fava-scope
+    lib.rs:241–256), so `apply(Scope::new())` changes nothing.
   - The account is one slot, `Setting<Account>`, where `Account` is a signer or a bare key
-    ([fava-scope](scope.md)); `with_signer` and `with_account` both write it, so the last one
-    called wins and a scope never has both. `ResolvedScope::account()` is the signer's public key
-    or the bare key (fava-scope lib.rs:271).
-  - Sign-out is `fava.apply(Scope::new().clear_account())` (or `Scope::root()`, which also resets
-    relays); `current_account()` then reads `None`, `follows` gets no authors and opens no REQ.
-  - It wakes on every `apply`, relay-only ones included: `Value::set` does not compare values and
+    ([fava-scope](scope.md)). `with_signer` and `with_account` both write it, so the last call
+    wins and a scope never holds both. `ResolvedScope::account()` is the signer's public key or the
+    bare key (fava-scope lib.rs:271).
+  - Sign-out is `fava.apply(Scope::new().clear_account())`. `Scope::root()` also works and resets
+    relays too. A following handle's `account()` then reads `None`, `follows` gets no authors and
+    opens no REQ.
+  - It wakes on every `apply`, relay-only ones included: `Value::set` does not compare values, and
     a derived view wakes whenever its input does (fava-live README). The cost stops at
     `fava-observations`: a refilter with equal filters re-reads the cache once and leaves its
-    `filters` value unchanged (lib.rs:309), so `fava-subscriptions` sends nothing.
-  - Each `Fava` has its own defaults and so its own current account. A non-default handle,
-    `fava.scoped(Scope::new().with_account(bob))`, fixes Bob for that handle and does not change
-    or follow `current_account()`; reading Bob's follows uses `follows(&handle, [bob])`.
-  A subscription keeps the scope it
-  started with; on a switch only its live filter moves, which is all the user asked ("queries get
-  automatically recompiled when the account switches if it's using a $currentPubkey reactive in
-  the filter"). No read uses the scope's account today: fava-subscriptions never reads it
-  (searched `.account()` and `.signer()` in its `src`: no hit) and fava-relay does not answer
-  `AUTH` (wire.rs decodes it to `None`).
+    `filters` value unchanged (lib.rs:309), so `fava-subscriptions` sends nothing. Splitting the
+    stored defaults to avoid this was considered and dropped as not worth a second value.
+  - Each `Fava` has its own defaults, and so its own current account.
+  A subscription keeps the scope it started with; on a switch, only its live filter moves. That
+  is all the user asked: "queries get automatically recompiled when the account switches if it's
+  using a $currentPubkey reactive in the filter". No read uses the scope's account today:
+  fava-subscriptions never reads it (searched `.account()` and `.signer()` in its `src`: no hit),
+  and fava-relay does not answer `AUTH` (wire.rs decodes it to `None`).
 
 - A27. **The subscribe builder is clonable, readable and accumulates hooks (2026-11-02, the
   user's "couldn't it just take subscriptions? like Feed::new([ fava.subscribe(<filter>),
@@ -596,6 +594,11 @@ boilerplate... I wish it were something more like". The full message is quoted i
   opens, and the hooks receive a handle of it. `groupable(false)` is for a reader that needs its
   own answer per request, such as [fava-feed](feed.md) (A3 there).
 
+- A22 note (2026-11-02, proposed): under [fava-scope](scope.md) A28 a handle that names no account
+  reads it when each operation starts, so `account()` and a later `sign` can name different
+  accounts across a switch. Nothing signs as the wrong one: `sign` replaces the draft's author
+  with the signer's (lib.rs:194–203), and an unsigned publish whose author is the old account fails
+  with `SignerMismatch` (fava-publications lib.rs:482–490).
 - A22. **A handle reads its own account (2026-10-27 agent API choice).** `Scoped::account()`
   returns `Option<PublicKey>`, forwarding `ResolvedScope::account()` ([fava-scope](scope.md)) for
   the snapshot that handle signs and publishes with. An app that finalizes a draft for the

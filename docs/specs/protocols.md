@@ -970,7 +970,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   A17), so `follows` takes what `.authors(..)` takes; its own kind-3 read becomes
   `LiveFilter::new().kind(Kind::CONTACT_LIST).authors(authors)`.
 
-  `Live<Option<PublicKey>>` from `Fava::current_account()` ([fava](fava.md) A28) goes in as it is;
+  `Live<Option<PublicKey>>` from `Scoped::account()` ([fava](fava.md) A28) goes in as it is;
   so do a `Live<BTreeSet<PublicKey>>`, a plain `[alice, bob]` and a `Vec`. No account reads
   as no authors: no filter, no REQ (A25), as the user agreed on 2026-09-06 that no selected account
   means no matching authors. A2 holds: the account reaches the crate as an ordinary live value, and
@@ -989,8 +989,9 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   let feed = Feed::new([scope.subscribe(FilterInput::live(filters))]);
 
   // proposed: follows an account switch and a new kind 3 from another device
-  let followed = follows(&fava.default(), fava.current_account());
-  let feed = Feed::new([fava.subscribe(
+  let me = fava.default();
+  let followed = follows(&me, me.account());
+  let feed = Feed::new([me.subscribe(
       LiveFilter::new().kind(Kind::TEXT_NOTE).authors(followed),
   )]);
   ```
