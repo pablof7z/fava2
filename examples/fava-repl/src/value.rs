@@ -77,7 +77,7 @@ fn events_value(events: &Arc<[Arc<Event>]>) -> Value {
     Value::List(
         events
             .iter()
-            .map(|event| Value::Native(Native::Event(event.as_ref().clone())))
+            .map(|event| Value::Native(Native::Event(Box::new(event.as_ref().clone()))))
             .collect(),
     )
 }
@@ -165,12 +165,12 @@ pub trait AppObject: Send + Sync + 'static {
 #[derive(Clone)]
 pub enum Native {
     Fava(Fava),
-    Scoped(Scoped),
+    Scoped(Box<Scoped>),
     Scope(Scope),
     PublicKey(PublicKey),
     Signer(LocalSigner),
-    Builder(EventBuilder),
-    Event(Event),
+    Builder(Box<EventBuilder>),
+    Event(Box<Event>),
     Nip19(Nip19),
     /// `fava::SubscribeBuilder`: `.start()` attaches the REPL's collector.
     SubscribeBuilder(Box<Subscribing>),
@@ -252,7 +252,9 @@ impl Native {
                 return Ok(Value::Native(Self::PublicationId(record.id)));
             }
             (Self::PublicationRecord(record), "event") => {
-                return Ok(Value::Native(Self::Event(record.event.as_ref().clone())));
+                return Ok(Value::Native(Self::Event(Box::new(
+                    record.event.as_ref().clone(),
+                ))));
             }
             (Self::Subscription(collected), "events") => {
                 return Ok(Value::Native(Self::Live(collected.events_view())));
@@ -602,7 +604,7 @@ mod tests {
         let event = EventBuilder::new()
             .kind(1)
             .finalize(PublicKey::from_byte_array([1; 32]));
-        let value = Value::Native(Native::Event(event.unwrap()));
+        let value = Value::Native(Native::Event(Box::new(event.unwrap())));
         assert_eq!(value.to_json(true)["sig"], serde_json::Value::Null);
     }
 }

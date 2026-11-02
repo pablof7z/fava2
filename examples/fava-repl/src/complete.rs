@@ -247,7 +247,9 @@ mod tests {
             let completer = completer();
             completer.bindings.bind(
                 "d",
-                Value::Native(Native::Builder(fava_event_builder::EventBuilder::new())),
+                Value::Native(Native::Builder(Box::new(
+                    fava_event_builder::EventBuilder::new(),
+                ))),
             );
             completer
         };

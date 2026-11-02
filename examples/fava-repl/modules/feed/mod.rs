@@ -177,7 +177,7 @@ fn events_value(events: &[Arc<Event>]) -> Value {
     Value::List(
         events
             .iter()
-            .map(|event| Value::Native(Native::Event(event.as_ref().clone())))
+            .map(|event| Value::Native(Native::Event(Box::new(event.as_ref().clone()))))
             .collect(),
     )
 }

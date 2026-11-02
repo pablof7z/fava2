@@ -106,7 +106,7 @@ macro_rules! this {
 /// A result that is a value of a bound Rust type.
 macro_rules! native {
     ($variant:ident, $value:expr) => {
-        $crate::value::Value::Native($crate::value::Native::$variant($value))
+        $crate::value::Value::Native($crate::value::Native::$variant(($value).into()))
     };
 }
 

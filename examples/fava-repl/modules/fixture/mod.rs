@@ -42,7 +42,7 @@ pub(super) fn fixture() -> Module {
                 .map_err(|error| Failure::call(&error))?;
                 seed(&seeder, signer, relay, draft)
                     .await
-                    .map(|event| Value::Native(Native::Event(event)))
+                    .map(|event| Value::Native(Native::Event(Box::new(event))))
                     .map_err(Failure::Call)
             },
         ))

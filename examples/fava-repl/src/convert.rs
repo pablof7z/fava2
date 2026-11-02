@@ -148,8 +148,8 @@ pub(crate) fn event(value: &Value) -> Converted<&Event> {
 /// draft with its author, time, id and signature unset.
 pub(crate) fn draft(value: &Value) -> Converted<EventBuilder> {
     match value {
-        Value::Native(Native::Builder(builder)) => Ok(builder.clone()),
-        Value::Native(Native::Event(event)) => Ok(EventBuilder::from(event)),
+        Value::Native(Native::Builder(builder)) => Ok((**builder).clone()),
+        Value::Native(Native::Event(event)) => Ok(EventBuilder::from(&**event)),
         other => expected("EventBuilder or Event", other),
     }
 }

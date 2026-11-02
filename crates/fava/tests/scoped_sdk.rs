@@ -1,10 +1,12 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fava::{Fava, Scope, Scoped, SignError, Signer, SignerError, Subscription};
 use fava_event_builder::EventBuilder;
-use fava_event_model::{CoordinateState, EventChange, EventWithRelays};
+use fava_event_model::{
+    CoordinateState, DeletionTarget, EventChange, EventWithRelays, deletion_targets,
+};
 use fava_event_store::{EventStore, StoreBackend};
 use fava_primitives::{
     Coordinate, Event, EventId, Filter, Kind, PublicKey, RelayUrl, matches_filter,
@@ -80,7 +82,10 @@ impl PublicationStore for MemoryStore {
 }
 
 #[derive(Clone, Default)]
-struct MemoryCache(Arc<Mutex<BTreeMap<EventId, EventWithRelays>>>);
+struct MemoryCache(
+    Arc<Mutex<BTreeMap<EventId, EventWithRelays>>>,
+    Arc<Mutex<BTreeSet<(EventId, PublicKey)>>>,
+);
 
 impl StoreBackend for MemoryCache {
     type Error = std::convert::Infallible;
@@ -89,6 +94,12 @@ impl StoreBackend for MemoryCache {
         let mut held = self.0.lock().unwrap();
         if let Some(record) = &change.event {
             held.insert(record.id(), record.clone());
+            // A deletion's markers outlive the events it names.
+            for target in deletion_targets(&record.event) {
+                if let DeletionTarget::Id { id, author } = target {
+                    self.1.lock().unwrap().insert((id, author));
+                }
+            }
         }
         for id in &change.deletes {
             held.remove(id);
@@ -119,8 +130,8 @@ impl StoreBackend for MemoryCache {
     fn latest(&self, _: &Coordinate) -> Result<CoordinateState, Self::Error> {
         Ok(CoordinateState::default())
     }
-    fn is_deleted(&self, _: &EventId, _: &PublicKey) -> Result<bool, Self::Error> {
-        Ok(false)
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, Self::Error> {
+        Ok(self.1.lock().unwrap().contains(&(*id, *author)))
     }
 }
 
