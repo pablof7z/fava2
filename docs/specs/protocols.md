@@ -916,7 +916,8 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
 - A13. Publishing to groups is two separate parts: `builder.tag_value(group)` adds the `h` tag, and
   `scope(groups)` gives a `Scope` the app publishes under. The builder carries no relays. The user's
   2026-08-28 and 2026-09-06 words put relays on the builder; his 2026-09-10 and 2026-09-17 07:59
-  words ("for now I want .scoped() to be the only way of doing this kind of thing") make `scoped` the
+  words ("for now I want .scoped() to be the only way of doing this kind of thing"; reversed for
+  identity on 2026-11-02, [fava-scope](scope.md) A28, still holding for relays) make `scoped` the
   one way to name relays for publishing and reading, so relays on the builder would be a second
   door. The 2026-08-28 goal holds: the app does not name the relays, the crate supplies them.
 - A14. `scope(groups)` sets `exclusive_relays` to the union of the groups' hosts, so network

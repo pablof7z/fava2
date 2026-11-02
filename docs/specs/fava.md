@@ -251,6 +251,10 @@ proposed that `Fava` hold a default-valued handle privately with no `default_han
 user asked "what's default_handle() here? is it necessary?" (08:02) and went on to what the
 default scope carries ([fava-scope](scope.md)).
 
+Superseded for identity on 2026-11-02: "I am pushing back on the "only scoped()" for identity and
+all that, so don't keep resurfacing it..." ([fava-scope](scope.md#who-acts-and-how-relays-are-used)).
+Identity has its own door; the ruling still holds for relays.
+
 > instead of calling fava.publish() or fava.query(), etc etc apps will always call
 > fava.scoped(....).publish(). And we can have a fava.default() which returns the currently
 > configured scope so apps can do fava.default().publish(...) -- this is just to simplify things

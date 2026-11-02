@@ -2392,7 +2392,8 @@ fava-scope).
   `fava.scoped({ .... }).query(....)` "because all combinations are valid", used for reads and for
   `publish`. On 2026-09-10 the user asked for "a single $cohesive verb" that every operation
   receives: `fava.scoped({ with_account, use_cache, use_relays, relays })`. The single `scoped` verb
-  holds now: on 2026-09-17 `.scoped()` became "the only way of doing this kind of thing"; its fields
+  holds now for relays: on 2026-09-17 `.scoped()` became "the only way of doing this kind of thing"
+  (reversed for identity on 2026-11-02, see Shorthands below); its fields
   were changed on 2026-09-17 (the shape below), and "all combinations are valid" was changed on
   2026-09-17, when invalid combinations were made to fail.
 - A scope carries: cache use, whether to hit relays, which relays to read and write, whether results
@@ -2457,7 +2458,16 @@ fava-scope).
   and the user asked for a proposal (2026-09-14); on 2026-09-15 the user said such shorthands are
   "just syntax sugar" equivalent to `fava.scoped({ only, account })`. Changed on 2026-09-17: "for
   now I want .scoped() to be the only way of doing this kind of thing. no only, via, account, etc".
-  Idea, not settled: "we might add the syntax sugar later".
+  Idea, not settled: "we might add the syntax sugar later". For identity, this is reversed on
+  2026-11-02 (below): who acts gets its own door; relays stay on `.scoped()`.
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable), after an agent leaned on
+  the 2026-09-17 ".scoped() to be the only way … no only, via, account" to keep the account inside
+  the scope, the user said:
+
+  > I am pushing back on the "only scoped()" for identity and all that, so don't keep resurfacing it...
+
+  This reverses the 2026-09-17 ruling for identity (who acts: a signer or a read-only key, logging
+  in and out, switching, several accounts). The ruling still holds for relays.
 - One code path per operation, scoped or not. The user first said `FavaHandle` methods may only wrap
   `fava.subscribe`, `fava.publish` and the like, which carry the logic: "there CANNOT be ANY logic
   in FavaHandle::{subscribe,publish} that is NOT in fava.subscribe" (2026-09-15). On 2026-09-17 the

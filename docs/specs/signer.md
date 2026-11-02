@@ -428,6 +428,10 @@ shorthand would only be sugar for `scoped`.
 2026-09-17 07:59, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`. This changes the
 2026-09-03 `fava.with_account(bob)`: an operation names its account only through `scoped`.
 
+Superseded for identity on 2026-11-02: "I am pushing back on the "only scoped()" for identity and
+all that, so don't keep resurfacing it..." ([fava-scope](scope.md#who-acts-and-how-relays-are-used)).
+Identity has its own door; the ruling still holds for relays.
+
 > … Scope::account shouldn't be `Current`, I don't know what that `Current` class is but it's wrong, it should be a signer or a session
 
 2026-09-17 08:07, Codex session `01a0ae59-65f8-7c20-bc45-c99c9725893e`.

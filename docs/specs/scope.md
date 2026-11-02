@@ -463,6 +463,9 @@ later is an idea, not settled. It also changes the 2026-09-15 11:43 wording that
 methods only wrap `fava.subscribe`: the handle carries the logic and `Fava`'s methods use a
 default-valued handle.
 
+Superseded for identity on 2026-11-02 (quoted under "Who acts, and how relays are used" below):
+identity has its own door; the ruling still holds for relays.
+
 > let's remove the stuff that scoped() provides from fava for now. So instead of calling
 > fava.publish() or fava.query(), etc etc apps will always call fava.scoped(....).publish(). And we
 > can have a fava.default() which returns the currently configured scope so apps can do
@@ -843,153 +846,159 @@ A scope can name an account without a signer (A27).
 > give me a proposed DSL
 
 2026-11-02, Claude Code session; exact id and UTC time unavailable. Between the two, an agent
-answered yes and listed his scope rulings. Proposed answer: A28.
+answered yes and listed his scope rulings.
+
+> I am pushing back on the "only scoped()" for identity and all that, so don't keep resurfacing it...
+
+2026-11-02, same session, after an agent's DSL kept the account inside the scope on the strength of
+the 2026-09-17 ".scoped() to be the only way" ruling. This reverses that ruling for identity.
+Proposed answer: A28.
 
 ## Assumptions
 
-- A28. **One `Scope`; what a handle does not set is read when the work starts (proposed
-  2026-11-02, awaiting the user).**
+- A28. **Who acts has its own door; `Scope` is relay use only (proposed 2026-11-02, awaiting the
+  user).**
 
-  *Diagnosis.* The two things are not mixed in the `Scope` type. They are mixed in how long a
-  handle keeps what it inherited. A handle copies the whole defaults when it is made and never
-  changes (A11, an agent assumption: the user's recorded "ok" of 2026-09-24 was about keeping
-  `Fava` cloneable). So a handle made at start-up for relay settings
-  (`fava.scoped(Scope::new().with_exclusive_relays([r]))`), or a held `fava.default()`, keeps
-  acting as Alice after the app switches to Bob. It also keeps doing relay work after
-  `fava.apply(Scope::new().with_use_relays(false))`. The account changes at run time far more
-  often than relay settings, which is why the mixing shows there first.
-
-  *Decision: one `Scope` type, as today.* The user's rulings put both in one call:
-  - the 2026-09-11 list of what a scope carries, account included;
-  - `fava.scoped({ account: bob, sources: { .. } })` (2026-09-17 10:09);
-  - ".scoped() to be the only way of doing this kind of thing. no only, via, account, etc"
-    (2026-09-17 07:59), which rules out a separate `as_account(..)` door;
-  - "No req_as" (2026-09-11 15:42).
-  A separate identity type with its own method would be that rejected door. `scoped(identity,
-  access)`, with two arguments, adds a type to every call for no behaviour. A one-off "publish as
-  Bob to relay X" is one scope. A `sources` value nested as in his 2026-09-17 sketch is not
-  proposed: the flat setters already read as two groups, and the nesting would carry no
-  behaviour.
-
-  *The rule.* A setting a handle's scope sets (`Set`) or clears (`Clear`) is fixed in the handle.
-  A setting it leaves to inherit is read from `Fava`'s defaults when each operation starts: when a
-  subscription starts, and when `publish` or `sign` is called. The operation then runs with that
-  one resolved scope to the end. A held subscription keeps the account and relays it started with,
-  and so does its AUTH answer when that is built.
-  - This is one rule for every setting. It needs one stored default value, no public `Account`,
-    and no record of which part an `apply` set.
-  - It is the user's 2026-09-03 "Not specifying it means it uses the current logged in account"
-    ([Boundaries](boundaries.md)) and 2026-08-30 "default to querying from the context of the
-    current account … overridable with something like .as(some-other-pubkey)"
-    ([Authentication](authentication.md)), with `.scoped()` as the override.
-  - The ledger notes that whether a read naming no account uses the current one is not settled
-    by his later words. That is the question to put to him.
-  - A handle built on `Scope::root()` is fixed in every setting, because `root()` clears or sets
-    each one. Routers built that way (`fava-router-outbox` lib.rs:44, 270) do not change.
-  - Nested handles keep the rule: `Scoped::scoped` and `SubscribeBuilder::scoped` layer the new
-    scope's settings over the handle's unresolved ones.
-
-  *The live account is the handle's.* `Scoped::account()` becomes
-  `Live<Option<PublicKey>>`. It follows `Fava`'s default account when the handle leaves the
-  account to inherit, and it is fixed (`Live::fixed`) when the handle names an account or clears
-  it. This is the user's own spelling, `follows(&scope, scope.current_account)`, so the
-  earlier `Fava::current_account()` is dropped ([fava](fava.md) A28): there is one way to ask.
-  `Scoped::signer()` returns `Option<Arc<dyn Signer>>`, the signer current at the call, since a
-  following handle has no fixed signer to lend a borrow from.
-
-  A publish racing a switch is safe. An unsigned event whose author is the old account fails
-  with `SignerMismatch` (fava-publications lib.rs:482–490), and `sign` replaces the author with
-  the signer's (fava lib.rs:194–203), so nothing is signed as the wrong account. A restored
-  publication keeps its record's account (fava-publications lib.rs:500).
-
-  *Proposed API, scenarios.* These assume this branch's other proposals: `LiveFilter`
-  ([fava-observations](observations.md) A17) and `follows(_, impl Values<PublicKey>)`
-  ([Protocols](protocols.md) A27).
-
-  Alice signs in with an nsec, opens her follows feed, switches to her work account, signs out:
+  *The split.*
+  - **Identity** is who acts: a signer, or a read-only key. It has two doors:
+    - `fava.log_in(account)` and `fava.log_out()` set and clear the app's current identity.
+      Logging in to another account is the switch.
+    - `with_account(account)` on `Fava` or on a handle returns a handle acting as that account.
+  - **Access** is how relays are used: relay work on or off, `on_relays`, `exclusive_relays`. It
+    stays on `Scope`, `fava.apply(scope)` and `.scoped(scope)`.
+  - `Scope` loses `with_signer`, `with_account` and `clear_account`. `Scope::root()` resets relay
+    use only.
+  - The words are the user's own: `fava.with_account(bob)` ("Not specifying it means it uses the
+    current logged in account", 2026-09-03, [Boundaries](boundaries.md)); "logged-in account" in
+    his 2026-11-02 request ([fava](fava.md)); `.as(some-other-pubkey)` (2026-08-30,
+    [Authentication](authentication.md)).
+  - "account" stays the word: the ledger leaves "account" or "session" undecided, and on
+    2026-09-17 he asked not to rename because of his own wording.
 
   ```rust
-  let alice = Arc::new(LocalSigner::try_from(fava_nip19::decode(nsec)?)?);
-  fava.apply(Scope::new().with_signer(alice));
-  let me = fava.default();                        // names nothing: follows the defaults
-  let followed = follows(&me, me.account());
-  let feed = Feed::new([me.subscribe(LiveFilter::new().kind(Kind::TEXT_NOTE).authors(followed))]);
+  pub enum Account { Signer(Arc<dyn Signer>), Key(PublicKey) } // fava-scope's, made public
+  // From<PublicKey> and From<Arc<S: Signer>>; the exact impls are checked when built
 
-  fava.apply(Scope::new().with_signer(alice_work)); // the same feed now shows work's follows;
-                                                    // me.publish(..) now publishes as work
-  fava.apply(Scope::new().clear_account());         // me.account() is None: no authors, no REQ;
-                                                    // publishing an unsigned event fails NoSigner
+  impl Fava {
+      pub fn log_in(&self, account: impl Into<Account>);
+      pub fn log_out(&self);
+      pub fn with_account(&self, account: impl Into<Account>) -> Scoped;
+      pub fn scoped(&self, scope: Scope) -> Scoped;              // access, as today
+  }
+  impl Scoped {
+      pub fn with_account(&self, account: impl Into<Account>) -> Scoped;
+      pub fn scoped(&self, scope: Scope) -> Scoped;
+      pub fn account(&self) -> Live<Option<PublicKey>>;
+      pub fn signer(&self) -> Option<Arc<dyn Signer>>;
+  }
   ```
 
-  The feed's own subscription keeps the account it started with. Only its authors move, through
-  the live filter. No read uses the account today, so nothing else would differ.
+  *How they compose.*
+  - A handle that names no account acts as the current identity. One that called `with_account`
+    acts as that account, fixed.
+  - A handle's relay settings: those its scopes set or clear are fixed; the rest come from the
+    app's defaults.
+  - Both are read when each operation starts (a subscription starting, `publish`, `sign`), and
+    the operation keeps them to the end. This keeps the fix from the previous revision: a handle
+    made at start-up no longer freezes the account or the relay defaults it inherited.
+  - `Scoped::account()` is live. It follows `log_in` and `log_out` on a handle that names no
+    account, and is fixed on one that does. A live follows feed follows logging in and switching
+    through it.
+  - `Fava` stores the current identity and the relay defaults as two values. `account()` then
+    wakes only on `log_in` and `log_out`, never on a relay-only `apply`. The split makes this
+    free, where the previous revision needed a second stored value for it.
+  - `ResolvedScope`, what `fava-subscriptions` and `fava-publications` receive, keeps both parts,
+    resolved at the start of the operation, so those crates do not change.
 
-  Read-only browsing as Bob (a key, no signer), beside whoever is signed in:
+  *Kept from the previous revision.*
+  - AUTH is answered with the account the operation resolved when it started.
+  - A publish racing a switch is safe: `sign` replaces the draft's author (fava lib.rs:194–203),
+    and an unsigned event with the old author fails with `SignerMismatch` (fava-publications
+    lib.rs:482–490).
+  - There is no cache-off setting (A20).
+
+  *Proposed API, scenarios.* These assume `LiveFilter` ([fava-observations](observations.md) A17)
+  and `follows(_, impl Values<PublicKey>)` ([Protocols](protocols.md) A27) from this branch.
+
+  Alice logs in with an nsec, opens her follows feed, switches to work, logs out:
 
   ```rust
-  let as_bob = fava.scoped(Scope::new().with_account(bob));
+  fava.log_in(Arc::new(LocalSigner::try_from(fava_nip19::decode(nsec)?)?));
+  let me = fava.default();                        // names no account: whoever is logged in
+  let feed = Feed::new([me.subscribe(
+      LiveFilter::new().kind(Kind::TEXT_NOTE).authors(follows(&me, me.account())),
+  )]);
+  fava.log_in(alice_work);   // the same feed shows work's follows; me.publish(..) signs as work
+  fava.log_out();            // me.account() is None: no authors, no REQ; publishing fails NoSigner
+  ```
+
+  Read-only browsing as Bob, beside whoever is logged in, or as the whole app:
+
+  ```rust
+  let as_bob = fava.with_account(bob);            // a PublicKey: read-only
   let bobs = Feed::new([as_bob.subscribe(
       LiveFilter::new().kind(Kind::TEXT_NOTE).authors(follows(&as_bob, as_bob.account())),
   )]);
-  // the whole app as Bob instead: fava.apply(Scope::new().with_account(bob))
+  fava.log_in(bob);                               // the whole app reads as Bob
   ```
 
-  Several accounts at once. The product allows it: the user rejected an artificial limit on
-  logged-in accounts (2026-09-01, E2E rule), and ruled that events read as one account are
-  visible to every scope (A12). The defaults hold one current account; other accounts are handles
-  that name theirs:
+  Several accounts at once (the product allows it: no limit on logged-in accounts, 2026-09-01,
+  and events read as one are visible to all, A12). One is current; others are named handles:
 
   ```rust
-  let personal = fava.scoped(Scope::new().with_signer(alice));
-  let work = fava.scoped(Scope::new().with_signer(alice_work));
-  personal.publish(Arc::new(personal.sign(note).await?))?;
+  let personal = fava.with_account(alice);
+  let work = fava.with_account(alice_work);
   work.publish(Arc::new(work.sign(memo).await?))?;
   ```
 
-  Relay settings only, for whoever is signed in:
+  Relay use only, for whoever is logged in:
 
   ```rust
   let pinned = fava.scoped(Scope::new().with_exclusive_relays([relay_x]));
-  pinned.subscribe(filter).start();   // runs as the account current when it starts
+  pinned.subscribe(filter).start();               // as the account current when it starts
   let cached = fava.scoped(Scope::new().with_use_relays(false)); // no relay work: cache only
   ```
 
-  There is no cache-off setting: the user removed it on 2026-10-17 (A20), and every read includes
-  the cache. Turning relay work off is the remaining switch.
-
-  A one-off override, publish as Bob to relay X:
+  A one-off, publish as Bob to relay X, one line:
 
   ```rust
-  let to_x = fava.scoped(Scope::new().with_signer(bob).with_exclusive_relays([relay_x]));
-  to_x.publish(Arc::new(to_x.sign(draft).await?))?;
+  fava.with_account(bob).scoped(Scope::new().with_exclusive_relays([relay_x])).publish(signed)?;
   ```
 
-  Who answers a relay's AUTH: the account the operation resolved when it started, the one its
-  scope named or else the current one then. The app's policy receives it ("with the account on
-  the scope as the one the auth policy receives", 2026-09-11 18:11). Nothing answers AUTH on
-  master yet: fava-relay wire.rs:145 and 166 decode it to `None`.
+  Who answers AUTH: the account the operation resolved when it started, named or current. The
+  app's policy receives it (2026-09-11 18:11). Nothing answers AUTH on master yet (fava-relay
+  wire.rs:145, 166).
 
   *Cost.*
+  - **`fava-scope`.**
+    - `Account` becomes public with `From` conversions.
+    - `Scope` loses its account setting, and `Setting<Account>` goes from `Scope`.
+    - `ResolvedScope` gains a constructor from an account and a resolved access.
   - **`fava`.**
-    - `Scoped` keeps its scope unresolved, plus a handle on the defaults, and resolves both when
-      an operation starts: `subscribe`'s `start`, `publish` and `sign`.
-    - `Scoped::account()` becomes `Live<Option<PublicKey>>`.
-    - `Scoped::signer()` returns an owned `Option<Arc<dyn Signer>>`. Its callers are the REPL
-      (`modules/fava.rs`) and `fava`'s tests.
-    - The README line "`default()` captures those defaults" and the doc comments on `scoped` and
-      `default` change.
-    - About a hundred lines.
-  - **`fava-scope`.** `Scope` and `ResolvedScope` are unchanged; `Account` stays private.
-  - **`fava-subscriptions` and `fava-publications`.** Unchanged: they receive the fixed
-    `ResolvedScope` resolved at the start of the operation.
-  - **`fava-feed`.** A page started after a switch runs as the new account while its head ran as
-    the old one; nothing reads the account on reads today (searched `account()` and `signer()` in
-    fava-subscriptions, fava-relay and fava-relay-pools `src`: no hit).
-  - **Call sites.** `Scoped::account()` callers change from reading an `Option` to reading a
-    `Live`: e2e A73's signing flow and the REPL. `with_signer`, `with_account` and
-    `clear_account` keep their meaning.
-  - **Specs.** A11's "never changes afterwards" is replaced by the rule above. [fava](fava.md)
-    A22 and A28 are rewritten to match. E2E A75 item 4 uses `scope.account()`.
+    - `Inner` holds `account: Value<Option<Account>>` beside the relay defaults.
+    - New: `log_in`, `log_out`, `with_account` on `Fava` and `Scoped`.
+    - `Scoped` keeps a named account or none, plus its unresolved scope, and resolves both when an
+      operation starts.
+    - `account()` becomes live, and `signer()` returns an owned `Arc`.
+    - `defaults()` reads the relay defaults.
+    - About 150 lines.
+  - **Call sites.** Mechanical but wide:
+    - `with_signer` (99 uses in 33 files on master) and `with_account` (23 in 8): an
+      `apply(Scope::new().with_signer(s))` becomes `log_in(s)`, and a `scoped(Scope::new()
+      .with_signer(s)...)` becomes `with_account(s).scoped(..)`.
+    - `clear_account` (11 in 7): becomes `log_out()`, or goes.
+    - The REPL bindings and the e2e scripts change with them.
+    - `fava-router-outbox` built its handles on `Scope::root()` to have no account. They now act
+      as the current identity. Reads do not use the account today (searched `account()` and
+      `signer()` in fava-subscriptions, fava-relay and fava-relay-pools `src`: no hit), so
+      nothing changes until AUTH is built.
+  - **`fava-subscriptions`, `fava-publications`, `fava-feed`, `fava-follows`.** Unchanged.
+  - **Specs.**
+    - A1, A2, A11, A26 and A27 here: the account leaves `Scope`.
+    - [fava](fava.md) A6, A22 and A28: `log_in` replaces `apply(..with_signer)` as the way to set
+      the default signer.
+    - [Authentication](authentication.md) A11–A13 and [fava-signer](signer.md): signers come
+      through `log_in` and `with_account`.
 
 - A20. **Always-read storage (2026-10-17).** Remove the source `cache` field and its resolved
   getter/default. All reads include the supplied cache and unfinished fava-publications. `relays`
