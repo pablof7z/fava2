@@ -407,10 +407,7 @@ impl Widget for SubscriptionCard {
             ],
         }];
         rows.extend(facts.snapshot().relays.iter().map(|line| Row {
-            actions: vec![
-                Action::new('o', "open", open_line(&line.url, None)),
-                hide.clone(),
-            ],
+            actions: vec![Action::new('o', "open", open_line(&line.url)), hide.clone()],
         }));
         rows
     }

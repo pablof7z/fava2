@@ -34,7 +34,7 @@ wait!($first.requests().count == 2)
 wait!($first.event_count == 1)
 wait!($first.heard.eose.count == 2)
 assert_eq!($first.events.0.id, $ordinary_note.id)
-assert_eq!($fava.relays().relay($env.FAVA_E2E_RELAY_URL, null).subscriptions().count, 1)
+assert_eq!($fava.relays().relay($env.FAVA_E2E_RELAY_URL).subscriptions().count, 1)
 assert_eq!(occurrences($ordinary_note.id), [$env.FAVA_E2E_RELAY_URL])
 
 # With no relay list anywhere, only the fallback ever covers the author, and no relay sent a note

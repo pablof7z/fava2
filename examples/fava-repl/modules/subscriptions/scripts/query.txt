@@ -8,7 +8,7 @@ $writer_signer = LocalSigner::generate()
 $writer = $writer_signer.public_key()
 $as_writer = $fava.scoped($on_relay.with_signer($writer_signer))
 
-$document = $fava.relays().relay($relay, null).nip11()
+$document = $fava.relays().relay($relay).nip11()
 wait!($document != null)
 assert_ne!($document.Ok, null)
 

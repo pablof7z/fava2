@@ -776,7 +776,7 @@ scope which signer to use ([fava-scope](scope.md)); `Fava::apply(Scope::new().wi
 fava which one to use by default, and `Fava::defaults()` is live, so values that depend on the
 current account follow a switch ([fava](fava.md)). A scope's account is its signer's public key, or
 the bare key of `Scope::with_account(PublicKey)` (read-only, [fava-scope](scope.md) A27), and
-names the `(relay, account)` connection reads and publishes use.
+is the account reads and publishes run as ([Authentication](authentication.md) A12).
 
 `Scoped::sign(draft)` is `Signer::sign` on the scope's signer (A10), or fails with
 `SignError::NoSigner` when the scope has none (no account, or only a bare key). [fava-publications](publications.md) signs an

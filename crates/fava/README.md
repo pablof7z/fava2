@@ -35,7 +35,7 @@ installation and direct relay lookup go through those owners. Which accounts an 
 offers is app state: the app holds its signers.
 
 ```rust,ignore
-let relay = fava.relays().relay(url, Some(account));
+let relay = fava.relays().relay(url);
 ```
 
 ## Choose an operation scope

@@ -1372,7 +1372,7 @@ entries used only in tests.
 | `fava-signer-local` | one local private key as a `Signer`: key generation, BIP-340 signing, NIP-04 and NIP-44 encryption | `fava-signer`, `fava-primitives`, `fava-nip19` | account selection |
 | `fava-relay` | one relay: connection, REQ/send, NIP-11, AUTH on it, the frames ([fava-relay and fava-relay-pools](relays.md), [Authentication](authentication.md)) | `fava-events`, `fava-live` | `fava-routing`, `fava-publications`, the WebSocket |
 | `fava-transport-websocket` | the production socket and NIP-11 fetch | `fava-relay` | when to connect or what to write |
-| `fava-relay-pools` | one `Relay` per `(URL, required account)` | `fava-relay` | a relay's transport or protocol |
+| `fava-relay-pools` | one `Relay` per URL ([Authentication](authentication.md) A11) | `fava-relay` | a relay's transport or protocol |
 | `fava-routing` | the routing engine and `Route` ([fava-routing](routing.md)) | `fava-live` | any router, fava-subscriptions, fava-publications |
 | `fava-router-app`, `fava-router-fallback` | fixed relay sets | `fava-routing` | discovery |
 | `fava-router-hints` | provided relay hints and referenced cached event provenance | `fava-event-store`, `fava-event-model`, `fava-routing` | relay connections, pending publications |
@@ -1446,15 +1446,14 @@ ruling is open.
    `src/lib.rs:2429-2430`). Named in no file of the crate: `fava-events` in `fava-routing`
    (`Cargo.toml:13`), `fava-live` in `fava-router-app` and `fava-router-fallback` (`Cargo.toml:9`
    each); `fava-live` in `fava` (`Cargo.toml:13`) is used only by `crates/fava/tests/`.
-4. **AUTH and the NIP-11 fetch sit in `fava-relay`.** `crates/fava-relay/src/relay.rs` (582 lines)
-   holds the shared state and delegates to `relay/connection.rs` (the connection loop),
-   `relay/cover.rs` (filter coverage), `relay/auth.rs` (AUTH), `relay/document.rs` (the NIP-11
-   fetch, `fetch_document` at `:28`), `relay/sends.rs` and `relay/sharing.rs`. The split the user
+4. **AUTH and the NIP-11 fetch belong in `fava-relay`.** `crates/fava-relay/src/relay.rs` holds
+   the shared state, the connection loop, filter coverage, sends and the NIP-11 fetch
+   (`fetch_document`); no AUTH code exists there, since NIP-42 is not built (the earlier `relay/auth.rs` is gone). The split the user
    asked for on 2026-08-19, networking apart from subscription aggregation and execution, exists:
    the socket is in `fava-transport-websocket`. What remains open is AUTH. On 2026-09-01 the user
    described an authentication owner that listens for connection-state changes and asks the app's
    policy; [Authentication](authentication.md) records that AUTH sits inside the relay (A19) and
-   what in the user's words master does not meet. This is an Authentication question, not a
+   the connection rule the user set on 2026-11-02 (A11 to A13). This is an Authentication question, not a
    finding.
 
 Checked and found clean, each search paired with one that hits: no relay URL or pubkey is

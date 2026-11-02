@@ -1231,7 +1231,7 @@ no domain state of its own ([fava](fava.md)).
 | `fava-publications` | Durable publishing intentions, destinations and answers |
 | `fava-publications-store-json` | JSON publication storage in an app-provided directory |
 | `fava-relay` | One relay: connection, REQ, EVENT, NOTICE, AUTH, NIP-11 |
-| `fava-relay-pools` | One relay per (URL, required account) |
+| `fava-relay-pools` | One relay per URL |
 | `fava-transport-websocket` | The WebSocket and NIP-11 HTTP transport |
 | `fava-routing` | The router contract and the ordered pass over routers |
 | `fava-router-app`, `fava-router-hints`, `fava-router-outbox`, `fava-router-fallback` | The four routers |

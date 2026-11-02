@@ -10,7 +10,6 @@ use serde_json::json;
 mod relay_cards;
 
 use super::{native, params, this};
-use crate::convert;
 use crate::module::{Function, Module, Receiver, TypeBinding};
 use crate::value::{LiveView, Native, Value, relay_changes, relay_subscription_json};
 pub(crate) use relay_cards::open_line;
@@ -38,16 +37,12 @@ pub fn fava_relay_pools() -> Module {
             Function::sync(
                 "relay",
                 Some(Receiver::Ref),
-                params![
-                    ("url", "RelayUrl"),
-                    ("required_account", "Option<PublicKey>")
-                ],
-                "pub fn relay(&self, url: RelayUrl, required_account: Option<PublicKey>) -> Relay",
-                "The relay for this URL and account, created on first use.",
+                params![("url", "RelayUrl")],
+                "pub fn relay(&self, url: RelayUrl) -> Relay",
+                "The relay for this URL, created on first use.",
                 |call| {
                     let url = call.relay_url(0)?;
-                    let account = call.convert(1, |value| convert::optional(value, convert::public_key))?;
-                    Ok(native!(Relay, this!(call, RelayPools).relay(url, account)))
+                    Ok(native!(Relay, this!(call, RelayPools).relay(url)))
                 },
             ),
         ],

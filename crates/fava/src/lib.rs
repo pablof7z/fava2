@@ -68,10 +68,10 @@ impl Fava {
         });
         let relay_for = {
             let relays = relays.clone();
-            Arc::new(move |url: &RelayUrl, account| relays.relay(url.clone(), account))
+            Arc::new(move |url: &RelayUrl| relays.relay(url.clone()))
         };
         let subscriptions = FavaSubscriptions::new(inner.routing.clone(), relay_for, settled);
-        let relay_for = move |url, account| relays.relay(url, account);
+        let relay_for = move |url| relays.relay(url);
         publications.start_delivery(signers, inner.routing.clone(), relay_for);
         Ok(Self {
             inner,
@@ -92,7 +92,7 @@ impl Fava {
     pub fn routing(&self) -> FavaRouting {
         self.inner.routing.clone()
     }
-    /// The shared relay registry, with lookup by URL and required account.
+    /// The shared relay registry, with lookup by URL.
     pub fn relays(&self) -> FavaRelayPools {
         self.inner.relays.clone()
     }

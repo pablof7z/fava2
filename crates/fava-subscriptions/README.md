@@ -7,7 +7,7 @@ handle drops, deciding which relay gets asked for a filter and with what.
 ## State and ownership
 
 - `FavaSubscriptions::new(routing, relay_for, settled)` takes a relay factory that supplies the
-  `fava_relay::Relay` for one `(relay, account)` pair, and the `settled` input of the event worker
+  `fava_relay::Relay` for one relay URL, and the `settled` input of the event worker
   (`fava_event_model::EventInput::settled`), which orders a subscription's `on_skipped` after the
   worker's own work. Every hook of a subscription is called through the same worker, so they arrive
   in one order and never under a lock of this crate.
@@ -25,8 +25,7 @@ pub struct RelayRequest {
 
 One `RelayRequest` per relay this subscription currently asks something of: `relay`, the
 `fava_relay::Relay` connection the REQ was opened on (its `url()`, `connected()` and
-`connect_error()` are that exact connection's status, since a pool keys connections by URL and
-account; `Pending` progress with `connected()` false is a REQ waiting for the relay to come online);
+`connect_error()` are that exact connection's status, since a pool keys connections by URL; `Pending` progress with `connected()` false is a REQ waiting for the relay to come online);
 the filters actually sent
 there (which can be narrower than the subscription's own filters — see Routing below) and that
 relay's own REQ progress (`fava_relay::ReqProgress`; see `fava-relay`'s README for `ReqState` and
@@ -65,7 +64,7 @@ the hooks hold the handle weakly, so they keep nothing alive.
 impl FavaSubscriptions { // Clone
     fn new(
         routing: FavaRouting,
-        relay_for: Arc<dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
+        relay_for: Arc<dyn Fn(&RelayUrl) -> Relay + Send + Sync>,
         settled: EventSettledCallback,
     ) -> Self
     fn subscribe(&self, input: SubscribeInput) -> RelayRequests
@@ -177,7 +176,7 @@ use fava_primitives::{Filter, Kind};
 // A local-only scope never calls the relay factory.
 let subscriptions = FavaSubscriptions::new(
     FavaRouting::new(),
-    Arc::new(|_, _| unreachable!("local-only scope must not create a relay")),
+    Arc::new(|_| unreachable!("local-only scope must not create a relay")),
     Arc::new(|task| task()),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
@@ -210,7 +209,7 @@ impl Transport for Offline {
 let relay = RelayUrl::parse("wss://relay.example").unwrap();
 let owner = FavaSubscriptions::new(
     FavaRouting::new(),
-    Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
+    Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
     Arc::new(|task| task()),
 );
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);

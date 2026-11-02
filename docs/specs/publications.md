@@ -1383,8 +1383,7 @@ unsigned event is signed by the signer of its author (A37).
 2026-10-28, current conversation; exact session and UTC time unavailable. The full set of words is in
 [fava-signer](signer.md#signers-belong-to-scopes). An unsigned event always has its author, so the
 signer to use is the signer of that key; a publication whose author has no signer sits with
-`SignerUnavailable(pubkey)` (A37, A40). Republishing other people's events goes through your own
-connection, so the record keeps the connection account apart from the author (A41).
+`SignerUnavailable(pubkey)` (A37, A40). Republishing other people's events is yours to do, so the record keeps the publishing account apart from the author (A41).
 
 ## Assumptions
 
@@ -1436,10 +1435,11 @@ connection, so the record keeps the connection account apart from the author (A4
   sessions' signer objects, offline remote ones included, before constructing `Fava`. With no
   matching signer (account logged out) the record stays saved and unsigned and the state shows
   `SignError::SignerUnavailable(pubkey)`; it signs on a later start that passes that signer.
-- A41. **The connection account (2026-10-28).** `PublicationRecord.account: Option<PublicKey>` is
-  the publishing scope's account (its signer's key), and only names which `(relay, account)`
-  connection delivers the record. It can differ from the event's author: republishing someone
-  else's signed event goes through your own connection. The record stores nothing else of the
+- A41. **The publishing account (2026-10-28).** `PublicationRecord.account: Option<PublicKey>` is
+  the publishing scope's account (its signer's key). It is persisted and names the account an AUTH
+  for the send answers as ([Authentication](authentication.md) A12); the relay lookup does not take
+  it, since the pool keeps one relay per URL (2026-11-02). It can differ from the event's author:
+  republishing someone else's signed event is done as your own account. The record stores nothing else of the
   scope: whether routers run is already `routing_finished` and the destinations are `targets`.
 
 - A42. **Serialized form (2026-10-28).** `PublicationId` serializes as its `Display` text, 32

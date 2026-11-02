@@ -43,7 +43,7 @@ parts of this design that master does not build yet.
 | `fava-subscriptions` | routing and relay demand for an observation's live filters: the REQs it acquires, their progress, and the read's lifetime. Event matching and result membership belong to fava-observations | fava-live, fava-relay, fava-routing, fava-scope |
 | `fava-publications` | durable publish intent, its destinations, and each destination's answer | fava-signer, fava-event-model, fava-relay, fava-routing, fava-scope |
 | `fava-relay` | one connection: its wire traffic, its REQs and their progress, its sends, its AUTH, its NIP-11 document, its connected state | fava-event-model, fava-live |
-| `fava-relay-pools` | creation and reuse of relay handles by URL and required account | fava-relay |
+| `fava-relay-pools` | creation and reuse of relay handles by URL | fava-relay |
 | `fava` | assembly: it builds each owner once, supplies the shared event callback and defaults, and forwards scoped calls | all of the above |
 | `fava-router-outbox` | outbox relay selection, built from ordinary scoped subscriptions | `fava` |
 | `fava-router-fallback` | fallback relay selection | `fava-routing` |
@@ -87,7 +87,7 @@ fava-subscriptions provide the parallel network work.
 3. Obtain `FavaEvents::event_callback` and attach it through `FavaPublications::on_event`.
    Every producer shares this callback. fava-events processes arrivals and expiry on its worker.
 4. Build `FavaAccounts` and `FavaRouting`, both empty: accounts and routers are added afterwards.
-5. Build fava-relay-pools, keyed by `(relay URL, required account)`, and a closure that
+5. Build fava-relay-pools, keyed by relay URL, and a closure that
    creates a `Relay` on first use and hands it that same callback.
 6. Build `FavaSubscriptions` with fava-routing and that relay-creating closure. fava-subscriptions never touches
    fava-events or a record; it only ever sees filters and routes.
@@ -498,27 +498,31 @@ pass 2 (the route wakes):
 That is one route growing within one read. A changed filter or a changed account starts a different
 read with its own demands, and the old demands are released only once the new ones are held.
 
-### A connection is a URL and a required account
+### A relay is a URL; a connection is unattributed until it authenticates
 
-A connection's identity is its URL plus the account its AUTH must answer as, if any. Those two
-things are the whole key; an event's author plays no part in which connection carries it.
+The registry keeps one `Relay` per URL. An account is not part of its key, and an event's author
+plays no part in which connection carries it. A connection starts unattributed, `(relay,
+unattributed)`, and stays that way until it authenticates; when it authenticates as Bob it becomes
+`(relay, Bob)`. The user decided this on 2026-11-02, reversing the earlier per-`(URL, account)`
+connections ([Authentication](../specs/authentication.md) A11 to A13). NIP-42 is not built, so a
+`Relay` has one connection today.
 
-| Scope | Connection | Demands it holds |
-|---|---|---|
-| no account named | `wss://relay.example`, with no required account | REQs and sends that ask for it with no account |
-| `account: alice` | `wss://relay.example` as Alice | Alice's REQs and sends |
-| `account: bob` | `wss://relay.example` as Bob | Bob's REQs and sends |
+| Situation | Connection |
+|---|---|
+| Alice and Bob read, nobody has authenticated | one `(relay, unattributed)` carrying both |
+| Bob's connection authenticates as Bob | that connection becomes `(relay, Bob)`; Alice's running REQs stay on it |
+| Bob starts new work | `(relay, Bob)` |
+| Alice starts new work | no `(relay, Alice)` and no unattributed one, so a fresh unattributed connection opens |
 
-Those are three connections to one URL, each with its own demand. Demand reaching zero closes that
-connection's transport session, not the `Relay` object itself: today's registry map holds every
-`Relay` it has created for fava's own lifetime, ready to reconnect on the next demand. The object
-with that identity owns everything about that one connection: wire traffic, REQs and their
-progress, sends, its NIP-11 document, its connected state.
+Work as account X uses `(relay, X)` if one exists, otherwise `(relay, unattributed)`. Demand
+reaching zero closes that connection's transport session, not the `Relay` object itself: today's
+registry map holds every `Relay` it has created for fava's own lifetime, ready to reconnect on the
+next demand. The object with that identity owns everything about its connection: wire traffic,
+REQs and their progress, sends, its NIP-11 document, its connected state.
 
-A connection with no required account can still end up authenticated: when it is challenged, the
-policy may authenticate it as an account of its own choosing. A required account constrains *which*
-account a connection can authenticate as; whether it authenticates at all is the policy's decision
-(see Authentication below).
+The scope's account decides which connection work uses and which account the policy is asked
+about; whether a connection authenticates at all is the policy's decision (see Authentication
+below).
 
 Observing a connection is passive. Reading its connected state or its NIP-11 document places no
 demand and opens no connection. And `connected` reflects whether an acquired session is still in
@@ -548,12 +552,11 @@ rule are built; union, debounce and coverage across non-identical requests are n
 Answering a relay's challenge is the receiving connection's own work. The app's contribution is
 policy: which account to answer as, or whether to answer at all.
 
-Signer availability does not gate whether the policy runs: a connection with no required account
-asks it even when no signer is attached. The policy's own past answer on that connection does change
-things — once it has declined a challenge on a connection with no required account, it is not asked
-again there until that connection reconnects. What it may decide depends on which connection asked:
-a connection that requires a specific account can be authenticated as that account or not at all,
-while a connection with no required account lets the policy choose any account.
+Signer availability does not gate whether the policy runs: an unattributed connection asks it even
+when no signer is attached. The policy's own past answer on that connection does change things —
+once it has declined a challenge with no account, it is not asked again there until that
+connection reconnects. The account of the work the relay refused is what the policy is asked
+about; a connection that authenticates becomes that account's (A12, A13).
 
 The design calls for an ordered chain of policies, asked in turn and asynchronously. Two outcomes
 are different things. A policy that reaches no decision falls through, and the next policy is asked.
@@ -572,8 +575,7 @@ policy 1 asked (async) ─ no decision ─► policy 2 asked ─ decides ─► 
         │
         ▼
 on a decision to authenticate: the connection builds its AUTH event, the signer the policy returned signs it
-— on a connection that requires an account, only that account's signer — and the
-connection writes it
+and the connection writes it
         │
         ▼
 the relay's answer settles it. On success, every open REQ on that connection is written again under

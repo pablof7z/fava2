@@ -233,7 +233,7 @@ draws nothing and prints the value as JSON.
 
 The relay pool's relays (`$pool = $fava.relays().relays()`) are a card with a row per relay:
 connected, not connected, or failed with the connection error, and its REQ count. `o` on a row
-runs `$relay_relay_example = $fava.relays().relay("wss://relay.example", null)`, whose `Relay` has
+runs `$relay_relay_example = $fava.relays().relay("wss://relay.example")`, whose `Relay` has
 its own chip and card: the connection and each REQ with its id, state, EOSE, holders and filters on the Overview tab,
 and the NIP-11 document once fetched on the NIP-11 tab (`Tab` on the selected card switches tabs;
 expanding the card fetches the document). Neither ends, so each

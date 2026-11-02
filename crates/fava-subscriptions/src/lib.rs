@@ -222,7 +222,7 @@ impl Checks {
 ///
 /// `relay` is the `fava_relay::Relay` the REQ was opened on, so `relay.connected()` and
 /// `relay.connect_error()` are the status of that exact connection (the pool keys connections by
-/// URL and account) and `relay.url()` is its URL. A `Pending` `progress` while `connected()` is
+/// URL) and `relay.url()` is its URL. A `Pending` `progress` while `connected()` is
 /// false is a REQ waiting for the relay to come online. Holding `relay` keeps the connection
 /// handle, not the REQ.
 ///
@@ -243,7 +243,7 @@ pub struct RelayRequest {
     /// This relay's own `fava_relay::Req` progress.
     pub progress: Live<ReqProgress>,
 }
-type RelayFor = dyn Fn(&RelayUrl, Option<PublicKey>) -> Relay + Send + Sync;
+type RelayFor = dyn Fn(&RelayUrl) -> Relay + Send + Sync;
 struct HeldRequest {
     relay: Relay,
     filters: Arc<[Filter]>,
@@ -329,7 +329,7 @@ fn release(checks: &Checks, relay: &RelayUrl, held: &HeldRequest, at: Instant) {
 /// The owner of relay demand for every subscription an app opens.
 ///
 /// A cheap, `Clone` handle onto a shared `fava_routing::FavaRouting` and a relay factory callback
-/// supplied at construction, called to get or create a relay for one `(relay, account)` pair
+/// supplied at construction, called to get or create a relay for one relay URL
 /// whenever demand needs it — whether that factory pools relays or builds a fresh one each time
 /// is entirely its own choice, not this crate's.
 ///
@@ -347,8 +347,8 @@ pub struct FavaSubscriptions {
 
 impl FavaSubscriptions {
     /// Creates a subscription owner over `routing` (shared across every subscription it opens),
-    /// `relay_for`, called to get or create the `fava_relay::Relay` for one `(relay, account)`
-    /// pair whenever a subscription actually needs to ask that relay for something, and `settled`,
+    /// `relay_for`, called to get or create the `fava_relay::Relay` for one relay URL
+    /// whenever a subscription actually needs to ask that relay for something, and `settled`,
     /// which orders a skipped relay's hook after the event worker's work, like the relays' own
     /// `EventInput::settled`.
     ///
@@ -411,7 +411,7 @@ impl FavaSubscriptions {
     /// # let relay = RelayUrl::parse("wss://relay.example").unwrap();
     /// let subscriptions = FavaSubscriptions::new(
     ///     FavaRouting::new(),
-    ///     Arc::new(|url, _| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
+    ///     Arc::new(|url| Relay::new(url.clone(), Arc::new(Offline), fava_event_model::EventInput { record: Arc::new(|_| {}), settled: Arc::new(|task| task()) })),
     ///     Arc::new(|task| task()),
     /// );
     /// let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
@@ -591,7 +591,7 @@ fn refresh(
     let opened = opens
         .into_iter()
         .map(|(relay, filters)| {
-            let connection = relay_for(&relay, scope.account());
+            let connection = relay_for(&relay);
             let request = connection.request(
                 filters.clone(),
                 demand_set.callbacks.options(&relay, demand_set.groupable),
@@ -753,7 +753,7 @@ mod tests {
     fn local_only_filters_need_neither_relay_nor_tokio_runtime() {
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(|_, _| panic!("local read created relay")),
+            Arc::new(|_| panic!("local read created relay")),
             Arc::new(|task| task()),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
@@ -781,7 +781,7 @@ mod tests {
         let handed_out = made.clone();
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |_, _| handed_out.clone()),
+            Arc::new(move |_| handed_out.clone()),
             Arc::new(|task| task()),
         );
         let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
@@ -800,7 +800,7 @@ mod tests {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(|url, _| {
+            Arc::new(|url| {
                 Relay::new(
                     url.clone(),
                     Arc::new(Offline),
@@ -959,7 +959,7 @@ mod tests {
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |url, _| {
+            Arc::new(move |url| {
                 Relay::new(
                     url.clone(),
                     transport.clone(),
@@ -1029,7 +1029,7 @@ mod tests {
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |url, _| {
+            Arc::new(move |url| {
                 Relay::new(
                     url.clone(),
                     transport.clone(),
@@ -1091,7 +1091,7 @@ mod tests {
         );
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |_, _| relay.clone()),
+            Arc::new(move |_| relay.clone()),
             Arc::new(|task| task()),
         );
         let scope = ResolvedScope::from(Scope::new().with_exclusive_relays([url("r1")]));
@@ -1134,7 +1134,7 @@ mod tests {
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |url, _| {
+            Arc::new(move |url| {
                 Relay::new(
                     url.clone(),
                     transport.clone(),
@@ -1276,7 +1276,7 @@ mod tests {
         ])));
         let owner = FavaSubscriptions::new(
             routing,
-            Arc::new(|url, _| {
+            Arc::new(|url| {
                 Relay::new(
                     url.clone(),
                     Arc::new(Silent),
@@ -1329,7 +1329,7 @@ mod tests {
         let transport = Arc::new(Answered(connect));
         let owner = FavaSubscriptions::new(
             FavaRouting::new(),
-            Arc::new(move |url, _| {
+            Arc::new(move |url| {
                 Relay::new(
                     url.clone(),
                     transport.clone(),

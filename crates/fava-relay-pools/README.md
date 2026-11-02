@@ -1,6 +1,6 @@
 # fava-relay-pools
 
-Creates and reuses Nostr relay handles by relay URL and required account.
+Creates and reuses Nostr relay handles by relay URL.
 
 `FavaRelayPools` owns a shared registry of `fava_relay::Relay` handles. The first lookup creates
 a relay with the supplied transport and event callback; later lookups for the same key return
@@ -30,16 +30,14 @@ Cloning `FavaRelayPools` shares the registry and its dependencies.
 
 ## Get a relay
 
-Call `relay(url, required_account)` inside a Tokio runtime. The key is
-`(RelayUrl, Option<PublicKey>)`: different accounts, including `None`, identify separate relay
-handles at the same URL.
+Call `relay(url)` inside a Tokio runtime. One URL is one relay handle, whichever account asks.
 
 ```rust
 # use fava_relay_pools::FavaRelayPools;
 # use fava_primitives::{Filter, PublicKey};
 # fn example(pools: FavaRelayPools, alice: PublicKey) -> Result<(), Box<dyn std::error::Error>> {
 let url = "wss://relay.example".parse()?;
-let relay = pools.relay(url, Some(alice));
+let relay = pools.relay(url);
 let request = relay.request(vec![Filter::new().author(alice)], Default::default());
 println!("request progress: {:?}", request.progress().snapshot());
 # Ok(())
@@ -51,14 +49,14 @@ Requests and sends on the returned `Relay` drive its connection work and expose 
 ## List the relays
 
 `relays()` returns a `Live` map of every relay the registry holds, keyed by
-`(RelayUrl, Option<PublicKey>)`. It republishes when `relay` creates a relay, and the map never
+`RelayUrl`. It republishes when `relay` creates a relay, and the map never
 shrinks. Reading it creates nothing and opens no connection.
 
 ```rust
 # use fava_relay_pools::FavaRelayPools;
 # fn example(pools: FavaRelayPools) {
-for ((url, account), relay) in pools.relays().snapshot().iter() {
-    println!("{url} {account:?} connected={}", relay.connected().snapshot());
+for (url, relay) in pools.relays().snapshot().iter() {
+    println!("{url} connected={}", relay.connected().snapshot());
 }
 # }
 ```

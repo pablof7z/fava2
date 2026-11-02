@@ -629,11 +629,11 @@ quoted). Answered by A25.
   handle. Further convenience methods remain out until the user asks.
 - A9. `Scoped::publication(id)` returns the live state of a retained publication (A21).
   `Fava::relays()` returns the shared `FavaRelayPools`
-  owner; its `relay(url, required_account)` returns the managed `Relay` for that exact pair. A locally constructed
+  owner; its `relay(url)` returns the managed `Relay` for that URL. A locally constructed
   event reaches the normal event flow through its producing handle, not a direct fava admission
   method.
 - A10. `Fava::new` builds fava-publications and fava-subscriptions with fava-routing and closures that retrieve
-  the existing managed `Relay` for an exact `(URL, required account)` pair. There is no relay pool
+  the existing managed `Relay` for a URL. There is no relay pool
   or `build()`/install step. `fava` assembles the ordinary full-record drain into fava-events without
   domain interpretation.
 - A11. `fava` re-exports the owner types an app names in ordinary calls, so an app can import
@@ -716,8 +716,8 @@ queries pass through fava-events with its fixed cache and fava-publications depe
 Construction loads fava-publications silently, creates fava-events, attaches its processing-only
 event callback to producers, then resumes publication delivery. fava applies no event interpretation.
 fava-relay-pools creates one
-`Relay` for each `(URL, required account)` through `fava.relays().relay(url, required_account)`; the relay owns
-its own connection work. What a policy decides is in [Authentication](authentication.md).
+`Relay` for each URL through `fava.relays().relay(url)`; the relay owns
+its own connection work, and accounts never name a relay ([Authentication](authentication.md) A11). What a policy decides is in [Authentication](authentication.md).
 
 fava-events owns its processing worker and targeted cache metadata. The facade installs owner
 dependencies and forwards the observation callback (A20).

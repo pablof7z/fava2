@@ -77,9 +77,8 @@ producers.
 
 ## 6. Reaching relays
 
-Teaches fava-routing answering from memory and growing, connection identity as `(URL, required
-account)` with the required account constraining which account may authenticate rather than whether
-one does, passive observation, request sharing and the never-rewritten rule, and AUTH as an ordered
+Teaches fava-routing answering from memory and growing, one relay per URL whose connection is unattributed until it authenticates (then it is
+`(relay, account)`), passive observation, request sharing and the never-rewritten rule, and AUTH as an ordered
 async policy chain that blocks nothing — falling through on no decision, ending on a decision either
 way.
 

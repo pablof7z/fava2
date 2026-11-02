@@ -17,7 +17,7 @@ Nothing has used a relay at the start, and reading the pool creates and connects
 
 ```text
 assert_eq!($fava.relays().relays(), [])
-$id = $as_writer.publish($note)        # the writer's relay: idle, no REQ
+$id = $as_writer.publish($note)        # the relay: idle, no REQ
 $first = $fava.scoped($on_relay).subscribe({"authors": [$writer], "kinds": [1]}).start()
 wait!($first.heard.eose == [$relay])
 $one = $fava.relays().relays().snapshot()
@@ -25,7 +25,7 @@ assert_eq!($one.0.connected, true)
 assert_eq!($one.0.subscriptions.0.progress.eose, true)
 ```
 
-The same URL with and without an account are two relays. A second read with equal filters
+One URL is one relay whichever account asks. A second read with equal filters
 shares the REQ, so it has two holders; dropping one leaves one, and dropping the other removes
 the REQ once its CLOSE is written:
 
@@ -38,7 +38,7 @@ drop($first)
 wait!($fava.relays().relays().0.subscriptions.count == 0)
 ```
 
-`$fava.relays().relay($relay, null).nip11()` is the relay's NIP-11 document: `null` until
+`$fava.relays().relay($relay).nip11()` is the relay's NIP-11 document: `null` until
 fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/query.txt` reads it).
 
 ## Watch it
@@ -53,7 +53,7 @@ or a row switches to the NIP-11 tab, which shows the fetched document, and back.
 tools/cargow run -p fava-repl
 $pool = $fava.relays().relays()
 $sub = $fava.scoped(Scope::new().with_exclusive_relays(["wss://relay.damus.io"])).subscribe({"kinds": [1], "limit": 5}).start()
-$damus = $fava.relays().relay("wss://relay.damus.io", null)
+$damus = $fava.relays().relay("wss://relay.damus.io")
 ```
 
 `tests/pty.rs` drives both cards through a pseudo-terminal against an ordinary relay of its own

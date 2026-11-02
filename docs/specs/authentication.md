@@ -552,8 +552,36 @@ the signer's public key ([fava-signer](signer.md)).
   that scoped read authentication had no connection-isolation model (2026-09-17 11:12, Pi session
   `01a0af10-907f-765a-af35-b12fc1d4da15`; agent text). An agent then asked whether to keep separate
   read connections per `(relay URL, required account)`, recommending yes; the user answered "yes"
-  (2026-09-18 10:14, same session). Reads under different accounts then share no REQ, which
-  changes, for reads, the 2026-09-11 15:42 "No req_as".
+  (2026-09-18 10:14, same session). Reads under different accounts then shared no REQ, which
+  changed, for reads, the 2026-09-11 15:42 "No req_as". The user reversed this on 2026-11-02 (the
+  next entry): one connection per relay URL, unattributed until it authenticates.
+
+> I think this is wrong; I think it should be unattributed until someone logs in on that connection
+>
+> socket1= app connects to relay1.com
+> account alice, sub1= subscribe on relay1 with kinds:[1]
+> account bob, sub2= subscribe on relay1 with kinds:[2]
+> both subs continue running, both are on relay (relay1, unauthed)
+> account bob, pub1= publish on relay1 -> relay1 rejects it saying it needs to authenticate to publish
+> account bob, authenticates -> something in fava checks if socket1 can be authenticated -> is there non-bob activity in this socket right now? since yes (because of alice's sub1) -> socket2= new socket2 is opened ot relay1, authenticated, marked as (relay1, bob).
+> account bob, pub2= publish on relay1 -> automatically goes to (relay1, bob) instead of (relay1, unauthed)
+> account bob, sub3 = subscribe on relay1 with kinds:[3] -> automatically goes to (relay1, bob)
+>
+> we end up with sub1, sub2 running on socket1 and pub2 and sub3 on socket2
+>
+> the other possibility would be to authenticate socket1, alice's sub1 remains running but if alice tries to start any new activity on relay1 she would not find any relay with (relay1, alice) nor (relay1, unauthed) so it would create a new (relay, unauthed) connection.
+
+2026-11-02, Claude Code session. Reverses the 2026-09-18 10:14 "yes" to separate read
+connections per `(relay URL, required account)`: an agent asked, and the user answered "yes".
+Asked which of the two possibilities to follow: "option 2; simpler wins". Asked whether work with
+no account counts as another account's activity:
+
+> if the default scope has bob's account then it all runs under bob's account, so it'd prefer (relay, bob) over (relay, unauth) -- if there's no (relay, bob) but there is a (relay, unauth) it uses (relay, unauth) -- it remains as (relay, unauth) until an authentication is needed
+
+Asked whether a login or a relay challenge triggers the authentication: "whatever is simpler; the
+idea is that it remains as (relay, unauth) until the socket becomes authenticated (not before)".
+This changes A11 to A13, the connection choice in 2026-09-01 15:50 and 2026-09-03 06:11 ("a new
+connection is made"), and the pool's key. NIP-42 itself stays unbuilt.
 
 ## Assumptions
 
@@ -578,17 +606,17 @@ the signer's public key ([fava-signer](signer.md)).
   [fava-signer](signer.md): signers are told, never looked up). The account is the signer's public
   key. This is specified and not built; no `AuthenticationDecision` exists in the code yet.
 - A5. `AuthenticationChallenge` carries `relay` (the URL), `text` (the challenge), `attempt` (which
-  connection to that relay this is, counting from 1) and `required_account` (the account the
-  connection must authenticate as, if any).
+  connection to that relay this is, counting from 1) and `account` (the account of the work the
+  relay refused, if any, A11).
 - A6. Every challenge a connection receives reaches the policy, whether or not a required
   account, a pending send or an open REQ is waiting. The user said "we should always
   be listening for auth challenges and applying the auth policy the app wants for it"
   (2026-08-31 10:29) and "even if the app had no signers, we would still need to run the
   authentication policy of the app" (2026-08-31 10:32). The only exception is A8's: after the
-  policy declines with no required account, it is not asked again on that connection.
+  policy declines with no account, it is not asked again on that connection.
 - A7. A challenge is answered as soon as the policy agrees, before any `auth-required:` refusal,
   because some relays leave events out for an unauthenticated connection without saying so.
-- A8. The policy is asked once per challenge. When it declines with no required account, it is
+- A8. The policy is asked once per challenge. When it declines with no account, it is
   not asked that again on the connection; a send can still authenticate the connection as its
   author. When it declines an author, or the author's AUTH cannot be signed, it is not asked about
   that author again, and that author's sends to the relay are refused. After an AUTH the relay
@@ -600,31 +628,34 @@ the signer's public key ([fava-signer](signer.md)).
   and starts over (A8). There is no counter or guard for replaced challenges.
 - A10. The event the signer returned is written as given; fava does not check its kind, author,
   id, signature or tags. A signer error, or a policy answer naming an account other than the
-  required one, counts as a decline, and nothing is written. The required-account check stays
+  refused work's counts as a decline, and nothing is written. The required-account check stays
   under the user's under-validate rule, which is firm as a rule and hedged as applied to it
   ([Requested, not met by master](#requested-not-met-by-master)).
-- A11. A read authenticates as the account its relay requires. The pool keeps one relay per
-  `(URL, required account)`. A subscription whose scope names an account reads through the relay
-  that requires that account; the policy receives that account and can only accept it or decline.
-  A subscription whose scope names no account reads through the relay with no required account,
-  where the policy chooses any account.
-  A scope's account makes a separate relay even if the relay never asks for AUTH; the user
-  agreed to separate read connections per `(relay URL, required account)` (2026-09-18 10:14),
-  after saying the account is used "just in case a relay demands auth" (2026-09-11 15:42).
-  Open: a read whose scope names no account does not use the current account, while the user said "Not
-  specifying it means it uses the current logged in account" (2026-09-03 06:11, said of
-  `with_account`, after the 2026-09-01 15:39 answer that the policy picks the pubkey).
-- A12. Every send goes through the relay with no required account for its URL, never through a
-  required-account read relay, even one authenticated as the send's author. The send is first
-  written on that relay's main connection, whoever that connection is authenticated as. If the
-  relay answers `auth-required:` and the connection has a challenge but no identity yet, or is
-  authenticating as the send's author, the connection authenticates as the author and the send
-  waits there. Otherwise the send moves to a connection of the author's own, which authenticates as
-  the author and closes when the author has no sends left.
-  Which account a send authenticates as, and the first write on a connection authenticated as
-  another account, go against the user's words ([Requested, not met by master](#requested-not-met-by-master)).
-- A13. Authenticating the main connection as a send's author also authenticates it for the REQs it carries. The user called this case obscure and not worth stalling on (2026-08-31 10:39,
-  2026-09-01 15:05).
+- A11. **One connection per relay URL, unattributed until it authenticates (2026-11-02).**
+  `FavaRelayPools` keeps one `Relay` per URL; no account is part of its key, and no caller passes
+  one. A connection starts as `(relay, unattributed)` and stays that way until it authenticates.
+  When it authenticates as Bob it becomes `(relay, Bob)`. A scope's account never makes a
+  connection by itself, and a relay that never asks for AUTH never gets one per account. This
+  reverses the 2026-09-18 10:14 "yes" to separate read connections per `(relay URL, required
+  account)`. Authenticating needs an account, which is the account of the work the relay refused,
+  or the policy's pick when that work names none (agent decision, replacing "required account").
+  How a `Relay` holds more than one socket once a second account authenticates is decided when
+  AUTH is built; neither the pool nor its callers name accounts for it.
+- A12. **Choosing the connection.** Work as account X, a read or a send, uses `(relay, X)` if one
+  exists, otherwise `(relay, unattributed)`. Work whose scope names no account takes the default
+  scope's account first, so under a default scope with Bob's account everything prefers
+  `(relay, Bob)` over `(relay, unattributed)`, and uses `(relay, unattributed)` when no
+  `(relay, Bob)` exists. Work with no account at all uses `(relay, unattributed)` (agent decision).
+  Work as X never uses a connection authenticated as another account: when neither `(relay, X)`
+  nor `(relay, unattributed)` exists, a fresh unattributed connection opens. A send authenticates
+  as its publishing account (`PublicationRecord.account`), not as the event's author.
+- A13. **Authenticating (2026-11-02, "option 2; simpler wins").** When a connection authenticates
+  as Bob, it is authenticated in place and becomes `(relay, Bob)`. Other accounts' REQs already on
+  it keep running. New work from those accounts does not go there (A12). The user's other
+  possibility, opening a second socket for Bob when the first carries non-Bob activity, is not
+  followed. What triggers the authentication is whichever is simpler to build, a login or a relay
+  challenge or an `auth-required:` refusal; the connection stays unattributed until it
+  authenticates, not before.
 - A14. When AUTH does not happen (the policy declines, signing fails, or the relay answers the AUTH
   with `OK` false), what was refused on that connection ends with a message: a REQ reads
   `ReqState::Closed(message)`, and a send is answered
@@ -688,17 +719,13 @@ reconnect starts the connection over (A8).
 
 ### As whom
 
-Reads authenticate as their relay's required account (A11). The pool keeps one relay per
-`(URL, required account)`, so reads under different accounts, or under an account and under none,
-never share a connection ([fava-relay and fava-relay-pools](relays.md)). The scope's account decides which relay a
-subscription uses ([fava-scope](scope.md)); without one, the policy picks the account.
-
-Sends authenticate as the event's author (A12). A send is written on the main connection of the
-relay with no required account. If that connection has no identity yet it authenticates as the
-author; if it is authenticated as someone else and the relay refuses the send with
-`auth-required:`, the send moves to a connection of its author's own. That author connection
-exists while its author has sends to that relay. The number of accounts and connections per relay
-is not limited. Authenticating the main connection for a send also covers the REQs on it (A13).
+A relay URL has one connection, unattributed until it authenticates (A11). Work as an account
+uses that account's authenticated connection if there is one, otherwise the unattributed one
+(A12); the scope's account decides which ([fava-scope](scope.md)), and without one the default
+scope's account does. When a connection authenticates as Bob it is authenticated in place and
+becomes Bob's; REQs other accounts already hold on it keep running, and their new work opens a
+fresh unattributed connection (A13). Reads and sends follow the same rule, and a send
+authenticates as the account that publishes it.
 
 ### What waits, and how it ends
 
@@ -733,14 +760,13 @@ The user decided these; master does not do them.
   connection authenticated as Alice "simply does not match", and a new connection is made
   (2026-09-01 15:50); the same in the first two examples of 2026-09-03 06:11 and in 06:23. Hedged:
   06:24 calls it a high-level description to check against the code, and the third 06:11 example
-  sends Bob's signed event on Alice's connection. Master first writes Bob's send on the no-account
-  main connection whoever it is authenticated as, and moves it only after an `auth-required:`
-  refusal (A12).
+  sends Bob's signed event on Alice's connection. Specified for sends and reads alike (A12) and
+  not built: NIP-42 is not built.
 - A send authenticates under the acting account's access: the user agreed "yes on storying
   RelayAccess instead of author" (2026-08-30 18:12) and "Eliminate ALL other ways of specifying an
   account other than fava.with_account(bob)" (2026-09-03 06:11). Hedged: the coarse 2026-09-10
   08:21 example resends "on relay becomes authenticated by event.pubkey", "not to be taken
-  literally". Master always authenticates a send as the event's author (A12).
+  literally". A12 authenticates a send as its publishing account; not built.
 - Policies fava ships, such as authenticating to the user's own relays (the user's NIP-65 list)
   and never to relays their follows blocked, and a chain of policies asked one by one, the first
   decision winning, with an explicit fallback (2026-09-03 10:08, 2026-09-07 08:34 and 08:58).

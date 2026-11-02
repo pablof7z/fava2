@@ -1476,10 +1476,10 @@ A11.
     absence. After a relay's `CLOSED` the first waits to the deadline and shows the relay and
     its message under `heard.closed`.
   - The relay pool is `$fava.relays()`. `.relays()` prints every relay the pool holds, ordered by
-    URL then account, each `{ relay, account, connected, connect_error, subscriptions }` (`connect_error` is the
+    URL, each `{ relay, connected, connect_error, subscriptions }` (`connect_error` is the
     failure text or null, [relays](relays.md) A41), with each subscription
     printed as its own `RelaySubscription` value, its `progress` nested ([relays](relays.md) A39);
-    it creates and connects nothing. `$doc = $fava.relays().relay($url, null).nip11()` reads a NIP-11 document,
+    it creates and connects nothing. `$doc = $fava.relays().relay($url).nip11()` reads a NIP-11 document,
     awaited with `wait!($doc != null)`.
   - The explorer's `configure` installs `Outbox` then `Fallback`, both empty
     ([routing](routing.md) A29), and its module returns their handles: `outbox().add($url)` is
@@ -1585,7 +1585,7 @@ A11.
   | `/follow add K k1 k2`; `/follow remove K k1` | `$edit = fava_follows::follow($w.events.0, [k1, k2])`; `fava_follows::unfollow($w.events.0, [k1])` |
   | `/follow publish N --relay R [--created-at T]` | sign and publish `$edit` as above; `--created-at T` is `$edit.created_at(T)` before `finalize` |
   | `/relay list`; `/relay show R` | `$fava.relays().relays()` |
-  | `/relay document R` | `$doc = $fava.relays().relay(R, null).nip11()`, `wait!($doc != null)` |
+  | `/relay document R` | `$doc = $fava.relays().relay(R).nip11()`, `wait!($doc != null)` |
   | `/relay sent R --id X` | `sent(R, {"ids": [X]})` (explorer module, A75 item 5); `occurrences(X)` reads the relays the session's cache saw an event on |
   | `/router list`; `/router outbox add R` | `outbox().relays()`, `fallback().relays()`; `outbox().add(R)` |
   | `/seed ..`; `/query open ..`, `/query author ..`, `/query wait ..` | `seed(..)`; `query(..)`, `$q.set_author(..)`, `wait!` on `$q.events` (explorer module, A75 item 4) |
@@ -1883,14 +1883,12 @@ A11.
     (`Native::RelayMap`), which prints as the same list as before, so scripts are unchanged. A
     title bar with a badge `N OF M CONNECTED`, the relay count, how many failed and the REQs on
     every wire; then a row per relay in the pool's order: its host, `connected`, `not connected`
-    or `failed` with the connection error, its REQ count, and its required account when it has
-    one. These are what fava-relay exposes: `connected`, `connect_error` and `subscriptions`.
+    or `failed` with the connection error, its REQ count. These are what fava-relay exposes: `connected`, `connect_error` and `subscriptions`.
     It has no "connecting" state and no connection time, so the card shows neither.
   - A relay row offers `o open`, the line
-    `$relay_HOST = $fava.relays().relay("URL", null)` (A89: `HOST` is the host with every
-    character a name cannot hold turned into `_`, and the first eight characters of the account's
-    key follow when the relay has one, whose hex replaces `null`). `FavaRelayPools::relay` returns
-    the pool's relay for that key, so the line reads the relay the row shows; no binding was added.
+    `$relay_HOST = $fava.relays().relay("URL")` (A89: `HOST` is the host with every
+    character a name cannot hold turned into `_`). `FavaRelayPools::relay` returns
+    the pool's relay for that URL (the key was `(URL, account)` until 2026-11-02), so the line reads the relay the row shows; no binding was added.
   - The relay card is `fava_relay`'s widget for `Relay`: a badge with the connection state, the
     URL and the REQ count; the last connection error when the relay is not connected; the NIP-11
     document's `name`, `description`, `pubkey`, `contact`, `software`, `version`,
@@ -1937,8 +1935,7 @@ A11.
     `progress`, `connected` and `connect_error`.
   - Actions: the title bar offers `c close REQs` (`$sub.close()`), `s stop` (`$sub.stop()`),
     `d drop` (`drop($sub)`, the language's) and `x hide`; a relay row offers `o open`, the line
-    `$relay_HOST = $fava.relays().relay("URL", null)` (A86, A89), and `x hide`. `Relay` exposes no
-    required account, so `o open` always asks for the relay without one.
+    `$relay_HOST = $fava.relays().relay("URL")` (A86, A89), and `x hide`. One URL is one relay.
   - `drop($sub)` ends the card, and its summary says what it last showed:
     `$sub: dropped, 1 event, EOSE received, 1 relay request`. A `Live` taken from a
     `Subscription` is a holder, so the screen must not hold one: `Widget::kept` gives the screen

@@ -825,7 +825,20 @@ Superseded on 2026-10-22, when the user said “complete delete the event counti
 
 2026-09-15 15:06, Pi session `01a0a459-62a9-73e9-b1f0-ef5d0d30cc12`. This changes the 2026-09-10 20:15 entry: no `relay.search` (A27).
 
-- An agent asked whether to keep separate read connections per `(relay URL, required account)`, recommending yes; the user answered "yes" (2026-09-18 10:14, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`). This settles the 2026-08-31 10:32 idea (A1).
+- An agent asked whether to keep separate read connections per `(relay URL, required account)`, recommending yes; the user answered "yes" (2026-09-18 10:14, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`). This settled the 2026-08-31 10:32 idea (A1); the user reversed it on 2026-11-02: one connection per relay URL, unattributed until it authenticates ([Authentication](authentication.md) A11 to A13, which quote his words).
+
+> I think this is wrong; I think it should be unattributed until someone logs in on that connection
+>
+> …
+>
+> we end up with sub1, sub2 running on socket1 and pub2 and sub3 on socket2
+>
+> the other possibility would be to authenticate socket1, alice's sub1 remains running but if alice tries to start any new activity on relay1 she would not find any relay with (relay1, alice) nor (relay1, unauthed) so it would create a new (relay, unauthed) connection.
+
+2026-11-02, Claude Code session. Reverses the 2026-09-18 10:14 "yes" above. Asked which possibility, he
+answered "option 2; simpler wins"; asked what triggers the authentication: "whatever is simpler; the
+idea is that it remains as (relay, unauth) until the socket becomes authenticated (not before)". The
+full words are in [Authentication](authentication.md).
 
 > …
 > why? why would individual events have any type of routing exception? that should be completely irrelevant -- dig deep on this
@@ -972,9 +985,10 @@ blocks (A49).
 
 - A38. **Relay registry extraction (2026-10-23 agent proposal).** fava-relay-pools owns
   `FavaRelayPools::new(Arc<dyn fava_relay::Transport>, EventInput)` and
-  `relay(RelayUrl, Option<PublicKey>) -> fava_relay::Relay`. Clones share one registry; lookup
-  creates a relay on first use and retains it for the registry's lifetime. Equal URL/account
-  keys reuse that relay; distinct keys create distinct handles. Retention preserves identity
+  `relay(RelayUrl) -> fava_relay::Relay`. Clones share one registry; lookup
+  creates a relay on first use and retains it for the registry's lifetime. Equal URLs
+  reuse that relay; distinct URLs create distinct handles. The key was `(URL, required account)`
+  until 2026-11-02, when the user reversed it ([Authentication](authentication.md) A11). Retention preserves identity
   across idle periods without a second eviction policy. This is registry identity, not an AUTH
   implementation or a new connection-demand policy. fava assembles the owner; fava-relay owns
   each returned relay's connection work and receives the supplied event callback directly.
@@ -995,9 +1009,8 @@ blocks (A49).
 - A1. `fava-relay` is one relay: its connection while it is
   needed, its REQs, sends and notices, its AUTH answers, its NIP-11 document, the NIP-01
   messages and their codec, and the `Transport` contract. `fava-transport-websocket` does the
-  socket I/O and the NIP-11 HTTP fetch. `FavaRelayPools::relay(url, required_account)` keeps exactly one
-  `Relay` per `(URL, required account)` pair, where the account is only the one a relay's AUTH
-  must be answered as. The registry never connects or disconnects anything and receives no demand:
+  socket I/O and the NIP-11 HTTP fetch. `FavaRelayPools::relay(url)` keeps exactly one
+  `Relay` per URL; no account is part of its identity ([Authentication](authentication.md) A11). The registry never connects or disconnects anything and receives no demand:
   each `Relay` it returns counts what holds it and connects or disconnects itself.
   A relay's connection handling, REQ sharing, sends, AUTH and NIP-11 fetch are separate
   modules of `fava-relay` (A34); only socket I/O is a separate crate.
@@ -1074,8 +1087,8 @@ blocks (A49).
   `Send::release()` stops those reconnects and writes but keeps an optional answer from the
   current connection; it does not keep a connection open. Two sends of
   one event are two sends, including independent progress counts when their wire work is shared.
-  fava-publications send on the relay without a required account; which account answers AUTH for a send
-  is [Authentication](authentication.md)'s.
+  fava-publications send on the URL's relay like any other work; which account answers AUTH for a
+  send is [Authentication](authentication.md)'s.
 - A17. `Relay::nip11()` is a live `Option<Result<RelayDocument, String>>`: `None` while first
   fetched, the document (`fields` as sent and `self_key`, the relay's `self` key when it parses),
   or why there is none ("relay serves no NIP-11 document", or the fetch error). It is fetched the
@@ -1088,13 +1101,14 @@ blocks (A49).
 - A19. `Relay::connected()` is a live `bool`, true while the connection is open: it is how
   anything learns the connection was reset. There is no public connection number or
   authentication state on a `Relay`.
-- A20. A relay has one main connection for REQs, notices and sends, plus one connection
-  per additional author a send must authenticate as; neither is capped. A relay with a required
-  account answers AUTH on its main connection only as that account; REQs use the scope's account
-  as that required account. The AUTH event the signer returns is written as given, with no check
+- A20. A relay's connection starts unattributed and stays so until it authenticates, and when it
+  authenticates as Bob it becomes `(relay, Bob)`; REQs of other accounts already on it keep
+  running, and their new work opens a fresh unattributed connection. Work as account X uses
+  `(relay, X)` if one exists, otherwise `(relay, unattributed)`. The user decided this on
+  2026-11-02 ([Authentication](authentication.md) A11 to A13); NIP-42 is not built, so a `Relay`
+  has one connection today. The AUTH event the signer returns is written as given, with no check
   of it (the user's under-validate rule, [Requested, not met by master](#requested-not-met-by-master)). After AUTH succeeds, every
-  open relay subscription is written again. The case where one connection authenticated as Alice
-  still carries Bob's REQs is not handled beyond this. The rest of AUTH is
+  open relay subscription is written again. The rest of AUTH is
   [Authentication](authentication.md)'s.
 - A21. Each text message from a relay is decoded once, by the transport, with `fava_relay::decode`;
   an `EVENT`'s event is parsed straight from its raw JSON. A message of a type fava does not
@@ -1159,10 +1173,9 @@ blocks (A49).
   either creates no demand and starts no fetch. NIP-11 (reading `nip11()` starts a fetch, A17)
   and pending sends are not part of these values.
 - A40. **`RelayMap` is public (2026-10-28, user's "ok, I guess it sounds simple enough").**
-  `fava_relay_pools::RelayMap` is the named `BTreeMap<(RelayUrl, Option<PublicKey>), Relay>` that
+  `fava_relay_pools::RelayMap` is the named `BTreeMap<RelayUrl, Relay>` that
   `FavaRelayPools::relays()` returns, so an app can name the type. Its doc comment states the key:
-  the relay URL and the account the relay is required to authenticate as, `None` for no required
-  account (A1, A38). `fava` does not re-export `FavaRelayPools` types, so `RelayMap` is not
+  the relay URL (A1, A38). `fava` does not re-export `FavaRelayPools` types, so `RelayMap` is not
   re-exported either.
 - A41. **Why a relay did not connect (2026-10-28, user's "yes, keep the reason it didnt connect I
   guess"; agent decisions below).** `Relay::connect_error()` is a `Live<Option<TransportError>>`
@@ -1234,7 +1247,7 @@ blocks (A49).
   per-`Relay` total, and `Relay::invalid_events()` is that total as a `Live<u64>`. The subscription
   observes it once for that `Relay` and reports it as `RelayReply::invalid_events`
   ([fava-subscriptions](subscriptions.md) A7). The total stays with that `Relay` identity across its
-  REQs and reconnects; separate required-account `Relay` instances have separate totals. The relay
+  REQs and reconnects; separate `Relay` instances, one per URL, have separate totals. The relay
   stays connected and no relay policy is added; what an invalid event costs is the app's call (the user's "flag this to
   the app in some way, perhaps disconnect", 2026-07-11 08:00, is met by the flag).
 
@@ -1243,13 +1256,13 @@ blocks (A49).
 ### Crates
 
 `fava-relay` is one relay and `fava-transport-websocket` talks to the network (A1).
-fava-relay-pools owns the `(URL, required account)` registry and returns `fava_relay::Relay`
-through `FavaRelayPools::relay(url, required_account)` (A38). fava assembles the registry with
+fava-relay-pools owns the per-URL registry and returns `fava_relay::Relay`
+through `FavaRelayPools::relay(url)` (A38). fava assembles the registry with
 its transport and event callback.
 
 ```rust,ignore
 let pools = FavaRelayPools::new(transport, input);
-let relay = pools.relay("wss://relay.example".parse()?, None);
+let relay = pools.relay("wss://relay.example".parse()?);
 let req = relay.request(vec![Filter::new().author(bob)]);
 let progress = req.progress();                          // Live<ReqProgress>
 let sent = relay.send(signed_event).await;              // Option<SendOutcome>
@@ -1262,11 +1275,10 @@ let held = pools.relays();                             // Live<Arc<RelayMap>>
 
 ### `Relay` identity
 
-`FavaRelayPools::relay(url, required_account)`, with `required_account` an `Option`, gives the registry's one
-`Relay` for that URL and required account, making it on first use. Equal pairs share one relay and
-its connection; different accounts, and no account versus an account, do not (A1).
-[fava-subscriptions](subscriptions.md) take relays for the scope's account; [fava-publications](publications.md)
-take them without one (A16, A20). The registry holds no connection and makes no decision about one.
+`FavaRelayPools::relay(url)` gives the registry's one `Relay` for that URL, making it on first
+use. Equal URLs share one relay and its connection, whichever account asks (A1).
+[fava-subscriptions](subscriptions.md) and [fava-publications](publications.md) take the same
+relay (A16, A20). The registry holds no connection and makes no decision about one.
 
 ### Connection
 

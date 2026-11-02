@@ -307,8 +307,8 @@ carries.
 2026-09-11 15:42, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. Rejecting an agent's
 planned `req_as(account, ..)`: on reads the account only answers AUTH; it does not partition
 results. The user's 2026-09-18 10:14 "yes" to separate read connections per (relay URL, required account)
-(below) holds for reads; no `req_as` method was asked for again, and the account is named through
-the scope ([Authentication](authentication.md)).
+(below) was reversed on 2026-11-02 (below); no `req_as` method was asked for again, and the
+account is named through the scope ([Authentication](authentication.md)).
 
 > … 9. Yes
 >
@@ -653,7 +653,13 @@ them. At 14:54 an agent had recommended deleting that cross-field inference so t
 
 2026-09-18 10:14, Pi session `01a0af10-907f-765a-af35-b12fc1d4da15`. *Adjacent* (authentication): an
 agent asked whether reads keep separate connections per (relay URL, required account); the user
-agreed. It is how two scoped accounts read from one relay.
+agreed. The user reversed it on 2026-11-02:
+
+> I think this is wrong; I think it should be unattributed until someone logs in on that connection
+
+One connection per relay URL, unattributed until it authenticates; work as an account uses that
+account's connection if one exists, otherwise the unattributed one. His full words are in
+[Authentication](authentication.md).
 
 > publish with relays=false or empty on_relays and routing false should immediately error out for publication -- i.e. there's no point in saying .publish() when we have guarantee that the publication will never be sent anywhere -- there is "local-only" publication
 
@@ -887,7 +893,7 @@ quoted). Accepting a recent relay check is a per-call option on `subscribe`, not
   replaces `with_account(PublicKey)`, `clear_signer()` replaces `clear_account()` and `signer()`
   replaces the `account()` getter on `Scope`. The account is derived and never stored twice:
   `ResolvedScope::signer()` is the signer and `ResolvedScope::account()` is its public key, which
-  is what names the `(relay, account)` connection a read or publish uses. A scope with no signer
+  is the account a read or publish runs as ([Authentication](authentication.md) A12). A scope with no signer
   is read-only (A27 adds the bare-key account, also read-only). `ResolvedScope` compares signers by identity (the same object) and is neither
   serializable nor hashable: no hash-keyed scope exists, and a publication record keeps only the
   account ([fava-publications](publications.md) A41). `fava-scope` depends on `fava-signer` for the
@@ -955,8 +961,11 @@ quoted). Accepting a recent relay check is a per-call option on `subscribe`, not
   never changes afterwards; later `apply` calls change neither existing handles nor admitted work.
   Each ordinary `Fava` operation copies the defaults when called. Keeping `Fava` cloneable is the
   agent's recommendation, which the user accepted ("ok", 2026-09-24 17:44).
-- A12. The scoped account (a signer's public key, or a bare key under A27) is the required AUTH account of the relay connections a scoped
-  read uses and the connection a publish goes through. The scope's signer is also the only signer
+- A12. The scoped account (a signer's public key, or a bare key under A27) is the account a scoped
+  read or publish runs as. It uses the relay's connection authenticated as that account if there
+  is one, otherwise the relay's unattributed connection; a relay has one connection per URL until
+  one authenticates ([Authentication](authentication.md) A11 to A13, 2026-11-02, reversing the
+  per-`(URL, account)` connections of 2026-09-18). The scope's signer is also the only signer
   `Scoped::sign` uses, whatever the event's `pubkey`; a scope without one (no account, or a bare key) fails signing with
   `SignError::NoSigner` ([fava-signer](signer.md)). It never filters results:
   events read over one account's connection are visible to every scope. An already signed event
@@ -1075,9 +1084,8 @@ the canonical `ResolvedScope` to fava-subscriptions.
 A passive live read uses `subscribe` with relay work disabled. `query`
 reads the current event level without opening relay work.
 Results under exclusivity are limited to the exclusive set (A6, A22); all reads include available stored matches
-and unfinished publications (A20). A scoped account's reads use relay connections
-that require that account, one connection per (relay URL, required account)
-([Authentication](authentication.md)).
+and unfinished publications (A20). A scoped account's reads use the relay's connection authenticated as that
+account if there is one, otherwise its unattributed connection ([Authentication](authentication.md)).
 
 A scope covers only the operation its handle performs. A request's live inputs, such as the
 follow list from `fava_follows::follows(&fava, …)`, come from observations their helper opened

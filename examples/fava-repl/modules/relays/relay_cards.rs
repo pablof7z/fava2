@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use fava_live::Changes;
-use fava_primitives::{PublicKey, RelayUrl};
+use fava_primitives::RelayUrl;
 use fava_relay::{Relay, RelaySubscription, ReqState};
 use fava_relay_pools::RelayMap;
 use ratatui::buffer::Buffer;
@@ -17,8 +17,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget as _};
 
 use crate::bindings::card::{
-    AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, host, pad, row, short_id,
-    styled, tab_bar,
+    AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, host, pad, row, styled,
+    tab_bar,
 };
 use crate::value::{Native, Value, relay_changes};
 use crate::widget::{Action, Pulse, Row, Widget};
@@ -62,26 +62,22 @@ fn reqs(count: usize) -> String {
     }
 }
 
-/// The variable that holds the pool's relay for `url` and `account`: `$relay_` and the host with
-/// every character a name cannot hold turned into `_`, and the first eight characters of the
-/// account's key when there is one. It is a variable so the relay gets a chip on the status bar.
-fn relay_variable(url: &RelayUrl, account: Option<&PublicKey>) -> String {
+/// The variable that holds the pool's relay for `url`: `$relay_` and the host with every
+/// character a name cannot hold turned into `_`. It is a variable so the relay gets a chip on the
+/// status bar.
+fn relay_variable(url: &RelayUrl) -> String {
     let host: String = host(url)
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { '_' })
         .collect();
-    match account {
-        Some(key) => format!("$relay_{host}_{}", &key.to_hex()[..8]),
-        None => format!("$relay_{host}"),
-    }
+    format!("$relay_{host}")
 }
 
-/// The line that reads the pool's relay for `url` and `account` into its variable, so it gets a
-/// chip and a card of its own.
-pub(crate) fn open_line(url: &RelayUrl, account: Option<&PublicKey>) -> String {
-    let variable = relay_variable(url, account);
-    let account = account.map_or_else(|| "null".to_owned(), |key| format!("\"{}\"", key.to_hex()));
-    format!("{variable} = $fava.relays().relay(\"{url}\", {account})")
+/// The line that reads the pool's relay for `url` into its variable, so it gets a chip and a card
+/// of its own.
+pub(crate) fn open_line(url: &RelayUrl) -> String {
+    let variable = relay_variable(url);
+    format!("{variable} = $fava.relays().relay(\"{url}\")")
 }
 
 /// The terminal instruction that collapses the card of `variable` to its chip.
@@ -155,11 +151,11 @@ impl PoolCard {
         }
         let column = relays
             .keys()
-            .map(|(url, _)| host(url).chars().count())
+            .map(|url| host(url).chars().count())
             .max()
             .unwrap_or(0)
             + 3;
-        for (index, ((url, account), relay)) in relays.iter().enumerate() {
+        for (index, (url, relay)) in relays.iter().enumerate() {
             let index = index + 1;
             let link = Link::of(relay);
             let (mark, word, colour) = link.look();
@@ -171,9 +167,6 @@ impl PoolCard {
                 bold(pad(word, 15), colour),
                 styled(pad(&reqs(relay.subscriptions().snapshot().len()), 9), DIM),
             ];
-            if let Some(account) = account {
-                left.push(styled(format!("as {}  ", short_id(&account.to_hex())), DIM));
-            }
             if let Link::Failed(error) = link {
                 left.push(styled(error, DIM));
             }
@@ -232,11 +225,8 @@ impl Widget for PoolCard {
         let mut rows = vec![Row {
             actions: vec![hide(variable)],
         }];
-        rows.extend(relays.keys().map(|(url, account)| Row {
-            actions: vec![
-                Action::new('o', "open", open_line(url, account.as_ref())),
-                hide(variable),
-            ],
+        rows.extend(relays.keys().map(|url| Row {
+            actions: vec![Action::new('o', "open", open_line(url)), hide(variable)],
         }));
         rows
     }
@@ -254,7 +244,7 @@ impl Widget for PoolCard {
         );
         let failures: Vec<String> = relays
             .iter()
-            .filter_map(|((url, _), relay)| match Link::of(relay) {
+            .filter_map(|(url, relay)| match Link::of(relay) {
                 Link::Failed(error) => Some(format!("{}: {error}", host(url))),
                 _ => None,
             })
@@ -531,11 +521,11 @@ mod tests {
     fn opening_a_relay_is_a_line_that_reads_it_from_the_pool_into_a_variable() {
         let url: RelayUrl = "wss://relay.example".parse().unwrap();
         assert_eq!(
-            open_line(&url, None),
-            format!("$relay_relay_example = $fava.relays().relay(\"{url}\", null)")
+            open_line(&url),
+            format!("$relay_relay_example = $fava.relays().relay(\"{url}\")")
         );
         let local: RelayUrl = "ws://127.0.0.1:7000".parse().unwrap();
-        assert_eq!(relay_variable(&local, None), "$relay_127_0_0_1_7000");
+        assert_eq!(relay_variable(&local), "$relay_127_0_0_1_7000");
     }
 
     #[test]

@@ -35,7 +35,7 @@ publications.on_stop(Arc::new(|id| println!("stopped event: {id}")));
 # use fava_primitives::{PublicKey, RelayUrl};
 # use fava_signer::Signer;
 # fn example(publications: &FavaPublications, signers: Vec<Arc<dyn Signer>>, routing: FavaRouting,
-#     relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static) {
+#     relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static) {
 publications.start_delivery(signers, routing, relay_for);
 # }
 ```
@@ -45,7 +45,7 @@ by the owner.
 
 ## Publish and observe progress
 
-`publish(Arc<Event>, ResolvedScope)` saves the event and the scope's connection account and
+`publish(Arc<Event>, ResolvedScope)` saves the event and the publishing account and
 returns a `PublicationId`.
 `publication(id)` returns `Option<Live<PublicationState>>`, including for retained stopped or
 finished publications. Unknown IDs return `None`.
@@ -53,8 +53,7 @@ finished publications. Unknown IDs return `None`.
 `PublicationState::record` is the publication's `PublicationRecord`:
 
 - `event`: the event, with its signature when available.
-- `account`: the key whose `(relay, account)` connection delivers it (the publishing scope's
-  signer key). It differs from the event's author when you republish someone else's event.
+- `account`: the publishing scope's signer key. It differs from the event's author when you republish someone else's event.
 - `targets` and `answers`: intended destinations and each relay's first `Accepted` or `Refused`
   answer, including its message. `unanswered_relays()` identifies pending targets.
 - `routing_finished` and `stopped`: destination discovery has finished, and delivery was
@@ -108,8 +107,7 @@ event is signed by the signer whose key is its author. `publish` refuses an unsi
 immediately when the scope has no signer (`PublishError::NoSigner`) or its signer is not the
 author (`PublishError::SignerMismatch`). The signer lives in memory beside the record; the record
 stores only `account`. A signer whose remote end is offline leaves the sign request pending in the
-signer. Signing preserves the finalized event's author, fields and ID; relay lookup uses the
-record's `account`.
+signer. Signing preserves the finalized event's author, fields and ID.
 
 After a restart, `start_delivery` receives the signers the app restored and matches each restored
 unsigned publication to the signer whose key is its event's author. A publication whose author has

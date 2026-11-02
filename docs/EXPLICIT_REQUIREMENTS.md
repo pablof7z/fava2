@@ -690,9 +690,39 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   rejected it: "No req_as. The use of the account is just in case a relay demands auth so we may
   auth with that account" (2026-09-11). On 2026-09-18 an agent asked whether to keep separate read
   connections per relay URL and required account, and the user answered "yes". The later answer
-  holds for reads: reads under different accounts use separate connections, so REQs are shared only
-  between reads under the same account. The user did not ask for a `req_as` method again; the
-  account is named through the scope.
+  held for reads until 2026-11-02, when the user reversed it (see «One connection per relay URL»
+  below): reads under different accounts share one connection. The user did not ask for a `req_as`
+  method again; the account is named through the scope.
+- One connection per relay URL, changed 2026-11-02. The user said of per-account connections: "I
+  think this is wrong; I think it should be unattributed until someone logs in on that connection"
+  (2026-11-02). His example:
+
+  > socket1= app connects to relay1.com
+  > account alice, sub1= subscribe on relay1 with kinds:[1]
+  > account bob, sub2= subscribe on relay1 with kinds:[2]
+  > both subs continue running, both are on relay (relay1, unauthed)
+  > account bob, pub1= publish on relay1 -> relay1 rejects it saying it needs to authenticate to publish
+  > account bob, authenticates -> something in fava checks if socket1 can be authenticated -> is there non-bob activity in this socket right now? since yes (because of alice's sub1) -> socket2= new socket2 is opened ot relay1, authenticated, marked as (relay1, bob).
+  > account bob, pub2= publish on relay1 -> automatically goes to (relay1, bob) instead of (relay1, unauthed)
+  > account bob, sub3 = subscribe on relay1 with kinds:[3] -> automatically goes to (relay1, bob)
+  >
+  > we end up with sub1, sub2 running on socket1 and pub2 and sub3 on socket2
+  >
+  > the other possibility would be to authenticate socket1, alice's sub1 remains running but if alice tries to start any new activity on relay1 she would not find any relay with (relay1, alice) nor (relay1, unauthed) so it would create a new (relay, unauthed) connection.
+
+  An agent asked whether this reverses the 2026-09-18 "yes" to separate read connections per
+  `(relay URL, required account)`; the user answered "yes". Asked which of the two possibilities
+  to follow, the user answered "option 2; simpler wins": authenticate the existing socket, and
+  its other accounts' REQs keep running. Asked whether work with no account counts as activity
+  of another account, he answered: "if the default scope has bob's account then it all runs under
+  bob's account, so it'd prefer (relay, bob) over (relay, unauth) -- if there's no (relay, bob) but
+  there is a (relay, unauth) it uses (relay, unauth) -- it remains as (relay, unauth) until an
+  authentication is needed". Asked what triggers the authentication, a login or a relay challenge,
+  he answered: "whatever is simpler; the idea is that it remains as (relay, unauth) until the
+  socket becomes authenticated (not before)". This changes the 2026-09-18 "yes" (reads under
+  different accounts no longer use separate connections) and the 2026-09-01 and 2026-09-03 sends
+  rule only in how a connection is chosen: work as an account uses that account's connection if
+  one exists, otherwise the unattributed one.
 - A write under an account must reach a connection authenticated as that account: the user demanded
   that a hard-coded unauthenticated access for writes be fixed, and agreed to an agent's fix that a
   write keeps the relay access it authenticates under rather than its author (2026-08-30).
@@ -705,8 +735,8 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   2026-09-11 an agent listed that events read over AUTH as one account (for example a private group)
   are visible to the other accounts' scopes, since every account in one fava belongs to one local
   user; the user answered "9. Yes". Only the merging part changed: results read over AUTH as one
-  account are visible to every account's scopes. Separate network work per account for reads still
-  holds (2026-09-18, see «`req_as`, in order…»).
+  account are visible to every account's scopes. Separate network work per account for reads held
+  from 2026-09-18 until 2026-11-02 (see «`req_as`, in order…»); it no longer holds.
 - Fava should provide policy primitives, such as authenticating to relays in the app user's relay
   list and never to relays the app user's follows blocked (2026-09-03); the app user's relays are
   whatever is in that user's NIP-65 list, and what counts is up to the policy (2026-09-07). Policies
@@ -2361,7 +2391,8 @@ fava-scope).
   come exclusively from those relays, and the account "in case relays are/might need AUTH, or for
   publishing", and "I think the store should use this same scope, as well as fava-events,
   fava-publish" (2026-09-11). On reads the account is only for AUTH, with no `req_as`, and reads
-  under different scoped accounts use separate connections (see Authentication).
+  under different scoped accounts use one connection per relay URL until a connection authenticates
+  (changed 2026-11-02, see Authentication).
 - An agent listed that `cache: false` affects reads only and every event is still written to the
   cache; the user answered "10 no" and added that ephemeral events are never written to the cache
   (2026-09-11). Asked the same day whether replacements and deletions always reach the cache even

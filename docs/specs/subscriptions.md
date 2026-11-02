@@ -1183,15 +1183,13 @@ rule: no splitting, a mixed filter is sent whole.
   but we'll do that later ... if a fava-relay will send a subscription with items in a filter that
   exceed its limit it should split it in multiple REQs, for fava-subscriptions this will happen
   transparently"). The fix is future fava-relay behaviour ([relays](relays.md)), tracked as
-  `fava2/fava-relay-splits-reqs-whose-filter`; this crate adds no author threshold. The key names the URL, not
-  the account the connection answers AUTH as; the account never filters results (A24).
+  `fava2/fava-relay-splits-reqs-whose-filter`; this crate adds no author threshold. The key names the URL; the account never filters results (A24).
 
 - A37. **A relay request holds its connection, not a URL (2026-10-28 agent API choice;
   implemented).** The user asked that an app know each relay's status, "in EOSE" or "waiting for
-  the relay to come online" ([E2E apps](e2e-apps.md)). The pool keys connections by URL and
-  account ([fava-relay and fava-relay-pools](relays.md)), so a URL cannot say which connection
+  the relay to come online" ([E2E apps](e2e-apps.md)). A relay can hold more than one connection once one authenticates ([Authentication](authentication.md) A13), so a URL cannot say which connection
   holds a REQ. `RelayRequest::relay` is the `fava_relay::Relay` the REQ was opened on, the handle
-  `relay_for` returned for the scope's account:
+  `relay_for` returned for the URL:
 
   ```rust
   pub struct RelayRequest { pub relay: Relay, pub filters: Arc<[Filter]>, pub progress: Live<ReqProgress> }
@@ -1384,8 +1382,9 @@ rule: no splitting, a mixed filter is sent whole.
 - A23. `watch` is `subscribe` with relay work disabled, whatever the scope; `query`
   opens the same level without relay work and drops it. All three run through one
   `FavaSubscriptions::open` path.
-- A24. The scope's account is used only to take relay connections that answer AUTH as that
-  account ([Authentication](authentication.md)); it never filters results.
+- A24. The scope's account is used only to choose a relay connection, the one authenticated as
+  that account or else the unattributed one ([Authentication](authentication.md) A12); it never
+  filters results.
 - A25. A live input is an ordinary value built by its own call (for example
   `fava_follows::follows(&fava, ..)`, which subscribes with `Fava`'s defaults); a subscription does
   not pass its scope to the observations behind its inputs. This is master's behavior, not the

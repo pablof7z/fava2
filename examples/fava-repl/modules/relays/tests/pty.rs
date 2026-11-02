@@ -169,7 +169,7 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     let variable = format!("$relay_{}", relay.host().replace(['.', ':'], "_"));
     terminal.send("o");
     terminal.wait_for(&format!(
-        "fava> {variable} = $fava.relays().relay(\"{}\", null)",
+        "fava> {variable} = $fava.relays().relay(\"{}\")",
         relay.url
     ));
     enter(&mut terminal, &format!("/show {variable}"));

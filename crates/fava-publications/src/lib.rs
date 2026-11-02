@@ -99,9 +99,9 @@ pub struct PublicationRecord {
     pub id: PublicationId,
     /// The event itself. Unsigned until a signer signs it during delivery.
     pub event: Arc<Event>,
-    /// The account whose `(relay, account)` connection delivers this event: the publishing
-    /// scope's signer key. It can differ from the event's author, because republishing someone
-    /// else's event goes through your own connection. `None` when the scope had no signer.
+    /// The account that published this event: the publishing scope's signer key. It can differ
+    /// from the event's author, because you can republish someone else's event. `None` when the
+    /// scope had no signer.
     pub account: Option<PublicKey>,
     /// Every relay this publication is intended to reach, including relays discovered later by
     /// routing. This is the only place intended relays are kept: the event cache links an event
@@ -222,7 +222,7 @@ pub trait PublicationStore: Send + Sync + 'static {
 struct Delivery {
     signers: Vec<Arc<dyn Signer>>,
     routing: FavaRouting,
-    relay_for: Arc<dyn Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync>,
+    relay_for: Arc<dyn Fn(RelayUrl) -> Relay + Send + Sync>,
 }
 
 enum SendResult {
@@ -234,7 +234,7 @@ impl Delivery {
     fn new(
         signers: Vec<Arc<dyn Signer>>,
         routing: FavaRouting,
-        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
+        relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
     ) -> Self {
         Self {
             signers,
@@ -436,7 +436,7 @@ impl FavaPublications {
         &self,
         signers: impl IntoIterator<Item = Arc<dyn Signer>>,
         routing: FavaRouting,
-        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
+        relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
     ) {
         *self
             .delivery
@@ -953,7 +953,7 @@ impl FavaPublications {
             if started.contains(&relay) {
                 continue;
             }
-            let relay_handle = (delivery.relay_for)(relay.clone(), record.account);
+            let relay_handle = (delivery.relay_for)(relay.clone());
             started.insert(relay.clone());
             let send = relay_handle.send(event.clone());
             let accepted_elsewhere = accepted.subscribe();
@@ -1015,7 +1015,7 @@ mod tests {
         store: impl PublicationStore,
         signers: Vec<Arc<dyn Signer>>,
         routing: FavaRouting,
-        relay_for: impl Fn(RelayUrl, Option<PublicKey>) -> Relay + Send + Sync + 'static,
+        relay_for: impl Fn(RelayUrl) -> Relay + Send + Sync + 'static,
         on_record: EventCallback,
     ) -> Result<FavaPublications, StoreFailure> {
         let publications = open(store, on_record)?;
@@ -1198,7 +1198,7 @@ mod tests {
             store.clone(),
             no_signers(),
             FavaRouting::new(),
-            move |_, _| relay.clone(),
+            move |_| relay.clone(),
             discarded(),
         )
         .unwrap();
@@ -1262,7 +1262,7 @@ mod tests {
     async fn existing_delivery_reassembly_clears_the_previous_attempt_error() {
         let author = TestAccount::new("alice").public_key();
         let publications = FavaPublications::open(MemoryStore::default()).unwrap();
-        publications.start_delivery(no_signers(), FavaRouting::new(), |_, _| {
+        publications.start_delivery(no_signers(), FavaRouting::new(), |_| {
             panic!("unsigned event")
         });
         let event = Arc::new(
@@ -1297,7 +1297,7 @@ mod tests {
         publications.start_delivery(
             vec![Arc::new(PendingSigner(author)) as Arc<dyn Signer>],
             FavaRouting::new(),
-            |_, _| panic!("unsigned event"),
+            |_| panic!("unsigned event"),
         );
         tokio::time::timeout(Duration::from_secs(1), async {
             while progress.snapshot().signing_error.is_some() {
@@ -1737,9 +1737,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retains_the_connection_account_not_the_author_and_the_intended_relay() {
+    async fn retains_the_publishing_account_not_the_author_and_the_intended_relay() {
         let relay = RelayUrl::parse("wss://relay.example").unwrap();
-        // Alice republishes Bob's event through her own connection.
+        // Alice republishes Bob's event.
         let event = TestAccount::new("bob").note("hello", 1).await;
         let alice = TestAccount::new("alice");
         let publications = open(MemoryStore::default(), discarded()).unwrap();
@@ -1879,16 +1879,11 @@ mod tests {
         let transport: Arc<dyn Transport> = Arc::new(TestTransport(connects));
         let (records, _) = mpsc::unbounded_channel();
         let relay = Relay::new(relay_url.clone(), transport, relay_input(sink(records)));
-        let acquired_as = Arc::new(Mutex::new(Vec::new()));
-        let seen_accounts = Arc::clone(&acquired_as);
         let publications = open_with_delivery(
             store,
             signers,
             FavaRouting::new(),
-            move |_, account| {
-                seen_accounts.lock().unwrap().push(account);
-                relay.clone()
-            },
+            move |_| relay.clone(),
             discarded(),
         )
         .unwrap();
@@ -1946,7 +1941,6 @@ mod tests {
             publication.answers.get(&relay_url),
             Some(RelayAnswer::Accepted { message }) if message == "stored"
         ));
-        assert_eq!(*acquired_as.lock().unwrap(), vec![Some(alice.public_key())]);
     }
 
     fn unsigned_by(author: PublicKey) -> Arc<Event> {
@@ -2025,7 +2019,7 @@ mod tests {
             FavaRouting::new(),
             {
                 let relay = relay.clone();
-                move |_, _| relay.clone()
+                move |_| relay.clone()
             },
             discarded(),
         )
@@ -2050,7 +2044,7 @@ mod tests {
         publications.start_delivery(
             vec![alice.signer() as Arc<dyn Signer>],
             FavaRouting::new(),
-            move |_, _| relay.clone(),
+            move |_| relay.clone(),
         );
         tokio::time::timeout(Duration::from_secs(1), async {
             while progress.snapshot().record.event.sig.is_none() {
@@ -2094,7 +2088,7 @@ mod tests {
             store,
             no_signers(),
             FavaRouting::new(),
-            move |_, _| relay.clone(),
+            move |_| relay.clone(),
             discarded(),
         )
         .unwrap();
@@ -2132,7 +2126,7 @@ mod tests {
             MemoryStore::default(),
             no_signers(),
             routing.clone(),
-            move |_, _| first_runtime.clone(),
+            move |_| first_runtime.clone(),
             discarded(),
         )
         .unwrap();
@@ -2167,7 +2161,7 @@ mod tests {
             reopened_store,
             no_signers(),
             reopened_routing,
-            move |_, _| runtime.clone(),
+            move |_| runtime.clone(),
             discarded(),
         )
         .unwrap();
@@ -2222,7 +2216,7 @@ mod tests {
             store,
             no_signers(),
             routing,
-            move |_, _| runtime.clone(),
+            move |_| runtime.clone(),
             discarded(),
         )
         .unwrap();
@@ -2304,7 +2298,7 @@ mod tests {
             MemoryStore::default(),
             no_signers(),
             routing.clone(),
-            move |url, _| {
+            move |url| {
                 let mut relays = relays_for_delivery.lock().unwrap();
                 relays
                     .entry(url.clone())
@@ -2373,7 +2367,7 @@ mod tests {
             store.clone(),
             no_signers(),
             FavaRouting::new(),
-            move |relay, _| {
+            move |relay| {
                 if relay == accepted_for_delivery {
                     accepted_runtime.clone()
                 } else {
@@ -2541,7 +2535,7 @@ mod tests {
             MemoryStore::default(),
             no_signers(),
             FavaRouting::new(),
-            move |_, _| relay.clone(),
+            move |_| relay.clone(),
             discarded(),
         )
         .unwrap();
