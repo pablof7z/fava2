@@ -55,6 +55,9 @@ impl Action {
     }
 }
 
+/// The key that switches a selected card to its next tab.
+pub const SWITCH_TAB: crossterm::event::KeyCode = crossterm::event::KeyCode::Tab;
+
 /// One row a person can select, with what it can do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Row {
@@ -81,8 +84,17 @@ pub trait Widget: Send + Sync + 'static {
         false
     }
 
-    /// The rows the widget takes when drawn `width` columns wide.
-    fn height(&self, state: &Self::State, width: u16) -> u16;
+    /// The names of the card's tabs, left to right; the card opens on the first. A card with
+    /// fewer than two tabs has none to switch: the default, none. `Tab` on a selected card
+    /// switches to the next tab, and the screen gives [`height`](Self::height) and
+    /// [`draw`](Self::draw) the index of the one showing. The widget draws its own tab bar.
+    fn tabs(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The rows the widget takes when drawn `width` columns wide, on tab `tab` (always 0 for a
+    /// widget without [`tabs`](Self::tabs)).
+    fn height(&self, state: &Self::State, tab: usize, width: u16) -> u16;
 
     /// Draws the state into `area`, as tall as [`height`](Self::height) unless the screen has
     /// too little room, when the bottom rows are left out. `focus` is the index into
@@ -91,6 +103,7 @@ pub trait Widget: Send + Sync + 'static {
         &self,
         state: &Self::State,
         pulse: Pulse,
+        tab: usize,
         focus: Option<usize>,
         area: Rect,
         buffer: &mut Buffer,
@@ -143,11 +156,13 @@ pub(crate) struct Shown {
 pub(crate) trait Drawing: Send + Sync {
     fn chip(&self, value: &Value, pulse: Pulse) -> Vec<Span<'static>>;
     fn ends_when_dropped(&self) -> bool;
-    fn height(&self, value: &Value, width: u16) -> u16;
+    fn tabs(&self) -> &'static [&'static str];
+    fn height(&self, value: &Value, tab: usize, width: u16) -> u16;
     fn draw(
         &self,
         value: &Value,
         pulse: Pulse,
+        tab: usize,
         focus: Option<usize>,
         area: Rect,
         buffer: &mut Buffer,
@@ -168,20 +183,25 @@ impl<W: Widget> Drawing for W {
         Widget::ends_when_dropped(self)
     }
 
-    fn height(&self, value: &Value, width: u16) -> u16 {
-        W::state(value).map_or(0, |state| Widget::height(self, state, width))
+    fn tabs(&self) -> &'static [&'static str] {
+        Widget::tabs(self)
+    }
+
+    fn height(&self, value: &Value, tab: usize, width: u16) -> u16 {
+        W::state(value).map_or(0, |state| Widget::height(self, state, tab, width))
     }
 
     fn draw(
         &self,
         value: &Value,
         pulse: Pulse,
+        tab: usize,
         focus: Option<usize>,
         area: Rect,
         buffer: &mut Buffer,
     ) {
         if let Some(state) = W::state(value) {
-            Widget::draw(self, state, pulse, focus, area, buffer);
+            Widget::draw(self, state, pulse, tab, focus, area, buffer);
         }
     }
 

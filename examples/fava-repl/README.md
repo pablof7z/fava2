@@ -234,8 +234,9 @@ draws nothing and prints the value as JSON.
 The relay pool's relays (`$pool = $fava.relays().relays()`) are a card with a row per relay:
 connected, not connected, or failed with the connection error, and its REQ count. `o` on a row
 runs `$relay_relay_example = $fava.relays().relay("wss://relay.example", null)`, whose `Relay` has
-its own chip and card: the connection, the NIP-11 document once fetched (expanding the card
-fetches it), and each REQ with its id, state, EOSE, holders and filters. Neither ends, so each
+its own chip and card: the connection and each REQ with its id, state, EOSE, holders and filters on the Overview tab,
+and the NIP-11 document once fetched on the NIP-11 tab (`Tab` on the selected card switches tabs;
+expanding the card fetches the document). Neither ends, so each
 stays on the bar until you remove it; `x hide` on a card collapses it to its chip.
 
 A `Subscription` is a card too. A `subscribe` line that binds nothing is dropped on the spot, as in
@@ -269,22 +270,32 @@ relay's chip. `drop($sub)` closes the REQs and ends the widget with its summary
 
   CONNECTED   Relay  ws://127.0.0.1:54003                                   1 REQ
 
-  NIP-11
+  [Overview]  NIP-11
+
+  REQs  1 on the wire
+  ● fava-1  active   EOSE ✓   1 holder   [{"kinds":[1]}]
+```
+
+`Tab` on the relay card shows the other tab:
+
+```text
+  CONNECTED   Relay  ws://127.0.0.1:54003                                   1 REQ
+
+   Overview  [NIP-11]
+
   name         fava2-e2e-isolated
   description  Disposable loopback-only Fava2 E2E relay
   software     https://git.sr.ht/~gheartsfield/nostr-rs-relay
   version      0.8.12
   NIPs         1, 2, 9, 11, 12, 15, 16, 20, 22, 33, 40, 42
   limits       payment_required false
-
-  REQs  1 on the wire
-  ● fava-1  active   EOSE ✓   1 holder   [{"kinds":[1]}]
 ```
 
 A widget belongs to a value type: the type's binding supplies it with
 `TypeBinding::with_widget(widget)`, where `widget` implements `Widget` (its chip for the status
 bar, its height, its drawing with `ratatui`, its selectable rows and their `Action` lines,
-whether it is over, whether it ends when dropped, its summary).
+whether it is over, whether it ends when dropped, its summary, and optionally `tabs` that `Tab`
+switches between).
 A type that is not held in a `Live` but changes through `Live`s of its own, as `Relay` does, also
 names those changes (`Widget::changes`), and a line whose value is of that type draws it too.
 The cards are `fava_publications`' widget for `PublicationState`, `fava_relay_pools`' for

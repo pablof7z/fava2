@@ -17,6 +17,9 @@ const UNREACHABLE: &str = "ws://127.0.0.1:9";
 const UP: &str = "\x1b[A";
 /// Option+Down as iTerm2 sends it with the Option key set to Normal: xterm modifier 3 is Alt.
 const ALT_DOWN: &str = "\x1b[1;3B";
+const RIGHT: &str = "\x1b[C";
+const TAB: &str = "\t";
+const ESC: &str = "\x1b";
 
 /// An ordinary relay the test owns, which serves a NIP-11 document named `fava2-e2e-isolated`.
 struct OrdinaryRelay {
@@ -161,8 +164,8 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
     assert!(screen.contains("o open"), "{screen}");
 
     // `o` runs the line that reads the relay from the pool into a variable named for its host:
-    // its chip joins the bar, and `/show` draws its card with the NIP-11 document once fetched
-    // and the read's REQ with its EOSE.
+    // its chip joins the bar, and `/show` draws its card on the Overview tab: the read's REQ with
+    // its EOSE, and no NIP-11 document, which is the next tab.
     let variable = format!("$relay_{}", relay.host().replace(['.', ':'], "_"));
     terminal.send("o");
     terminal.wait_for(&format!(
@@ -170,7 +173,6 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
         relay.url
     ));
     enter(&mut terminal, &format!("/show {variable}"));
-    terminal.wait_for("fava2-e2e-isolated");
     terminal.wait_for("EOSE ✓");
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();
@@ -181,14 +183,46 @@ pub fn the_pool_and_a_relay_are_chips_and_cards(binary: &Path, launcher: &Path, 
         line_with(&screen, "EOSE ✓").contains("{\"kinds\":[1]}"),
         "{screen}"
     );
-    assert!(line_with(&screen, "  NIPs").contains("11"), "{screen}");
-    assert!(screen.contains("software"), "{screen}");
+    assert!(screen.contains("[Overview]"), "{screen}");
+    assert!(!screen.contains("software"), "{screen}");
+    assert!(!screen.contains("NIPs"), "{screen}");
     assert!(
         screen
             .lines()
             .any(|line| line.contains(relay.host()) && line.contains("⇄1") && line.contains('▾')),
         "the relay's chip, expanded, with its REQ: {screen}"
     );
+
+    // Tab on the relay's chip switches its card to the NIP-11 tab, which shows the document once
+    // fetched; Tab again returns to the Overview.
+    terminal.send(ALT_DOWN);
+    terminal.wait_for("x remove");
+    for _ in 0..3 {
+        if terminal.screen().contains("next tab") {
+            break;
+        }
+        terminal.send(RIGHT);
+        terminal.settle(Duration::from_millis(200));
+    }
+    terminal.wait_for("next tab");
+    terminal.send(TAB);
+    terminal.wait_for("fava2-e2e-isolated");
+    terminal.settle(Duration::from_millis(300));
+    let screen = terminal.screen();
+    println!("--- the NIP-11 tab\n{screen}");
+    assert!(screen.contains("[NIP-11]"), "{screen}");
+    assert!(line_with(&screen, "  NIPs").contains("11"), "{screen}");
+    assert!(screen.contains("software"), "{screen}");
+    assert!(!screen.contains("1 on the wire"), "{screen}");
+    terminal.send(TAB);
+    terminal.wait_for("1 on the wire");
+    assert!(
+        !terminal.screen().contains("software"),
+        "{}",
+        terminal.screen()
+    );
+    terminal.send(ESC);
+    terminal.settle(Duration::from_millis(300));
 
     // Dropping the read closes its REQ: both cards and the relay's chip follow.
     enter(&mut terminal, "drop($sub)");

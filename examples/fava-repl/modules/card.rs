@@ -128,6 +128,20 @@ pub(crate) fn pad(text: &str, width: usize) -> String {
     format!("{text:<width$}")
 }
 
+/// A card's tab bar: the tab names side by side, the showing one in bold and the others dim.
+pub(crate) fn tab_bar(names: &[&str], showing: usize, width: usize) -> Line<'static> {
+    let mut spans = vec![Span::raw("  ")];
+    for (index, name) in names.iter().enumerate() {
+        spans.push(if index == showing {
+            bold(format!("[{name}]"), FG)
+        } else {
+            styled(format!(" {name} "), DIM)
+        });
+        spans.push(Span::raw(" "));
+    }
+    row(spans, Vec::new(), width, BG)
+}
+
 /// Which row is selected, for the selection's background and pointer.
 #[derive(Clone, Copy)]
 pub(crate) struct Selection(pub(crate) Option<usize>);

@@ -45,8 +45,9 @@ fetched, then `{"Ok": document}` or `{"Err": reason}` (`subscriptions/scripts/qu
 
 At a terminal each bound value is a chip on the status bar (the pool as `1/2 ●`, a relay as
 `● relay.damus.io ⇄1`), `/show` or Enter expands it to a live card, and `o` on a pool row opens
-that relay into `$relay_HOST` with its own chip, NIP-11 document and REQs
-([`fava-repl`'s README](../../README.md) shows both). With no environment:
+that relay into `$relay_HOST` with its own chip and card ([`fava-repl`'s README](../../README.md)
+shows both). The relay card opens on its Overview tab (connection and REQs); `Tab` on its chip
+or a row switches to the NIP-11 tab, which shows the fetched document, and back. With no environment:
 
 ```text
 tools/cargow run -p fava-repl

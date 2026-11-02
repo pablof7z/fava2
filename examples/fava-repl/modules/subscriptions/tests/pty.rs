@@ -180,7 +180,6 @@ pub fn a_subscription_is_a_chip_that_ends_on_drop(binary: &Path, launcher: &Path
         relay.url
     ));
     enter(&mut terminal, &format!("/show {variable}"));
-    terminal.wait_for("fava2-e2e-isolated");
     terminal.wait_for("1 on the wire");
     terminal.settle(Duration::from_millis(300));
     let screen = terminal.screen();

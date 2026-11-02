@@ -370,12 +370,20 @@ impl Widget for SubscriptionCard {
         true
     }
 
-    fn height(&self, facts: &Facts, width: u16) -> u16 {
+    fn height(&self, facts: &Facts, _: usize, width: u16) -> u16 {
         let lines = Self::lines(&facts.snapshot(), facts.dropped(), None, usize::from(width)).len();
         u16::try_from(lines).unwrap_or(u16::MAX)
     }
 
-    fn draw(&self, facts: &Facts, _: Pulse, focus: Option<usize>, area: Rect, buffer: &mut Buffer) {
+    fn draw(
+        &self,
+        facts: &Facts,
+        _: Pulse,
+        _: usize,
+        focus: Option<usize>,
+        area: Rect,
+        buffer: &mut Buffer,
+    ) {
         Paragraph::new(Self::lines(
             &facts.snapshot(),
             facts.dropped(),

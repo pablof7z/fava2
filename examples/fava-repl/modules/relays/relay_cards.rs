@@ -18,7 +18,7 @@ use ratatui::widgets::{Paragraph, Widget as _};
 
 use crate::bindings::card::{
     AMBER, BAR, BG, DIM, FG, GREEN, RED, Selection, badge, blank, bold, host, pad, row, short_id,
-    styled,
+    styled, tab_bar,
 };
 use crate::value::{Native, Value, relay_changes};
 use crate::widget::{Action, Pulse, Row, Widget};
@@ -209,7 +209,7 @@ impl Widget for PoolCard {
         ]
     }
 
-    fn height(&self, relays: &Arc<RelayMap>, width: u16) -> u16 {
+    fn height(&self, relays: &Arc<RelayMap>, _: usize, width: u16) -> u16 {
         let lines = Self::lines(relays, None, usize::from(width)).len();
         u16::try_from(lines).unwrap_or(u16::MAX)
     }
@@ -218,6 +218,7 @@ impl Widget for PoolCard {
         &self,
         relays: &Arc<RelayMap>,
         _: Pulse,
+        _: usize,
         focus: Option<usize>,
         area: Rect,
         buffer: &mut Buffer,
@@ -309,8 +310,12 @@ const NIP11_FIELDS: [(&str, &str); 8] = [
     ("limitation", "limits"),
 ];
 
+/// The relay card's tabs. The end state adds `REQs`, with the events arriving through each REQ,
+/// between these two.
+const TABS: [&str; 2] = ["Overview", "NIP-11"];
+
 impl RelayCard {
-    fn lines(relay: &Relay, focus: Option<usize>, width: usize) -> Vec<Line<'static>> {
+    fn lines(relay: &Relay, tab: usize, focus: Option<usize>, width: usize) -> Vec<Line<'static>> {
         let selection = Selection(focus);
         let link = Link::of(relay);
         let (_, word, colour) = link.look();
@@ -340,38 +345,13 @@ impl RelayCard {
             ));
             lines.push(blank(width));
         }
-        lines.push(row(vec![bold("  NIP-11", FG)], Vec::new(), width, BG));
-        match relay.nip11().snapshot().as_ref() {
-            None => lines.push(row(
-                vec![styled("  ◌ fetching the document", DIM)],
-                Vec::new(),
-                width,
-                BG,
-            )),
-            Some(Err(reason)) => lines.push(row(
-                vec![styled(format!("  ✕ no document: {reason}"), RED)],
-                Vec::new(),
-                width,
-                BG,
-            )),
-            Some(Ok(document)) => {
-                for (field, label) in NIP11_FIELDS {
-                    let Some(value) = document.fields.get(field) else {
-                        continue;
-                    };
-                    lines.push(row(
-                        vec![
-                            styled(format!("  {}", pad(label, 13)), DIM),
-                            styled(field_text(value), FG),
-                        ],
-                        Vec::new(),
-                        width,
-                        BG,
-                    ));
-                }
-            }
-        }
+        lines.push(tab_bar(&TABS, tab, width));
         lines.push(blank(width));
+        if tab == 1 {
+            Self::nip11_lines(relay, width, &mut lines);
+            lines.push(blank(width));
+            return lines;
+        }
         lines.push(row(
             vec![
                 bold("  REQs", FG),
@@ -425,6 +405,40 @@ impl RelayCard {
         lines.push(blank(width));
         lines
     }
+
+    /// The NIP-11 tab: the fields of the relay's document.
+    fn nip11_lines(relay: &Relay, width: usize, lines: &mut Vec<Line<'static>>) {
+        match relay.nip11().snapshot().as_ref() {
+            None => lines.push(row(
+                vec![styled("  ◌ fetching the document", DIM)],
+                Vec::new(),
+                width,
+                BG,
+            )),
+            Some(Err(reason)) => lines.push(row(
+                vec![styled(format!("  ✕ no document: {reason}"), RED)],
+                Vec::new(),
+                width,
+                BG,
+            )),
+            Some(Ok(document)) => {
+                for (field, label) in NIP11_FIELDS {
+                    let Some(value) = document.fields.get(field) else {
+                        continue;
+                    };
+                    lines.push(row(
+                        vec![
+                            styled(format!("  {}", pad(label, 13)), DIM),
+                            styled(field_text(value), FG),
+                        ],
+                        Vec::new(),
+                        width,
+                        BG,
+                    ));
+                }
+            }
+        }
+    }
 }
 
 impl Widget for RelayCard {
@@ -452,13 +466,26 @@ impl Widget for RelayCard {
         ]
     }
 
-    fn height(&self, relay: &Relay, width: u16) -> u16 {
-        let lines = Self::lines(relay, None, usize::from(width)).len();
+    fn tabs(&self) -> &'static [&'static str] {
+        &TABS
+    }
+
+    fn height(&self, relay: &Relay, tab: usize, width: u16) -> u16 {
+        let lines = Self::lines(relay, tab, None, usize::from(width)).len();
         u16::try_from(lines).unwrap_or(u16::MAX)
     }
 
-    fn draw(&self, relay: &Relay, _: Pulse, focus: Option<usize>, area: Rect, buffer: &mut Buffer) {
-        Paragraph::new(Self::lines(relay, focus, usize::from(area.width))).render(area, buffer);
+    fn draw(
+        &self,
+        relay: &Relay,
+        _: Pulse,
+        tab: usize,
+        focus: Option<usize>,
+        area: Rect,
+        buffer: &mut Buffer,
+    ) {
+        Paragraph::new(Self::lines(relay, tab, focus, usize::from(area.width)))
+            .render(area, buffer);
     }
 
     /// The title bar, offering `x hide`: a relay never ends, and fava offers no operation on

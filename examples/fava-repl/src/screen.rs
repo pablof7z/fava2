@@ -57,7 +57,7 @@ use crate::console::{Ask, Printed};
 use crate::entry::{Entry, Kind, Step};
 use crate::render;
 use crate::value::{LiveView, Value};
-use crate::widget::{Action, Drawing, Pulse, Row, Shown};
+use crate::widget::{Action, Drawing, Pulse, Row, SWITCH_TAB, Shown};
 
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
@@ -224,6 +224,8 @@ struct Running {
     pinned: bool,
     /// Whether its card is drawn between the output and the entry, not only its chip.
     expanded: bool,
+    /// The card's showing tab, an index into the widget's tabs.
+    tab: usize,
 }
 
 impl Running {
@@ -240,6 +242,16 @@ impl Running {
         )];
         spans.extend(self.drawing.summary(&self.value));
         Line::from(spans)
+    }
+
+    /// Whether the card has tabs to switch between.
+    fn tabbed(&self) -> bool {
+        self.drawing.tabs().len() > 1
+    }
+
+    /// Switches the card to its next tab, the first after the last.
+    fn next_tab(&mut self) {
+        self.tab = (self.tab + 1) % self.drawing.tabs().len().max(1);
     }
 
     /// The rows a person can select in its card: the widget's own.
@@ -439,9 +451,9 @@ enum Hint<'a> {
     /// Nothing is selected: how to get into the bar.
     Enter,
     /// A chip is selected; `expanded` says whether its card is open.
-    Chip { expanded: bool },
-    /// A card row is selected: what its keys do.
-    Row(&'a [Action]),
+    Chip { expanded: bool, tabbed: bool },
+    /// A card row is selected: what its keys do, and whether the card has tabs.
+    Row(&'a [Action], bool),
 }
 
 /// The dim row under the bar: how to get into it, or what the selection can do.
@@ -458,18 +470,24 @@ fn hint(hint: &Hint<'_>) -> Line<'static> {
     };
     match hint {
         Hint::Enter => add("⌥↓", "status bar", true),
-        Hint::Chip { expanded } => {
+        Hint::Chip { expanded, tabbed } => {
             add("←→", "move", false);
             add("⏎", if *expanded { "collapse" } else { "expand" }, false);
             add("x", "remove", false);
             if *expanded {
                 add("↑", "rows", false);
+                if *tabbed {
+                    add("tab", "next tab", false);
+                }
             }
             add("esc", "back to the prompt", true);
         }
-        Hint::Row(actions) => {
+        Hint::Row(actions, tabbed) => {
             for action in *actions {
                 add(&action.key.to_string(), &action.label, false);
+            }
+            if *tabbed {
+                add("tab", "next tab", false);
             }
             add("↑↓", "move", false);
             add("esc", "back to the prompt", true);
@@ -591,7 +609,7 @@ impl Screen {
             .iter()
             .map(|widget| {
                 if widget.expanded {
-                    widget.drawing.height(&widget.value, width)
+                    widget.drawing.height(&widget.value, widget.tab, width)
                 } else {
                     0
                 }
@@ -629,6 +647,11 @@ impl Screen {
             Some(Focus::Chip(id)) => self.widgets.iter().any(|w| w.id == id && w.expanded),
             _ => false,
         };
+        let tabbed = focus.is_some_and(|focus| {
+            self.widgets
+                .iter()
+                .any(|w| w.id == focus.widget() && w.tabbed())
+        });
         let entry = self.entry.as_ref();
         let widgets = &self.widgets;
         self.terminal.draw(|frame| {
@@ -654,6 +677,7 @@ impl Screen {
                 widget.drawing.draw(
                     &widget.value,
                     Pulse::new(widget.started.elapsed()),
+                    widget.tab,
                     row,
                     *area,
                     frame.buffer_mut(),
@@ -675,9 +699,10 @@ impl Screen {
             }
             if plan.hint > 0 {
                 let kind = match (&row_actions, focus) {
-                    (Some(actions), _) => Hint::Row(actions),
+                    (Some(actions), _) => Hint::Row(actions, tabbed),
                     (None, Some(_)) => Hint::Chip {
                         expanded: chip_expanded,
+                        tabbed,
                     },
                     (None, None) => Hint::Enter,
                 };
@@ -794,6 +819,7 @@ impl Screen {
             started: Instant::now(),
             pinned: false,
             expanded: false,
+            tab: 0,
         };
         if widget.done() {
             self.end(&widget);
@@ -921,6 +947,14 @@ impl Screen {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         if key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && control) {
             self.focus = None;
+            return;
+        }
+        if key.code == SWITCH_TAB {
+            if let Some(widget) = self.widgets.iter_mut().find(|w| w.id == focus.widget())
+                && widget.expanded
+            {
+                widget.next_tab();
+            }
             return;
         }
         match focus {
@@ -1279,11 +1313,27 @@ mod tests {
     fn the_hint_names_what_the_selection_can_do() {
         assert_eq!(hint(&Hint::Enter).to_string(), "⌥↓ status bar");
         assert_eq!(
-            hint(&Hint::Chip { expanded: false }).to_string(),
+            hint(&Hint::Chip {
+                expanded: false,
+                tabbed: false
+            })
+            .to_string(),
             "←→ move  ·  ⏎ expand  ·  x remove  ·  esc back to the prompt"
         );
         assert_eq!(
-            hint(&Hint::Chip { expanded: true }).to_string(),
+            hint(&Hint::Chip {
+                expanded: true,
+                tabbed: true
+            })
+            .to_string(),
+            "←→ move  ·  ⏎ collapse  ·  x remove  ·  ↑ rows  ·  tab next tab  ·  esc back to the prompt"
+        );
+        assert_eq!(
+            hint(&Hint::Chip {
+                expanded: true,
+                tabbed: false
+            })
+            .to_string(),
             "←→ move  ·  ⏎ collapse  ·  x remove  ·  ↑ rows  ·  esc back to the prompt"
         );
         let actions = [
@@ -1291,7 +1341,7 @@ mod tests {
             Action::new('s', "stop", "b"),
         ];
         assert_eq!(
-            hint(&Hint::Row(&actions)).to_string(),
+            hint(&Hint::Row(&actions, false)).to_string(),
             "r retry  ·  s stop  ·  ↑↓ move  ·  esc back to the prompt"
         );
     }

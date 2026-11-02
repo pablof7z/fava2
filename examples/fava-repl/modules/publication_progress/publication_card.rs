@@ -262,7 +262,7 @@ impl Widget for Card {
         spans
     }
 
-    fn height(&self, state: &PublicationState, _: u16) -> u16 {
+    fn height(&self, state: &PublicationState, _: usize, _: u16) -> u16 {
         u16::try_from(HEAD + state.record.targets.len() + FOOT).unwrap_or(u16::MAX)
     }
 
@@ -270,6 +270,7 @@ impl Widget for Card {
         &self,
         state: &PublicationState,
         pulse: Pulse,
+        _: usize,
         focus: Option<usize>,
         area: Rect,
         buffer: &mut Buffer,

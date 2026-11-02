@@ -137,7 +137,7 @@ impl Widget for FeedCard {
         chip
     }
 
-    fn height(&self, feed: &FeedObject, width: u16) -> u16 {
+    fn height(&self, feed: &FeedObject, _: usize, width: u16) -> u16 {
         u16::try_from(Self::lines(feed, None, usize::from(width)).len()).unwrap_or(u16::MAX)
     }
 
@@ -145,6 +145,7 @@ impl Widget for FeedCard {
         &self,
         feed: &FeedObject,
         _: Pulse,
+        _: usize,
         focus: Option<usize>,
         area: Rect,
         buffer: &mut Buffer,
