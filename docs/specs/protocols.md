@@ -382,6 +382,19 @@ is one verb shared by publishing and subscribing (A13). The parenthesis changes 
 2026-09-10 21:02, Claude Code session `d79e31a4-8ffd-46b9-962f-8ad96cbc2317`. *Adjacent* (live
 values): a follow set feeding another subscription follows every change.
 
+> that's a lot of boilerplate...
+>
+> I wish it were something more like
+>
+> follows = follows(&scope, scope.current_account) // scope.current_account is a live query such that if I change the currently logged-in account it would use that account
+>
+> feed = Feed::new(fava.subscribe({ kinds:[1], authors: follows))
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable. Said on seeing today's
+`follows(&scope, Live::fixed(BTreeSet::from([me])))`, the `map` to kind-1 filters and
+`Feed::new([scope.subscribe(FilterInput::live(filters))])`. A wish in pseudocode. *Adjacent*
+([fava](fava.md), [fava-observations](observations.md)). Proposed answer: A27.
+
 ### Follows and list edits
 
 > so there's a few primitives that compose into reading/editing a 10009 event, which obviously shouldn't live in nip29 crate, nip29 crate should just be able to very easily construct them in whatever API it exposes.
@@ -942,6 +955,44 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   `authors: []` filter. Its returned `Live` retains that subscription.
 - A26. `fava-nip19` is the pure codec owner specified in [fava-nip19](nip19.md). It depends on
   `fava-primitives` and `bech32` and uses no subscription, publication or runtime owner.
+- A27. **A feed of the current account's follows (proposed 2026-11-02, awaiting the user).**
+  `follows` takes any live collection of keys:
+
+  ```rust
+  pub fn follows<A>(scope: &Scoped, authors: Live<A>) -> Live<BTreeSet<PublicKey>>
+  where
+      A: Send + Sync + 'static,
+      for<'a> &'a A: IntoIterator<Item = &'a PublicKey>,
+  ```
+
+  `Live<Option<PublicKey>>` from `Fava::current_account()` ([fava](fava.md) A28) goes in as it is;
+  so do a `Live<BTreeSet<PublicKey>>`, `Live::fixed([alice, bob])` and a `Vec`. No account reads
+  as no authors: no filter, no REQ (A25), as the user agreed on 2026-09-06 that no selected account
+  means no matching authors. A2 holds: the account reaches the crate as an ordinary live value, and
+  the crate has no current-account input of its own. Only A25's signature changes.
+
+  The whole call site, today and proposed:
+
+  ```rust
+  // today: a fixed account, an empty-set branch the app must remember, a wrapper
+  let me = fava.default().account().expect("signed in");
+  let followed = follows(&scope, Live::fixed(BTreeSet::from([me])));
+  let filters = followed.map(|keys| {
+      if keys.is_empty() { vec![] }
+      else { vec![Filter::new().kind(Kind::TEXT_NOTE).authors(keys.iter().copied())] }
+  });
+  let feed = Feed::new([scope.subscribe(FilterInput::live(filters))]);
+
+  // proposed: follows an account switch and a new kind 3 from another device
+  let followed = follows(&fava.default(), fava.current_account());
+  let feed = Feed::new([fava.subscribe(
+      followed.map(|keys| Filter::new().kind(Kind::TEXT_NOTE).authors(keys.iter().copied())),
+  )]);
+  ```
+
+  The filter is still a `map` closure ([fava-observations](observations.md) A17); the empty case
+  needs no branch because an empty author set matches nothing ([fava-primitives](primitives.md)
+  A19). `Feed::new` keeps its list: a feed is a union of subscriptions ([fava-feed](feed.md)).
 
 ## Design
 
@@ -968,7 +1019,7 @@ it is a product question ([Product](product.md)).
 
 NIP-02 follow sets. The supported vertical is
 `follows(&scoped, authors) -> Live<BTreeSet<PublicKey>>`: it follows selected kind-3 lists under
-the caller's scope, ignores malformed and non-`p` rows, and can feed a live `Request` field (A25).
+the caller's scope, ignores malformed and non-`p` rows, and can feed a live `FilterInput` (A25, A27).
 
 `followed_keys`, `follow`, and `unfollow` are pure editing and decoding helpers on the ordinary
 `fava_primitives::Event`, specified by A4-A5: `followed_keys` shares its `p`-row decoder with

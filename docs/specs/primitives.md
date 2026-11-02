@@ -96,7 +96,20 @@ contract are in [fava-event-builder](event-builder.md).
   or empty marker is rejected, not read as unmarked, and an unparsable URL skips the tag.
   `Tags::identifier` reads the first `d` tag and is `None` when that tag has no value.
 - A12. **Filters.** `Filter` has no `search` field and no `Deserialize`. Matching is the existing
-  rule, moved from `fava-event-model`.
+  rule, moved from `fava-event-model`; A19 proposes changing its empty-set case.
+- A19. **An empty set matches nothing (proposed 2026-11-02, awaiting the user).** A `Filter`
+  whose `ids`, `authors` or `kinds` is present and empty matches no event, as an empty tag set
+  already does and as NIP-01 reads (the event's pubkey "must be one of these"). Today
+  `matches_fields` treats an empty set as no constraint (`authors.is_empty() || ..`) and
+  `fava-event-store-sqlite` drops the condition, so `Filter::new().kind(Kind::TEXT_NOTE).authors([])`,
+  which an app's `map` builds for a signed-out account or an empty follow list, reads every
+  author's notes, and fava-subscriptions sends `"authors":[]` to relays, which read it variously.
+  That breaks the user's 2026-09-06 agreement that no selected account means no matching authors,
+  never an unrestricted query (ledger, fava-signer). `Filter::matches_nothing()` reports such a
+  filter for fava-subscriptions (A48 there). The SQLite backend turns an empty set into a false
+  condition, and the store conformance case built from empty sets expects no events.
+  Proposed with [Protocols](protocols.md) A27 and [fava-observations](observations.md) A17, which
+  rely on it.
 - A13. **Correctness oracle.** A small committed corpus of real events served by relays
   (`crates/fava-primitives/tests/corpus.jsonl`), each carrying its own `id`, whose ids the tests
   recompute and whose JSON they round-trip; unit tests for the tag and URL cases above and for

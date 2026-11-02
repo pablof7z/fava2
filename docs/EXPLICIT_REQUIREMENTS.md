@@ -2608,6 +2608,9 @@ fava-scope).
 - An agent called the `Fava::log_in` passthrough "a second door" beside fava-accounts and dropped the e2e
   REPL's log-in command that would use it; the user answered "remove the seocnd door, fine"
   (2026-09-24). The user did not say whether this also removes `Fava`'s other account passthroughs.
+- On 2026-11-02 the user wished for a live current account that follows a switch of the logged-in
+  account ("scope.current_account is a live query such that if I change the currently logged-in
+  account it would use that account"); the full words are under Protocols.
 
 ## fava-feed
 
@@ -2710,6 +2713,22 @@ fava-scope).
   pseudocode), reactive follows of several people (2026-09-07). The user asked whether following
   someone new re-subscribes a subscription fed by the follow set (2026-09-10). Mapping one live
   query's output into another is an idea in fava-live.
+- On 2026-11-02 (Claude Code session; exact id and UTC time unavailable) the user was shown what an
+  app writes today for a feed of the people the signed-in account follows:
+  `follows(&scope, Live::fixed(BTreeSet::from([me])))`, then
+  `followed.map(|keys| vec![Filter::new().kind(1).authors(keys)...])`, then
+  `Feed::new([scope.subscribe(FilterInput::live(filters))])`. The user said:
+
+  > that's a lot of boilerplate...
+  >
+  > I wish it were something more like
+  >
+  > follows = follows(&scope, scope.current_account) // scope.current_account is a live query such that if I change the currently logged-in account it would use that account
+  >
+  > feed = Feed::new(fava.subscribe({ kinds:[1], authors: follows))
+
+  A wish, in pseudocode: the spelling is an example, not settled syntax. It bears on fava (a live
+  current account) and fava-observations (a filter field fed by a live set) as well.
 - An agent asked the user to confirm that normal apps use friendly domain helpers while advanced
   apps can compose the underlying live query; that asking for the groups some people saved
   authorizes reading the relays in their kind-10009 entries, subject to relay policy; that malformed

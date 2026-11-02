@@ -182,7 +182,34 @@ A9.
 [fava-event-store](event-store.md) A49; the observation side is [fava-observations](observations.md)
 A13–A15.
 
+### A filter field fed by a live set
+
+> feed = Feed::new(fava.subscribe({ kinds:[1], authors: follows))
+
+2026-11-02, Claude Code session; exact id and UTC time unavailable, after "that's a lot of
+boilerplate... I wish it were something more like". `follows` there is a live set of keys. The full
+message is quoted in [Protocols](protocols.md#composing-protocol-values). Proposed answer: A17.
+
 ## Assumptions
+
+- A17. **A live filter is any `Live` of filters (proposed 2026-11-02, awaiting the user).**
+  `FilterInput` gains `From<Live<Filter>>` and `From<Live<Vec<Filter>>>`, and `FilterInput::live`
+  is deleted: the conversion is the one door, as `From<Filter>` and `From<Vec<Filter>>` already
+  are. A filter field fed by a live value is `Live::map` from that value to the filter:
+
+  ```rust
+  fava.subscribe(followed.map(|keys| Filter::new().kind(Kind::TEXT_NOTE).authors(keys.iter().copied())))
+  ```
+
+  The map is the binding. It covers any field and any combination (`kinds.zip(&followed)`) with
+  no second vocabulary for building filters. An empty set needs no branch in it, because an empty
+  set matches nothing ([fava-primitives](primitives.md) A19).
+  Not proposed: restoring a live-field filter type, `LiveFilter::from(filter).authors(followed)`.
+  One existed in fava-subscriptions until the 2026-10-13 rewrite that removed the earlier event
+  consumers; no ruling of the user's on it was found (searched `LiveFilter` in the ledger: no
+  hit), and fava-subscriptions A9–A10 still describe it. It mirrors `Filter`'s fields and does
+  what `map` does; its one real job, making an empty live set match nothing, belongs to `Filter`.
+  Whether the field spelling is worth a second way to build a live filter is the user's call.
 
 - A15. **One change per store step (2026-10-28, replaces the 2026-10-22 per-item delivery).**
   `observe(filters, admitted_relays, on_change)` installs an `ObservationChangeCallback` before
