@@ -208,7 +208,7 @@ How to read it:
 
 **Wants:** each list concept is its own crate, owned by whoever consumes it (bookmarks, follow sets, mutes, the group list 10009 beside NIP-29); there is no NIP-51 crate. One shared edit primitive underneath: add and remove items, public or encrypted, decoding NIP-04 or NIP-44 and saving NIP-44, edits that apply to a newer version found later instead of replacing it.
 
-**Applies to fava2:** adapt. One crate per concept and no umbrella crate hold. The encrypted half is parked with signer encryption.
+**Applies to fava2:** adapt. One crate per concept and no umbrella crate hold. The encrypted half builds on signer encryption, asked for on 2026-11-02 ([fava-signer](../specs/signer.md) A11–A14).
 
 **Current availability (2026-10-18):** the group implementation and its saved-group helper are absent.
 The desired saved-group, bookmark and mute capabilities remain in scope as described above; removing
@@ -967,7 +967,7 @@ in `docs/specs/authentication.md`. Current account and publishing examples do no
 
 **Wants:** sign with whichever signer is attached (local key, remote, extension), invisible to the app; the current account signs unless the app names another one, one way only (`with_account`); signers live in their own crates and may answer late or be unavailable; an event awaiting a signature shows locally with an all-zero placeholder signature. Local-signer discovery (Olas, NIP-55) and NIP-46 login were wanted in NMP.
 
-**Applies to fava2:** yes for local and delayed signers; NIP-46 and signer encryption are parked (2026-09-24).
+**Applies to fava2:** yes for local and delayed signers; NIP-46 is parked (2026-09-24); signer encryption was asked for on 2026-11-02.
 
 **On master today:** `fava-signer-local` holds a private key and adapts it to the `fava_accounts::Signer` contract. No remote signer: searched `nip46|bunker|nostrconnect|nip07|nip55` in `crates/`, no hit. No encryption: searched `nip44|nip04|encrypt|decrypt` in `crates/`, no hit.
 
@@ -1466,7 +1466,7 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 |---|---|---|---|
 | Profiles | yes | no crate | best-effort name and avatar, demand from the presentation layer, no spinner |
 | Social graph | yes / adapt | `fava-follows`; web of trust: none | web of trust wanted as a client-side filter, not requested in fava2 |
-| Lists | adapt | saved-group implementation absent; bookmarks: none | one crate per list concept, no NIP-51 crate; encrypted items parked |
+| Lists | adapt | saved-group implementation absent; bookmarks: none | one crate per list concept, no NIP-51 crate; encrypted items build on signer encryption |
 | Mutes and blocks | adapt | none | mute list and blocked relays; blocked relays never connected |
 | Reactions | yes | none | builder; counting deferred (2026-10-22) |
 | Threads and replies | yes | `fava-event-builder` `reply`; the repost builder stays open; reading: live query | NIP-10 or NIP-22 chosen from the target |
@@ -1481,7 +1481,7 @@ cleanup. NIP-11 documents belong to `fava-relay`.
 | Notifications | no request | none | live `#p` queries cover the nearest ask |
 | Relay management and outbox | yes | `fava-routing`, four routers, `fava-relay`, `fava-relay-pools` | localhost and private-range policy absent |
 | Authentication | yes | challenge/policy implementation absent | connection-owned behavior still required |
-| Signing | yes; NIP-46 and encryption parked | `fava-signer-local` | parked on 2026-09-24 |
+| Signing | yes; NIP-46 parked; encryption designed | `fava-signer-local` | NIP-46 parked on 2026-09-24; encryption asked for on 2026-11-02 |
 | Accounts | yes | `fava-signer` | create-account that publishes kind 0 and 10002: not met |
 | Offline-first and sync | yes; negentropy parked | `fava-publications`, JSON file store; negentropy: none | negentropy never automatic |
 | Storage and cache | yes | `fava-event-store`, `fava-event-store-sqlite`, `fava-events` | verify once at ingest |

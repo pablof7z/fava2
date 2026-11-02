@@ -1199,7 +1199,7 @@ connect, send and close ([fava-relay and fava-relay-pools](relays.md)).
 
 | Rust type or storage role | Crate | Owns |
 |---|---|---|
-| `Signer` | `fava-signer` | The signing trait and its errors ([fava-signer](signer.md)); apps hold their signers |
+| `Signer` | `fava-signer` | The signing trait, its NIP-04/NIP-44 encryption parts and their errors ([fava-signer](signer.md)); apps hold their signers |
 | `FavaEvents` | `fava-events` over the required event cache | Shared knowledge, merging, replacement, deletion and expiry ([fava-events](events.md)) |
 | `FavaObservations` | `fava-observations` | Filtered views, final selection and affected-reader delivery ([fava-observations](observations.md)) |
 | `FavaPublications` | `fava-publications` over a `PublicationStore` | Publishing intentions, lifecycle and each relay's answer ([fava-publications](publications.md)) |
@@ -1220,8 +1220,8 @@ no domain state of its own ([fava](fava.md)).
 | `fava-primitives` | Nostr's values: events, ids, keys, signatures, kinds, tags, filters, relay URLs |
 | `fava-event-builder` | The event-construction DSL, JSON drafts and finalization |
 | `fava-live` | Shared live values, change signals and derived values |
-| `fava-signer` | The `Signer` trait and signing errors |
-| `fava-signer-local` | A signer for a local key |
+| `fava-signer` | The `Signer` trait, its encryption parts and signer errors |
+| `fava-signer-local` | A signer for a local key, with NIP-04 and NIP-44 encryption |
 | `fava-event-model` | Event-level values shared by several owners |
 | `fava-event-store` | The event store contract and its conformance suite |
 | `fava-event-store-sqlite` | The SQLite event store |

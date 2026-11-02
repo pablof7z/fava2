@@ -152,6 +152,10 @@ something once a capability other than signing exists.
 Work: none now. Spec: in "Requested, not met", mark the two items as parked rather than unmet. When
 unparked, capability checks join the snapshot's `Account` beside availability.
 
+Superseded: fava-accounts and its snapshot were deleted on 2026-10-28, and on 2026-11-02 the user
+unparked signer encryption. The capability check is the signer's own `nip04()`/`nip44()` part
+([fava-signer](../../specs/signer.md) A11–A12).
+
 ### fava-accounts pad open decision "Can this account sign right now?" (`SignerAvailability`, `can_sign_as`)
 
 Today: `SignerAvailability::{Available, Unavailable}` (`crates/fava-accounts/src/lib.rs:16`),

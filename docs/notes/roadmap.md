@@ -262,7 +262,7 @@ Platforms: web and TUI skipped, wasm out of v1, Android slowed.
 
 2026-08-15 11:45, Pi session `01a004d2-23ed-71c4-899e-fe38cde3653f`. Predecessor.
 
-Also parked in fava2, quoted in the specs (see the "Requested, not met by master" lists): signer encryption and NIP-46 "are not to be done yet" (2026-09-24), which holds back the per-capability signer checks and NIP-04/NIP-44 in [fava-signer](../specs/signer.md), and direct messages, private lists and drafts in [Protocols](../specs/protocols.md).
+Also parked in fava2, quoted in the specs (see the "Requested, not met by master" lists): NIP-46 "not to be done yet" (2026-09-24), and direct messages, private lists and drafts in [Protocols](../specs/protocols.md). Signer encryption, parked by the same words, was asked for on 2026-11-02; NIP-04/NIP-44 and the per-capability check are designed in [fava-signer](../specs/signer.md) A11–A14.
 
 ### 2.3 Not wanted, delete
 

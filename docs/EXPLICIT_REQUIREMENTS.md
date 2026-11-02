@@ -525,7 +525,8 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   user relayed a critique that fava-accounts already signs, an agent proposed putting waiting for a
   signature in fava-accounts instead, with no `fava-sign` crate, and the user said "update the spec". The
   later held until 2026-10-28, when waiting for a signature moved into the signer (see fava-signer); there is no `fava-sign` crate.
-- Signer encryption and NIP-46 support "are not to be done yet" (2026-09-24).
+- Signer encryption and NIP-46 support "are not to be done yet" (2026-09-24). Changed for
+  encryption on 2026-11-02 (below); NIP-46 stays not to be done yet.
 - An agent called `Fava::log_in` a second door beside fava-accounts, and the user asked for it to be
   removed (2026-09-24, see fava).
 - Our own signer's own produced signature is not to be checked by anything downstream of the signer:
@@ -571,6 +572,14 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   > should we make accounts.sign be able to take a non-finalized event builder so that it calls finalize internally?
 
   > what if we also make the signer itself accept a fava-event-builder
+
+- Signer encryption (2026-11-02 08:36 UTC, Claude Code session
+  `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`):
+
+  > we need to add nip04/nip44 encryption/decryption support to signers
+
+  This changes the 2026-09-24 "signer encryption … not to be done yet"; NIP-46 support is still
+  not to be done.
 
 ## Authentication
 
@@ -2660,8 +2669,9 @@ fava-scope).
 - Adding a follow to an existing list is pushing a new `p` tag onto it (2026-08-15).
 - Lists may mix public and encrypted items; existing encrypted content may use NIP-04 or NIP-44,
   both are supported, and a list is re-encrypted with NIP-44 when saved; encrypting event payloads
-  is a reusable primitive beyond lists (2026-08-12). Signer encryption is not to be done yet (see
-  fava-signer).
+  is a reusable primitive beyond lists (2026-08-12). Signer encryption was not to be done yet
+  (2026-09-24); on 2026-11-02 the user asked for NIP-04/NIP-44 encryption and decryption in signers
+  (see fava-signer).
 - The first list, when none exists, is "just an empty event" with the addition, encoded by the crate
   (2026-08-14).
 - Recording an edit whose protocol code is unavailable is "a stupid requirement that IS NOT NEEDED";

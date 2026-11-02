@@ -1,6 +1,7 @@
 # fava-signer
 
-What fava2 signs with: the `Signer` trait and its errors, nothing else. How a scope carries the
+What fava2 signs and encrypts with: the `Signer` trait, its NIP-04 and NIP-44 encryption, and
+their errors, nothing else. How a scope carries the
 signer is in [fava-scope](scope.md); how a publication signs and what it does when its author's
 signer is missing is in [fava-publications](publications.md); how the `Fava` entry point holds the
 default signer is in [fava](fava.md); how a relay's authentication challenge gets a signer is in
@@ -31,7 +32,7 @@ question on the type of an explicitly named signer. An account is named by its p
 
 2026-08-12 09:35, Codex session `019ff524-d366-7402-9195-71d530f8ebb8`. About NMP lists.
 *Adjacent* (protocols): encryption is signer work. The user parked signer encryption on 2026-09-24
-(below).
+and asked for it on 2026-11-02 (below).
 
 > … this is incorrect; we already put sig: "0000000..." while the remote signer responds; I'm very confident this is something you told me you had already done somewhere else (although I wish the sig wasn't a bunhc of 0000 but rather either null or "" or something like that or even explicitly "signature-pending")
 
@@ -446,7 +447,8 @@ recommended letting a `Session` govern both signing and NIP-42 authentication. T
 
 > * signer encryption, nip46 support are not to be done yet …
 
-2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`.
+2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. Changed for
+encryption on 2026-11-02 (below); NIP-46 support stays not to be done.
 
 > remove the seocnd door, fine ,and yes, start building that e2e-account-repl thing; all the way, not just part 1
 
@@ -460,12 +462,13 @@ This was about `FavaAccounts`, since removed (2026-10-28, below).
 
 The user decided these; master does not do them.
 
-- Per-capability signer checks: "some kind of ".can_<x>?" will need to be supported" (2026-09-07).
-  Firm, but waits on signer encryption, which the user parked: "signer encryption, nip46 support
-  are not to be done yet" (2026-09-24). Parked, not unmet. Master has no
-  capability checks (A8).
-- NIP-04/NIP-44 encryption as a reusable primitive, upgrading to NIP-44 on save (2026-08-12, NMP).
-  Firm, parked by the same 2026-09-24 words (parked, not unmet). Master has no encryption (A8).
+- NIP-04 and NIP-44 encryption and decryption in signers (2026-11-02, which unparks the 2026-09-24
+  "not to be done yet"), and the per-capability check: "some kind of ".can_<x>?" will need to be
+  supported" (2026-09-07). Designed in A11–A14; master has neither. Searched
+  `git grep -n -i -E 'nip-?04|nip-?44|encrypt|decrypt' master -- crates examples`: every hit is
+  `fava-nip49` or a caller of it.
+- Upgrading a list to NIP-44 on save (2026-08-12, NMP) is the lists' work
+  ([Protocols](protocols.md)); the signer gives it the operations.
 
 > err on the side of deleting checks; these checks are too stupid and trying to protect across boundaries they dont own...
 >
@@ -613,22 +616,32 @@ The user permitted that behavior for the proposed direct signing operation:
 id and signature. It does not change `EventBuilder::finalize`'s rule that explicitly set draft
 fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
 
+### Signer encryption
+
+> we need to add nip04/nip44 encryption/decryption support to signers
+
+2026-11-02 08:36, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`. This changes the
+2026-09-24 "signer encryption … not to be done yet"; NIP-46 support stays not to be done. The
+2026-09-07 ".can_<x>?" and the 2026-08-13 refusal at once now apply. Specified in A11–A14.
+
 ## Assumptions
 
 - A1. A signer is a public key and an asynchronous signature over a finalized event (the backend
-  `signature`, A2); the public `sign(draft)` built on it returns the signed event (A10). The signer
-  object always exists, whether its operations can be fulfilled right now or not.
-- A2. `Signer::signature(&Event)` is the backend primitive. It returns a `SignFuture`, a boxed
-  `Send + 'static` future of `Result<Signature, SignerError>`, the same shape as `fava-relay`'s
-  `BoxFuture`. An unreachable
+  `signature`, A2); the public `sign(draft)` built on it returns the signed event (A10). It may
+  also have NIP-04 and NIP-44 encryption (A11). The signer object always exists, whether its
+  operations can be fulfilled right now or not.
+- A2. `Signer::signature(&Event)` is the backend primitive. It returns a
+  `SignerFuture<Signature>`; `SignerFuture<T>` is a boxed `Send + 'static` future of
+  `Result<T, SignerError>`, the same shape as `fava-relay`'s `BoxFuture`, and every asynchronous
+  signer operation returns one (it replaces the signature-only `SignFuture`). An unreachable
   remote signer leaves its future pending and shows its own reachability; `Err` is a final
   refusal. fava2 adds no availability poll and no timeout. Dropping the future abandons the
   request. An agent API choice following the 2026-10-28 words.
 - A3. A signer signs only events whose `pubkey` equals its own `public_key()`;
   `LocalSigner::signature` compares them and returns a `SignerError` whose message reports a pubkey
   mismatch. Nothing else compares. The error text is an agent choice.
-- A4. `fava-signer` holds only `Signer` (with its provided `sign`, A10), `SignFuture`,
-  `SignerError` and `SignError`, and depends on `fava-primitives` and `fava-event-builder`. There is no
+- A4. `fava-signer` holds only `Signer` (with its provided `sign`, A10), `Encryption` (A11),
+  `SignerFuture`, `SignerError` and `SignError`, and depends on `fava-primitives` and `fava-event-builder`. There is no
   registry, no current signer, no availability and no persistence. The app holds its signers and
   its own list of accounts; it restores them on each start and passes them to `Fava::new`
   ([fava](fava.md)).
@@ -643,9 +656,9 @@ fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
   [fava-scope](scope.md)'s and [fava-publications](publications.md)'s. The signer is never looked
   up by key at signing time, except that a restored publication matches the signers given to
   `Fava::new` by its event's author ([fava-publications](publications.md)).
-- A8. `LocalSigner`, a key held in memory, is the only signer fava2 ships; its future is ready at
-  once. Remote (NIP-46) and encrypting signers, and per-capability checks such as `.can_<x>?`, are
-  parked (2026-09-24, 2026-09-07). `LocalSigner` converts with `TryFrom<[u8; 32]>` (the one raw-key
+- A8. `LocalSigner`, a key held in memory, is the only signer fava2 ships; its futures are ready
+  at once. It has both encryptions (A13). Remote (NIP-46) signers are parked (2026-09-24).
+  `LocalSigner` converts with `TryFrom<[u8; 32]>` (the one raw-key
   validation; the output of `fava_nip49::decrypt`) and `TryFrom<Nip19>` (an `Nsec` delegates to it,
   any other entity is an error), so `LocalSigner::try_from(fava_nip19::decode(nsec)?)?` and
   `LocalSigner::try_from(fava_nip49::decrypt(ncryptsec, password)?)?` work with `?`. The error is
@@ -666,29 +679,94 @@ fields are kept ([fava-event-builder](event-builder.md) A17). Specified in A10.
   `LocalSigner` share one operation with one import. `Scoped::sign` delegates to it. Work on an
   event whose id and author must stay fixed, such as a retained publication
   ([fava-publications](publications.md)), calls `signature`. Agent design, reviewed by Opus.
+- A11. **Encryption is a part of the signer.** `Signer::nip04()` and `Signer::nip44()` return
+  `Option<&dyn Encryption>`: the signer's NIP-04 or NIP-44 (version 2) encryption, or `None` when
+  it has none. Both are provided methods returning `None`, so a signer without encryption writes
+  nothing, and `impl Signer for Arc<S>` forwards them. `Encryption` has
+  `encrypt(peer: PublicKey, plaintext: &str) -> SignerFuture<String>` and
+  `decrypt(peer: PublicKey, ciphertext: &str) -> SignerFuture<String>`: the peer is the other
+  party (the signer's own public key for content only its owner reads), the text is the NIP's own
+  payload text. These are the operations NIP-07, NIP-46 and NIP-55 signers expose, so a remote or
+  extension signer forwards them as they are. A remote signer leaves the future pending while
+  unreachable, as with `signature` (A2); `Err` is a final refusal, including a ciphertext that
+  does not decrypt. The names follow the NIPs' own `nip04`/`nip44` vocabulary. Agent design.
+- A12. **The capability check is the part.** `signer.nip44().is_some()` is the user's
+  ".can_<x>?"; there is no separate `can_*` method, so the check and the operation cannot
+  disagree. An operation that needs a part the signer lacks gets `None` synchronously and refuses
+  at once, before building or publishing anything (2026-08-13); the refusal and its error type are
+  that operation's own. Signing is not a part: every signer signs, and a scope without a signer is
+  read-only (A7). The capability is the signer's fixed fact; it is not a live value. A remote
+  signer that turns out to refuse a part answers `Err` from the operation. Agent reading of
+  "some kind of ".can_<x>?"", put to the user for confirmation.
+- A13. **`LocalSigner` encrypts with its key.** `LocalSigner` returns `Some` for both parts; each
+  future is ready at once. It holds a private NIP-04 part and a private NIP-44 part, each sharing
+  its `Arc<Keypair>`, and `nip04()`/`nip44()` return references to them. Both NIPs use the
+  unhashed x coordinate of the ECDH shared point (`secp256k1::ecdh::shared_secret_point`, not the
+  SHA-256-hashed `SharedSecret`). NIP-04 is AES-256-CBC with PKCS#7 padding and a random 16-byte
+  IV, text `base64(ciphertext)?iv=base64(iv)`. NIP-44 is version 2 exactly as the
+  NIP specifies: conversation key by HKDF-SHA256 extract with salt `nip44-v2`, a random 32-byte
+  nonce, HKDF expand (info the nonce, 76 bytes) into the ChaCha20 key and nonce and the HMAC-SHA256
+  key, the NIP's padding, the MAC over nonce and ciphertext, base64 payload. Nonces
+  and IVs come from the operating system's entropy, as in [fava-nip49](nip49.md) A4. The cipher
+  code is private to `fava-signer-local`: both NIPs need the private key's ECDH, so only a signer
+  holding the key can run them, and `LocalSigner` is the only such signer. This differs from
+  `fava-nip49`, which works on a key before any signer exists. The NIP-44 length bounds on
+  plaintext (1 to 65535 bytes) are the protocol's and fail with a `SignerError`; nothing else is
+  checked. No conversation key is cached. Tests use the NIPs' official vectors. The protocol
+  sources are <https://github.com/nostr-protocol/nips/blob/master/04.md> and
+  <https://github.com/nostr-protocol/nips/blob/master/44.md>.
+- A14. **What the signer does not decide.** Which NIP to write with and how to tell a NIP-04 text
+  from a NIP-44 one when reading belong to the code that encrypts or reads the content, such as a
+  list edit that reads either and saves with NIP-44 ([Protocols](protocols.md)). The signer
+  encrypts and decrypts the text it is given.
 
 ## Design
 
 ### The signer
 
-A signer implements `Signer`: `public_key()` and `signature(&Event) -> SignFuture`, the signature over
-`event.id` or a `SignerError` (A1, A2, A3). A remote signer owns its waiting: the order can be
-given before it can be fulfilled, and the future stays pending until it can (A2). Each kind of
-signer is its own crate. `fava-signer-local` provides `LocalSigner`: `generate()`,
-the `TryFrom` conversions and BIP-340 signing (A8).
+A signer implements `Signer`: `public_key()` and `signature(&Event) -> SignerFuture<Signature>`,
+the signature over `event.id` or a `SignerError` (A1, A2, A3). A remote signer owns its waiting:
+the order can be given before it can be fulfilled, and the future stays pending until it can (A2).
+Each kind of signer is its own crate. `fava-signer-local` provides `LocalSigner`: `generate()`,
+the `TryFrom` conversions, BIP-340 signing and both encryptions (A8, A13).
 
 ```rust
+pub type SignerFuture<T> =
+    Pin<Box<dyn Future<Output = Result<T, SignerError>> + Send + 'static>>;
+
 pub trait Signer: Send + Sync + 'static {
     fn public_key(&self) -> PublicKey;
-    fn signature(&self, event: &Event) -> SignFuture;
+    fn signature(&self, event: &Event) -> SignerFuture<Signature>;
+    fn nip04(&self) -> Option<&dyn Encryption> { None }
+    fn nip44(&self) -> Option<&dyn Encryption> { None }
     fn sign(&self, draft: impl Into<EventBuilder>)
         -> impl Future<Output = Result<Event, SignError>> + Send + 'static
     where
         Self: Sized; // provided (A10)
 }
 
-impl<S: Signer + ?Sized> Signer for Arc<S> { /* forwards public_key and signature */ }
+pub trait Encryption: Send + Sync {
+    fn encrypt(&self, peer: PublicKey, plaintext: &str) -> SignerFuture<String>;
+    fn decrypt(&self, peer: PublicKey, ciphertext: &str) -> SignerFuture<String>;
+}
+
+impl<S: Signer + ?Sized> Signer for Arc<S> { /* forwards public_key, signature, nip04, nip44 */ }
 ```
+
+### Encryption
+
+A signer's NIP-04 and NIP-44 encryption are parts it has or lacks (A11). Asking for the part is
+the capability check, and a missing part refuses at once (A12):
+
+```rust
+let nip44 = signer.nip44().ok_or(EditError::NoNip44)?; // refused before anything is built
+let content = nip44.encrypt(signer.public_key(), &private_items).await?;
+let items = nip44.decrypt(signer.public_key(), &event.content).await?;
+```
+
+`EditError::NoNip44` stands for the calling operation's own error. `LocalSigner` has both parts
+and computes them with its key; the cipher code is private to `fava-signer-local` (A13). The
+caller picks the NIP and recognizes which one an existing text uses (A14).
 
 ### Who signs
 

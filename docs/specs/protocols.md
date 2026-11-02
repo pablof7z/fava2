@@ -256,8 +256,14 @@ design covering "simple groups support" and "following/unfollowing".
 > * signer encryption, nip46 support are not to be done yet …
 
 2026-09-24 08:25, Claude Code session `79136afc-dd51-4119-a299-5ab0699429c6`. *Adjacent*
-(accounts): parked. It constrains protocols: nothing can yet read or write a list's encrypted
-items (see the 2026-08-12 09:35 entry below).
+(accounts): parked. It constrained protocols: nothing could read or write a list's encrypted
+items (see the 2026-08-12 09:35 entry below). Changed for encryption by the next entry.
+
+> we need to add nip04/nip44 encryption/decryption support to signers
+
+2026-11-02 08:36, Claude Code session `7d04c8c2-9847-46b1-ab8c-cb7172c43e75`. *Adjacent*
+([fava-signer](signer.md)): signers gain NIP-04 and NIP-44 encryption, so encrypted list items
+can be built on them; the lists themselves are not yet designed.
 
 ### Composing protocol values
 
@@ -918,7 +924,8 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   tagging door ([fava-publications](publications.md)).
 - A21. Open: which further protocol crates to build. fava-follows and fava-nip19 are implemented and fava-simple-groups is pending; the user has
   named bookmarks, follow sets, mutes, profiles, reactions, articles and long-form, relay lists,
-  media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items also waits on signer encryption, which is parked.
+  media servers, NIP-17 direct messages, wikis and drafts as ideas. A list with encrypted items uses the signer's `nip04()` and `nip44()` parts, reading
+  either and writing NIP-44 ([fava-signer](signer.md) A11–A14).
 - A22. A protocol crate needs no registration or startup configuration: using it is calling its
   functions. The user's words on registration concern the first Fava's edit handlers, which fava2
   does not have (2026-08-29: self-registration, then an explicit builder call).
