@@ -343,6 +343,11 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   field already set on the draft is kept, so `finalize` sets the pubkey and computes the id only
   when the draft has none (the creation time already worked this way).
 
+- On 2026-11-02 the user asked for tag reads and tag removal on the event builder ("just fucking
+  add them to event builder, ffs"), and agreed that its setters live once in a trait that wrappers
+  such as a list implement, with list support kept out of the event builder itself (see
+  fava-nip51 for his words and the proposal he agreed to).
+
 ## fava-nip19
 
 - On 2026-10-26, the user moved NIP-19 encoding out of `fava-primitives` and requested all
@@ -419,6 +424,23 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
   The code is the user's illustration, which he expects refined; he asked whether it can be built
   on the event builder. This changes the 2026-08-24 "there MUST NOT BE A NIP-51 CRATE" (see
   Protocols).
+
+- On 2026-11-02 (12:22 UTC, same session), answering an agent's design that kept the list beside
+  the event builder because the builder gave "no way to read or remove its tags":
+
+  > "give no way to read or remove its tags." .... just fucking add them to event builder, ffs
+  >
+  > couldn't List inherit/extend EventBuilder, something like having its own finalize that does the relevant encryption if needed and then calls `super()` or something like that?
+  >
+  > the other option would be to simply have all this list support thing in the event builder itself
+
+  The agent then proposed: tag and content reads and tag removal on the event builder; one trait
+  in fava-event-builder holding every setter once, which the builder and any wrapper implement
+  through one accessor; a fava-nip51 `List` holding a builder and its pending encrypted edits, with
+  `add_item(tag, encrypted)`, `remove_item(tag, encrypted)` and its own async `finalize` that
+  encrypts when needed and then finalizes the builder; typed lists wrapping `List` the same way;
+  and list support kept out of the event builder itself. The user answered "I agree with all
+  this" (12:26).
 
 ## fava-live
 

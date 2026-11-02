@@ -960,7 +960,7 @@ codec boundary and complete format support are specified in [fava-nip19](nip19.m
   `fava-primitives` and `bech32` and uses no subscription, publication or runtime owner.
 - A27. A list concept's crate edits and reads its list through `fava-nip51`: it wraps
   `fava_nip51::List` in its own type, sets its kind and writes its rows as `add_item` and
-  `remove_item` calls ([fava-nip51](nip51.md) A10). `fava-follows` predates it; its `follow` and
+  `remove_item` calls ([fava-nip51](nip51.md) A11). `fava-follows` predates it; its `follow` and
   `unfollow` should move onto it ([fava-nip51](nip51.md) A12).
 
 ## Design
@@ -1043,7 +1043,7 @@ fava.scoped(scope([&a, &b]))?.publish(event)?;
 
 **Saved-group list edits.** `fava_simple_groups::List` is kind 10009 on `fava_nip51::List`:
 `add_group`, `remove_group`, `add_relay` and `remove_relay`, each public or encrypted, writing
-`["group", id, relay]` rows (one per host) and `["r", relay]` rows ([fava-nip51](nip51.md) A10).
+`["group", id, relay]` rows (one per host) and `["r", relay]` rows ([fava-nip51](nip51.md) A11).
 
 **Not built.** NIP-29 `previous` tags and LiveKit work.
 
