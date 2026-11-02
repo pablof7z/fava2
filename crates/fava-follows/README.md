@@ -8,16 +8,21 @@ kind-3 list of [`fava-nip51`](../fava-nip51/README.md) with `follow` and `unfoll
 ## `follows`: a live set of followed keys
 
 ```text
-pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTreeSet<PublicKey>>
+pub fn follows(scope: &Scoped, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>>
 ```
 
-`follows` opens one live subscription for kind-3 events authored by the current `authors` set,
+`authors` is anything `Filter::authors` takes: a key, an array, a `Vec` or a set of keys, or a
+`Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`) that `follows` follows.
+`follows` opens one live subscription for kind-3 events authored by the current `authors`,
 through the given `Scoped`. Its callback adds keys for newly selected event IDs and removes them
 when those IDs leave the observation. Reading the returned `Live` derives the union.
 
 `follows` uses live filters and requires an active Tokio runtime.
 
-An empty `authors` set requests zero filters rather than one that matches nothing.
+An empty `authors` set matches nothing, so no request goes out for it.
+
+**Outside follows:** a newer kind-3 list for the same author, made in another app and arriving from
+a relay the scope reads, replaces the older list and moves the set.
 
 **Lifetime:** `follows` never returns a handle to the `Subscription` it opens; the returned `Live`
 alone keeps that subscription and its relay demand alive.
@@ -141,7 +146,7 @@ refilters whenever the followed set changes:
 # };
 # use fava_event_builder::{Draft, EventBuilder};
 # use fava_test_support::TestAccount;
-# use fava_primitives::{RelayUrl, Tag, Timestamp};
+# use fava_primitives::{FilterSnapshot, RelayUrl, Tag, Timestamp};
 # use tokio::sync::{mpsc, oneshot};
 # #[derive(Clone, Default)]
 # struct MemoryStore(Arc<Mutex<Vec<PublicationRecord>>>);
@@ -176,29 +181,20 @@ refilters whenever the followed set changes:
 #         Box::pin(async move { sent.map_err(|_| TransportError::new("closed")) })
 #     }
 # }
-use fava::{FilterInput, Scoped, Subscription};
+use fava::{Filter, Scoped, Subscription};
 use fava_follows::follows;
 use fava_live::Live;
-use fava_primitives::{FilterSnapshot, Kind, PublicKey};
+use fava_primitives::{Kind, PublicKey};
 
 fn notes_from_followed(
     scope: &Scoped,
     viewer: PublicKey,
 ) -> (Live<BTreeSet<PublicKey>>, Subscription) {
-    let following = follows(scope, Live::fixed(BTreeSet::from([viewer])));
-    // Zero filters when nothing is followed yet — the same idiom `follows`
-    // itself uses — not `authors([])`, which would be an unrestricted "any
-    // author" request rather than "no author matches".
-    let filters = following.map(|authors| {
-        (!authors.is_empty())
-            .then(|| {
-                vec![FilterSnapshot::new()
-                    .kind(Kind::TEXT_NOTE)
-                    .authors(authors.iter().copied())]
-            })
-            .unwrap_or_default()
-    });
-    let notes = scope.subscribe(FilterInput::live(filters)).start();
+    let following = follows(scope, viewer);
+    // The live set goes straight into `authors`. An empty set matches nothing, so
+    // no request goes out until the viewer follows someone.
+    let filter = Filter::new().kinds(Kind::TEXT_NOTE).authors(following.clone());
+    let notes = scope.subscribe(&filter).start();
     (following, notes)
 }
 

@@ -80,7 +80,7 @@ fn open_query(
     viewer: PublicKey,
 ) -> Query {
     let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
-    let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
+    let followed = follows(&scope, viewer);
     let author = Settable::new(live_author);
     let authors = Live::fixed(BTreeSet::from([direct]))
         .zip(&author.live())

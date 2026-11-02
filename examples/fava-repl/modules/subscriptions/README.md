@@ -126,7 +126,7 @@ branches, which no REPL line can write:
 
 ```rust
 let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
-let followed = follows(&scope, Live::fixed(BTreeSet::from([viewer])));
+let followed = follows(&scope, viewer);
 let author = Value::new(live_author);                    // query(..).set_author sets it
 let authors = Live::fixed(BTreeSet::from([direct]))
     .zip(&author.live())

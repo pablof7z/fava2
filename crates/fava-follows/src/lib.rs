@@ -4,29 +4,23 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use fava::{FilterInput, Scoped, Signer};
+use fava::{Filter, Scoped, Signer, Values};
 use fava_event_builder::{Draft, EventBuilder};
 use fava_live::{Live, Value};
 use fava_nip51::{Error, List};
-use fava_primitives::{Event, EventId, FilterSnapshot, Kind, PublicKey, Tag};
+use fava_primitives::{Event, EventId, Kind, PublicKey, Tag};
 
 /// The keys named by the current kind-3 contact lists of `authors`.
 ///
 /// The supplied scope owns the contact-list subscription's relay and cache policy. fava2 owns
 /// selection and replacement of those events; this function only ignores malformed and unrelated
 /// tag rows while mapping the selected records into one key set.
-pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTreeSet<PublicKey>> {
-    let filters = authors.map(|authors| {
-        if authors.is_empty() {
-            Vec::new()
-        } else {
-            vec![
-                FilterSnapshot::new()
-                    .kind(Kind::CONTACT_LIST)
-                    .authors(authors.iter().copied()),
-            ]
-        }
-    });
+///
+/// `authors` is anything a [`Filter`]'s `authors` takes: a key, an array, a `Vec` or a set of
+/// keys, or a `Live` of keys (a `Live<Option<PublicKey>>`, a `Live<BTreeSet<PublicKey>>`). An empty
+/// set matches nothing, so no request goes out for it.
+pub fn follows(scope: &Scoped, authors: impl Values<PublicKey>) -> Live<BTreeSet<PublicKey>> {
+    let filter = Filter::new().kinds(Kind::CONTACT_LIST).authors(authors);
     let lists = Arc::new(Mutex::new(BTreeMap::<EventId, Vec<PublicKey>>::new()));
     let revision = Value::new(0_u64);
     let output_lists = Arc::clone(&lists);
@@ -40,7 +34,7 @@ pub fn follows(scope: &Scoped, authors: Live<BTreeSet<PublicKey>>) -> Live<BTree
             .collect()
     });
     let subscription = scope
-        .subscribe(FilterInput::live(filters))
+        .subscribe(&filter)
         .on_change(move |change| {
             let changed = {
                 let mut lists = lists.lock().expect("follow lists poisoned");
@@ -211,7 +205,7 @@ mod tests {
 
     use fava::{Fava, Scope};
     use fava_live::Value;
-    use fava_primitives::{RelayUrl, Timestamp};
+    use fava_primitives::{FilterSnapshot, RelayUrl, Timestamp};
     use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
     use fava_relay::{
         BoxFuture, ClientMessage, RelayMessage, Transport, TransportError, TransportSession,
@@ -415,6 +409,82 @@ mod tests {
                 "an empty author set sent {message:?}"
             );
         }
+    }
+
+    /// Protocols A29: a newer kind 3 for the same author, made in another app and arriving from a
+    /// relay, replaces the older list and moves the follow set. The author is a plain key.
+    #[tokio::test]
+    async fn a_newer_list_from_a_relay_moves_the_follow_set() {
+        let (connects, mut awaiting_connection) = mpsc::unbounded_channel();
+        let fava = Fava::new(
+            MemoryStore::default(),
+            Arc::new(fava_event_store::EventStore::new(
+                fava_event_store_memory::MemoryStoreBackend::new(
+                    std::num::NonZeroUsize::new(1000).unwrap(),
+                ),
+            )),
+            Arc::new(TestTransport { connects }),
+            [],
+        )
+        .unwrap();
+        let relay = RelayUrl::parse("wss://relay.example").unwrap();
+        let scope = fava.scoped(Scope::new().with_exclusive_relays([relay]));
+        let alice = TestAccount::new("alice");
+        let inside = TestAccount::new("inside").public_key();
+        let outside = TestAccount::new("outside").public_key();
+        let following = follows(&scope, alice.public_key());
+        let mut changed = following.changes();
+
+        let connection = tokio::time::timeout(Duration::from_secs(1), awaiting_connection.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (writes, mut outbound) = mpsc::unbounded_channel();
+        let (incoming, received) = mpsc::channel(2);
+        assert!(
+            connection
+                .send(TransportSession {
+                    writer: Arc::new(TestWriter(writes)),
+                    incoming: received,
+                })
+                .is_ok()
+        );
+        let subscription_id = match tokio::time::timeout(Duration::from_secs(1), outbound.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            ClientMessage::Req {
+                subscription_id, ..
+            } => subscription_id,
+            message => panic!("expected contact-list request, got {message:?}"),
+        };
+
+        incoming
+            .send(Ok(RelayMessage::Event {
+                subscription_id: subscription_id.clone(),
+                event: list(&alice, 1, &[inside]).await,
+            }))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*following.snapshot(), BTreeSet::from([inside]));
+
+        incoming
+            .send(Ok(RelayMessage::Event {
+                subscription_id,
+                event: list(&alice, 2, &[inside, outside]).await,
+            }))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), changed.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(*following.snapshot(), BTreeSet::from([inside, outside]));
     }
 
     mod editing {
