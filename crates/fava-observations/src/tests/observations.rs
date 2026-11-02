@@ -117,6 +117,54 @@ async fn removal_keeps_limit_unfilled_and_unrelated_input_does_not_rebackfill() 
 }
 
 #[tokio::test]
+async fn without_backfill_nothing_stored_is_read_and_every_arrival_is_received_repeats_included() {
+    let source = Source::new();
+    let views = source.views.clone();
+    let keys = TestAccount::new("k2s");
+    let stored = record(&keys, Kind::TEXT_NOTE, 1, None).await;
+    source.store(stored.clone());
+    let reads = source.reads();
+    let view = views.observe_with(Filter::new().kind(Kind::TEXT_NOTE), None, false);
+    assert!(ids(&view).is_empty());
+    assert_eq!(source.reads(), reads);
+    // A relay sends the event the cache already held.
+    source.put(stored.clone());
+    assert_eq!(ids(&view), vec![stored.id()]);
+    let fresh = record(&keys, Kind::TEXT_NOTE, 2, None).await;
+    source.put(fresh.clone());
+    assert_eq!(ids(&view), vec![fresh.id(), stored.id()]);
+}
+
+#[tokio::test]
+async fn without_backfill_a_filter_change_reads_nothing_and_drops_what_no_longer_matches() {
+    let source = Source::new();
+    let views = source.views.clone();
+    let keys = TestAccount::new("k3s");
+    let note = record(&keys, Kind::TEXT_NOTE, 1, Some("rust")).await;
+    let other = record(&keys, Kind::TEXT_NOTE, 2, Some("go")).await;
+    let profile = record(&keys, Kind::METADATA, 3, None).await;
+    source.store(profile.clone());
+    let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
+    let view = views.observe_with(FilterInput::live(filters.live()), None, false);
+    source.put(note.clone());
+    source.put(other.clone());
+    assert_eq!(ids(&view), vec![other.id(), note.id()]);
+    let reads = source.reads();
+    let mut changed = view.events().changes();
+    filters
+        .set(vec![Filter::new().kind(Kind::TEXT_NOTE).hashtag("rust")])
+        .unwrap();
+    changed.changed().await.unwrap();
+    assert_eq!(ids(&view), vec![note.id()]);
+    // Widening finds nothing in storage: the stored profile stays unseen.
+    let mut refiltered = view.filters().changes();
+    filters.set(vec![Filter::new()]).unwrap();
+    refiltered.changed().await.unwrap();
+    assert_eq!(ids(&view), vec![note.id()]);
+    assert_eq!(source.reads(), reads);
+}
+
+#[tokio::test]
 async fn live_results_survive_eviction_until_removed_including_pinned_ids() {
     let source = Source::new();
     let views = source.views.clone();
@@ -735,7 +783,7 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
         Arc::new(move |change| {
             received.lock().unwrap().push(change.clone());
             assert!(!registry.query(&[Filter::new()], None).is_empty());
-            let other = registry.observe(Filter::new().limit(0), None, Arc::new(|_| {}));
+            let other = registry.observe(Filter::new().limit(0), None, true, Arc::new(|_| {}));
             other.close();
             filters
                 .set(vec![Filter::new().kind(Kind::TEXT_NOTE)])
@@ -745,7 +793,7 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
             }
         })
     };
-    let observation = registry.observe(FilterInput::live(filters.live()), None, callback);
+    let observation = registry.observe(FilterInput::live(filters.live()), None, true, callback);
     *held.lock().unwrap() = Some(observation);
     let keys = TestAccount::new("k28");
     let first = record(&keys, Kind::METADATA, 1, None).await;
@@ -823,7 +871,7 @@ async fn callback_filter_changes_refilter_after_delivery_and_invalidate_complete
     let view = source
         .views
         .0
-        .observe(FilterInput::live(filters.live()), None, callback);
+        .observe(FilterInput::live(filters.live()), None, true, callback);
     let mut changed = view.filters().changes();
     let event = record(&TestAccount::new("k31"), Kind::TEXT_NOTE, 1, None).await;
     source.put(event.clone());
@@ -853,11 +901,12 @@ async fn callback_registration_clears_completion_before_the_next_duplicate() {
             *late.lock().unwrap() = Some(registry.observe(
                 Filter::new().kind(Kind::TEXT_NOTE).limit(0),
                 None,
+                true,
                 Arc::new(move |change| output.lock().unwrap().push(change)),
             ));
         })
     };
-    let first = registry.observe(Filter::new().kind(Kind::TEXT_NOTE), None, callback);
+    let first = registry.observe(Filter::new().kind(Kind::TEXT_NOTE), None, true, callback);
     let event = record(&TestAccount::new("k32"), Kind::TEXT_NOTE, 1, None).await;
     source.put(event.clone());
     assert!(output.lock().unwrap().is_empty());
@@ -882,7 +931,7 @@ async fn backfill_is_one_change_and_empty_backfill_sends_none() {
     let empty = source
         .views
         .0
-        .observe(Filter::new().kind(Kind::TEXT_NOTE), None, collect(&output));
+        .observe(Filter::new().kind(Kind::TEXT_NOTE), None, true, collect(&output));
     assert!(output.lock().unwrap().is_empty());
     empty.close();
     let first = record(&keys, Kind::TEXT_NOTE, 1, None).await;
@@ -892,7 +941,7 @@ async fn backfill_is_one_change_and_empty_backfill_sends_none() {
     let _view = source
         .views
         .0
-        .observe(Filter::new().kind(Kind::TEXT_NOTE), None, collect(&output));
+        .observe(Filter::new().kind(Kind::TEXT_NOTE), None, true, collect(&output));
     let received = output.lock().unwrap();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].added_or_updated.len(), 2);

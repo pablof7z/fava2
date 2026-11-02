@@ -519,6 +519,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
         views.push(observations.observe(
             filters(index, keys),
             admission(index, a, b),
+            true,
             Arc::new(move |change| {
                 let phase = active.load(Ordering::Relaxed);
                 if phase == usize::MAX {
@@ -550,6 +551,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
         views.push(observations.observe(
             Filter::new().id(old.id()).limit(0),
             None,
+            true,
             Arc::new(move |change| {
                 let phase = &corpus.phases[active.load(Ordering::Relaxed)];
                 for event in &change.added_or_updated {
@@ -565,6 +567,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
     let marker_view = observations.observe(
         Filter::new().ids(corpus.phases.iter().map(|phase| phase.marker.id())),
         None,
+        true,
         Arc::new(move |change| {
             for event in change.added_or_updated {
                 completed.send((event.id, Instant::now())).unwrap();

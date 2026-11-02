@@ -30,7 +30,9 @@ through `FavaEvents::on_change`, the callback that delivers its resolved changes
 `FilterInput::live(Live<Vec<Filter>>)`. Each filter selects independently; their union contains
 each event ID once.
 
-Opening backfills from `FavaEvents::query` for the requested filters: the cache's answer, with
+With the `backfill` argument `false` nothing stored is read, at start or on a filter change: the
+observation starts empty, keeps held events that still match, and receives every matching arrival
+after that, repeats included. Otherwise opening backfills from `FavaEvents::query` for the requested filters: the cache's answer, with
 each event's relay URLs for admission. The cache already holds back replaced and deleted events
 (a filter without `ids` sees only a coordinate's current version).
 
@@ -49,6 +51,7 @@ let observations = FavaObservations::new(events);
 let observation = observations.observe(
     Filter::new().kind(Kind::TEXT_NOTE).limit(20),
     None,
+    true,
     Arc::new(|change| {
         for event in &change.added_or_updated {
             println!("{}: {}", event.id, event.content);
@@ -101,7 +104,7 @@ use fava_observations::{FavaObservations, FilterInput, ObservationChangeCallback
 use fava_primitives::{Filter, Kind};
 # fn example(observations: &FavaObservations, on_change: ObservationChangeCallback) {
 let filters = Value::new(vec![Filter::new().kind(Kind::TEXT_NOTE)]);
-let observation = observations.observe(FilterInput::live(filters.live()), None, on_change);
+let observation = observations.observe(FilterInput::live(filters.live()), None, true, on_change);
 
 filters.set(vec![Filter::new().kind(Kind::METADATA)]).unwrap();
 # }

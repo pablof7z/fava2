@@ -262,6 +262,7 @@ async fn observation_burst() {
                     registry.observe(
                         filters.clone(),
                         None,
+                        true,
                         Arc::new(move |_| {
                             outputs.fetch_add(1, Ordering::Relaxed);
                         }),

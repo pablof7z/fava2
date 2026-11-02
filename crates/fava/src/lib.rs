@@ -190,6 +190,7 @@ impl Scoped {
             on_skipped: None,
             accepted_staleness: None,
             groupable: true,
+            skip_cache: false,
         }
     }
     /// Asks this scope's signer to finalize and sign `draft` ([`Signer::sign`]) and returns the
@@ -281,6 +282,7 @@ pub struct SubscribeBuilder {
     on_skipped: Option<RelayHook>,
     accepted_staleness: Option<std::time::Duration>,
     groupable: bool,
+    skip_cache: bool,
 }
 
 impl SubscribeBuilder {
@@ -410,6 +412,16 @@ impl SubscribeBuilder {
         self
     }
 
+    /// Reads nothing stored, at start or when the filters change: the subscription starts empty
+    /// and receives every matching event that arrives afterwards, from its relays, from other
+    /// subscriptions or from a local publish, repeats of events the cache holds included. It asks
+    /// its relays itself, so it also sets [`groupable(false)`](Self::groupable) and removes
+    /// [`accepted_staleness`](Self::accepted_staleness). Its events are still written to the cache.
+    pub fn skip_cache(mut self) -> Self {
+        self.skip_cache = true;
+        self
+    }
+
     /// Opens the observation and the relay demand, with everything described so far in effect from
     /// the first request on. The returned handle is the one the callbacks receive.
     pub fn start(self) -> Subscription {
@@ -423,7 +435,14 @@ impl SubscribeBuilder {
             on_skipped,
             accepted_staleness,
             groupable,
+            skip_cache,
         } = self;
+        // A skip-cache subscription always asks its relays itself, whatever order the setters ran.
+        let (groupable, accepted_staleness) = if skip_cache {
+            (false, None)
+        } else {
+            (groupable, accepted_staleness)
+        };
         // The callbacks run on the event worker, a plain thread: they enter the runtime that was
         // current here.
         let runtime = tokio::runtime::Handle::try_current().ok();
@@ -437,6 +456,7 @@ impl SubscribeBuilder {
         let observation = Arc::new(scoped.observations.observe(
             filter_input,
             scoped.scope.exclusive_relays().cloned(),
+            !skip_cache,
             on_change,
         ));
         // A hook gets the handle by joining the observation to the demand it is called with.
