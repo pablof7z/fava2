@@ -86,11 +86,12 @@ pub struct Subscribing {
 
 impl Subscribing {
     pub fn start(&self) -> Collection {
-        collect_events(&self.scoped, self.filters.clone(), self.options.clone())
+        collect_events(self.builder())
     }
 
     /// The `fava::SubscribeBuilder` this value describes, with its settings and no callbacks:
-    /// what a module that starts subscriptions itself (`Feed::new`) takes.
+    /// what `start` collects, and what a module that starts subscriptions itself (`Feed::new`)
+    /// takes.
     pub fn builder(&self) -> SubscribeBuilder {
         let mut builder = self
             .scoped
@@ -103,13 +104,9 @@ impl Subscribing {
     }
 }
 
-/// Collects this command's incremental subscription into an ordered view, and records what its
-/// relays say. The callback edits the ID map; ordering is computed when the command reads it.
-pub fn collect_events(
-    scope: &Scoped,
-    filters: impl Into<FilterInput>,
-    options: CollectOptions,
-) -> Collection {
+/// Starts `builder` with callbacks that collect its events into an ordered view and record what
+/// its relays say. The callback edits the ID map; ordering is computed when the command reads it.
+pub fn collect_events(builder: SubscribeBuilder) -> Collection {
     let conversation = Arc::new(Conversation::new());
     let events = Arc::new(Mutex::new(BTreeMap::<EventId, Arc<Event>>::new()));
     let revision = Value::new(0_u64);
@@ -130,8 +127,7 @@ pub fn collect_events(
         Arc::clone(&conversation),
         Arc::clone(&conversation),
     );
-    let mut builder = scope
-        .subscribe(filters)
+    let builder = builder
         .on_change(move |change| {
             {
                 let mut events = events.lock().expect("REPL events poisoned");
@@ -166,10 +162,6 @@ pub fn collect_events(
                 heard.skipped.insert(relay.clone());
             });
         });
-    builder = builder.groupable(options.groupable);
-    if let Some(staleness) = options.accepted_staleness {
-        builder = builder.accepted_staleness(staleness);
-    }
     (builder.start(), output, conversation)
 }
 

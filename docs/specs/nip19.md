@@ -62,7 +62,7 @@ or $event.encode() and $bob.encode() ?" and declined the method form.
   Bech32 encodings. `Nip19` contains the decoded bytes; decoding does not leave encoded strings
   in key fields.
 - A6. **Consumer.** The NIP-19 REPL is specified in [End-to-end apps](e2e-apps.md) A42–A47
-  and A85. It calls this API; no shared object state or command language is added to
+  and A93. It calls this API; no shared object state or command language is added to
   `fava-nip19`.
 - A7. **Encoding an event.** `Nip19::encode_event<R: Into<String>>(&Event, impl IntoIterator<Item
   = R>) -> Result<String, Error>`, the user's spelling and name (Requested). Kinds 30000 to 39999

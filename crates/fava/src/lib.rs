@@ -13,6 +13,7 @@ use fava_primitives::{Event, EventId, Filter, PublicKey, RelayUrl};
 use fava_publications::{
     FavaPublications, PublicationId, PublicationState, PublicationStore, PublishError, StoreFailure,
 };
+pub use fava_relay::ReqState;
 use fava_relay::Transport;
 use fava_relay_pools::FavaRelayPools;
 use fava_routing::FavaRouting;
@@ -276,20 +277,16 @@ pub struct SubscribeBuilder {
 }
 
 impl SubscribeBuilder {
-    /// The handle the subscription reads under: its relays and account.
-    pub fn scoped(&self) -> &Scoped {
-        &self.scoped
+    /// The same description with `scope` applied over its handle's scope, as
+    /// [`Scoped::scoped`] layers one, callbacks and settings kept.
+    pub fn scoped(mut self, scope: Scope) -> Self {
+        self.scoped = self.scoped.scoped(scope);
+        self
     }
 
     /// The filters the subscription reads.
     pub fn filter_input(&self) -> &FilterInput {
         &self.filter_input
-    }
-
-    /// The same description under `scoped`, callbacks and settings kept.
-    pub fn with_scoped(mut self, scoped: Scoped) -> Self {
-        self.scoped = scoped;
-        self
     }
 
     /// The same description reading `filter_input`, callbacks and settings kept.

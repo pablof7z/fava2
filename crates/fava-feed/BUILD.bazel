@@ -24,7 +24,6 @@ rust_library(
         "//crates/fava:lib",
         "//crates/fava-live:lib",
         "//crates/fava-primitives:lib",
-        "//crates/fava-relay:lib",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
     compile_data = ["Cargo.toml", "README.md"],

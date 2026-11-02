@@ -469,14 +469,16 @@ quoted). Answered by A25.
   fava.scoped(....).subscribe(<filter>) ])"; implemented).** [fava-feed](feed.md) takes unstarted
   builders and starts subscriptions of its own from them (feed.md A1, A15, A16).
   - `SubscribeBuilder` is `Clone`.
-  - It exposes what a reader of builders needs and no more: `scoped()` and `filter_input()` read
-    the scope and filters; `with_scoped(scoped)` and `with_filters(filter_input)` return the same
-    description under another scope or filters, callbacks and settings kept;
-    `without_accepted_staleness()` clears the staleness a caller set. `groupable` is already
-    settable.
+  - It exposes what a reader of builders needs and no more: `filter_input()` reads the filters;
+    `with_filters(filter_input)` returns the same description reading other filters, and
+    `scoped(scope)` the same description with `scope` layered over its handle's scope (as
+    `Scoped::scoped` layers one, A26), callbacks and settings kept; `without_accepted_staleness()`
+    clears the staleness a caller set. `groupable` is already settable. Reading the handle itself
+    or swapping in an unrelated one is not offered: the feed only narrows a builder's relays.
   - A callback set again does not replace the earlier one: `.on_change(a).on_change(b)` runs both,
     in the order set, for every subscriber of `on_change`, `on_event_seen`, `on_eose`, `on_closed`
-    and `on_skipped`.  - A reader that clones a builder to start several subscriptions from it runs the builder's
+    and `on_skipped`.
+  - A reader that clones a builder to start several subscriptions from it runs the builder's
     hooks for each: they receive the subscription that made the call as their `&Subscription`.
 
   ```rust
@@ -745,5 +747,8 @@ The app installs its routers on `fava.routing()` after construction. A router th
   them live (A6).
 
 `fava` re-exports the scope types (`Scope`, `ResolvedScope`) and the
-subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `RelayRequest`) used by normal scoped operations (A11, A25). A `RelayRequest::relay` is the
-`Relay` connection holding that REQ ([fava-subscriptions](subscriptions.md) A37).
+subscription types (`Subscription`, `SubscribeBuilder`, `FilterInput`, `RelayRequest`, and
+`ReqState`, the state a `RelayRequest::progress` reports) used by normal scoped operations (A11,
+A25), so a reader of a subscription's requests, such as fava-feed, needs no `fava-relay`
+dependency. A `RelayRequest::relay` is the `Relay` connection holding that REQ
+([fava-subscriptions](subscriptions.md) A37).

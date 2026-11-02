@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use fava::{FilterInput, ObservationChange, RelayRequest, Scope, SubscribeBuilder, Subscription};
+use fava::{
+    FilterInput, ObservationChange, RelayRequest, ReqState, Scope, SubscribeBuilder, Subscription,
+};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Filter, RelayUrl, Timestamp};
-use fava_relay::ReqState;
 use tokio::sync::watch;
 
 /// Where one relay stands in paging one subscription of a feed: what [`Feed::relays`] lists.
@@ -24,8 +25,9 @@ pub struct RelayPaging {
     /// How many older pages the relay has answered with `EOSE`.
     pub pages: usize,
     /// The `created_at` the next page asks up to: the second of the oldest event the relay has
-    /// sent for this source. `None` while the relay has not answered, and once it has no older
-    /// history or is not paged.
+    /// sent for this source, or now when the source's request asked for no stored events
+    /// (`limit: 0`). `None` while the relay has not answered, and once it has no older history or
+    /// is not paged.
     pub cursor: Option<Timestamp>,
     pub status: RelayStatus,
 }
@@ -374,7 +376,6 @@ impl OpenSource {
                 .clone()
                 .with_filters(filter.clone())
                 .on_change(collector(&self.shared, key))
-                .groupable(false)
                 .on_event_seen(move |id, relay| {
                     if let Some(source) = seen_in.upgrade() {
                         source.head_event_seen(key, &seen_slot, id, relay);
@@ -537,7 +538,7 @@ impl OpenSource {
             return Cursor::Waiting;
         }
         // The last frame of a request that asks several filters says nothing about the others.
-        let [_] = request.filters.as_ref() else {
+        let [filter] = request.filters.as_ref() else {
             return Cursor::Unpaged;
         };
         let head = {
@@ -551,7 +552,11 @@ impl OpenSource {
                 _ => return Cursor::Waiting,
             }
         };
-        let head = self.last_readable(&head);
+        // A request that asked for no stored events (`limit: 0`) says nothing of older history:
+        // its relay is paged down from now.
+        let head = self
+            .last_readable(&head)
+            .or_else(|| (filter.limit == Some(0)).then(Timestamp::now));
         let (exhausted, paged) = self.pages.answered(lane);
         if exhausted {
             return Cursor::Ended;
@@ -685,10 +690,6 @@ impl OpenSource {
             until = Timestamp::from_secs(below);
             limit = limit_at(until);
         }
-        let pinned = self
-            .builder
-            .scoped()
-            .scoped(Scope::new().with_exclusive_relays([lane.relay.clone()]));
         // The request has one filter (the cursor says so). A filter whose `since` is above the
         // cursor selects nothing older: it gets no page.
         let filter = request.filters[0].clone();
@@ -735,16 +736,16 @@ impl OpenSource {
         let ids: Arc<Mutex<Vec<EventId>>> = Arc::default();
         let seen = Arc::clone(&ids);
         let (on_eose, on_closed) = (Arc::downgrade(self), Arc::downgrade(self));
+        let pinned = Scope::new().with_exclusive_relays([lane.relay.clone()]);
         let (eose_lane, closed_lane) = (lane.clone(), lane);
         let (eose_ids, closed_ids) = (Arc::clone(&ids), ids);
         let (eose_done, closed_done) = (Arc::clone(&done), done);
         let page_subscription = Arc::new(
             self.builder
                 .clone()
-                .with_scoped(pinned)
+                .scoped(pinned)
                 .with_filters(filter)
                 .on_change(collector(&self.shared, key))
-                .groupable(false)
                 .on_event_seen(move |id, _| seen.lock().expect("feed page poisoned").push(id))
                 .on_eose(move |subscription, _| {
                     if let Some(source) = on_eose.upgrade() {

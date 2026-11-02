@@ -31,11 +31,9 @@ pub(super) fn account() -> Module {
                 .defaults()
                 .map(|defaults| defaults.account().into_iter().collect::<BTreeSet<_>>());
             let (subscription, events, conversation) = collect_events(
-                &call
-                    .fava()
-                    .scoped(Scope::new().with_exclusive_relays([relay])),
-                live_author_filters(kind, authors),
-                Default::default(),
+                call.fava()
+                    .scoped(Scope::new().with_exclusive_relays([relay]))
+                    .subscribe(live_author_filters(kind, authors)),
             );
             Ok(Value::Native(Native::Subscription(Arc::new(
                 Collected::new(subscription, events, conversation),

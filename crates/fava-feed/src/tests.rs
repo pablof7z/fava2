@@ -1216,6 +1216,35 @@ async fn relays_show_the_head_the_pages_the_cursor_and_the_end() {
 }
 
 #[tokio::test]
+async fn a_head_that_asked_for_no_stored_events_is_paged_down_from_now() {
+    let harness = Harness::new();
+    harness
+        .relay("a")
+        .store(harness.notes(&[110, 108, 106]).await);
+    let before = Timestamp::now();
+    let feed = Feed::new([harness.on("a").subscribe(harness.alice_notes().limit(0))]);
+    let events = feed.events();
+    head_answered(&feed).await;
+    eventually("ready", || row(&feed, "a").status == RelayStatus::Ready).await;
+    assert!(
+        row(&feed, "a")
+            .cursor
+            .is_some_and(|cursor| cursor >= before)
+    );
+    assert!(times(&events).is_empty());
+
+    feed.load_older(2);
+    eventually("page", || times(&events) == [110, 108]).await;
+    let (_, _, filters) = harness.world.page_requests()[0].clone();
+    assert_eq!(filters[0].limit, Some(2));
+    assert!(filters[0].until.is_some_and(|until| until >= before));
+    eventually("ready again", || {
+        row(&feed, "a").cursor == Some(Timestamp::from_secs(108))
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_relay_that_closes_the_head_or_a_page_shows_its_message() {
     let harness = Harness::new();
     harness

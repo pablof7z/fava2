@@ -84,6 +84,8 @@ is not paged: the last frame says nothing about the others.
 - A relay that has not reached EOSE on the first request (also after a reconnect) or on its
   previous page is not asked yet. The call is remembered and the page goes out as soon as the relay
   can take it; a later call replaces the remembered count rather than adding to it.
+- A filter with `limit: 0` asks for no stored events, so its empty first answer is not the end of
+  the relay's history: the first call pages it down from now.
 - A page the relay refuses (`CLOSED`: rate limit, auth) is not the end of its history: the next
   call asks it again.
 - A relay that repeats its previous page is asked once more one second below it, since a relay can

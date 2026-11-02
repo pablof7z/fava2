@@ -98,9 +98,9 @@ boilerplate (the feed adds behavior: merging, order, paging).
   scope carries the relay set and account, so filters that need different relays are different
   builders, and filters that share a scope are one builder (a `FilterInput` holds several
   filters, each read by a head of its own, A3). This takes the 2026-08-24 idea of a feed of
-  per-relay-set queries. The feed reads a builder's scope and filters
-  (`SubscribeBuilder::scoped`, `filter_input`) and starts clones of it with other filters and
-  scopes (`with_filters`, `with_scoped`); [fava](fava.md) A27 owns those methods.
+  per-relay-set queries. The feed reads a builder's filters (`SubscribeBuilder::filter_input`)
+  and starts clones of it with one filter (`with_filters`) or pinned to one relay
+  (`SubscribeBuilder::scoped`, A5); [fava](fava.md) A27 owns those methods.
 - A15. **What the feed overrides on a builder.** `groupable(false)`, because the feed needs each
   relay's `EOSE` to be the answer to its own request (A3), and no `accepted_staleness`
   (`without_accepted_staleness`), because a relay skipped for a recent check sends nothing to
@@ -122,7 +122,8 @@ boilerplate (the feed adds behavior: merging, order, paging).
   `Unpaged` (A4: a request with several filters) or `Closed(message)`. The facts come from the
   head's `requests()` (relay connection, `ReqProgress` for the `CLOSED` state and `EOSE`) and the
   callbacks the feed already has (head `on_eose`, page `on_eose` and `on_closed`); nothing is
-  added to a lower crate. `fava-feed` depends on `fava-relay` for `ReqState`.
+  added to a lower crate. `ReqState` comes from `fava`'s re-export ([fava](fava.md) A11), so
+  `fava-feed` does not depend on `fava-relay` ([Boundaries](boundaries.md)).
 - A18. A subscription with several filters (several heads) has one row per relay: `head_answered`
   holds when every head's request is answered, `pages` adds up, `cursor` is the oldest, and
   `status` is the one that needs attention most (`Closed`, then `NotConnected`, `Loading`,
@@ -170,8 +171,15 @@ boilerplate (the feed adds behavior: merging, order, paging).
   can put two on one relay) gets no cursor and is not paged: the last frame says nothing about the
   other filters. A relay whose answer to a request had frames but none readable has no cursor
   either and reads as exhausted; an empty answer reads the same.
+
+  Except an answer to a request that asked for no stored events (its filter's `limit` is 0;
+  NIP-01: "When `limit` is zero, the relay MUST NOT return stored events"): it says nothing about
+  older history. Its relay reads `Ready` with the cursor at now, and the first `load_older` pages
+  it down from now (2026-11-02; the user found such a relay marked `Ended` on a real relay while
+  its live events kept arriving).
 - A5. The page is a clone of the builder (A16) under the source's scope with
-  `Scope::with_exclusive_relays([relay])` layered over it (`with_scoped`) (`Scoped::scoped`, [fava](fava.md) A26),
+  `Scope::with_exclusive_relays([relay])` layered over it (`SubscribeBuilder::scoped`, which
+  layers as `Scoped::scoped` does, [fava](fava.md) A26, A27),
   so the source's signer and account stay. Its filter is the one filter actually sent to that
   relay (`RelayRequest::filters`, A4) with `until` set to the cursor (the lesser of that
   and the filter's own `until`) and `limit` set to `count` plus the number of events the source
@@ -237,7 +245,7 @@ boilerplate (the feed adds behavior: merging, order, paging).
 
 ## Design
 
-`fava-feed` depends on `fava`, `fava-live`, `fava-primitives` and `fava-relay`.
+`fava-feed` depends on `fava`, `fava-live` and `fava-primitives`.
 
 ```rust
 pub struct Feed { /* cloneable handle */ }

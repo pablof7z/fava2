@@ -2781,7 +2781,7 @@ fava-scope).
   > sure
 
   2026-10-28, Claude Code session `db811207-3f40-4f03-ae87-698c2e5b1d16`; exact UTC message time
-  unavailable (e2e-apps A11, A85).
+  unavailable (e2e-apps A11, A93).
 - `/account add-signer` accepts both private-key encodings and returns both public-key encodings:
   "add-signer should support both nsec and hex!" and "and the result should show me npub: <npub1....> as well as pubkey: <hex-pubkey>"
   (2026-10-27, current Codex conversation; exact session and UTC message time unavailable).
