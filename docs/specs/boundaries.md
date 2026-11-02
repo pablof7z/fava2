@@ -1362,7 +1362,7 @@ entries used only in tests.
 | `fava-event-builder` | `EventBuilder`, its DSL, JSON drafts and finalization ([fava-event-builder](event-builder.md)) | `fava-nip19`, `fava-primitives` | signing, routing, publishing |
 | `fava-nip19` | every NIP-19 human-facing encoding ([fava-nip19](nip19.md)) | `fava-primitives` | fetching, routing, signing |
 | `fava-nip49` | password encryption and decryption of raw 32-byte private keys as `ncryptsec` ([fava-nip49](nip49.md)) | none | signers, key validity, storage |
-| `fava-nip51` (designed, not built) | list items of any kind: public tags, encrypted content, their edits and reads ([fava-nip51](nip51.md)) | `fava-primitives`, `fava-event-builder`, `fava-signer` | any list kind or row meaning, querying, signing, publishing |
+| `fava-nip51` | list items of any kind: public tags, encrypted content, their edits and reads ([fava-nip51](nip51.md)) | `fava-primitives`, `fava-event-builder`, `fava-signer` | any list kind or row meaning, querying, signing, publishing |
 | `fava-event-model` | `EventWithRelays`, `EventChange`, the NIP-09 `deletes` rule | `fava-primitives` | storage, relays |
 | `fava-event-store` | logical cache visibility and the physical storage contract | `fava-event-model` | `fava-relay` and `fava-relay-pools`, `fava-observations` |
 | `fava-event-store-sqlite` | SQLite implementation of that contract | `fava-event-store`, `fava-event-model` | `fava-events`, `fava-relay` and `fava-relay-pools` |
